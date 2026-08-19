@@ -31,6 +31,7 @@ const R312_SOURCE_BOUND_REQUEST_PATCH_VARIANTS_VERSION: &str = "20260810090000";
 const R316_OPENAI_UPSTREAM_CONTRACT_VERSION: &str = "20260812090000";
 const R320_RETIRE_NATIVE_OLLAMA_VERSION: &str = "20260813120000";
 const R41_REQUEST_RECORD_CORE_VERSION: &str = "20260818090000";
+const R42_RELIABLE_EVIDENCE_WRITER_VERSION: &str = "20260819090000";
 
 const LEGACY_SQLITE_API_KEY_SCHEMA: &str = r#"
 CREATE TABLE api_key (
@@ -251,13 +252,21 @@ fn migrate_sqlite_to_before_r39(
     let mut migrations = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending sqlite upgrade migrations should load");
+    let r42 = migrations
+        .pop()
+        .expect("R4.2 sqlite migration should exist");
+    assert_eq!(
+        r42.name().version().to_string(),
+        R42_RELIABLE_EVIDENCE_WRITER_VERSION,
+        "R4.2 must be the final sqlite migration in this release"
+    );
     let r41 = migrations
         .pop()
         .expect("R4.1 sqlite migration should exist");
     assert_eq!(
         r41.name().version().to_string(),
         R41_REQUEST_RECORD_CORE_VERSION,
-        "R4.1 must be the final sqlite migration in this release"
+        "R4.1 must remain immediately before R4.2"
     );
     let r320 = migrations
         .pop()
@@ -323,13 +332,21 @@ fn migrate_postgres_to_before_r39(connection: &mut PgConnection) -> Box<dyn Migr
     let mut migrations = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("pending postgres upgrade migrations should load");
+    let r42 = migrations
+        .pop()
+        .expect("R4.2 postgres migration should exist");
+    assert_eq!(
+        r42.name().version().to_string(),
+        R42_RELIABLE_EVIDENCE_WRITER_VERSION,
+        "R4.2 must be the final postgres migration in this release"
+    );
     let r41 = migrations
         .pop()
         .expect("R4.1 postgres migration should exist");
     assert_eq!(
         r41.name().version().to_string(),
         R41_REQUEST_RECORD_CORE_VERSION,
-        "R4.1 must be the final postgres migration in this release"
+        "R4.1 must remain immediately before R4.2"
     );
     let r320 = migrations
         .pop()
@@ -397,6 +414,9 @@ fn migrate_sqlite_to_before_r316(
     let mut migrations = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending sqlite upgrade migrations should load");
+    let _r42 = migrations
+        .pop()
+        .expect("R4.2 sqlite migration should exist");
     let _r41 = migrations
         .pop()
         .expect("R4.1 sqlite migration should exist");
@@ -426,6 +446,9 @@ fn migrate_postgres_to_before_r316(connection: &mut PgConnection) -> Box<dyn Mig
     let mut migrations = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("pending postgres upgrade migrations should load");
+    let _r42 = migrations
+        .pop()
+        .expect("R4.2 postgres migration should exist");
     let _r41 = migrations
         .pop()
         .expect("R4.1 postgres migration should exist");
@@ -457,6 +480,9 @@ fn migrate_sqlite_to_before_r41(
     let mut migrations = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending sqlite upgrade migrations should load");
+    let _r42 = migrations
+        .pop()
+        .expect("R4.2 sqlite migration should exist");
     let r41 = migrations
         .pop()
         .expect("R4.1 sqlite migration should exist");
@@ -480,6 +506,9 @@ fn migrate_postgres_to_before_r41(connection: &mut PgConnection) -> Box<dyn Migr
     let mut migrations = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("pending postgres upgrade migrations should load");
+    let _r42 = migrations
+        .pop()
+        .expect("R4.2 postgres migration should exist");
     let r41 = migrations
         .pop()
         .expect("R4.1 postgres migration should exist");
@@ -3151,6 +3180,9 @@ fn sqlite_r320_failed_cutover_rolls_back_sources_logs_and_schema() {
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending SQLite migrations should load");
+    let _r42 = pending
+        .pop()
+        .expect("R4.2 SQLite migration should be pending");
     let _r41 = pending
         .pop()
         .expect("R4.1 SQLite migration should be pending");
@@ -3232,6 +3264,9 @@ fn sqlite_r320_destructive_upgrade_retires_ollama_and_preserves_mixed_business_d
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending SQLite migrations should load");
+    let _r42 = pending
+        .pop()
+        .expect("R4.2 SQLite migration should be pending");
     let _r41 = pending
         .pop()
         .expect("R4.1 SQLite migration should be pending");
@@ -3474,6 +3509,9 @@ fn sqlite_r310_source_migration_preserves_rows_and_enforces_source_contract() {
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending sqlite migrations should load");
+    let _r42 = pending
+        .pop()
+        .expect("R4.2 sqlite migration should be pending");
     let _r41 = pending
         .pop()
         .expect("R4.1 sqlite migration should be pending");
@@ -4107,6 +4145,9 @@ fn sqlite_request_log_timing_upgrade_preserves_body_timing_and_round_trips() {
     let mut migrations = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("sqlite upgrade migrations should load");
+    let _r42 = migrations
+        .pop()
+        .expect("R4.2 sqlite migration should exist");
     let _r41 = migrations
         .pop()
         .expect("R4.1 sqlite migration should exist");
@@ -5079,6 +5120,12 @@ fn postgres_r320_destructive_upgrade_retires_ollama_and_preserves_mixed_business
         let mut pending = connection
             .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
             .expect("pending PostgreSQL migrations should load");
+        let _r42 = pending
+            .pop()
+            .expect("R4.2 PostgreSQL migration should be pending");
+        let _r41 = pending
+            .pop()
+            .expect("R4.1 PostgreSQL migration should be pending");
         let r320 = pending
             .pop()
             .expect("R3.20 PostgreSQL migration should be pending");
@@ -5338,6 +5385,12 @@ fn postgres_r310_source_migration_preserves_rows_and_enforces_source_contract() 
         let mut pending = connection
             .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
             .expect("pending postgres migrations should load");
+        let _r42 = pending
+            .pop()
+            .expect("R4.2 postgres migration should be pending");
+        let _r41 = pending
+            .pop()
+            .expect("R4.1 postgres migration should be pending");
         let _r320 = pending
             .pop()
             .expect("R3.20 postgres migration should be pending");

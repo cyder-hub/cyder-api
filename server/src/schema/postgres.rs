@@ -310,6 +310,18 @@ diesel::table! {
 }
 
 diesel::table! {
+    use diesel::sql_types::{Int4, Int8, Text};
+
+    request_evidence_envelope_receipt (request_id) {
+        request_id -> Text,
+        request_record_id -> Int8,
+        schema_version -> Int4,
+        content_sha256 -> Text,
+        persisted_at -> Int8,
+    }
+}
+
+diesel::table! {
     use crate::schema::enum_def::DownstreamProtocolMapping;
     use crate::schema::enum_def::ExecutionStageMapping;
     use crate::schema::enum_def::ModelKindMapping;
@@ -514,6 +526,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     provider,
     provider_api_key,
     request_patch_variant,
+    request_evidence_envelope_receipt,
     request_record,
     request_patch_rule,
     upstream_source,

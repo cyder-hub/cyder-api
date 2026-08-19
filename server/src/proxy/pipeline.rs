@@ -13,7 +13,7 @@ use super::{
     request::parse_json_request,
     request_context::{ProxyRequestContext, ProxyRouteMetadata},
     runtime::{
-        log_writer::finish_request_evidence_error,
+        log_writer::{finish_request_evidence_error, finish_request_evidence_error_async},
         route_resolver::{ExecutionPlan, ExecutionPlanBuildError, build_execution_plan},
     },
     utility::{UtilityExecutionInput, UtilityOperation, execute_utility_proxy},
@@ -305,7 +305,7 @@ impl OperationAdapter {
             .route_metadata()
             .expect("registered proxy route metadata should be attached");
         let evidence = RequestEvidenceHandle::try_new(
-            app_state.infra.evidence_writer_handle(),
+            Arc::clone(&app_state.evidence_writer),
             RequestEvidenceStart {
                 request_id: request_context.request_id.as_str().to_string(),
                 client_request_id: request_context
@@ -401,10 +401,12 @@ impl OperationAdapter {
                 terminal_request_context
                     .response_visibility
                     .advance_to(ResponseVisibility::HeadersCommitted);
-                evidence.finish_success(ResponseVisibility::HeadersCommitted);
+                evidence
+                    .finish_success_async(ResponseVisibility::HeadersCommitted)
+                    .await;
             }
             Err(error) => {
-                finish_request_evidence_error(&evidence, error);
+                finish_request_evidence_error_async(&evidence, error).await;
             }
             Ok(_) => {}
         }
@@ -778,7 +780,7 @@ mod tests {
 
         task.abort();
         let _ = task.await;
-        writer.flush().await;
+        let _ = writer.flush().await;
 
         let row = RequestRecordRepository::get_by_request_id(&database, request_id)
             .await

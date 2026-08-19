@@ -40,7 +40,10 @@ use super::{
     request_context::{X_CLIENT_REQUEST_ID, X_REQUEST_ID},
 };
 use crate::{
-    config::{ClientIdentityConfig, OutboundHttpConfig, ProxyRequestConfig},
+    config::{
+        ClientIdentityConfig, DatabaseIoConfig, EvidenceWriterConfig, OutboundHttpConfig,
+        ProxyRequestConfig,
+    },
     cost::{CostSnapshot, MeterKey},
     database::{
         TestDatabase,
@@ -68,7 +71,11 @@ use crate::{
         admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
         app_state::{AppState, create_test_app_state},
         infra::AppInfra,
-        request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
+        request_evidence::{
+            ApiKeySnapshot, EvidenceGapReason, EvidenceWriter, RequestEvidenceFinish,
+            RequestEvidenceHandle, RequestEvidenceStart, RequestRecordPersistedContext,
+            RequestRecordPersistedSink, RequestRecordPersistedSinkError, normalize_url,
+        },
         transform::{StreamTransformer, TransformOutcomeKind, TransformSemanticUnit},
         upstream_profile::upstream_runtime_profile,
         vertex::{cache_vertex_token_for_test, vertex_token_is_cached_for_test},
@@ -1321,9 +1328,13 @@ struct RecordingPersistedSink {
 
 #[async_trait::async_trait]
 impl RequestRecordPersistedSink for RecordingPersistedSink {
-    async fn on_request_record_persisted(&self, context: RequestRecordPersistedContext) {
+    async fn on_request_record_persisted(
+        &self,
+        context: RequestRecordPersistedContext,
+    ) -> Result<(), RequestRecordPersistedSinkError> {
         self.contexts.lock().await.push(context);
         self.persisted.notify_waiters();
+        Ok(())
     }
 }
 
@@ -1559,13 +1570,7 @@ impl RouterFixture {
     async fn replace_proxy_request_config(&mut self, proxy_request: ProxyRequestConfig) {
         let mut app_state = (*self.app_state).clone();
         app_state.infra = Arc::new(
-            AppInfra::new_with_config(
-                Arc::clone(&self.app_state.database),
-                OutboundHttpConfig::default(),
-                proxy_request,
-                None,
-            )
-            .await,
+            AppInfra::new_with_config(OutboundHttpConfig::default(), proxy_request, None).await,
         );
         self.app_state = Arc::new(app_state);
     }
@@ -1825,9 +1830,8 @@ impl RouterFixture {
         let sink = Arc::new(RecordingPersistedSink::default());
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> = sink.clone();
         self.app_state
-            .infra
-            .evidence_writer()
-            .set_persisted_sink(persisted_sink);
+            .test_persisted_sink
+            .install_observer(persisted_sink);
         sink
     }
 
@@ -2255,6 +2259,28 @@ async fn assert_single_persisted_terminal_fact(
     );
     assert_eq!(contexts[0].final_error_stage, Some(expected_stage));
     assert_eq!(contexts[0].response_visibility, expected_visibility);
+}
+
+async fn wait_for_evidence_writer_gauges(
+    writer: &EvidenceWriter,
+    in_flight: usize,
+    queue_depth: usize,
+    admission_waiters: usize,
+) {
+    timeout(WAIT_TIMEOUT, async {
+        loop {
+            let snapshot = writer.snapshot();
+            if snapshot.in_flight == in_flight
+                && snapshot.queue_depth == queue_depth
+                && snapshot.admission_waiters == admission_waiters
+            {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Evidence writer gauges should reach the expected state");
 }
 
 pub(super) fn render_value(value: &Value, requested_model: &str) -> Value {
@@ -13591,7 +13617,6 @@ fn acl_rejection_precedes_missing_proxy_preflight() {
         let mut app_state = (*router.app_state).clone();
         app_state.infra = Arc::new(
             AppInfra::new_with_config(
-                Arc::clone(&app_state.database),
                 OutboundHttpConfig::default(),
                 ProxyRequestConfig::default(),
                 None,
@@ -14084,9 +14109,8 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> = sink.clone();
         router
             .app_state
-            .infra
-            .evidence_writer()
-            .set_persisted_sink(persisted_sink);
+            .test_persisted_sink
+            .install_observer(persisted_sink);
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -14671,6 +14695,237 @@ fn postgres_proxy_persists_request_record_by_canonical_id() {
         assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
+    });
+}
+
+#[test]
+#[ignore = "requires the destructive dedicated R4.2 PostgreSQL 17 database"]
+fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
+    use diesel::{Connection, PgConnection, connection::SimpleConnection};
+
+    const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
+    const DATABASE_NAME: &str = "cyder_r42_migration_test";
+    const DATABASE_USER: &str = "cyder_r42_test";
+    const ADVISORY_LOCK_ID: i64 = 4_200_043;
+
+    let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
+        panic!("{DATABASE_URL_ENV} must point to the dedicated R4.2 PostgreSQL 17 database")
+    });
+    let version = TestDatabase::reset_dedicated_postgres17_schema(
+        &database_url,
+        DATABASE_NAME,
+        DATABASE_USER,
+    );
+    assert!(version.starts_with("170"));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("PostgreSQL saturated proxy runtime should build");
+    runtime.block_on(async move {
+        let database = TestDatabase::new_postgres_with_config(
+            &database_url,
+            6,
+            DatabaseIoConfig::default(),
+        )
+        .await;
+        {
+            let mut startup = database.startup_connection();
+            let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
+                startup.backend_mut()
+            else {
+                panic!("PostgreSQL saturated proxy test opened the wrong backend")
+            };
+            connection
+                .batch_execute(&format!(
+                    "CREATE FUNCTION evidence_proxy_advisory_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+                     BEGIN
+                         PERFORM pg_advisory_xact_lock({ADVISORY_LOCK_ID});
+                         RETURN NEW;
+                     END $$;
+                     CREATE TRIGGER evidence_proxy_advisory_gate_trigger
+                         BEFORE INSERT ON request_record
+                         FOR EACH ROW EXECUTE FUNCTION evidence_proxy_advisory_gate();"
+                ))
+                .expect("PostgreSQL saturated proxy gate should install");
+        }
+
+        for (case_index, (name, fixture)) in fixtures().into_iter().enumerate() {
+            let upstream = TestUpstream::spawn(ScriptedReply::Json {
+                status: StatusCode::OK,
+                body: fixture.non_stream.upstream_response.clone(),
+            })
+            .await;
+            let mut router = RouterFixture::new(database.clone(), &fixture, &upstream.base_url).await;
+            router.app_state.evidence_writer.close_and_drain().await;
+            let mut app_state = (*router.app_state).clone();
+            let sink: Arc<dyn RequestRecordPersistedSink> =
+                app_state.test_persisted_sink.clone();
+            app_state.evidence_writer = Arc::new(EvidenceWriter::with_config_and_sink(
+                database.runtime(),
+                EvidenceWriterConfig {
+                    queue_capacity: 1,
+                    max_admission_waiters: 1,
+                    admission_wait_timeout_ms: 5_000,
+                    max_buffered_bytes: 1024 * 1024,
+                    ..EvidenceWriterConfig::default()
+                },
+                sink,
+            ));
+            router.app_state = Arc::new(app_state);
+            let writer = Arc::clone(&router.app_state.evidence_writer);
+
+            let (lock_started_tx, lock_started_rx) = tokio::sync::oneshot::channel();
+            let (lock_release_tx, lock_release_rx) = std::sync::mpsc::channel();
+            let lock_database_url = database_url.clone();
+            let advisory_lock = tokio::task::spawn_blocking(move || {
+                let mut connection = PgConnection::establish(&lock_database_url)
+                    .expect("PostgreSQL proxy advisory lock connection should establish");
+                connection
+                    .batch_execute(&format!("SELECT pg_advisory_lock({ADVISORY_LOCK_ID});"))
+                    .expect("PostgreSQL proxy advisory lock should acquire");
+                let _ = lock_started_tx.send(());
+                lock_release_rx
+                    .recv()
+                    .expect("PostgreSQL proxy advisory lock release should arrive");
+                connection
+                    .batch_execute(&format!("SELECT pg_advisory_unlock({ADVISORY_LOCK_ID});"))
+                    .expect("PostgreSQL proxy advisory lock should release");
+            });
+            lock_started_rx
+                .await
+                .expect("PostgreSQL proxy advisory lock holder should start");
+
+            for item_index in 0..6 {
+                let request_id = format!(
+                    "{:08x}-0000-4000-8000-{:012x}",
+                    0x9000_0000_u32 + case_index as u32,
+                    case_index * 16 + item_index
+                );
+                let handle = RequestEvidenceHandle::try_new(
+                    Arc::clone(&writer),
+                    RequestEvidenceStart {
+                        request_id,
+                        client_request_id: None,
+                        api_key: ApiKeySnapshot {
+                            id: router.downstream_api_key_id,
+                            name: router.downstream_key_name.clone(),
+                            key_prefix: "cyde".to_string(),
+                            key_last4: "test".to_string(),
+                        },
+                        client_ip: Some("127.0.0.1".to_string()),
+                        operation: RequestOperation::ModelsList,
+                        downstream_protocol: DownstreamProtocol::Openai,
+                        stream_mode: RequestStreamMode::NonStreaming,
+                        downstream_method: "GET".to_string(),
+                        downstream_request_url: normalize_url("/ai/openai/v1/models"),
+                        received_at: 1_700_000_010_000
+                            + i64::try_from(case_index * 16 + item_index).unwrap(),
+                        received_instant: Instant::now(),
+                    },
+                )
+                .expect("PostgreSQL saturation prefill handle should construct");
+                assert_eq!(
+                    handle.finish_success(ResponseVisibility::HeadersCommitted),
+                    RequestEvidenceFinish::Submitted
+                );
+                match item_index {
+                    0..=3 => {
+                        wait_for_evidence_writer_gauges(&writer, item_index + 1, 0, 0).await;
+                    }
+                    4 => wait_for_evidence_writer_gauges(&writer, 4, 1, 0).await,
+                    5 => wait_for_evidence_writer_gauges(&writer, 4, 1, 1).await,
+                    _ => unreachable!(),
+                }
+            }
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+            assert_eq!(
+                response.status().as_u16(),
+                fixture.non_stream.downstream_status,
+                "{name}: saturated PostgreSQL downstream status"
+            );
+            assert!(
+                response
+                    .headers()
+                    .get(CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(
+                        |value| value.starts_with(&fixture.non_stream.downstream_content_type)
+                    ),
+                "{name}: saturated PostgreSQL downstream content type"
+            );
+            let request_id = assert_downstream_request_identity(&response);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("saturated PostgreSQL response body should read");
+            let actual: Value = serde_json::from_slice(&body)
+                .expect("saturated PostgreSQL response should remain JSON");
+            assert_eq!(
+                normalized(actual),
+                normalized(fixture.non_stream.downstream_response.clone()),
+                "{name}: saturated PostgreSQL response body"
+            );
+            let captured = upstream.requests().await;
+            assert_upstream(
+                name,
+                &fixture,
+                &captured,
+                &fixture.request.upstream_path,
+                fixture.request.upstream_query.as_deref(),
+                &fixture.request.upstream,
+                &router.requested_model(),
+                &request_id,
+            );
+            assert!(
+                RequestRecordRepository::get_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .is_err(),
+                "{name}: saturated admission gap must not fabricate a RequestRecord"
+            );
+            let saturated = writer.snapshot();
+            assert_eq!(saturated.in_flight, 4, "{name}");
+            assert_eq!(saturated.queue_depth, 1, "{name}");
+            assert_eq!(saturated.admission_waiters, 1, "{name}");
+            assert_eq!(saturated.gap_total, 1, "{name}");
+            assert_eq!(
+                saturated.gaps_by_reason[&EvidenceGapReason::AdmissionWaitersFull],
+                1,
+                "{name}"
+            );
+
+            lock_release_tx
+                .send(())
+                .expect("PostgreSQL proxy advisory lock holder should remain alive");
+            advisory_lock
+                .await
+                .expect("PostgreSQL proxy advisory lock task should join");
+            let report = writer.close_and_drain().await;
+            assert_eq!(report.inserted, 6, "{name}");
+            assert_eq!(report.gaps, 1, "{name}");
+            assert_eq!(upstream.requests().await.len(), 1, "{name}");
+            upstream.shutdown().await;
+        }
+
+        {
+            let mut startup = database.startup_connection();
+            let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
+                startup.backend_mut()
+            else {
+                panic!("PostgreSQL saturated proxy cleanup opened the wrong backend")
+            };
+            connection
+                .batch_execute(
+                    "DROP TRIGGER evidence_proxy_advisory_gate_trigger ON request_record;
+                     DROP FUNCTION evidence_proxy_advisory_gate();",
+                )
+                .expect("PostgreSQL saturated proxy gate should clean up");
+        }
+        database.runtime().close_and_drain().await;
     });
 }
 
@@ -15315,11 +15570,7 @@ fn request_record_writer_rejection_does_not_change_non_stream_http_result() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router
-            .app_state
-            .infra
-            .close_and_drain_request_records()
-            .await;
+        router.app_state.evidence_writer.close_and_drain().await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -15334,6 +15585,12 @@ fn request_record_writer_rejection_does_not_change_non_stream_http_result() {
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id,)
                 .await
                 .is_err()
+        );
+        let evidence = router.app_state.evidence_writer.snapshot();
+        assert_eq!(evidence.gap_total, 1);
+        assert_eq!(
+            evidence.gaps_by_reason[&EvidenceGapReason::WriterNotAccepting],
+            1
         );
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -15357,11 +15614,7 @@ fn request_record_writer_rejection_does_not_change_sse_result() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router
-            .app_state
-            .infra
-            .close_and_drain_request_records()
-            .await;
+        router.app_state.evidence_writer.close_and_drain().await;
 
         let response = router
             .send(&fixture, true, &fixture.cancellation.downstream_request)
@@ -15377,6 +15630,12 @@ fn request_record_writer_rejection_does_not_change_sse_result() {
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id,)
                 .await
                 .is_err()
+        );
+        let evidence = router.app_state.evidence_writer.snapshot();
+        assert_eq!(evidence.gap_total, 1);
+        assert_eq!(
+            evidence.gaps_by_reason[&EvidenceGapReason::WriterNotAccepting],
+            1
         );
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -21554,7 +21813,6 @@ fn direct_execution_proxy_requirement_without_configuration_fails_closed() {
         let mut app_state = (*router.app_state).clone();
         app_state.infra = Arc::new(
             AppInfra::new_with_config(
-                Arc::clone(&app_state.database),
                 OutboundHttpConfig::default(),
                 ProxyRequestConfig::default(),
                 None,

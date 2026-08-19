@@ -13,7 +13,9 @@ use crate::{
         request_record::{RequestRecordRepository, RequestRecordRow},
         runtime::DatabaseRuntime,
     },
-    service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
+    service::request_evidence::{
+        RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
+    },
 };
 
 use super::{
@@ -363,7 +365,10 @@ fn align_bucket_end(timestamp_ms: i64, bucket_seconds: u64) -> i64 {
 
 #[async_trait::async_trait]
 impl RequestRecordPersistedSink for MetricsService {
-    async fn on_request_record_persisted(&self, context: RequestRecordPersistedContext) {
+    async fn on_request_record_persisted(
+        &self,
+        context: RequestRecordPersistedContext,
+    ) -> Result<(), RequestRecordPersistedSinkError> {
         match self
             .ingest_request_record_id(context.request_record_id)
             .await
@@ -379,14 +384,16 @@ impl RequestRecordPersistedSink for MetricsService {
                     http_status_deltas = outcome.http_status_deltas,
                     cost_rollup_deltas = outcome.cost_rollup_deltas,
                 );
+                Ok(())
             }
-            Err(err) => {
+            Err(_) => {
                 crate::warn_event!(
                     "metrics.request_record_ingest_failed",
                     request_id = &context.request_id,
                     request_record_id = context.request_record_id,
-                    error = format!("{err:?}")
+                    reason = "storage",
                 );
+                Err(RequestRecordPersistedSinkError::IngestFailed)
             }
         }
     }

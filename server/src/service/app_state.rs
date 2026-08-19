@@ -15,7 +15,9 @@ use crate::config::CONFIG;
 use crate::database::runtime::DatabaseRuntime;
 use crate::service::cache::CacheError;
 use crate::service::metrics::MetricsService;
-use crate::service::request_evidence::RequestRecordPersistedSink;
+#[cfg(test)]
+use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
+use crate::service::request_evidence::{EvidenceWriter, RequestRecordPersistedSink};
 use crate::service::secret_encryption::SecretEncryptionService;
 
 #[cfg(test)]
@@ -113,6 +115,9 @@ impl PersistenceWorkers {
 pub struct AppState {
     pub database: Arc<DatabaseRuntime>,
     pub infra: Arc<AppInfra>,
+    pub(crate) evidence_writer: Arc<EvidenceWriter>,
+    #[cfg(test)]
+    pub(crate) test_persisted_sink: Arc<TestRequestRecordPersistedSinkHub>,
     pub catalog: Arc<CatalogService>,
     pub admin: Arc<AdminServices>,
     pub provider_key_selector: Arc<ProviderKeySelector>,
@@ -172,33 +177,30 @@ impl AppState {
             config
         };
 
-        #[cfg(test)]
-        let infra = Arc::new(
-            AppInfra::new_with_config(
-                Arc::clone(&database),
-                config.outbound_http.clone(),
-                config.proxy_request.clone(),
-                config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
-            )
-            .await,
-        );
-
-        #[cfg(not(test))]
-        let infra = Arc::new(
-            AppInfra::new_with_config(
-                Arc::clone(&database),
-                config.outbound_http.clone(),
-                config.proxy_request.clone(),
-                config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
-            )
-            .await,
-        );
         let metrics = Arc::new(MetricsService::new(
             Arc::clone(&database),
             config.metrics.clone(),
         ));
         let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
-        infra.evidence_writer().set_persisted_sink(metrics_sink);
+        #[cfg(test)]
+        let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(metrics_sink));
+        #[cfg(test)]
+        let writer_sink: Arc<dyn RequestRecordPersistedSink> = test_persisted_sink.clone();
+        #[cfg(not(test))]
+        let writer_sink = metrics_sink;
+        let evidence_writer = Arc::new(EvidenceWriter::with_config_and_sink(
+            Arc::clone(&database),
+            config.evidence_writer.clone(),
+            writer_sink,
+        ));
+        let infra = Arc::new(
+            AppInfra::new_with_config(
+                config.outbound_http.clone(),
+                config.proxy_request.clone(),
+                config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
+            )
+            .await,
+        );
 
         let runtime_backend = RuntimeStateBackendBundle::from_config(
             &config,
@@ -223,6 +225,9 @@ impl AppState {
         Ok(Self {
             database,
             infra,
+            evidence_writer,
+            #[cfg(test)]
+            test_persisted_sink,
             catalog,
             admin,
             provider_key_selector,
@@ -242,7 +247,7 @@ impl AppState {
     }
 
     pub async fn flush_request_records(&self) {
-        self.infra.flush_request_records().await;
+        let _ = self.evidence_writer.flush().await;
     }
 
     pub async fn shutdown_persistence(&self) {
@@ -274,7 +279,7 @@ impl AppState {
             "persistence.shutdown_phase_started",
             phase = "request_record_drain",
         );
-        self.infra.close_and_drain_request_records().await;
+        self.evidence_writer.close_and_drain().await;
         crate::info_event!(
             "persistence.shutdown_phase_completed",
             phase = "request_record_drain",
@@ -465,6 +470,9 @@ mod tests {
     use crate::service::catalog::CatalogService;
     use crate::service::infra::AppInfra;
     use crate::service::metrics::MetricsService;
+    use crate::service::request_evidence::{
+        EvidenceWriter, RequestRecordPersistedSink, TestRequestRecordPersistedSinkHub,
+    };
     use crate::service::runtime::{ProviderKeySelector, RuntimeStateBackendBundle};
     use crate::service::secret_encryption::SecretEncryptionService;
     use std::sync::Arc;
@@ -478,19 +486,26 @@ mod tests {
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
             &config.secret_encryption,
         ));
+        let metrics = Arc::new(MetricsService::new(
+            Arc::clone(&database),
+            CONFIG.metrics.clone(),
+        ));
+        let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
+        let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(metrics_sink));
+        let writer_sink: Arc<dyn RequestRecordPersistedSink> = test_persisted_sink.clone();
+        let evidence_writer = Arc::new(EvidenceWriter::with_config_and_sink(
+            Arc::clone(&database),
+            config.evidence_writer.clone(),
+            writer_sink,
+        ));
         let infra = Arc::new(
             AppInfra::new_with_config(
-                Arc::clone(&database),
                 config.outbound_http.clone(),
                 config.proxy_request.clone(),
                 config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
             )
             .await,
         );
-        let metrics = Arc::new(MetricsService::new(
-            Arc::clone(&database),
-            CONFIG.metrics.clone(),
-        ));
         let runtime_backend =
             RuntimeStateBackendBundle::from_config(&CONFIG, true, Arc::clone(&database))
                 .await
@@ -507,6 +522,8 @@ mod tests {
         AppState {
             database,
             infra,
+            evidence_writer,
+            test_persisted_sink,
             catalog,
             admin,
             provider_key_selector,
@@ -529,6 +546,11 @@ mod tests {
         let app_state = test_app_state().await;
 
         assert_eq!(Arc::strong_count(&app_state.infra), 1);
+        assert_eq!(Arc::strong_count(&app_state.evidence_writer), 1);
+        assert_eq!(
+            app_state.evidence_writer.snapshot().lifecycle,
+            crate::service::request_evidence::EvidenceWriterLifecycle::Open
+        );
         assert_eq!(Arc::strong_count(&app_state.catalog), 3);
         assert_eq!(Arc::strong_count(&app_state.admin), 1);
         assert_eq!(Arc::strong_count(&app_state.provider_key_selector), 1);
@@ -717,6 +739,12 @@ mod tests {
         app_state.shutdown_persistence().await;
 
         assert_eq!(app_state.persistence_workers.handle_count(), 0);
+        let evidence = app_state.evidence_writer.snapshot();
+        assert_eq!(
+            evidence.lifecycle,
+            crate::service::request_evidence::EvidenceWriterLifecycle::Closed
+        );
+        assert!(evidence.last_drain_report.is_some());
         assert!(app_state.database.snapshot().shutting_down);
         assert!(matches!(
             app_state.database.readiness_probe().await,

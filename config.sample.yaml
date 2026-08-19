@@ -45,6 +45,19 @@ database_io:
   # SQLite lock waiting is bounded independently and must not exceed the
   # operation deadline. PostgreSQL does not use this setting.
   sqlite_busy_timeout_seconds: 5
+evidence_writer:
+  # All fields are startup-only and optional. These finite defaults bound
+  # pending, in-flight, retrying, and admission-waiting evidence in memory.
+  queue_capacity: 256
+  max_admission_waiters: 64
+  admission_wait_timeout_ms: 25
+  # 256 MiB global canonical payload budget. A different positive finite value
+  # is allowed; zero and unlimited sentinels are rejected.
+  max_buffered_bytes: 268435456
+  # Includes the first persistence attempt.
+  max_persist_attempts: 3
+  retry_initial_backoff_ms: 100
+  retry_max_backoff_ms: 1000
 secret_encryption:
   # one_time stores only the downstream API key authentication hash.
   # recoverable additionally stores downstream ciphertext and permits explicit reveal.

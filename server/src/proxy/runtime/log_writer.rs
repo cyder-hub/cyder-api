@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use chrono::Utc;
-use tokio::sync::Mutex as TokioMutex;
+use tokio::sync::{Mutex as TokioMutex, oneshot};
 
 use crate::{
     cost::UsageNormalization,
@@ -141,13 +141,38 @@ async fn record_completion_once(
     app_state: &Arc<AppState>,
     evidence_context: RequestEvidenceContext,
 ) -> bool {
-    if finish_request_evidence_from_context(&evidence_context)
-        == RequestEvidenceFinish::AlreadyTerminal
-    {
+    let governance_app_state = Arc::clone(app_state);
+    let governance_context = evidence_context.clone();
+    let mut governance_completion = None;
+    let evidence_finish = finish_request_evidence_from_context(&evidence_context, || {
+        governance_completion = Some(spawn_request_completion(
+            governance_app_state,
+            governance_context,
+        ));
+    })
+    .await;
+    if evidence_finish == RequestEvidenceFinish::AlreadyTerminal {
         return false;
     }
-    record_request_completion(app_state, evidence_context).await;
+    if let Some(governance_completion) = governance_completion {
+        let _ = governance_completion.await;
+    }
     true
+}
+
+fn spawn_request_completion(
+    app_state: Arc<AppState>,
+    evidence_context: RequestEvidenceContext,
+) -> oneshot::Receiver<()> {
+    let (completed, completion) = oneshot::channel();
+    app_state.infra.spawn_request_cleanup({
+        let app_state = Arc::clone(&app_state);
+        async move {
+            record_request_completion(&app_state, evidence_context).await;
+            let _ = completed.send(());
+        }
+    });
+    completion
 }
 
 fn request_error_facts(proxy_error: &ProxyError) -> ErrorFacts {
@@ -184,7 +209,62 @@ pub(in crate::proxy) fn finish_request_evidence_error(
     }
 }
 
-fn finish_request_evidence_from_context(context: &RequestEvidenceContext) -> RequestEvidenceFinish {
+pub(in crate::proxy) async fn finish_request_evidence_error_async(
+    evidence: &RequestEvidenceHandle,
+    proxy_error: &ProxyError,
+) -> RequestEvidenceFinish {
+    let error = request_error_facts(proxy_error);
+    if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
+        evidence
+            .finish_cancelled_async(
+                proxy_error.stage(),
+                proxy_error.response_visibility(),
+                error,
+            )
+            .await
+    } else {
+        evidence
+            .finish_error_async(
+                proxy_error.stage(),
+                proxy_error.response_visibility(),
+                error,
+            )
+            .await
+    }
+}
+
+async fn finish_request_evidence_error_async_with_terminal_hook(
+    evidence: &RequestEvidenceHandle,
+    proxy_error: &ProxyError,
+    on_terminal: impl FnOnce(),
+) -> RequestEvidenceFinish {
+    let error = request_error_facts(proxy_error);
+    if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
+        evidence
+            .finish_cancelled_async_with_terminal_hook(
+                proxy_error.stage(),
+                proxy_error.response_visibility(),
+                error,
+                on_terminal,
+            )
+            .await
+    } else {
+        evidence
+            .finish_error_async_with_terminal_hook(
+                proxy_error.stage(),
+                proxy_error.response_visibility(),
+                error,
+                on_terminal,
+            )
+            .await
+    }
+}
+
+async fn finish_request_evidence_from_context(
+    context: &RequestEvidenceContext,
+    on_terminal: impl FnOnce(),
+) -> RequestEvidenceFinish {
+    let mut on_terminal = Some(on_terminal);
     if let Some(timing) = context.transport_timing.as_ref() {
         let timing = timing.relative_snapshot();
         context.evidence.record_timing(RequestEvidenceTimingFacts {
@@ -214,20 +294,58 @@ fn finish_request_evidence_from_context(context: &RequestEvidenceContext) -> Req
             } else {
                 ResponseVisibility::HeadersCommitted
             };
-            context.evidence.finish_success(visibility)
+            context
+                .evidence
+                .finish_success_async_with_terminal_hook(
+                    visibility,
+                    on_terminal
+                        .take()
+                        .expect("terminal hook should be consumed exactly once"),
+                )
+                .await
         }
-        RequestEvidenceStatus::Error | RequestEvidenceStatus::Cancelled => context
-            .terminal_error
-            .as_ref()
-            .map_or(RequestEvidenceFinish::InvalidSnapshot, |error| {
-                finish_request_evidence_error(&context.evidence, error)
-            }),
+        RequestEvidenceStatus::Error | RequestEvidenceStatus::Cancelled => {
+            match context.terminal_error.as_ref() {
+                Some(error) => {
+                    finish_request_evidence_error_async_with_terminal_hook(
+                        &context.evidence,
+                        error,
+                        on_terminal
+                            .take()
+                            .expect("terminal hook should be consumed exactly once"),
+                    )
+                    .await
+                }
+                None => {
+                    let finish = context.evidence.finish_invalid_snapshot(
+                        "terminal_error",
+                        "error terminal requires typed error facts",
+                    );
+                    if finish != RequestEvidenceFinish::AlreadyTerminal {
+                        on_terminal
+                            .take()
+                            .expect("terminal hook should be consumed exactly once")(
+                        );
+                    }
+                    finish
+                }
+            }
+        }
         RequestEvidenceStatus::Pending => {
             crate::error_event!(
                 "persistence.request_record_pending_terminal_rejected",
                 request_id = context.request_id.as_str(),
             );
-            RequestEvidenceFinish::InvalidSnapshot
+            let finish = context.evidence.finish_invalid_snapshot(
+                "overall_status",
+                "pending request cannot become terminal evidence",
+            );
+            if finish != RequestEvidenceFinish::AlreadyTerminal {
+                on_terminal
+                    .take()
+                    .expect("terminal hook should be consumed exactly once")();
+            }
+            finish
         }
     }
 }
@@ -306,4 +424,354 @@ pub(in crate::proxy) async fn finalize_cancelled_evidence_context(
         proxy_error,
     );
     record_completion_once(app_state, context.clone()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use axum::http::HeaderMap;
+    use tokio::sync::Notify;
+
+    use super::*;
+    use crate::{
+        config::{DatabaseIoConfig, EvidenceWriterConfig},
+        database::{TestDatabase, error::PersistenceError, runtime::DatabaseWorkload},
+        proxy::request_context::ProxyRequestContext,
+        schema::enum_def::{
+            Action, ModelKind, ProviderApiKeyMode, RequestOperation, RequestStreamMode,
+            UpstreamProfileType, UpstreamProtocol,
+        },
+        service::{
+            app_state::create_test_app_state,
+            cache::types::{CacheCostComponent, CacheModel, CacheProvider, CacheUpstreamSource},
+            request_evidence::{
+                ApiKeySnapshot, EvidenceWriter, RequestEvidenceStart, normalize_url,
+            },
+        },
+    };
+
+    const API_KEY_ID: i64 = 42;
+
+    fn evidence_start(
+        request_id: &str,
+        operation: RequestOperation,
+        stream_mode: RequestStreamMode,
+    ) -> RequestEvidenceStart {
+        RequestEvidenceStart {
+            request_id: request_id.to_string(),
+            client_request_id: None,
+            api_key: ApiKeySnapshot {
+                id: API_KEY_ID,
+                name: "governance test key".to_string(),
+                key_prefix: "cyde".to_string(),
+                key_last4: "last".to_string(),
+            },
+            client_ip: Some("127.0.0.1".to_string()),
+            operation,
+            downstream_protocol: DownstreamProtocol::Openai,
+            stream_mode,
+            downstream_method: if operation == RequestOperation::ModelsList {
+                "GET".to_string()
+            } else {
+                "POST".to_string()
+            },
+            downstream_request_url: normalize_url(if operation == RequestOperation::ModelsList {
+                "/ai/openai/v1/models"
+            } else {
+                "/ai/openai/v1/chat/completions"
+            }),
+            received_at: Utc::now().timestamp_millis(),
+            received_instant: std::time::Instant::now(),
+        }
+    }
+
+    fn api_key() -> CacheApiKey {
+        CacheApiKey {
+            id: API_KEY_ID,
+            api_key_hash: "hash".to_string(),
+            key_prefix: "cyde".to_string(),
+            key_last4: "last".to_string(),
+            name: "governance test key".to_string(),
+            description: None,
+            default_action: Action::Allow,
+            is_enabled: true,
+            expires_at: None,
+            rate_limit_rpm: None,
+            max_concurrent_requests: None,
+            quota_daily_requests: None,
+            quota_daily_tokens: None,
+            quota_monthly_tokens: None,
+            budget_daily_nanos: None,
+            budget_daily_currency: None,
+            budget_monthly_nanos: None,
+            budget_monthly_currency: None,
+            acl_rules: vec![],
+        }
+    }
+
+    fn cost_catalog_version() -> CacheCostCatalogVersion {
+        CacheCostCatalogVersion {
+            id: 11,
+            catalog_id: 10,
+            version: "v1".to_string(),
+            currency: "USD".to_string(),
+            source: Some("governance-cancellation-test".to_string()),
+            effective_from: 0,
+            effective_until: None,
+            is_enabled: true,
+            components: vec![
+                CacheCostComponent {
+                    id: 12,
+                    catalog_version_id: 11,
+                    meter_key: "invoke.request_calls".to_string(),
+                    charge_kind: "flat".to_string(),
+                    unit_price_nanos: None,
+                    flat_fee_nanos: Some(7),
+                    tier_config_json: None,
+                    match_attributes_json: None,
+                    priority: 0,
+                    description: None,
+                },
+                CacheCostComponent {
+                    id: 13,
+                    catalog_version_id: 11,
+                    meter_key: "llm.input_text_tokens".to_string(),
+                    charge_kind: "per_unit".to_string(),
+                    unit_price_nanos: Some(3),
+                    flat_fee_nanos: None,
+                    tier_config_json: None,
+                    match_attributes_json: None,
+                    priority: 0,
+                    description: None,
+                },
+            ],
+        }
+    }
+
+    async fn wait_for_writer_snapshot(
+        writer: &EvidenceWriter,
+        predicate: impl Fn(&crate::service::request_evidence::EvidenceWriterSnapshot) -> bool,
+    ) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if predicate(&writer.snapshot()) {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("writer snapshot condition should become true");
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_evidence_admission_still_records_token_and_cost_governance() {
+        let database = TestDatabase::new_sqlite(
+            "log-writer-governance-cancellation.sqlite",
+            1,
+            DatabaseIoConfig {
+                max_waiters: 8,
+                queue_wait_timeout_seconds: 5,
+                operation_deadline_seconds: 10,
+                sqlite_busy_timeout_seconds: 1,
+            },
+        )
+        .await;
+        let initial_state = create_test_app_state(database.clone()).await;
+        initial_state.evidence_writer.close_and_drain().await;
+
+        let writer = Arc::new(EvidenceWriter::with_config(
+            database.runtime(),
+            EvidenceWriterConfig {
+                queue_capacity: 1,
+                max_admission_waiters: 1,
+                admission_wait_timeout_ms: 60_000,
+                max_buffered_bytes: 1024 * 1024,
+                ..EvidenceWriterConfig::default()
+            },
+        ));
+        let mut owned_state = (*initial_state).clone();
+        owned_state.evidence_writer = Arc::clone(&writer);
+        drop(initial_state);
+        let app_state = Arc::new(owned_state);
+
+        let database_started = Arc::new(Notify::new());
+        let database_release = Arc::new(Notify::new());
+        let database_holder = {
+            let runtime = database.runtime();
+            let started = Arc::clone(&database_started);
+            let release = Arc::clone(&database_release);
+            tokio::spawn(async move {
+                runtime
+                    .run(DatabaseWorkload::Foreground, move |_connection| {
+                        Box::pin(async move {
+                            started.notify_one();
+                            release.notified().await;
+                            Ok::<(), PersistenceError>(())
+                        })
+                    })
+                    .await
+            })
+        };
+        database_started.notified().await;
+
+        let first = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            evidence_start(
+                "10000000-0000-4000-8000-000000000001",
+                RequestOperation::ModelsList,
+                RequestStreamMode::NonStreaming,
+            ),
+        )
+        .expect("first queue filler should construct");
+        assert_eq!(
+            first
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted
+        );
+        wait_for_writer_snapshot(&writer, |snapshot| snapshot.in_flight == 1).await;
+
+        let second = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            evidence_start(
+                "10000000-0000-4000-8000-000000000002",
+                RequestOperation::ModelsList,
+                RequestStreamMode::NonStreaming,
+            ),
+        )
+        .expect("second queue filler should construct");
+        assert_eq!(
+            second
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted
+        );
+
+        let request_context = ProxyRequestContext::from_headers(&HeaderMap::new());
+        let evidence = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            evidence_start(
+                request_context.request_id.as_str(),
+                RequestOperation::Generation,
+                RequestStreamMode::NonStreaming,
+            ),
+        )
+        .expect("request evidence should construct");
+        assert!(request_context.attach_evidence(evidence.clone()));
+
+        let source = Arc::new(CacheUpstreamSource {
+            id: 3,
+            profile_type: UpstreamProfileType::Openai,
+            base_url: "https://example.com/v1".to_string(),
+            use_proxy: false,
+            chat_completions_enabled: Some(true),
+            chat_completions_path_override: None,
+            embeddings_enabled: None,
+            embeddings_path_override: None,
+            rerank_enabled: None,
+            rerank_path_override: None,
+            is_enabled: true,
+            is_default: true,
+        });
+        let target = ExecutionTarget {
+            provider: Arc::new(CacheProvider {
+                id: 1,
+                provider_key: "provider".to_string(),
+                name: "Provider".to_string(),
+                provider_api_key_mode: ProviderApiKeyMode::Queue,
+                is_enabled: true,
+                upstream_sources: vec![source.as_ref().clone()],
+            }),
+            model: Arc::new(CacheModel {
+                id: 2,
+                provider_id: 1,
+                model_name: "model".to_string(),
+                real_model_name: Some("upstream-model".to_string()),
+                model_kind: ModelKind::Chat,
+                cost_catalog_id: Some(10),
+                source_selection_mode: "ordered".to_string(),
+                source_bindings: vec![],
+                is_enabled: true,
+            }),
+            upstream_source: source,
+            downstream_protocol: DownstreamProtocol::Openai,
+            upstream_protocol: UpstreamProtocol::Openai,
+            selection_reason: SourceSelectionReason::ProtocolMatch,
+            requested_patch_suffix: None,
+        };
+        let api_key = api_key();
+        let mut evidence_context = new_request_evidence_context(RequestEvidenceContextInput {
+            api_key: &api_key,
+            target: &target,
+            requested_model_name: "provider/model",
+            base_requested_model_name: "provider/model",
+            resolved_patch_suffix: None,
+            request_context: &request_context,
+            downstream_protocol: DownstreamProtocol::Openai,
+            selection_reason: SourceSelectionReason::ProtocolMatch,
+        });
+        assert!(evidence.record_upstream_request(
+            Some("POST".to_string()),
+            normalize_url("https://example.com/v1/chat/completions"),
+        ));
+        assert!(evidence.record_upstream_status(200));
+        let normalization = UsageNormalization {
+            total_input_tokens: 10,
+            input_text_tokens: 10,
+            ..UsageNormalization::default()
+        };
+        finalize_non_streaming_evidence_context(
+            &mut evidence_context,
+            "https://example.com/v1/chat/completions",
+            StatusCode::OK,
+            Utc::now().timestamp_millis(),
+            Some(&cost_catalog_version()),
+            RequestEvidenceStatus::Success,
+            Some(UsageInfo {
+                input_tokens: 10,
+                total_tokens: 10,
+                ..UsageInfo::default()
+            }),
+            Some(normalization),
+        );
+
+        let completion = {
+            let app_state = Arc::clone(&app_state);
+            tokio::spawn(async move { record_completion(&app_state, evidence_context).await })
+        };
+        wait_for_writer_snapshot(&writer, |snapshot| snapshot.admission_waiters == 1).await;
+        assert!(evidence.is_terminal(), "evidence CAS should already be won");
+
+        completion.abort();
+        let _ = completion.await;
+        database_release.notify_one();
+        database_holder
+            .await
+            .expect("database holder should join")
+            .expect("database holder should complete");
+        app_state
+            .infra
+            .drain_request_cleanup_tasks(Duration::from_secs(5))
+            .await;
+
+        let governance = app_state
+            .api_key_governance
+            .get_api_key_governance_snapshot(API_KEY_ID)
+            .await
+            .expect("governance snapshot should load");
+        assert_eq!(governance.daily_token_count, 10);
+        assert_eq!(governance.monthly_token_count, 10);
+        assert_eq!(governance.daily_billed_amounts.len(), 1);
+        assert_eq!(governance.daily_billed_amounts[0].currency, "USD");
+        assert_eq!(governance.daily_billed_amounts[0].amount_nanos, 37);
+        assert_eq!(governance.monthly_billed_amounts.len(), 1);
+        assert_eq!(governance.monthly_billed_amounts[0].currency, "USD");
+        assert_eq!(governance.monthly_billed_amounts[0].amount_nanos, 37);
+
+        let report = writer.close_and_drain().await;
+        assert_eq!(report.inserted, 2);
+        assert_eq!(report.gaps, 1);
+    }
 }

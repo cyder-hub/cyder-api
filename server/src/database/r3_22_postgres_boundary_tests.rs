@@ -519,7 +519,7 @@ async fn r3_22_postgres_async_boundary() {
         cost_summary: None,
     })
     .expect("PostgreSQL boundary RequestRecord should be valid");
-    assert!(app_state.infra.evidence_writer().submit(request_record));
+    assert!(app_state.evidence_writer.submit(request_record));
     app_state.flush_request_records().await;
     let persisted =
         RequestRecordRepository::get_by_request_id(&runtime, request_context.request_id.as_str())

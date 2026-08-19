@@ -8,7 +8,10 @@ use thiserror::Error;
 
 use super::{
     DbResult,
-    runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
+    error::PersistenceError,
+    runtime::{
+        DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
+    },
 };
 use crate::{
     controller::BaseError,
@@ -18,7 +21,10 @@ use crate::{
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
         UpstreamProfileType, UpstreamProtocol,
     },
-    service::request_evidence::{RequestRecord as DomainRequestRecord, UrlSnapshot},
+    service::request_evidence::{
+        EvidenceEnvelopeV1, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
+        UrlSnapshot,
+    },
 };
 
 const CURSOR_VERSION: u8 = 1;
@@ -228,6 +234,27 @@ db_object_no_default! {
         pub(crate) estimated_cost_nanos: Option<i64>,
         pub(crate) estimated_cost_currency: Option<String>,
     }
+
+    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
+    #[diesel(table_name = request_evidence_envelope_receipt)]
+    #[diesel(primary_key(request_id))]
+    pub struct RequestEvidenceEnvelopeReceiptRow {
+        pub(crate) request_id: String,
+        pub(crate) request_record_id: i64,
+        pub(crate) schema_version: i32,
+        pub(crate) content_sha256: String,
+        pub(crate) persisted_at: i64,
+    }
+
+    #[derive(Insertable, Debug, Clone)]
+    #[diesel(table_name = request_evidence_envelope_receipt)]
+    pub struct NewRequestEvidenceEnvelopeReceiptRow {
+        pub(crate) request_id: String,
+        pub(crate) request_record_id: i64,
+        pub(crate) schema_version: i32,
+        pub(crate) content_sha256: String,
+        pub(crate) persisted_at: i64,
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -308,6 +335,110 @@ enum CursorCodecError {
 
 pub(crate) struct RequestRecordRepository;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EvidenceConflictKind {
+    ConflictingTerminal,
+    LegacyRecordWithoutReceipt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PersistOutcome {
+    Inserted {
+        request_record_id: i64,
+    },
+    AlreadyPersisted {
+        request_record_id: i64,
+    },
+    Conflict {
+        existing_request_record_id: i64,
+        conflict_kind: EvidenceConflictKind,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EvidencePersistenceError {
+    Transient { category: EvidenceErrorCategory },
+    Permanent { category: EvidenceErrorCategory },
+}
+
+impl EvidencePersistenceError {
+    pub(crate) const fn category(self) -> EvidenceErrorCategory {
+        match self {
+            Self::Transient { category } | Self::Permanent { category } => category,
+        }
+    }
+
+    pub(crate) const fn is_transient(self) -> bool {
+        matches!(self, Self::Transient { .. })
+    }
+
+    const fn may_have_committed(self) -> bool {
+        matches!(
+            self,
+            Self::Transient {
+                category: EvidenceErrorCategory::OperationDeadline
+                    | EvidenceErrorCategory::ResultChannelClosed
+                    | EvidenceErrorCategory::Connection
+                    | EvidenceErrorCategory::Execution
+            }
+        )
+    }
+}
+
+impl From<PersistenceError> for EvidencePersistenceError {
+    fn from(error: PersistenceError) -> Self {
+        match error {
+            PersistenceError::QueueFull { .. } => Self::Transient {
+                category: EvidenceErrorCategory::RuntimeQueueFull,
+            },
+            PersistenceError::AcquireTimeout { .. } => Self::Transient {
+                category: EvidenceErrorCategory::AcquireTimeout,
+            },
+            PersistenceError::PoolAcquire { .. } => Self::Transient {
+                category: EvidenceErrorCategory::PoolAcquire,
+            },
+            PersistenceError::OperationDeadlineExceeded { .. } => Self::Transient {
+                category: EvidenceErrorCategory::OperationDeadline,
+            },
+            PersistenceError::ResultChannelClosed => Self::Transient {
+                category: EvidenceErrorCategory::ResultChannelClosed,
+            },
+            PersistenceError::Execution { .. } | PersistenceError::ReadinessUnavailable { .. } => {
+                Self::Transient {
+                    category: EvidenceErrorCategory::Execution,
+                }
+            }
+            PersistenceError::ShuttingDown => Self::Permanent {
+                category: EvidenceErrorCategory::Shutdown,
+            },
+            PersistenceError::NestedOperation => Self::Permanent {
+                category: EvidenceErrorCategory::Invariant,
+            },
+        }
+    }
+}
+
+#[derive(Debug)]
+enum EvidenceTransactionError {
+    Diesel(diesel::result::Error),
+    Injected,
+}
+
+impl From<diesel::result::Error> for EvidenceTransactionError {
+    fn from(error: diesel::result::Error) -> Self {
+        Self::Diesel(error)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PersistEnvelopeFailpoint {
+    None,
+    AfterRequestRecordInsert,
+    AfterCostCatalogFreeze,
+    AfterReceiptInsert,
+    AfterCommitAmbiguous,
+}
+
 impl RequestRecordRow {
     /// Internal persistence identity used only by the writer/metrics boundary.
     pub(crate) const fn internal_record_id(&self) -> i64 {
@@ -316,7 +447,388 @@ impl RequestRecordRow {
 }
 
 impl RequestRecordRepository {
+    pub(crate) async fn persist_envelope(
+        database: &DatabaseRuntime,
+        envelope: &EvidenceEnvelopeV1,
+    ) -> Result<PersistOutcome, EvidencePersistenceError> {
+        Self::persist_envelope_inner(database, envelope, PersistEnvelopeFailpoint::None).await
+    }
+
+    #[cfg(test)]
+    async fn persist_envelope_with_failpoint(
+        database: &DatabaseRuntime,
+        envelope: &EvidenceEnvelopeV1,
+        failpoint: PersistEnvelopeFailpoint,
+    ) -> Result<PersistOutcome, EvidencePersistenceError> {
+        Self::persist_envelope_inner(database, envelope, failpoint).await
+    }
+
+    async fn persist_envelope_inner(
+        database: &DatabaseRuntime,
+        envelope: &EvidenceEnvelopeV1,
+        failpoint: PersistEnvelopeFailpoint,
+    ) -> Result<PersistOutcome, EvidencePersistenceError> {
+        let new_record =
+            NewRequestRecordRow::try_from(envelope.request_record()).map_err(|_| {
+                EvidencePersistenceError::Permanent {
+                    category: EvidenceErrorCategory::Validation,
+                }
+            })?;
+        let request_id = envelope.request_id().as_str().to_string();
+        let schema_version = i32::try_from(envelope.schema_version()).map_err(|_| {
+            EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::Invariant,
+            }
+        })?;
+        let content_sha256 = envelope.content_sha256().to_string();
+        let backend = database.backend();
+
+        let attempt_request_id = request_id.clone();
+        let attempt_content_sha256 = content_sha256.clone();
+        let result = database
+            .run_domain_error(DatabaseWorkload::Background, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        use diesel::OptionalExtension;
+                        use diesel_async::AsyncConnection;
+
+                        let lookup_request_id = attempt_request_id.clone();
+                        let lookup_content_sha256 = attempt_content_sha256.clone();
+                        let transaction_result: Result<
+                            PersistOutcome,
+                            EvidenceTransactionError,
+                        > = conn
+                            .transaction(async move |conn| {
+                                let query = request_evidence_envelope_receipt::table
+                                    .filter(
+                                        request_evidence_envelope_receipt::dsl::request_id
+                                            .eq(&attempt_request_id),
+                                    )
+                                    .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
+                                let existing_receipt =
+                                    diesel_async::RunQueryDsl::first::<
+                                        RequestEvidenceEnvelopeReceiptRowDb,
+                                    >(query, &mut *conn)
+                                    .await
+                                    .optional()?
+                                    .map(|row| row.from_db());
+                                if let Some(receipt) = existing_receipt {
+                                    return Ok(outcome_for_receipt(
+                                        &receipt,
+                                        schema_version,
+                                        &attempt_content_sha256,
+                                    ));
+                                }
+
+                                let query = request_record::table
+                                    .filter(
+                                        request_record::dsl::request_id
+                                            .eq(&attempt_request_id),
+                                    )
+                                    .select(request_record::dsl::record_id);
+                                let existing_record_id =
+                                    diesel_async::RunQueryDsl::first::<i64>(query, &mut *conn)
+                                        .await
+                                        .optional()?;
+                                if let Some(existing_request_record_id) = existing_record_id {
+                                    // Under PostgreSQL READ COMMITTED, a receipt can become visible
+                                    // between the first receipt query and this Record query. Check
+                                    // once more before classifying an actual R4.2 winner as legacy.
+                                    let query = request_evidence_envelope_receipt::table
+                                        .filter(
+                                            request_evidence_envelope_receipt::dsl::request_id
+                                                .eq(&attempt_request_id),
+                                        )
+                                        .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
+                                    let committed_receipt =
+                                        diesel_async::RunQueryDsl::first::<
+                                            RequestEvidenceEnvelopeReceiptRowDb,
+                                        >(query, &mut *conn)
+                                        .await
+                                        .optional()?
+                                        .map(|row| row.from_db());
+                                    if let Some(receipt) = committed_receipt {
+                                        return Ok(outcome_for_receipt(
+                                            &receipt,
+                                            schema_version,
+                                            &attempt_content_sha256,
+                                        ));
+                                    }
+                                    return Ok(PersistOutcome::Conflict {
+                                        existing_request_record_id,
+                                        conflict_kind:
+                                            EvidenceConflictKind::LegacyRecordWithoutReceipt,
+                                    });
+                                }
+
+                                let query = diesel::insert_into(request_record::table)
+                                    .values(NewRequestRecordRowDb::to_db(&new_record))
+                                    .returning(RequestRecordRowDb::as_returning());
+                                let inserted = diesel_async::RunQueryDsl::get_result::<
+                                    RequestRecordRowDb,
+                                >(query, &mut *conn)
+                                .await?
+                                .from_db();
+                                fail_if(
+                                    failpoint,
+                                    PersistEnvelopeFailpoint::AfterRequestRecordInsert,
+                                )?;
+
+                                if let Some(cost_catalog_version_id) =
+                                    new_record.cost_catalog_version_id
+                                {
+                                    let query = diesel::update(
+                                        cost_catalog_versions::table.filter(
+                                            cost_catalog_versions::dsl::id
+                                                .eq(cost_catalog_version_id)
+                                                .and(
+                                                    cost_catalog_versions::dsl::first_used_at
+                                                        .is_null(),
+                                                ),
+                                        ),
+                                    )
+                                    .set((
+                                        cost_catalog_versions::dsl::first_used_at
+                                            .eq(Some(new_record.received_at)),
+                                        cost_catalog_versions::dsl::updated_at
+                                            .eq(inserted.persisted_at),
+                                    ));
+                                    diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
+                                }
+                                fail_if(
+                                    failpoint,
+                                    PersistEnvelopeFailpoint::AfterCostCatalogFreeze,
+                                )?;
+
+                                let receipt = NewRequestEvidenceEnvelopeReceiptRow {
+                                    request_id: attempt_request_id,
+                                    request_record_id: inserted.record_id,
+                                    schema_version,
+                                    content_sha256: attempt_content_sha256,
+                                    persisted_at: inserted.persisted_at,
+                                };
+                                let query =
+                                    diesel::insert_into(request_evidence_envelope_receipt::table)
+                                        .values(NewRequestEvidenceEnvelopeReceiptRowDb::to_db(
+                                            &receipt,
+                                        ));
+                                diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
+                                fail_if(
+                                    failpoint,
+                                    PersistEnvelopeFailpoint::AfterReceiptInsert,
+                                )?;
+
+                                Ok(PersistOutcome::Inserted {
+                                    request_record_id: inserted.record_id,
+                                })
+                            })
+                            .await;
+
+                        let outcome = match transaction_result {
+                            Ok(outcome) => outcome,
+                            Err(error) if is_unique_violation(&error) => {
+                                let query = request_evidence_envelope_receipt::table
+                                    .filter(
+                                        request_evidence_envelope_receipt::dsl::request_id
+                                            .eq(&lookup_request_id),
+                                    )
+                                    .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
+                                let receipt = diesel_async::RunQueryDsl::first::<
+                                    RequestEvidenceEnvelopeReceiptRowDb,
+                                >(query, &mut **conn)
+                                .await
+                                .optional()
+                                .map_err(|error| classify_diesel_error(error, backend))?
+                                .map(|row| row.from_db());
+                                if let Some(receipt) = receipt {
+                                    outcome_for_receipt(
+                                        &receipt,
+                                        schema_version,
+                                        &lookup_content_sha256,
+                                    )
+                                } else {
+                                    let query = request_record::table
+                                        .filter(
+                                            request_record::dsl::request_id
+                                                .eq(&lookup_request_id),
+                                        )
+                                        .select(request_record::dsl::record_id);
+                                    match diesel_async::RunQueryDsl::first::<i64>(
+                                        query,
+                                        &mut **conn,
+                                    )
+                                    .await
+                                    .optional()
+                                    .map_err(|error| classify_diesel_error(error, backend))?
+                                    {
+                                        Some(existing_request_record_id) => {
+                                            let query = request_evidence_envelope_receipt::table
+                                                .filter(
+                                                    request_evidence_envelope_receipt::dsl::request_id
+                                                        .eq(&lookup_request_id),
+                                                )
+                                                .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
+                                            let committed_receipt = diesel_async::RunQueryDsl::first::<
+                                                RequestEvidenceEnvelopeReceiptRowDb,
+                                            >(query, &mut **conn)
+                                            .await
+                                            .optional()
+                                            .map_err(|error| classify_diesel_error(error, backend))?
+                                            .map(|row| row.from_db());
+                                            if let Some(receipt) = committed_receipt {
+                                                outcome_for_receipt(
+                                                    &receipt,
+                                                    schema_version,
+                                                    &lookup_content_sha256,
+                                                )
+                                            } else {
+                                                PersistOutcome::Conflict {
+                                                    existing_request_record_id,
+                                                    conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
+                                                }
+                                            }
+                                        }
+                                        None => {
+                                            return Err(EvidencePersistenceError::Permanent {
+                                                category: EvidenceErrorCategory::Constraint,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            Err(error) => return Err(classify_transaction_error(error, backend)),
+                        };
+
+                        if failpoint == PersistEnvelopeFailpoint::AfterCommitAmbiguous {
+                            return Err(EvidencePersistenceError::Transient {
+                                category: EvidenceErrorCategory::OperationDeadline,
+                            });
+                        }
+                        Ok(outcome)
+                    })
+                })
+            })
+            .await;
+
+        match result {
+            Ok(outcome) => Ok(outcome),
+            Err(error) if error.may_have_committed() => {
+                match Self::resolve_existing_envelope(
+                    database,
+                    &request_id,
+                    schema_version,
+                    &content_sha256,
+                )
+                .await
+                {
+                    Ok(Some(outcome)) => Ok(outcome),
+                    Ok(None) | Err(_) => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn resolve_existing_envelope(
+        database: &DatabaseRuntime,
+        request_id: &str,
+        schema_version: i32,
+        content_sha256: &str,
+    ) -> Result<Option<PersistOutcome>, EvidencePersistenceError> {
+        let request_id = request_id.to_string();
+        let content_sha256 = content_sha256.to_string();
+        let backend = database.backend();
+        database
+            .run_domain_error(DatabaseWorkload::Background, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        use diesel::OptionalExtension;
+
+                        let query = request_evidence_envelope_receipt::table
+                            .filter(
+                                request_evidence_envelope_receipt::dsl::request_id.eq(&request_id),
+                            )
+                            .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
+                        let receipt = diesel_async::RunQueryDsl::first::<
+                            RequestEvidenceEnvelopeReceiptRowDb,
+                        >(query, &mut **conn)
+                        .await
+                        .optional()
+                        .map_err(|error| classify_diesel_error(error, backend))?
+                        .map(|row| row.from_db());
+                        if let Some(receipt) = receipt {
+                            return Ok(Some(outcome_for_receipt(
+                                &receipt,
+                                schema_version,
+                                &content_sha256,
+                            )));
+                        }
+
+                        let query = request_record::table
+                            .filter(request_record::dsl::request_id.eq(&request_id))
+                            .select(request_record::dsl::record_id);
+                        let existing_record_id =
+                            diesel_async::RunQueryDsl::first::<i64>(query, &mut **conn)
+                                .await
+                                .optional()
+                                .map_err(|error| classify_diesel_error(error, backend))?;
+                        let Some(existing_request_record_id) = existing_record_id else {
+                            return Ok(None);
+                        };
+
+                        let query = request_evidence_envelope_receipt::table
+                            .filter(
+                                request_evidence_envelope_receipt::dsl::request_id.eq(&request_id),
+                            )
+                            .select(RequestEvidenceEnvelopeReceiptRowDb::as_select());
+                        let committed_receipt = diesel_async::RunQueryDsl::first::<
+                            RequestEvidenceEnvelopeReceiptRowDb,
+                        >(query, &mut **conn)
+                        .await
+                        .optional()
+                        .map_err(|error| classify_diesel_error(error, backend))?
+                        .map(|row| row.from_db());
+                        Ok(Some(match committed_receipt {
+                            Some(receipt) => {
+                                outcome_for_receipt(&receipt, schema_version, &content_sha256)
+                            }
+                            None => PersistOutcome::Conflict {
+                                existing_request_record_id,
+                                conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
+                            },
+                        }))
+                    })
+                })
+            })
+            .await
+    }
+
+    #[cfg(test)]
     pub(crate) async fn insert(
+        database: &DatabaseRuntime,
+        record: &DomainRequestRecord,
+    ) -> DbResult<RequestRecordRow> {
+        let envelope = EvidenceEnvelopeV1::try_new(record.request_id.clone(), record.clone())
+            .map_err(|error| BaseError::InternalServerError(Some(error.to_string())))?;
+        let request_record_id = match Self::persist_envelope(database, &envelope).await {
+            Ok(PersistOutcome::Inserted { request_record_id }) => request_record_id,
+            Ok(PersistOutcome::AlreadyPersisted { .. } | PersistOutcome::Conflict { .. }) => {
+                return Err(BaseError::DatabaseDup(Some(
+                    "request_id already has an immutable RequestRecord".to_string(),
+                )));
+            }
+            Err(error) => {
+                return Err(BaseError::DatabaseFatal(Some(format!(
+                    "evidence persistence failed ({})",
+                    error.category().as_str()
+                ))));
+            }
+        };
+        Self::get_by_record_id_for_metrics(database, request_record_id).await
+    }
+
+    #[cfg(test)]
+    async fn insert_legacy_record_for_test(
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
@@ -616,6 +1128,139 @@ impl RequestRecordRepository {
     }
 }
 
+fn fail_if(
+    actual: PersistEnvelopeFailpoint,
+    expected: PersistEnvelopeFailpoint,
+) -> Result<(), EvidenceTransactionError> {
+    if actual == expected {
+        Err(EvidenceTransactionError::Injected)
+    } else {
+        Ok(())
+    }
+}
+
+fn outcome_for_receipt(
+    receipt: &RequestEvidenceEnvelopeReceiptRow,
+    expected_schema_version: i32,
+    expected_content_sha256: &str,
+) -> PersistOutcome {
+    if receipt.schema_version == expected_schema_version
+        && receipt.content_sha256 == expected_content_sha256
+    {
+        PersistOutcome::AlreadyPersisted {
+            request_record_id: receipt.request_record_id,
+        }
+    } else {
+        PersistOutcome::Conflict {
+            existing_request_record_id: receipt.request_record_id,
+            conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+        }
+    }
+}
+
+fn is_unique_violation(error: &EvidenceTransactionError) -> bool {
+    matches!(
+        error,
+        EvidenceTransactionError::Diesel(diesel::result::Error::DatabaseError(
+            diesel::result::DatabaseErrorKind::UniqueViolation,
+            _,
+        ))
+    )
+}
+
+fn classify_transaction_error(
+    error: EvidenceTransactionError,
+    backend: DatabaseBackendKind,
+) -> EvidencePersistenceError {
+    match error {
+        EvidenceTransactionError::Diesel(error) => classify_diesel_error(error, backend),
+        EvidenceTransactionError::Injected => EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::Invariant,
+        },
+    }
+}
+
+fn classify_diesel_error(
+    error: diesel::result::Error,
+    backend: DatabaseBackendKind,
+) -> EvidencePersistenceError {
+    use diesel::result::{DatabaseErrorKind, Error};
+
+    match error {
+        Error::DatabaseError(DatabaseErrorKind::SerializationFailure, _) => {
+            EvidencePersistenceError::Transient {
+                category: EvidenceErrorCategory::SerializationFailure,
+            }
+        }
+        Error::DatabaseError(
+            DatabaseErrorKind::ClosedConnection | DatabaseErrorKind::UnableToSendCommand,
+            _,
+        )
+        | Error::BrokenTransactionManager
+        | Error::RollbackErrorOnCommit { .. } => EvidencePersistenceError::Transient {
+            category: EvidenceErrorCategory::Connection,
+        },
+        Error::DatabaseError(DatabaseErrorKind::Unknown, information)
+            if backend == DatabaseBackendKind::Sqlite
+                && is_sqlite_busy_or_locked(information.message()) =>
+        {
+            EvidencePersistenceError::Transient {
+                category: EvidenceErrorCategory::SqliteBusy,
+            }
+        }
+        Error::DatabaseError(DatabaseErrorKind::ReadOnlyTransaction, _) => {
+            EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::ReadOnly,
+            }
+        }
+        Error::DatabaseError(
+            DatabaseErrorKind::UniqueViolation
+            | DatabaseErrorKind::ForeignKeyViolation
+            | DatabaseErrorKind::RestrictViolation
+            | DatabaseErrorKind::NotNullViolation
+            | DatabaseErrorKind::CheckViolation
+            | DatabaseErrorKind::ExclusionViolation,
+            _,
+        ) => EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::Constraint,
+        },
+        Error::InvalidCString(_) => EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::Validation,
+        },
+        Error::SerializationError(_) | Error::DeserializationError(_) => {
+            EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::Encoding,
+            }
+        }
+        Error::QueryBuilderError(_) => EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::Query,
+        },
+        Error::NotFound
+        | Error::RollbackTransaction
+        | Error::AlreadyInTransaction
+        | Error::NotInTransaction => EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::Invariant,
+        },
+        Error::DatabaseError(_, _) => EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::UnknownSafe,
+        },
+        _ => EvidencePersistenceError::Permanent {
+            category: EvidenceErrorCategory::UnknownSafe,
+        },
+    }
+}
+
+fn is_sqlite_busy_or_locked(message: &str) -> bool {
+    let message = message.trim().to_ascii_lowercase();
+    message == "database is locked"
+        || message.starts_with("database is locked:")
+        || message == "database table is locked"
+        || message.starts_with("database table is locked:")
+        || message == "database is busy"
+        || message.starts_with("database is busy:")
+}
+
+#[cfg(test)]
 fn map_insert_error(error: diesel::result::Error) -> BaseError {
     match error {
         diesel::result::Error::DatabaseError(
@@ -1123,11 +1768,425 @@ pub(crate) fn parse_error_record_fixture(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use crate::service::request_evidence::RequestRecord;
+    use crate::{
+        database::TestDatabase,
+        service::request_evidence::{EvidenceEnvelopeV1, RequestRecord},
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct EvidenceStorageFacts {
+        record_count: i64,
+        receipt_count: i64,
+        record_persisted_at: Option<i64>,
+        receipt_persisted_at: Option<i64>,
+        first_used_at: Option<i64>,
+    }
 
     fn success_record(request_id: &str, received_at: i64) -> RequestRecord {
         success_record_fixture(request_id, received_at)
+    }
+
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV1 {
+        EvidenceEnvelopeV1::try_new(record.request_id.clone(), record)
+            .expect("test RequestRecord should form a valid Envelope")
+    }
+
+    fn conflicting_envelope(envelope: &EvidenceEnvelopeV1) -> EvidenceEnvelopeV1 {
+        let mut record = envelope.request_record().clone();
+        record.client_ip = Some("192.0.2.44".to_string());
+        EvidenceEnvelopeV1::try_new(record.request_id.clone(), record)
+            .expect("conflicting test Envelope should remain valid")
+    }
+
+    async fn evidence_storage_facts(
+        database: &TestDatabase,
+        request_id: &str,
+        cost_catalog_version_id: Option<i64>,
+    ) -> EvidenceStorageFacts {
+        let request_id = request_id.to_string();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        use diesel::OptionalExtension;
+
+                        let record_count = diesel_async::RunQueryDsl::get_result::<i64>(
+                            request_record::table
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .count(),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let receipt_count = diesel_async::RunQueryDsl::get_result::<i64>(
+                            request_evidence_envelope_receipt::table
+                                .filter(
+                                    request_evidence_envelope_receipt::dsl::request_id
+                                        .eq(&request_id),
+                                )
+                                .count(),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let record_persisted_at = diesel_async::RunQueryDsl::first::<i64>(
+                            request_record::table
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .select(request_record::dsl::persisted_at),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()?;
+                        let receipt_persisted_at = diesel_async::RunQueryDsl::first::<i64>(
+                            request_evidence_envelope_receipt::table
+                                .filter(
+                                    request_evidence_envelope_receipt::dsl::request_id
+                                        .eq(&request_id),
+                                )
+                                .select(request_evidence_envelope_receipt::dsl::persisted_at),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()?;
+                        let first_used_at = if let Some(version_id) = cost_catalog_version_id {
+                            diesel_async::RunQueryDsl::first::<Option<i64>>(
+                                cost_catalog_versions::table
+                                    .find(version_id)
+                                    .select(cost_catalog_versions::dsl::first_used_at),
+                                &mut **conn,
+                            )
+                            .await
+                            .optional()?
+                            .flatten()
+                        } else {
+                            None
+                        };
+                        Ok(EvidenceStorageFacts {
+                            record_count,
+                            receipt_count,
+                            record_persisted_at,
+                            receipt_persisted_at,
+                            first_used_at,
+                        })
+                    })
+                })
+            })
+            .await
+            .expect("evidence storage facts should query")
+    }
+
+    async fn seed_sqlite_cost_catalog(database: &TestDatabase) {
+        database
+            .execute_sqlite_batch(
+                "INSERT INTO cost_catalogs (id, name, created_at, updated_at)
+                    VALUES (601, 'Evidence transaction catalog', 1, 1);
+                 INSERT INTO cost_catalog_versions (
+                    id, catalog_id, version, currency, effective_from, first_used_at,
+                    is_archived, is_enabled, created_at, updated_at
+                 ) VALUES (602, 601, 'v1', 'USD', 1, NULL, 0, 1, 1, 1);",
+            )
+            .await
+            .expect("SQLite cost catalog fixture should insert");
+    }
+
+    fn assert_insert_and_idempotent(outcomes: &[PersistOutcome], expected_id: i64) {
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes.contains(&PersistOutcome::Inserted {
+            request_record_id: expected_id,
+        }));
+        assert!(outcomes.contains(&PersistOutcome::AlreadyPersisted {
+            request_record_id: expected_id,
+        }));
+    }
+
+    #[test]
+    fn persistence_classifier_is_narrow_and_never_exposes_database_text() {
+        use diesel::result::{DatabaseErrorKind, Error};
+
+        let busy = classify_diesel_error(
+            Error::DatabaseError(
+                DatabaseErrorKind::Unknown,
+                Box::new("database is locked".to_string()),
+            ),
+            DatabaseBackendKind::Sqlite,
+        );
+        assert_eq!(
+            busy,
+            EvidencePersistenceError::Transient {
+                category: EvidenceErrorCategory::SqliteBusy,
+            }
+        );
+        let lookalike = classify_diesel_error(
+            Error::DatabaseError(
+                DatabaseErrorKind::Unknown,
+                Box::new("secret=never-log; arbitrary locked row".to_string()),
+            ),
+            DatabaseBackendKind::Sqlite,
+        );
+        assert_eq!(
+            lookalike,
+            EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::UnknownSafe,
+            }
+        );
+        assert_eq!(lookalike.category().as_str(), "unknown_safe");
+        assert!(!lookalike.is_transient());
+
+        let postgres_disconnect = classify_diesel_error(
+            Error::DatabaseError(
+                DatabaseErrorKind::ClosedConnection,
+                Box::new("secret=never-log; connection closed".to_string()),
+            ),
+            DatabaseBackendKind::Postgres,
+        );
+        assert_eq!(
+            postgres_disconnect,
+            EvidencePersistenceError::Transient {
+                category: EvidenceErrorCategory::Connection,
+            }
+        );
+        let postgres_serialization = classify_diesel_error(
+            Error::DatabaseError(
+                DatabaseErrorKind::SerializationFailure,
+                Box::new("secret=never-log; serialization".to_string()),
+            ),
+            DatabaseBackendKind::Postgres,
+        );
+        assert_eq!(
+            postgres_serialization,
+            EvidencePersistenceError::Transient {
+                category: EvidenceErrorCategory::SerializationFailure,
+            }
+        );
+        assert_eq!(postgres_disconnect.category().as_str(), "connection");
+        assert_eq!(
+            postgres_serialization.category().as_str(),
+            "serialization_failure"
+        );
+
+        assert_eq!(
+            EvidencePersistenceError::from(PersistenceError::ShuttingDown),
+            EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::Shutdown,
+            }
+        );
+        assert_eq!(
+            EvidencePersistenceError::from(PersistenceError::NestedOperation),
+            EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::Invariant,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_persist_envelope_is_atomic_idempotent_and_first_writer_wins() {
+        let database = TestDatabase::new_sqlite_default("evidence-persist-envelope.sqlite").await;
+        seed_sqlite_cost_catalog(&database).await;
+        let runtime = database.runtime();
+        assert_eq!(runtime.backend(), DatabaseBackendKind::Sqlite);
+        assert!(runtime.background_capacity() >= 1);
+
+        let request_id = "0a1cc9e5-12f7-45eb-a020-71a0b742fef0";
+        let received_at = 1_700_000_001_000;
+        let first_envelope = envelope(success_record(request_id, received_at));
+        let inserted = RequestRecordRepository::persist_envelope(runtime.as_ref(), &first_envelope)
+            .await
+            .expect("first Envelope should persist");
+        let request_record_id = match inserted {
+            PersistOutcome::Inserted { request_record_id } => request_record_id,
+            other => panic!("first persistence returned {other:?}"),
+        };
+        let first_facts = evidence_storage_facts(&database, request_id, Some(602)).await;
+        assert_eq!(first_facts.record_count, 1);
+        assert_eq!(first_facts.receipt_count, 1);
+        assert_eq!(
+            first_facts.record_persisted_at,
+            first_facts.receipt_persisted_at
+        );
+        assert_eq!(first_facts.first_used_at, Some(received_at));
+
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &first_envelope)
+                .await
+                .expect("exact Envelope should be idempotent"),
+            PersistOutcome::AlreadyPersisted { request_record_id }
+        );
+        assert_eq!(
+            evidence_storage_facts(&database, request_id, Some(602)).await,
+            first_facts,
+            "exact persistence must not rewrite receipt, Record, or Cost freeze"
+        );
+
+        let conflict = conflicting_envelope(&first_envelope);
+        assert_ne!(conflict.content_sha256(), first_envelope.content_sha256());
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &conflict)
+                .await
+                .expect("conflicting Envelope is a typed outcome"),
+            PersistOutcome::Conflict {
+                existing_request_record_id: request_record_id,
+                conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+            }
+        );
+        assert_eq!(
+            evidence_storage_facts(&database, request_id, Some(602)).await,
+            first_facts,
+            "conflict must preserve the first writer"
+        );
+
+        let legacy_id = "0b1cc9e5-12f7-45eb-a020-71a0b742fef1";
+        let legacy_record = models_list_record_fixture(legacy_id, received_at + 1);
+        let legacy = RequestRecordRepository::insert_legacy_record_for_test(
+            runtime.as_ref(),
+            &legacy_record,
+        )
+        .await
+        .expect("legacy R4.1-style record should insert");
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope(legacy_record),)
+                .await
+                .expect("legacy collision is a typed outcome"),
+            PersistOutcome::Conflict {
+                existing_request_record_id: legacy.record_id,
+                conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
+            }
+        );
+        let legacy_facts = evidence_storage_facts(&database, legacy_id, None).await;
+        assert_eq!(legacy_facts.record_count, 1);
+        assert_eq!(legacy_facts.receipt_count, 0);
+    }
+
+    #[tokio::test]
+    async fn sqlite_transaction_failpoints_rollback_all_three_steps() {
+        let database =
+            TestDatabase::new_sqlite_default("evidence-transaction-rollback.sqlite").await;
+        seed_sqlite_cost_catalog(&database).await;
+        let runtime = database.runtime();
+
+        for (index, failpoint) in [
+            PersistEnvelopeFailpoint::AfterRequestRecordInsert,
+            PersistEnvelopeFailpoint::AfterCostCatalogFreeze,
+            PersistEnvelopeFailpoint::AfterReceiptInsert,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request_id = format!("1{index}1cc9e5-12f7-45eb-a020-71a0b742fef{index}");
+            let envelope = envelope(success_record(
+                &request_id,
+                1_700_000_002_000 + index as i64,
+            ));
+            assert_eq!(
+                RequestRecordRepository::persist_envelope_with_failpoint(
+                    runtime.as_ref(),
+                    &envelope,
+                    failpoint,
+                )
+                .await,
+                Err(EvidencePersistenceError::Permanent {
+                    category: EvidenceErrorCategory::Invariant,
+                })
+            );
+            assert_eq!(
+                evidence_storage_facts(&database, &request_id, Some(602)).await,
+                EvidenceStorageFacts {
+                    record_count: 0,
+                    receipt_count: 0,
+                    record_persisted_at: None,
+                    receipt_persisted_at: None,
+                    first_used_at: None,
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_ambiguous_commit_and_concurrent_races_resolve_by_receipt() {
+        let database = TestDatabase::new_sqlite(
+            "evidence-ambiguous-race.sqlite",
+            1,
+            crate::config::DatabaseIoConfig::default(),
+        )
+        .await;
+        let runtime = database.runtime();
+        assert_eq!(runtime.background_capacity(), 1);
+
+        let ambiguous_id = "2a1cc9e5-12f7-45eb-a020-71a0b742fef0";
+        let ambiguous = envelope(models_list_record_fixture(ambiguous_id, 1_700_000_003_000));
+        let ambiguous_outcome = RequestRecordRepository::persist_envelope_with_failpoint(
+            runtime.as_ref(),
+            &ambiguous,
+            PersistEnvelopeFailpoint::AfterCommitAmbiguous,
+        )
+        .await
+        .expect("ambiguous post-commit result should resolve through receipt");
+        let ambiguous_record_id = match ambiguous_outcome {
+            PersistOutcome::AlreadyPersisted { request_record_id } => request_record_id,
+            other => panic!("ambiguous commit resolved as {other:?}"),
+        };
+        assert_eq!(
+            evidence_storage_facts(&database, ambiguous_id, None)
+                .await
+                .receipt_count,
+            1
+        );
+
+        let same_id = "2b1cc9e5-12f7-45eb-a020-71a0b742fef1";
+        let same = Arc::new(envelope(models_list_record_fixture(
+            same_id,
+            1_700_000_003_001,
+        )));
+        let (left, right) = tokio::join!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), same.as_ref()),
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), same.as_ref()),
+        );
+        let outcomes = [left.unwrap(), right.unwrap()];
+        let same_record_id = outcomes
+            .iter()
+            .find_map(|outcome| match outcome {
+                PersistOutcome::Inserted { request_record_id } => Some(*request_record_id),
+                _ => None,
+            })
+            .expect("one same-digest contender should insert");
+        assert_insert_and_idempotent(&outcomes, same_record_id);
+
+        let conflict_id = "2c1cc9e5-12f7-45eb-a020-71a0b742fef2";
+        let first = envelope(models_list_record_fixture(conflict_id, 1_700_000_003_002));
+        let second = conflicting_envelope(&first);
+        let (left, right) = tokio::join!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &first),
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &second),
+        );
+        let outcomes = [left.unwrap(), right.unwrap()];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, PersistOutcome::Inserted { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(
+                    outcome,
+                    PersistOutcome::Conflict {
+                        conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "different-digest SQLite outcomes: {outcomes:?}"
+        );
+        assert_eq!(
+            evidence_storage_facts(&database, conflict_id, None)
+                .await
+                .receipt_count,
+            1
+        );
+        assert!(ambiguous_record_id > 0);
     }
 
     #[test]
@@ -1534,6 +2593,218 @@ mod tests {
                 .execute_sqlite_batch(success_without_target)
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the dedicated R4.2 PostgreSQL 17 database"]
+    async fn postgres_persist_envelope_matches_atomic_idempotent_race_contract() {
+        use diesel::connection::SimpleConnection;
+
+        const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
+        const DATABASE_NAME: &str = "cyder_r42_migration_test";
+        const DATABASE_USER: &str = "cyder_r42_test";
+
+        let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
+            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.2 PostgreSQL 17 database")
+        });
+        TestDatabase::reset_dedicated_postgres17_schema(
+            &database_url,
+            DATABASE_NAME,
+            DATABASE_USER,
+        );
+        let database = TestDatabase::new_postgres(&database_url).await;
+        let runtime = database.runtime();
+        assert_eq!(runtime.backend(), DatabaseBackendKind::Postgres);
+        assert!(runtime.background_capacity() >= 1);
+
+        {
+            let mut startup = database.startup_connection();
+            let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
+                startup.backend_mut()
+            else {
+                panic!("R4.2 PostgreSQL test opened the wrong backend")
+            };
+            connection
+                .batch_execute(
+                    "INSERT INTO cost_catalogs (id, name, created_at, updated_at)
+                        VALUES (601, 'Evidence transaction catalog', 1, 1);
+                     INSERT INTO cost_catalog_versions (
+                        id, catalog_id, version, currency, effective_from, first_used_at,
+                        is_archived, is_enabled, created_at, updated_at
+                     ) VALUES (602, 601, 'v1', 'USD', 1, NULL, FALSE, TRUE, 1, 1);",
+                )
+                .expect("PostgreSQL cost catalog fixture should insert");
+        }
+
+        for (index, failpoint) in [
+            PersistEnvelopeFailpoint::AfterRequestRecordInsert,
+            PersistEnvelopeFailpoint::AfterCostCatalogFreeze,
+            PersistEnvelopeFailpoint::AfterReceiptInsert,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request_id = format!("3{index}1cc9e5-12f7-45eb-a020-71a0b742fef{index}");
+            let candidate = envelope(success_record(
+                &request_id,
+                1_700_000_004_000 + index as i64,
+            ));
+            assert_eq!(
+                RequestRecordRepository::persist_envelope_with_failpoint(
+                    runtime.as_ref(),
+                    &candidate,
+                    failpoint,
+                )
+                .await,
+                Err(EvidencePersistenceError::Permanent {
+                    category: EvidenceErrorCategory::Invariant,
+                })
+            );
+            assert_eq!(
+                evidence_storage_facts(&database, &request_id, Some(602)).await,
+                EvidenceStorageFacts {
+                    record_count: 0,
+                    receipt_count: 0,
+                    record_persisted_at: None,
+                    receipt_persisted_at: None,
+                    first_used_at: None,
+                }
+            );
+        }
+
+        let request_id = "3a1cc9e5-12f7-45eb-a020-71a0b742fefa";
+        let received_at = 1_700_000_004_100;
+        let first = envelope(success_record(request_id, received_at));
+        let request_record_id =
+            match RequestRecordRepository::persist_envelope(runtime.as_ref(), &first)
+                .await
+                .expect("PostgreSQL first Envelope should persist")
+            {
+                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                other => panic!("PostgreSQL first persistence returned {other:?}"),
+            };
+        let first_facts = evidence_storage_facts(&database, request_id, Some(602)).await;
+        assert_eq!(first_facts.record_count, 1);
+        assert_eq!(first_facts.receipt_count, 1);
+        assert_eq!(
+            first_facts.record_persisted_at,
+            first_facts.receipt_persisted_at
+        );
+        assert_eq!(first_facts.first_used_at, Some(received_at));
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &first)
+                .await
+                .unwrap(),
+            PersistOutcome::AlreadyPersisted { request_record_id }
+        );
+        assert_eq!(
+            evidence_storage_facts(&database, request_id, Some(602)).await,
+            first_facts
+        );
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(
+                runtime.as_ref(),
+                &conflicting_envelope(&first),
+            )
+            .await
+            .unwrap(),
+            PersistOutcome::Conflict {
+                existing_request_record_id: request_record_id,
+                conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+            }
+        );
+
+        let ambiguous_id = "3b1cc9e5-12f7-45eb-a020-71a0b742fefb";
+        let ambiguous = envelope(models_list_record_fixture(ambiguous_id, 1_700_000_004_101));
+        assert!(matches!(
+            RequestRecordRepository::persist_envelope_with_failpoint(
+                runtime.as_ref(),
+                &ambiguous,
+                PersistEnvelopeFailpoint::AfterCommitAmbiguous,
+            )
+            .await
+            .unwrap(),
+            PersistOutcome::AlreadyPersisted { .. }
+        ));
+
+        let legacy_id = "3c1cc9e5-12f7-45eb-a020-71a0b742fefc";
+        let legacy_record = models_list_record_fixture(legacy_id, 1_700_000_004_102);
+        let legacy = RequestRecordRepository::insert_legacy_record_for_test(
+            runtime.as_ref(),
+            &legacy_record,
+        )
+        .await
+        .expect("PostgreSQL legacy R4.1-style record should insert");
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope(legacy_record),)
+                .await
+                .unwrap(),
+            PersistOutcome::Conflict {
+                existing_request_record_id: legacy.record_id,
+                conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
+            }
+        );
+
+        let same_id = "3d1cc9e5-12f7-45eb-a020-71a0b742fefd";
+        let same = Arc::new(envelope(models_list_record_fixture(
+            same_id,
+            1_700_000_004_103,
+        )));
+        let (left, right) = tokio::join!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), same.as_ref()),
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), same.as_ref()),
+        );
+        let outcomes = [left.unwrap(), right.unwrap()];
+        let same_record_id = outcomes
+            .iter()
+            .find_map(|outcome| match outcome {
+                PersistOutcome::Inserted { request_record_id } => Some(*request_record_id),
+                _ => None,
+            })
+            .expect("one PostgreSQL same-digest contender should insert");
+        assert_insert_and_idempotent(&outcomes, same_record_id);
+
+        let conflict_id = "3e1cc9e5-12f7-45eb-a020-71a0b742fefe";
+        let left_envelope = envelope(models_list_record_fixture(conflict_id, 1_700_000_004_104));
+        let right_envelope = conflicting_envelope(&left_envelope);
+        assert_ne!(
+            left_envelope.content_sha256(),
+            right_envelope.content_sha256()
+        );
+        let (left, right) = tokio::join!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &left_envelope),
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &right_envelope),
+        );
+        let outcomes = [left.unwrap(), right.unwrap()];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, PersistOutcome::Inserted { .. }))
+                .count(),
+            1,
+            "different-digest PostgreSQL outcomes: {outcomes:?}"
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(
+                    outcome,
+                    PersistOutcome::Conflict {
+                        conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "different-digest PostgreSQL outcomes: {outcomes:?}"
+        );
+        let conflict_facts = evidence_storage_facts(&database, conflict_id, None).await;
+        assert_eq!(conflict_facts.record_count, 1);
+        assert_eq!(conflict_facts.receipt_count, 1);
+        assert_eq!(
+            conflict_facts.record_persisted_at,
+            conflict_facts.receipt_persisted_at
         );
     }
 

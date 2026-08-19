@@ -161,6 +161,10 @@ fn load_effective_config_inner(
         .validate_database()
         .map_err(ConfigLoadError::DeserializeEffective)?;
     final_config
+        .evidence_writer
+        .validate()
+        .map_err(ConfigLoadError::DeserializeEffective)?;
+    final_config
         .outbound_http
         .validate()
         .map_err(ConfigLoadError::DeserializeEffective)?;
@@ -475,6 +479,131 @@ mod tests {
             assert!(
                 error.to_string().contains("database_io")
                     || error.to_string().contains("db_pool_size"),
+                "unexpected error for {yaml:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn evidence_writer_block_and_fields_are_optional_with_finite_defaults() {
+        let programmatic = crate::config::programmatic_default_config();
+        let config = &programmatic.evidence_writer;
+        assert_eq!(config.queue_capacity, 256);
+        assert_eq!(config.max_admission_waiters, 64);
+        assert_eq!(config.admission_wait_timeout_ms, 25);
+        assert_eq!(config.max_buffered_bytes, 268_435_456);
+        assert_eq!(config.max_persist_attempts, 3);
+        assert_eq!(config.retry_initial_backoff_ms, 100);
+        assert_eq!(config.retry_max_backoff_ms, 1_000);
+
+        let omitted = load_user_yaml("").expect("omitted evidence writer block should load");
+        assert_eq!(omitted.evidence_writer, *config);
+
+        let partial = load_user_yaml("evidence_writer:\n  queue_capacity: 1024\n")
+            .expect("omitted evidence writer fields should use defaults");
+        assert_eq!(partial.evidence_writer.queue_capacity, 1_024);
+        assert_eq!(partial.evidence_writer.max_admission_waiters, 64);
+        assert_eq!(partial.evidence_writer.max_buffered_bytes, 268_435_456);
+    }
+
+    #[test]
+    fn evidence_writer_generated_default_and_sample_match_runtime_defaults() {
+        let temp_dir = tempfile::tempdir().expect("config test directory should be created");
+        let paths = ConfigPaths::new(
+            temp_dir.path().join("config.default.yaml"),
+            temp_dir.path().join("config.yaml"),
+        );
+        let generated = load_default_config(&paths).expect("default snapshot should serialize");
+        for expected in [
+            "evidence_writer:",
+            "queue_capacity: 256",
+            "max_admission_waiters: 64",
+            "admission_wait_timeout_ms: 25",
+            "max_buffered_bytes: 268435456",
+            "max_persist_attempts: 3",
+            "retry_initial_backoff_ms: 100",
+            "retry_max_backoff_ms: 1000",
+        ] {
+            assert!(
+                generated.merged_yaml.contains(expected),
+                "generated config is missing {expected}"
+            );
+        }
+
+        let sample: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../config.sample.yaml"))
+                .expect("tracked config sample should parse");
+        let evidence = &sample["evidence_writer"];
+        assert_eq!(evidence["queue_capacity"], 256);
+        assert_eq!(evidence["max_admission_waiters"], 64);
+        assert_eq!(evidence["admission_wait_timeout_ms"], 25);
+        assert_eq!(evidence["max_buffered_bytes"], 268_435_456);
+        assert_eq!(evidence["max_persist_attempts"], 3);
+        assert_eq!(evidence["retry_initial_backoff_ms"], 100);
+        assert_eq!(evidence["retry_max_backoff_ms"], 1_000);
+    }
+
+    #[test]
+    fn evidence_writer_custom_values_propagate_without_aliases() {
+        let config = load_user_yaml(
+            "evidence_writer:\n  queue_capacity: 1024\n  max_admission_waiters: 128\n  admission_wait_timeout_ms: 50\n  max_buffered_bytes: 536870912\n  max_persist_attempts: 4\n  retry_initial_backoff_ms: 200\n  retry_max_backoff_ms: 2000\n",
+        )
+        .expect("custom evidence writer values should load");
+        assert_eq!(config.evidence_writer.queue_capacity, 1_024);
+        assert_eq!(config.evidence_writer.max_admission_waiters, 128);
+        assert_eq!(config.evidence_writer.admission_wait_timeout_ms, 50);
+        assert_eq!(config.evidence_writer.max_buffered_bytes, 536_870_912);
+        assert_eq!(config.evidence_writer.max_persist_attempts, 4);
+        assert_eq!(config.evidence_writer.retry_initial_backoff_ms, 200);
+        assert_eq!(config.evidence_writer.retry_max_backoff_ms, 2_000);
+
+        let no_alias = load_user_yaml(
+            "evidence_queue_capacity: 999\nrequest_evidence_writer:\n  queue_capacity: 999\nevidence_writer:\n  future_policy: ignored\n",
+        )
+        .expect("unknown development fields should remain ignored");
+        assert_eq!(
+            no_alias.evidence_writer,
+            crate::config::EvidenceWriterConfig::default()
+        );
+    }
+
+    #[test]
+    fn evidence_writer_accepts_any_positive_platform_value_for_byte_budget() {
+        for value in [1_usize, 268_435_456, usize::MAX] {
+            let config = load_user_yaml(&format!(
+                "evidence_writer:\n  max_buffered_bytes: {value}\n"
+            ))
+            .expect("positive platform byte budget should load");
+            assert_eq!(config.evidence_writer.max_buffered_bytes, value);
+        }
+    }
+
+    #[test]
+    fn evidence_writer_rejects_null_wrong_type_zero_overflow_and_invalid_relations() {
+        for yaml in [
+            "evidence_writer: null\n",
+            "evidence_writer:\n  queue_capacity: null\n",
+            "evidence_writer:\n  queue_capacity: many\n",
+            "evidence_writer:\n  queue_capacity: 0\n",
+            "evidence_writer:\n  queue_capacity: 65537\n",
+            "evidence_writer:\n  max_admission_waiters: 0\n",
+            "evidence_writer:\n  max_admission_waiters: 65537\n",
+            "evidence_writer:\n  admission_wait_timeout_ms: 0\n",
+            "evidence_writer:\n  admission_wait_timeout_ms: 60001\n",
+            "evidence_writer:\n  max_buffered_bytes: 0\n",
+            "evidence_writer:\n  max_buffered_bytes: -1\n",
+            "evidence_writer:\n  max_buffered_bytes: unlimited\n",
+            "evidence_writer:\n  max_buffered_bytes: 18446744073709551616\n",
+            "evidence_writer:\n  max_persist_attempts: 0\n",
+            "evidence_writer:\n  max_persist_attempts: 17\n",
+            "evidence_writer:\n  retry_initial_backoff_ms: 0\n",
+            "evidence_writer:\n  retry_max_backoff_ms: 3600001\n",
+            "evidence_writer:\n  retry_initial_backoff_ms: 1000\n  retry_max_backoff_ms: 999\n",
+        ] {
+            let error = load_user_yaml(yaml)
+                .expect_err("invalid evidence writer configuration must fail startup");
+            assert!(
+                error.to_string().contains("evidence_writer"),
                 "unexpected error for {yaml:?}: {error}"
             );
         }

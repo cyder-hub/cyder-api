@@ -49,6 +49,8 @@ fn hot_path_modules_do_not_use_structured_builder_api() {
 fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence() {
     let types = include_str!("../service/request_evidence/types.rs");
     let handle = include_str!("../service/request_evidence/handle.rs");
+    let pipeline = include_str!("pipeline.rs");
+    let log_writer = include_str!("runtime/log_writer.rs");
 
     for required in [
         "downstream_request_url: Option<UrlSnapshot>",
@@ -64,7 +66,20 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     }
     assert!(handle.contains("finish_error("));
     assert!(handle.contains("finish_cancelled("));
+    assert!(handle.contains("finish_success_async("));
+    assert!(handle.contains("finish_error_async("));
+    assert!(handle.contains("finish_cancelled_async("));
+    assert!(handle.contains("admit_submission(submission).await"));
+    assert!(handle.contains("admit_submission_detached(submission)"));
     assert!(handle.contains("compare_exchange("));
+    assert!(pipeline.contains("finish_success_async("));
+    assert!(pipeline.contains("finish_request_evidence_error_async("));
+    assert!(handle.contains("finish_success_async_with_terminal_hook("));
+    assert!(handle.contains("finish_error_async_with_terminal_hook("));
+    assert!(handle.contains("finish_cancelled_async_with_terminal_hook("));
+    assert!(log_writer.contains("finish_request_evidence_from_context(&evidence_context, || {"));
+    assert!(log_writer.contains("governance_completion = Some(spawn_request_completion("));
+    assert!(log_writer.contains("app_state.infra.spawn_request_cleanup("));
 }
 
 #[test]
@@ -84,6 +99,49 @@ fn request_record_contract_excludes_payload_headers_cookies_and_raw_error_bodies
                 .lines()
                 .any(|line| line.trim_start().starts_with(forbidden)),
             "RequestRecord domain must not retain {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
+    let sources = [
+        include_str!("../service/request_evidence/writer.rs"),
+        include_str!("../service/request_evidence/handle.rs"),
+        include_str!("../service/request_evidence/envelope.rs"),
+        include_str!("../service/request_evidence/status.rs"),
+        include_str!("../service/app_state.rs"),
+        include_str!("../service/infra.rs"),
+    ];
+    for forbidden in [
+        "mpsc::channel(100)",
+        ".try_send(",
+        "set_persisted_sink",
+        "LogManager",
+        "DiagnosticEvent",
+        "PayloadArtifact",
+        "ArtifactWriter",
+    ] {
+        assert!(
+            sources.iter().all(|source| !source.contains(forbidden)),
+            "R4.2 production source must not contain {forbidden}"
+        );
+    }
+
+    let migrations = [
+        include_str!("../../migrations/sqlite/2026-08-19-090000_reliable_evidence_writer/up.sql"),
+        include_str!("../../migrations/postgres/2026-08-19-090000_reliable_evidence_writer/up.sql"),
+    ];
+    for forbidden in [
+        "request_evidence_gap",
+        "diagnostic_event",
+        "payload_artifact",
+    ] {
+        assert!(
+            migrations
+                .iter()
+                .all(|migration| !migration.to_ascii_lowercase().contains(forbidden)),
+            "R4.2 migrations must not create {forbidden}"
         );
     }
 }

@@ -11,10 +11,11 @@ use crate::schema::enum_def::{
 };
 
 use super::{
-    ApiKeySnapshot, CostSummary, ErrorFacts, EvidenceWriter, ProviderKeySnapshot, RequestRecord,
-    RequestRecordId, RequestRecordInput, RequestRecordValidationError, RequestTiming,
-    RequestTimingInput, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, UrlSnapshot,
-    UsageSummary,
+    ApiKeySnapshot, CostSummary, ErrorFacts, EvidenceAdmissionResult, EvidenceEnvelopeV1,
+    EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission,
+    EvidenceWriter, ProviderKeySnapshot, RequestRecord, RequestRecordId, RequestRecordInput,
+    RequestRecordValidationError, RequestTiming, RequestTimingInput, TargetSnapshot,
+    TerminalOutcome, UpstreamSnapshot, UrlSnapshot, UsageSummary,
 };
 
 #[derive(Debug, Clone)]
@@ -81,8 +82,10 @@ struct RequestEvidenceInner {
 
 /// Authenticated request-scoped evidence with one terminal freeze/submit edge.
 ///
-/// Clones share the same typed draft and atomic terminal latch. `Drop` performs
-/// no I/O; owned proxy cleanup paths must explicitly call one `finish_*` method.
+/// Clones share the same typed draft and atomic terminal latch. Ordinary async
+/// owners await only bounded admission, never database persistence. `Drop`
+/// performs no I/O; synchronous cleanup freezes once and hands the owned
+/// submission to the writer's bounded, shutdown-tracked admission task set.
 #[derive(Clone)]
 pub(crate) struct RequestEvidenceHandle {
     inner: Arc<RequestEvidenceInner>,
@@ -260,8 +263,26 @@ impl RequestEvidenceHandle {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_success(&self, visibility: ResponseVisibility) -> RequestEvidenceFinish {
-        self.finish(TerminalOutcome::success(visibility))
+        self.finish_detached(TerminalOutcome::success(visibility))
+    }
+
+    pub(crate) async fn finish_success_async(
+        &self,
+        visibility: ResponseVisibility,
+    ) -> RequestEvidenceFinish {
+        self.finish_async(TerminalOutcome::success(visibility), || {})
+            .await
+    }
+
+    pub(crate) async fn finish_success_async_with_terminal_hook(
+        &self,
+        visibility: ResponseVisibility,
+        on_terminal: impl FnOnce(),
+    ) -> RequestEvidenceFinish {
+        self.finish_async(TerminalOutcome::success(visibility), on_terminal)
+            .await
     }
 
     pub(crate) fn finish_error(
@@ -271,8 +292,37 @@ impl RequestEvidenceHandle {
         error: ErrorFacts,
     ) -> RequestEvidenceFinish {
         match TerminalOutcome::error(stage, visibility, error) {
-            Ok(outcome) => self.finish(outcome),
+            Ok(outcome) => self.finish_detached(outcome),
             Err(error) => self.invalid_terminal_outcome(error),
+        }
+    }
+
+    pub(crate) async fn finish_error_async(
+        &self,
+        stage: ExecutionStage,
+        visibility: ResponseVisibility,
+        error: ErrorFacts,
+    ) -> RequestEvidenceFinish {
+        self.finish_error_async_with_terminal_hook(stage, visibility, error, || {})
+            .await
+    }
+
+    pub(crate) async fn finish_error_async_with_terminal_hook(
+        &self,
+        stage: ExecutionStage,
+        visibility: ResponseVisibility,
+        error: ErrorFacts,
+        on_terminal: impl FnOnce(),
+    ) -> RequestEvidenceFinish {
+        match TerminalOutcome::error(stage, visibility, error) {
+            Ok(outcome) => self.finish_async(outcome, on_terminal).await,
+            Err(error) => {
+                let finish = self.invalid_terminal_outcome(error);
+                if finish != RequestEvidenceFinish::AlreadyTerminal {
+                    on_terminal();
+                }
+                finish
+            }
         }
     }
 
@@ -283,12 +333,85 @@ impl RequestEvidenceHandle {
         error: ErrorFacts,
     ) -> RequestEvidenceFinish {
         match TerminalOutcome::cancelled(stage, visibility, error) {
-            Ok(outcome) => self.finish(outcome),
+            Ok(outcome) => self.finish_detached(outcome),
             Err(error) => self.invalid_terminal_outcome(error),
         }
     }
 
-    fn finish(&self, outcome: TerminalOutcome) -> RequestEvidenceFinish {
+    pub(crate) async fn finish_cancelled_async(
+        &self,
+        stage: ExecutionStage,
+        visibility: ResponseVisibility,
+        error: ErrorFacts,
+    ) -> RequestEvidenceFinish {
+        self.finish_cancelled_async_with_terminal_hook(stage, visibility, error, || {})
+            .await
+    }
+
+    pub(crate) async fn finish_cancelled_async_with_terminal_hook(
+        &self,
+        stage: ExecutionStage,
+        visibility: ResponseVisibility,
+        error: ErrorFacts,
+        on_terminal: impl FnOnce(),
+    ) -> RequestEvidenceFinish {
+        match TerminalOutcome::cancelled(stage, visibility, error) {
+            Ok(outcome) => self.finish_async(outcome, on_terminal).await,
+            Err(error) => {
+                let finish = self.invalid_terminal_outcome(error);
+                if finish != RequestEvidenceFinish::AlreadyTerminal {
+                    on_terminal();
+                }
+                finish
+            }
+        }
+    }
+
+    pub(crate) fn finish_invalid_snapshot(
+        &self,
+        field: &'static str,
+        reason: &'static str,
+    ) -> RequestEvidenceFinish {
+        self.invalid_terminal_outcome(RequestRecordValidationError { field, reason })
+    }
+
+    async fn finish_async(
+        &self,
+        outcome: TerminalOutcome,
+        on_terminal: impl FnOnce(),
+    ) -> RequestEvidenceFinish {
+        let submission = match self.freeze(outcome) {
+            Ok(submission) => submission,
+            Err(finish) => {
+                if finish != RequestEvidenceFinish::AlreadyTerminal {
+                    on_terminal();
+                }
+                return finish;
+            }
+        };
+        on_terminal();
+        Self::admission_finish(self.inner.writer.admit_submission(submission).await)
+    }
+
+    fn finish_detached(&self, outcome: TerminalOutcome) -> RequestEvidenceFinish {
+        let submission = match self.freeze(outcome) {
+            Ok(submission) => submission,
+            Err(finish) => return finish,
+        };
+        Self::admission_finish(self.inner.writer.admit_submission_detached(submission))
+    }
+
+    fn admission_finish(result: EvidenceAdmissionResult) -> RequestEvidenceFinish {
+        match result {
+            EvidenceAdmissionResult::Accepted(_) => RequestEvidenceFinish::Submitted,
+            EvidenceAdmissionResult::Gap { .. } => RequestEvidenceFinish::WriterRejected,
+        }
+    }
+
+    fn freeze(
+        &self,
+        outcome: TerminalOutcome,
+    ) -> Result<EvidenceSubmission, RequestEvidenceFinish> {
         if self
             .inner
             .terminal
@@ -299,10 +422,13 @@ impl RequestEvidenceHandle {
                 "persistence.request_record_already_terminal",
                 request_id = self.request_id(),
             );
-            return RequestEvidenceFinish::AlreadyTerminal;
+            return Err(RequestEvidenceFinish::AlreadyTerminal);
         }
 
+        let sequence = self.inner.writer.allocate_submission_sequence();
+
         let draft = self.lock_draft().clone();
+        let request_id = draft.request_id.clone();
         let total_duration_ms = draft
             .received_instant
             .elapsed()
@@ -319,7 +445,7 @@ impl RequestEvidenceHandle {
             max_upstream_response_idle_ms: draft.timing.max_upstream_response_idle_ms,
         }) {
             Ok(timing) => timing,
-            Err(error) => return self.invalid_snapshot(error),
+            Err(error) => return Err(self.invalid_snapshot(sequence, &request_id, error)),
         };
         let input = RequestRecordInput {
             request_id: draft.request_id,
@@ -342,16 +468,11 @@ impl RequestEvidenceHandle {
             cost_summary: draft.cost_summary,
         };
 
-        match RequestRecord::try_new(input) {
-            Ok(record) => {
-                if self.inner.writer.submit(record) {
-                    RequestEvidenceFinish::Submitted
-                } else {
-                    RequestEvidenceFinish::WriterRejected
-                }
-            }
-            Err(error) => self.invalid_snapshot(error),
-        }
+        let record = RequestRecord::try_new(input)
+            .map_err(|error| self.invalid_snapshot(sequence, &request_id, error))?;
+        let envelope = EvidenceEnvelopeV1::try_new(request_id.clone(), record)
+            .map_err(|error| self.invalid_envelope(sequence, &request_id, error))?;
+        Ok(EvidenceSubmission::new(sequence, envelope))
     }
 
     fn invalid_terminal_outcome(
@@ -366,16 +487,69 @@ impl RequestEvidenceHandle {
         {
             return RequestEvidenceFinish::AlreadyTerminal;
         }
-        self.invalid_snapshot(error)
+        let sequence = self.inner.writer.allocate_submission_sequence();
+        let request_id = self.lock_draft().request_id.clone();
+        self.invalid_snapshot(sequence, &request_id, error)
     }
 
-    fn invalid_snapshot(&self, error: RequestRecordValidationError) -> RequestEvidenceFinish {
+    fn invalid_snapshot(
+        &self,
+        sequence: super::SubmissionSequence,
+        request_id: &RequestRecordId,
+        error: RequestRecordValidationError,
+    ) -> RequestEvidenceFinish {
         crate::error_event!(
             "persistence.request_record_freeze_failed",
-            request_id = self.request_id(),
+            request_id = request_id.as_str(),
             field = error.field,
             reason = error.reason,
         );
+        self.inner.writer.complete_freeze_gap(
+            sequence,
+            request_id,
+            EvidenceGapReason::FreezeInvalid,
+            EvidenceErrorCategory::Validation,
+        );
+        RequestEvidenceFinish::InvalidSnapshot
+    }
+
+    fn invalid_envelope(
+        &self,
+        sequence: super::SubmissionSequence,
+        request_id: &RequestRecordId,
+        error: EvidenceEnvelopeValidationError,
+    ) -> RequestEvidenceFinish {
+        let (gap_reason, category, reason) = match error {
+            EvidenceEnvelopeValidationError::CanonicalEncodingFailed => (
+                EvidenceGapReason::CanonicalEncodingFailed,
+                EvidenceErrorCategory::Encoding,
+                "canonical_encoding_failed",
+            ),
+            EvidenceEnvelopeValidationError::RequestIdMismatch => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "request_id_mismatch",
+            ),
+            EvidenceEnvelopeValidationError::UnsupportedCostSnapshotVersion => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "unsupported_cost_snapshot_version",
+            ),
+            EvidenceEnvelopeValidationError::CostCollectionTooLarge { .. } => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "cost_collection_too_large",
+            ),
+        };
+        crate::error_event!(
+            "persistence.request_record_freeze_failed",
+            request_id = request_id.as_str(),
+            field = "envelope",
+            reason = reason,
+        );
+        self.inner
+            .writer
+            .complete_freeze_gap(sequence, request_id, gap_reason, category);
         RequestEvidenceFinish::InvalidSnapshot
     }
 
@@ -402,11 +576,15 @@ impl RequestEvidenceHandle {
 mod tests {
     use super::*;
     use crate::{
-        database::{TestDatabase, request_record::RequestRecordRepository},
+        config::{DatabaseIoConfig, EvidenceWriterConfig},
+        database::{
+            TestDatabase, error::PersistenceError, request_record::RequestRecordRepository,
+            runtime::DatabaseWorkload,
+        },
         schema::enum_def::{ProxyErrorCode, RequestRecordStatus},
         service::request_evidence::normalize_url,
     };
-    use tokio::sync::Barrier;
+    use tokio::sync::{Barrier, Notify};
 
     fn start(request_id: &str) -> RequestEvidenceStart {
         RequestEvidenceStart {
@@ -440,6 +618,22 @@ mod tests {
         .expect("error facts should be valid")
     }
 
+    async fn wait_for_writer_snapshot(
+        writer: &EvidenceWriter,
+        predicate: impl Fn(&super::super::EvidenceWriterSnapshot) -> bool,
+    ) {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if predicate(&writer.snapshot()) {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("writer snapshot condition should become true");
+    }
+
     #[tokio::test]
     async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
         let database = TestDatabase::new_sqlite_default("request-evidence-handle.sqlite").await;
@@ -450,7 +644,9 @@ mod tests {
         .expect("handle should construct");
 
         assert_eq!(
-            handle.finish_success(ResponseVisibility::HeadersCommitted),
+            handle
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
             RequestEvidenceFinish::Submitted
         );
         assert_eq!(
@@ -461,7 +657,7 @@ mod tests {
             ),
             RequestEvidenceFinish::AlreadyTerminal
         );
-        handle.inner.writer.flush().await;
+        let _ = handle.inner.writer.flush().await;
         let row = RequestRecordRepository::get_by_request_id(
             &database,
             "9f1cc9e5-12f7-45eb-a020-71a0b742fef9",
@@ -486,7 +682,9 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             tokio::spawn(async move {
                 barrier.wait().await;
-                handle.finish_success(ResponseVisibility::HeadersCommitted)
+                handle
+                    .finish_success_async(ResponseVisibility::HeadersCommitted)
+                    .await
             })
         };
         let failure = {
@@ -494,11 +692,13 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             tokio::spawn(async move {
                 barrier.wait().await;
-                handle.finish_error(
-                    ExecutionStage::DownstreamSend,
-                    ResponseVisibility::HeadersCommitted,
-                    error_facts(),
-                )
+                handle
+                    .finish_error_async(
+                        ExecutionStage::DownstreamSend,
+                        ResponseVisibility::HeadersCommitted,
+                        error_facts(),
+                    )
+                    .await
             })
         };
         barrier.wait().await;
@@ -517,7 +717,7 @@ mod tests {
                 .count(),
             1
         );
-        handle.inner.writer.flush().await;
+        let _ = handle.inner.writer.flush().await;
         RequestRecordRepository::get_by_request_id(
             &database,
             "af1cc9e5-12f7-45eb-a020-71a0b742fefa",
@@ -546,14 +746,16 @@ mod tests {
         .expect("downstream construction error should be valid");
 
         assert_eq!(
-            handle.finish_error(
-                ExecutionStage::DownstreamSend,
-                ResponseVisibility::NotVisible,
-                error,
-            ),
+            handle
+                .finish_error_async(
+                    ExecutionStage::DownstreamSend,
+                    ResponseVisibility::NotVisible,
+                    error,
+                )
+                .await,
             RequestEvidenceFinish::Submitted
         );
-        handle.inner.writer.flush().await;
+        let _ = handle.inner.writer.flush().await;
         let row = RequestRecordRepository::get_by_request_id(
             &database,
             "b01cc9e5-12f7-45eb-a020-71a0b742fef0",
@@ -585,7 +787,9 @@ mod tests {
         runtime.close_and_drain().await;
 
         assert_eq!(
-            handle.finish_success(ResponseVisibility::HeadersCommitted),
+            handle
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
             RequestEvidenceFinish::Submitted,
             "the proxy owner observes only queue acceptance, never a DB result"
         );
@@ -598,14 +802,14 @@ mod tests {
         let mut invalid = start("cf1cc9e5-12f7-45eb-a020-71a0b742fefc");
         invalid.operation = RequestOperation::Generation;
         invalid.stream_mode = RequestStreamMode::Unknown;
-        let handle = RequestEvidenceHandle::try_new(
-            Arc::new(EvidenceWriter::new(database.runtime())),
-            invalid,
-        )
-        .expect("handle should construct");
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), invalid)
+            .expect("handle should construct");
 
         assert_eq!(
-            handle.finish_success(ResponseVisibility::HeadersCommitted),
+            handle
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
             RequestEvidenceFinish::InvalidSnapshot
         );
         assert_eq!(
@@ -616,15 +820,28 @@ mod tests {
             ),
             RequestEvidenceFinish::AlreadyTerminal
         );
-        handle.inner.writer.close_and_drain().await;
+        let report = writer.close_and_drain().await;
+        assert_eq!(report.gaps, 1);
+        let snapshot = writer.snapshot();
+        assert_eq!(snapshot.gap_total, 1);
+        assert_eq!(
+            snapshot.gaps_by_reason[&EvidenceGapReason::FreezeInvalid],
+            1
+        );
+        assert_eq!(snapshot.recent_gaps.len(), 1);
+        assert_eq!(
+            snapshot.recent_gaps[0].error_category,
+            Some(EvidenceErrorCategory::Validation)
+        );
     }
 
     #[tokio::test]
     async fn invalid_timing_freeze_fails_without_relocking_the_draft() {
         let database =
             TestDatabase::new_sqlite_default("request-evidence-invalid-timing.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
         let handle = RequestEvidenceHandle::try_new(
-            Arc::new(EvidenceWriter::new(database.runtime())),
+            Arc::clone(&writer),
             start("df1cc9e5-12f7-45eb-a020-71a0b742fefd"),
         )
         .expect("handle should construct");
@@ -634,13 +851,133 @@ mod tests {
         }));
 
         assert_eq!(
-            handle.finish_error(
-                ExecutionStage::DownstreamSend,
-                ResponseVisibility::NotVisible,
-                error_facts(),
-            ),
+            handle
+                .finish_error_async(
+                    ExecutionStage::DownstreamSend,
+                    ResponseVisibility::NotVisible,
+                    error_facts(),
+                )
+                .await,
             RequestEvidenceFinish::InvalidSnapshot
         );
-        handle.inner.writer.close_and_drain().await;
+        writer.close_and_drain().await;
+        let snapshot = writer.snapshot();
+        assert_eq!(snapshot.gap_total, 1);
+        assert_eq!(
+            snapshot.gaps_by_reason[&EvidenceGapReason::FreezeInvalid],
+            1
+        );
+        assert_eq!(
+            snapshot.recent_gaps[0].error_category,
+            Some(EvidenceErrorCategory::Validation)
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_paths_share_bounded_admission_without_waiting_for_database() {
+        let database = TestDatabase::new_sqlite(
+            "request-evidence-bounded-admission.sqlite",
+            1,
+            DatabaseIoConfig {
+                max_waiters: 1,
+                queue_wait_timeout_seconds: 1,
+                operation_deadline_seconds: 3,
+                sqlite_busy_timeout_seconds: 1,
+            },
+        )
+        .await;
+        let runtime = database.runtime();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let holder = {
+            let runtime = Arc::clone(&runtime);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                runtime
+                    .run(DatabaseWorkload::Foreground, move |_connection| {
+                        Box::pin(async move {
+                            started.notify_one();
+                            release.notified().await;
+                            Ok::<(), PersistenceError>(())
+                        })
+                    })
+                    .await
+            })
+        };
+        started.notified().await;
+
+        let writer = Arc::new(EvidenceWriter::with_config(
+            Arc::clone(&runtime),
+            EvidenceWriterConfig {
+                queue_capacity: 1,
+                max_admission_waiters: 1,
+                admission_wait_timeout_ms: 5_000,
+                max_buffered_bytes: 1024 * 1024,
+                ..EvidenceWriterConfig::default()
+            },
+        ));
+        let handles = [
+            "e0000000-0000-4000-8000-000000000001",
+            "e0000000-0000-4000-8000-000000000002",
+            "e0000000-0000-4000-8000-000000000003",
+            "e0000000-0000-4000-8000-000000000004",
+        ]
+        .map(|request_id| {
+            RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id))
+                .expect("handle should construct")
+        });
+
+        assert_eq!(
+            handles[0]
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted,
+            "ordinary completion returns after admission while DB remains blocked"
+        );
+        wait_for_writer_snapshot(&writer, |snapshot| snapshot.in_flight == 1).await;
+        assert_eq!(
+            handles[1]
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted
+        );
+        let waiting = {
+            let handle = handles[2].clone();
+            tokio::spawn(async move {
+                handle
+                    .finish_success_async(ResponseVisibility::HeadersCommitted)
+                    .await
+            })
+        };
+        wait_for_writer_snapshot(&writer, |snapshot| snapshot.admission_waiters == 1).await;
+
+        assert_eq!(
+            handles[3].finish_success(ResponseVisibility::HeadersCommitted),
+            RequestEvidenceFinish::WriterRejected,
+            "the detached Drop-compatible path must share the same finite waiter budget"
+        );
+        let saturated = writer.snapshot();
+        assert_eq!(saturated.in_flight, 1);
+        assert_eq!(saturated.queue_depth, 1);
+        assert_eq!(saturated.admission_waiters, 1);
+        assert_eq!(saturated.enqueued, 2);
+        assert_eq!(
+            saturated.gaps_by_reason[&EvidenceGapReason::AdmissionWaitersFull],
+            1
+        );
+        assert!(saturated.buffered_bytes <= saturated.max_buffered_bytes);
+
+        release.notify_one();
+        holder.await.unwrap().unwrap();
+        assert_eq!(waiting.await.unwrap(), RequestEvidenceFinish::Submitted);
+        let report = writer.close_and_drain().await;
+        assert_eq!(report.inserted, 3);
+        assert_eq!(report.gaps, 1);
+        let drained = writer.snapshot();
+        assert_eq!(drained.queue_depth, 0);
+        assert_eq!(drained.admission_waiters, 0);
+        assert_eq!(drained.in_flight, 0);
+        assert_eq!(drained.buffered_bytes, 0);
     }
 }

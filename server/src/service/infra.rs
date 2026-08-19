@@ -8,8 +8,7 @@ use futures::FutureExt;
 use reqwest::{Client, Proxy, Url, redirect};
 
 use crate::config::{OutboundHttpConfig, ProxyRequestConfig};
-use crate::database::runtime::DatabaseRuntime;
-use crate::service::{provider_http::parse_proxy_url, request_evidence::EvidenceWriter};
+use crate::service::provider_http::parse_proxy_url;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProviderHttpClientError {
@@ -128,13 +127,11 @@ impl HttpClientBundle {
 
 pub struct AppInfra {
     http_clients: Arc<HttpClientBundle>,
-    evidence_writer: Arc<EvidenceWriter>,
     request_cleanup_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl AppInfra {
     pub(crate) async fn new_with_config(
-        database: Arc<DatabaseRuntime>,
         outbound_http: OutboundHttpConfig,
         proxy_request: ProxyRequestConfig,
         proxy: Option<String>,
@@ -143,11 +140,8 @@ impl AppInfra {
             HttpClientBundle::build(outbound_http, proxy_request, proxy)
                 .expect("failed to build initial HTTP client bundle"),
         );
-        let evidence_writer = Arc::new(EvidenceWriter::new(database));
-
         Self {
             http_clients,
-            evidence_writer,
             request_cleanup_tasks: Mutex::new(Vec::new()),
         }
     }
@@ -178,22 +172,6 @@ impl AppInfra {
 
     pub(crate) fn proxy_request_config(&self) -> &ProxyRequestConfig {
         &self.http_clients.proxy_request
-    }
-
-    pub(crate) fn evidence_writer(&self) -> &EvidenceWriter {
-        self.evidence_writer.as_ref()
-    }
-
-    pub(crate) fn evidence_writer_handle(&self) -> Arc<EvidenceWriter> {
-        Arc::clone(&self.evidence_writer)
-    }
-
-    pub async fn flush_request_records(&self) {
-        self.evidence_writer.flush().await;
-    }
-
-    pub async fn close_and_drain_request_records(&self) {
-        self.evidence_writer.close_and_drain().await;
     }
 
     pub(crate) fn spawn_background_task<F>(&self, future: F) -> tokio::task::JoinHandle<F::Output>

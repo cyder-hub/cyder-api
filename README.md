@@ -146,6 +146,7 @@ Important config areas include:
 - database: `db_url`
 - downstream secret handling: `secret_encryption`
 - proxy request behavior: `proxy_request`
+- bounded RequestRecord persistence: `evidence_writer`
 - provider governance: `provider_governance`
 - cache: `cache`, optional `redis`
 
@@ -170,11 +171,28 @@ Request Patch Create and Update reject both `x-request-id` and `x-client-request
 
 R4.1 is an intentionally destructive SQLite/PostgreSQL boundary. It removes the old `request_log` table and its ingestion marker, creates the immutable `request_record` contract, and clears derived request metrics so old and new facts cannot mix. It does not migrate or backfill historical request rows. Provider/model/Source/API-key configuration, governance rollups, Manager auth data, Request Patch rules, and Cost Catalog data are retained; an already-set Cost Catalog `first_used_at` is not reset. Back up the database before upgrading if pre-R4.1 request history is needed outside Cyder.
 
-Every authenticated registered operation reaches exactly one terminal RequestRecord when the best-effort evidence writer accepts it. Generation, Embedding, Rerank, CountTokens, and Models List use explicit typed operation/protocol/stream metadata. Models List deliberately has no fake provider/model/Source/upstream execution, usage, or cost facts. A record contains immutable identity and target snapshots, normalized credential-redacted URLs, terminal stage/visibility, bounded public error facts, monotonic timing offsets, and nullable typed usage/cost summaries. It never stores raw request or response bodies, headers, cookies, tool payloads, media, or raw upstream error bodies.
+Every authenticated registered operation freezes at most one terminal `EvidenceEnvelopeV1`. Generation, Embedding, Rerank, CountTokens, and Models List use explicit typed operation/protocol/stream metadata. Models List deliberately has no fake provider/model/Source/upstream execution, usage, or cost facts. A persisted RequestRecord contains immutable identity and target snapshots, normalized credential-redacted URLs, terminal stage/visibility, bounded public error facts, monotonic timing offsets, and nullable typed usage/cost summaries. It never stores raw request or response bodies, headers, cookies, tool payloads, media, or raw upstream error bodies. If freeze, admission, retry, or persistence cannot produce a valid terminal record, the writer records a typed in-memory gap instead of fabricating an UNKNOWN, PENDING, or partial fallback row.
 
 Manager endpoints are `GET /ai/manager/api/request-records` and `GET /ai/manager/api/request-records/{request_id}`. The list uses typed exact/range filters and an opaque keyset cursor; numeric IDs, offset pagination, search, and the retired endpoints have no compatibility aliases. `/ai/manager/ui/record` opens the nested Overview in a right drawer on desktop and a near-full-height bottom drawer on mobile. It supports deep links and browser Back while preserving list filters, cursor position, items, and scroll. Timeline and Payload views are not part of R4.1.
 
-The R4.1 writer is bounded, non-blocking, and best effort. Controlled graceful shutdown joins request-body cleanup and drains accepted evidence. Panic, SIGKILL, power loss, process abort, or failure before writer acceptance can lose the terminal tail; there is no durable queue, retry envelope, or gap record in R4.1. Do not claim stronger durability. Reliable persistence and explicit gap facts belong to R4.2.
+R4.2 uses one AppState-owned, bounded in-process Evidence Writer. Ordinary terminal paths wait only for bounded admission, never for database persistence; cancellation and Drop paths hand the same frozen submission to shutdown-tracked cleanup/admission. Accepted envelopes are persisted with a versioned digest receipt, first-writer-wins conflict handling, finite transient retry, typed gaps, an independent post-commit Metrics notification queue, and sequence-aware flush/drain reports. SQLite writes one envelope at a time; PostgreSQL uses at most four concurrent Evidence transactions and still respects DatabaseRuntime foreground priority.
+
+All `evidence_writer` fields and the whole block are optional startup configuration:
+
+```yaml
+evidence_writer:
+  queue_capacity: 256
+  max_admission_waiters: 64
+  admission_wait_timeout_ms: 25
+  max_buffered_bytes: 268435456 # 256 MiB total canonical Envelope weight
+  max_persist_attempts: 3       # includes the first attempt
+  retry_initial_backoff_ms: 100
+  retry_max_backoff_ms: 1000
+```
+
+Values may be customized, but every bound must remain a finite positive value; `0` and `unlimited` are invalid. `max_buffered_bytes` is a total budget across admission waiters, queued, in-flight, and retrying envelopes, not a 256 KiB per-record cap. A legal envelope larger than the configured total budget becomes an explicit gap. Configuration is startup-only and requires a restart.
+
+This is not a durable message queue. While the process remains alive, every frozen submission reaches persisted, exact-idempotent, conflict, or typed-gap completion, and graceful shutdown drains request cleanup, Evidence persistence, post-commit notifications, then the database runtime. Panic, SIGKILL, process abort, power loss, or host/OS failure can still lose an in-memory tail before it is durably committed, and that same dead process cannot record the loss as a gap. Stronger cross-process guarantees require a separately designed durable spool or receipt-before-response contract; increasing these memory limits is not equivalent.
 
 ### Proxy Errors and Upstream Provider Errors
 

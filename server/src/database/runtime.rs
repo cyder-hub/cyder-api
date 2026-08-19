@@ -231,6 +231,7 @@ struct DatabaseRuntimeInner {
     capacity: Arc<Semaphore>,
     waiters: Arc<Semaphore>,
     background_capacity: Arc<Semaphore>,
+    background_limit: usize,
     queue_wait_timeout: Duration,
     operation_deadline: Duration,
     state: AtomicU8,
@@ -352,6 +353,7 @@ impl DatabaseRuntime {
                 capacity: Arc::new(Semaphore::new(pool_size as usize)),
                 waiters: Arc::new(Semaphore::new(config.max_waiters as usize)),
                 background_capacity: Arc::new(Semaphore::new(background_limit as usize)),
+                background_limit: background_limit as usize,
                 queue_wait_timeout,
                 operation_deadline,
                 state: AtomicU8::new(RUNTIME_OPEN),
@@ -368,6 +370,14 @@ impl DatabaseRuntime {
 
     pub fn backend(&self) -> DatabaseBackendKind {
         self.inner.pool.backend()
+    }
+
+    /// Maximum number of database background operations admitted at once.
+    ///
+    /// This is a stable scheduling fact for bounded background dispatchers; it
+    /// deliberately does not expose the pool or its live permits.
+    pub(crate) fn background_capacity(&self) -> usize {
+        self.inner.background_limit
     }
 
     pub fn snapshot(&self) -> DatabaseRuntimeSnapshot {
@@ -1321,6 +1331,105 @@ mod tests {
             holder.await.unwrap().unwrap();
         }
         third.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the destructive dedicated R4.2 PostgreSQL 17 database"]
+    async fn postgres_background_capacity_four_preserves_foreground_fairness() {
+        const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
+        const DATABASE_NAME: &str = "cyder_r42_migration_test";
+        const DATABASE_USER: &str = "cyder_r42_test";
+
+        let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
+            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.2 PostgreSQL 17 database")
+        });
+        let version = TestDatabase::reset_dedicated_postgres17_schema(
+            &database_url,
+            DATABASE_NAME,
+            DATABASE_USER,
+        );
+        assert!(version.starts_with("170"));
+        let database =
+            TestDatabase::new_postgres_with_config(&database_url, 5, runtime_config(8)).await;
+        let runtime = database.runtime();
+        assert_eq!(runtime.backend(), DatabaseBackendKind::Postgres);
+        assert_eq!(runtime.background_capacity(), 4);
+
+        let mut background_holders = Vec::new();
+        for _ in 0..4 {
+            let started = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            background_holders.push((
+                hold_operation(
+                    Arc::clone(&runtime),
+                    DatabaseWorkload::Background,
+                    Arc::clone(&started),
+                    Arc::clone(&release),
+                ),
+                release,
+            ));
+            started.notified().await;
+        }
+        assert_eq!(runtime.snapshot().active, 4);
+
+        let foreground_holder_started = Arc::new(Notify::new());
+        let foreground_holder_release = Arc::new(Notify::new());
+        let foreground_holder = hold_operation(
+            Arc::clone(&runtime),
+            DatabaseWorkload::Foreground,
+            Arc::clone(&foreground_holder_started),
+            Arc::clone(&foreground_holder_release),
+        );
+        foreground_holder_started.notified().await;
+        assert_eq!(runtime.snapshot().active, 5);
+
+        let queued_background_started = Arc::new(Notify::new());
+        let queued_background_release = Arc::new(Notify::new());
+        let queued_background = hold_operation(
+            Arc::clone(&runtime),
+            DatabaseWorkload::Background,
+            Arc::clone(&queued_background_started),
+            Arc::clone(&queued_background_release),
+        );
+        wait_for_snapshot(&runtime, |snapshot| snapshot.waiting == 1).await;
+
+        let queued_foreground_started = Arc::new(Notify::new());
+        let queued_foreground_release = Arc::new(Notify::new());
+        let queued_foreground = hold_operation(
+            Arc::clone(&runtime),
+            DatabaseWorkload::Foreground,
+            Arc::clone(&queued_foreground_started),
+            Arc::clone(&queued_foreground_release),
+        );
+        wait_for_snapshot(&runtime, |snapshot| {
+            snapshot.waiting == 2 && snapshot.waiting_foreground == 1
+        })
+        .await;
+
+        foreground_holder_release.notify_one();
+        queued_foreground_started.notified().await;
+        let foreground_first = runtime.snapshot();
+        assert_eq!(foreground_first.active, 5);
+        assert_eq!(foreground_first.waiting, 1);
+        assert_eq!(foreground_first.waiting_foreground, 0);
+
+        queued_foreground_release.notify_one();
+        background_holders[0].1.notify_one();
+        queued_background_started.notified().await;
+        queued_background_release.notify_one();
+        for (_, release) in background_holders.iter().skip(1) {
+            release.notify_one();
+        }
+
+        foreground_holder.await.unwrap().unwrap();
+        queued_foreground.await.unwrap().unwrap();
+        queued_background.await.unwrap().unwrap();
+        for (holder, _) in background_holders {
+            holder.await.unwrap().unwrap();
+        }
+        let drained = runtime.snapshot();
+        assert_eq!(drained.active, 0);
+        assert_eq!(drained.waiting, 0);
     }
 
     #[tokio::test]

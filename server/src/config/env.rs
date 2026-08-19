@@ -330,6 +330,7 @@ mod tests {
                 "1048576",
             ),
             ("CYDER_PROXY_REQUEST_SSE_RESPONSE_FRAME_COUNT_LIMIT", "1000"),
+            ("CYDER_EVIDENCE_WRITER_MAX_BUFFERED_BYTES", "536870912"),
         ])
         .expect("environment should parse");
 
@@ -345,6 +346,7 @@ mod tests {
         assert!(!values.contains_key("proxy_request.upstream_error_body_limit_bytes"));
         assert!(!values.contains_key("proxy_request.non_stream_response.raw_body_limit_bytes"));
         assert!(!values.contains_key("proxy_request.sse_response.frame_count_limit"));
+        assert!(!values.contains_key("evidence_writer.max_buffered_bytes"));
     }
 
     #[test]
@@ -389,6 +391,7 @@ mod tests {
                 "CYDER_PROXY_REQUEST_UPSTREAM_ERROR_BODY_LIMIT_BYTES",
                 "1024",
             ),
+            ("CYDER_EVIDENCE_WRITER_QUEUE_CAPACITY", "512"),
             (CYDER_LOG_LEVEL_ENV, "info"),
             (CYDER_DATA_DIR_ENV, "/data/cyder"),
         ]);
@@ -401,7 +404,8 @@ mod tests {
                 "LOG_LEVEL",
                 "DB_URL",
                 "CYDER_DB_URL",
-                "CYDER_PROXY_REQUEST_UPSTREAM_ERROR_BODY_LIMIT_BYTES"
+                "CYDER_PROXY_REQUEST_UPSTREAM_ERROR_BODY_LIMIT_BYTES",
+                "CYDER_EVIDENCE_WRITER_QUEUE_CAPACITY"
             ]
         );
     }

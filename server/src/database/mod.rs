@@ -44,6 +44,8 @@ pub mod upstream_source;
 mod migration_smoke_tests;
 #[cfg(test)]
 mod r3_22_postgres_boundary_tests;
+#[cfg(test)]
+mod r4_2_migration_tests;
 
 pub enum DbType {
     Postgres,

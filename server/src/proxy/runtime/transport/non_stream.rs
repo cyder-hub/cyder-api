@@ -15,9 +15,8 @@ use crate::{
         cancellation::ProxyCancellationContext,
         classify_transform_failure, classify_upstream_status_captured,
         logging::{
-            RequestEvidenceContext, RequestEvidenceStatus, TransformLogStage,
-            log_transform_failure, log_transform_summary, log_upstream_usage_missing,
-            log_usage_normalization_warnings,
+            RequestEvidenceContext, RequestEvidenceStatus, log_transform_failure,
+            log_transform_summary, log_upstream_usage_missing, log_usage_normalization_warnings,
         },
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
@@ -28,14 +27,51 @@ use crate::{
         },
         utility::{UtilityResponseKind, observe_gemini_count_tokens_response},
     },
-    service::transform::{
-        ResponseApplicationOutcome, TransformAction, TransformDiagnosticCollector,
-        TransformDiagnosticFact, TransformOutcomeKind, TransformPhase, TransformReasonCode,
-        TransformSafeSummary, TransformSemanticUnit, diagnostics::upstream_usage_missing_summary,
+    service::{
+        cache::types::CacheCostCatalogVersion,
+        request_evidence::TransformSegmentV2,
+        transform::{
+            ResponseApplicationOutcome, TransformAction, TransformDiagnosticCollector,
+            TransformDiagnosticFact, TransformFailure, TransformOutcomeKind,
+            TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformSafeSummary,
+            TransformSemanticUnit, diagnostics::upstream_usage_missing_summary,
+            protocols_share_wire_format,
+        },
+        upstream_response::parse_content_encoding,
     },
-    service::{cache::types::CacheCostCatalogVersion, upstream_response::parse_content_encoding},
 };
 use tokio::sync::Mutex as TokioMutex;
+
+fn record_non_stream_response_transform_diagnostics(
+    context: &RequestEvidenceContext,
+    summary: &TransformOutcomeSummary,
+    failure: Option<&TransformFailure>,
+) -> bool {
+    match context.evidence.record_transform_diagnostics(
+        TransformSegmentV2::NonStreamResponse,
+        protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
+        summary,
+        failure,
+    ) {
+        Ok(true) => true,
+        Ok(false) => {
+            crate::warn_event!(
+                "persistence.non_stream_response_transform_diagnostic_not_recorded",
+                segment = "NON_STREAM_RESPONSE",
+                reason = "duplicate_or_terminal",
+            );
+            false
+        }
+        Err(error) => {
+            crate::error_event!(
+                "persistence.non_stream_response_transform_diagnostic_invalid",
+                segment = "NON_STREAM_RESPONSE",
+                error = error.to_string(),
+            );
+            false
+        }
+    }
+}
 
 pub(super) async fn handle_non_streaming_response(
     cancellation: &ProxyCancellationContext,
@@ -180,8 +216,6 @@ pub(super) async fn handle_non_streaming_response(
                                 request_id = &request_id,
                                 log_id = log_id,
                                 reason = error.as_key(),
-                                response_body_bytes = decompressed_body.len(),
-                                response_body_sha256 = sha256_hex(&decompressed_body),
                             );
                         }
                     }
@@ -214,7 +248,12 @@ pub(super) async fn handle_non_streaming_response(
                 context.cost_catalog_version = cost_catalog_version.cloned();
                 context.overall_status = RequestEvidenceStatus::Error;
                 apply_final_error_fact(&mut context, &proxy_error);
-                log_transform_failure(TransformLogStage::Response, &context, &failure);
+                record_non_stream_response_transform_diagnostics(
+                    &context,
+                    &failure.summary,
+                    Some(&failure),
+                );
+                log_transform_failure(TransformSegmentV2::NonStreamResponse, &context, &failure);
                 api_key_request_lease.release().await;
                 return Err(ProxyRequestFailure {
                     error: proxy_error,
@@ -244,6 +283,7 @@ pub(super) async fn handle_non_streaming_response(
         }
 
         let mut context = evidence_context.lock().await;
+        record_non_stream_response_transform_diagnostics(&context, &transform_summary, None);
         let overall_status = match application_outcome {
             ResponseApplicationOutcome::Success | ResponseApplicationOutcome::SuccessUnbillable => {
                 RequestEvidenceStatus::Success
@@ -297,7 +337,11 @@ pub(super) async fn handle_non_streaming_response(
             );
         }
         if is_generation_response || usage_missing || utility_observation_degraded {
-            log_transform_summary(TransformLogStage::Response, &context, &transform_summary);
+            log_transform_summary(
+                TransformSegmentV2::NonStreamResponse,
+                &context,
+                &transform_summary,
+            );
         }
         if usage_missing {
             log_upstream_usage_missing(&context, &model_str, status_code);

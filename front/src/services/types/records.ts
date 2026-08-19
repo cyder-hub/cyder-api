@@ -195,6 +195,7 @@ export type DiagnosticScope =
   | "API_KEY_GOVERNANCE"
   | "PROVIDER_KEY"
   | "REQUEST_PATCH"
+  | "TRANSFORM"
   | "EVIDENCE";
 
 export type DiagnosticEventKind =
@@ -212,13 +213,15 @@ export type DiagnosticEventKind =
   | "PATCH_RULE_APPLIED"
   | "PATCH_RULE_OVERRIDDEN"
   | "PATCH_CONFLICT"
+  | "TRANSFORM_SEGMENT_SUMMARIZED"
+  | "TRANSFORM_ISSUE_GROUPED"
   | "COLLECTION_TRUNCATED";
 
 export interface RequestDiagnosticEventCommon {
   sequence: number;
   scope: DiagnosticScope;
   stage: ExecutionStage;
-  event_schema_version: 1;
+  event_schema_version: 2;
   occurred_after_ms: number;
   summary: string;
   summary_truncated: boolean;
@@ -391,8 +394,168 @@ export interface PatchConflictDiagnosticDetail {
     | "LOWER_DESCENDANT_OF_HIGHER";
 }
 
+export type TransformSegment =
+  | "REQUEST"
+  | "NON_STREAM_RESPONSE"
+  | "STREAM_RESPONSE";
+export type TransformSegmentStatus =
+  | "NOT_REACHED"
+  | "NOT_REQUIRED"
+  | "OBSERVED"
+  | "EVIDENCE_INCOMPLETE";
+export type TransformPhase =
+  | "REQUEST_DECODE"
+  | "REQUEST_ENCODE"
+  | "RESPONSE_OBSERVE"
+  | "RESPONSE_DECODE"
+  | "RESPONSE_ENCODE"
+  | "STREAM_DECODE"
+  | "STREAM_ENCODE";
+export type TransformOutcome =
+  | "PASSTHROUGH"
+  | "LOSSLESS"
+  | "CONTROLLED_LOSS_MINOR"
+  | "CONTROLLED_LOSS_MAJOR"
+  | "EXPLICIT_REJECT"
+  | "FATAL_ERROR"
+  | "OBSERVATION_DEGRADED";
+export type TransformIssueOutcome = Exclude<
+  TransformOutcome,
+  "PASSTHROUGH" | "LOSSLESS"
+>;
+export type TransformAction =
+  | "PASS_THROUGH"
+  | "SEND"
+  | "DROP"
+  | "SYNTHESIZE"
+  | "REJECT"
+  | "TERMINATE";
+export type TransformFailureOrigin =
+  | "DOWNSTREAM_INPUT"
+  | "TARGET_CAPABILITY"
+  | "UPSTREAM_PAYLOAD"
+  | "TARGET_ENCODING"
+  | "INTERNAL_INVARIANT";
+export type TransformSemanticUnit =
+  | "REQUEST_ENVELOPE"
+  | "RESPONSE_ENVELOPE"
+  | "STREAM_FRAME"
+  | "TOP_K_PARAMETER"
+  | "TOOL_DEFINITIONS"
+  | "TOOL_ROLE_MESSAGE"
+  | "RESPONSES_UNKNOWN_ITEM"
+  | "TEXT"
+  | "REFUSAL"
+  | "IMAGE_URL"
+  | "IMAGE_DATA"
+  | "AUDIO_DATA"
+  | "FILE_URL"
+  | "FILE_DATA"
+  | "FILE_ID"
+  | "EXECUTABLE_CODE"
+  | "TOOL_CALL"
+  | "TOOL_RESULT"
+  | "REASONING_CONTENT"
+  | "IMAGE_DELTA"
+  | "TOOL_CALL_DELTA"
+  | "REASONING_DELTA"
+  | "BLOB_DELTA"
+  | "STREAM_ERROR"
+  | "USAGE"
+  | "MODEL"
+  | "ROLE"
+  | "STRUCTURED_OUTPUT"
+  | "METADATA"
+  | "LIFECYCLE";
+export type TransformReasonCode =
+  | "SAME_WIRE_PASSTHROUGH"
+  | "POLICY_OVERRIDE"
+  | "LOSSLESS_CONVERSION"
+  | "UNSUPPORTED_TOP_K"
+  | "UNSUPPORTED_TOOL_DEFINITIONS"
+  | "UNSUPPORTED_TOOL_ROLE_MESSAGE"
+  | "UNSUPPORTED_TOOL_CALL_DELTA"
+  | "UNSUPPORTED_REASONING"
+  | "UNSUPPORTED_BLOB_DELTA"
+  | "UNSUPPORTED_STRUCTURED_ERROR"
+  | "UNSUPPORTED_REFUSAL"
+  | "UNSUPPORTED_CONTENT"
+  | "UNSUPPORTED_IMAGE_DETAIL"
+  | "MEDIA_DETAIL_NOT_PORTABLE"
+  | "MEDIA_FILENAME_NOT_PORTABLE"
+  | "MEDIA_DATA_URL_PARAMETERS_NOT_PORTABLE"
+  | "TEXT_DOCUMENT_MIME_NORMALIZED"
+  | "STRUCTURED_OUTPUT_METADATA_DROPPED"
+  | "STRUCTURED_OUTPUT_OUTER_METADATA_NOT_PORTABLE"
+  | "STRUCTURED_OUTPUT_ENVELOPE_NOT_PORTABLE"
+  | "GEMINI_PROPERTY_ORDERING_DROPPED"
+  | "UNSUPPORTED_IMAGE_DELTA"
+  | "UNKNOWN_SEMANTIC_UNIT"
+  | "DETERMINISTIC_TEXT_DOWNGRADE"
+  | "OBSERVATION_PARSE_FAILED"
+  | "SOURCE_DECODE_FAILED"
+  | "TARGET_ENCODE_FAILED"
+  | "TARGET_SERIALIZE_FAILED"
+  | "INVALID_PROTOCOL_SHAPE"
+  | "DIAGNOSTIC_OVERFLOW"
+  | "SYNTHETIC_ENVELOPE"
+  | "SYNTHETIC_ANTHROPIC_MAX_TOKENS"
+  | "SYNTHETIC_CORRELATION_ID"
+  | "SYNTHETIC_INDEX"
+  | "SYSTEM_INSTRUCTION_MERGED"
+  | "CONSECUTIVE_ROLE_MERGED"
+  | "TOOL_STRICTNESS_NOT_PORTABLE"
+  | "PARALLEL_TOOL_POLICY_NOT_PORTABLE"
+  | "THOUGHT_SIGNATURE_NOT_PORTABLE"
+  | "THOUGHT_SIGNATURE_REQUIRED"
+  | "TOOL_CORRELATION_SEED_REQUIRED"
+  | "REASONING_EFFORT_CLAMPED_TO_HIGH"
+  | "NO_SEMANTIC_OUTPUT"
+  | "UPSTREAM_USAGE_MISSING"
+  | "UPSTREAM_APPLICATION_FAILED"
+  | "ILLEGAL_UPSTREAM_TERMINAL"
+  | "UNKNOWN_INCOMPLETE_REASON"
+  | "UNKNOWN_STOP_REASON"
+  | "USAGE_COMPONENT_CONFLICT"
+  | "USAGE_SNAPSHOT_REGRESSED"
+  | "USAGE_OVERFLOW"
+  | "STREAM_EVENT_TYPE_MISMATCH";
+
+export interface TransformSegmentSummaryDiagnosticDetail {
+  segment: TransformSegment;
+  total_fact_count: number;
+  internal_retained_count: number;
+  internal_dropped_count: number;
+  issue_group_retained_count: number;
+  omitted_fatal_issue_fact_count: number;
+  omitted_reject_issue_fact_count: number;
+  omitted_major_loss_issue_fact_count: number;
+  omitted_observation_degraded_issue_fact_count: number;
+  omitted_minor_loss_issue_fact_count: number;
+  passthrough_count: number;
+  lossless_count: number;
+  controlled_loss_minor_count: number;
+  controlled_loss_major_count: number;
+  explicit_reject_count: number;
+  fatal_error_count: number;
+  observation_degraded_count: number;
+  highest_outcome: TransformOutcome;
+}
+
+export interface TransformIssueDiagnosticDetail {
+  segment: TransformSegment;
+  phase: TransformPhase;
+  semantic_unit: TransformSemanticUnit;
+  outcome: TransformIssueOutcome;
+  action: TransformAction;
+  reason_code: TransformReasonCode;
+  occurrence_count: number;
+  first_internal_sequence: number;
+  failure_origin: TransformFailureOrigin | null;
+}
+
 export interface CollectionTruncatedDiagnosticDetail {
-  limit: 256;
+  limit: 128;
   observed: number;
   recorded: number;
   omitted: number;
@@ -440,15 +603,46 @@ export type RequestDiagnosticEvent =
     >
   | RequestDiagnosticEventOf<"PATCH_CONFLICT", PatchConflictDiagnosticDetail>
   | RequestDiagnosticEventOf<
+      "TRANSFORM_SEGMENT_SUMMARIZED",
+      TransformSegmentSummaryDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<
+      "TRANSFORM_ISSUE_GROUPED",
+      TransformIssueDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<
       "COLLECTION_TRUNCATED",
       CollectionTruncatedDiagnosticDetail
     >;
 
+export interface TransformSegmentContext {
+  segment: "REQUEST";
+  status: TransformSegmentStatus;
+}
+
+export type TransformResponseSegmentContext =
+  | {
+      segment: null;
+      status: "NOT_REACHED";
+    }
+  | {
+      segment: "NON_STREAM_RESPONSE" | "STREAM_RESPONSE";
+      status: TransformSegmentStatus;
+    };
+
+export interface TransformContext {
+  downstream_protocol: DownstreamProtocol;
+  upstream_protocol: UpstreamProtocol | null;
+  request_segment: TransformSegmentContext;
+  response_segment: TransformResponseSegmentContext;
+}
+
 export interface RequestDiagnosticTimeline {
-  diagnostics_schema_version: 1;
+  diagnostics_schema_version: 2;
   request_id: string;
   event_count: number;
   has_truncation: boolean;
+  transform_context: TransformContext;
   events: RequestDiagnosticEvent[];
 }
 

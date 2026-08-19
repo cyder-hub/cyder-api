@@ -1,6 +1,9 @@
 import type {
   DiagnosticEventKind,
   RequestDiagnosticEvent,
+  RequestDiagnosticTimeline,
+  TransformSegment,
+  TransformSegmentStatus,
 } from "@/services/types";
 
 export interface DiagnosticFieldPresentation {
@@ -33,6 +36,7 @@ export const diagnosticKindIsProblem = (kind: DiagnosticEventKind) => {
     case "GOVERNANCE_FAILED":
     case "PROVIDER_KEY_SELECTION_FAILED":
     case "PATCH_CONFLICT":
+    case "TRANSFORM_ISSUE_GROUPED":
     case "COLLECTION_TRUNCATED":
       return true;
     case "SOURCE_SELECTED":
@@ -43,6 +47,7 @@ export const diagnosticKindIsProblem = (kind: DiagnosticEventKind) => {
     case "PATCH_LAYER":
     case "PATCH_RULE_APPLIED":
     case "PATCH_RULE_OVERRIDDEN":
+    case "TRANSFORM_SEGMENT_SUMMARIZED":
       return false;
     default: {
       const unsupported: never = kind;
@@ -174,6 +179,42 @@ export const diagnosticFields = (
         }),
         enumField("targetRelation", event.detail.target_relation),
       ];
+    case "TRANSFORM_SEGMENT_SUMMARIZED":
+      return [
+        enumField("segment", event.detail.segment),
+        field("totalFactCount", event.detail.total_fact_count),
+        field("internalRetainedCount", event.detail.internal_retained_count),
+        field("internalDroppedCount", event.detail.internal_dropped_count),
+        field("issueGroupRetainedCount", event.detail.issue_group_retained_count),
+        field("omittedFatalIssueFactCount", event.detail.omitted_fatal_issue_fact_count),
+        field("omittedRejectIssueFactCount", event.detail.omitted_reject_issue_fact_count),
+        field("omittedMajorLossIssueFactCount", event.detail.omitted_major_loss_issue_fact_count),
+        field(
+          "omittedObservationDegradedIssueFactCount",
+          event.detail.omitted_observation_degraded_issue_fact_count,
+        ),
+        field("omittedMinorLossIssueFactCount", event.detail.omitted_minor_loss_issue_fact_count),
+        field("passthroughCount", event.detail.passthrough_count),
+        field("losslessCount", event.detail.lossless_count),
+        field("controlledLossMinorCount", event.detail.controlled_loss_minor_count),
+        field("controlledLossMajorCount", event.detail.controlled_loss_major_count),
+        field("explicitRejectCount", event.detail.explicit_reject_count),
+        field("fatalErrorCount", event.detail.fatal_error_count),
+        field("observationDegradedCount", event.detail.observation_degraded_count),
+        enumField("highestOutcome", event.detail.highest_outcome),
+      ];
+    case "TRANSFORM_ISSUE_GROUPED":
+      return [
+        enumField("segment", event.detail.segment),
+        enumField("phase", event.detail.phase),
+        enumField("semanticUnit", event.detail.semantic_unit),
+        enumField("outcome", event.detail.outcome),
+        enumField("action", event.detail.action),
+        enumField("reasonCode", event.detail.reason_code),
+        field("occurrenceCount", event.detail.occurrence_count),
+        field("firstInternalSequence", event.detail.first_internal_sequence),
+        enumField("failureOrigin", event.detail.failure_origin),
+      ];
     case "COLLECTION_TRUNCATED":
       return [
         field("limit", event.detail.limit),
@@ -190,6 +231,80 @@ export const diagnosticFields = (
 };
 
 export const timelineDecisionEvents = (events: RequestDiagnosticEvent[]) => events;
+
+export type TransformDiagnosticEvent = Extract<
+  RequestDiagnosticEvent,
+  { kind: "TRANSFORM_SEGMENT_SUMMARIZED" | "TRANSFORM_ISSUE_GROUPED" }
+>;
+export type TransformSummaryEvent = Extract<
+  TransformDiagnosticEvent,
+  { kind: "TRANSFORM_SEGMENT_SUMMARIZED" }
+>;
+export type TransformIssueEvent = Extract<
+  TransformDiagnosticEvent,
+  { kind: "TRANSFORM_ISSUE_GROUPED" }
+>;
+
+export interface TransformSegmentView {
+  key: string;
+  segment: TransformSegment | null;
+  status: TransformSegmentStatus;
+  summary: TransformSummaryEvent | null;
+  issues: TransformIssueEvent[];
+}
+
+export const transformDiagnosticEvents = (
+  events: RequestDiagnosticEvent[],
+): TransformDiagnosticEvent[] =>
+  events.filter(
+    (event): event is TransformDiagnosticEvent => event.scope === "TRANSFORM",
+  );
+
+export const transformEventsForSegment = (
+  events: TransformDiagnosticEvent[],
+  segment: TransformSegment,
+) => events.filter((event) => event.detail.segment === segment);
+
+export const transformSegmentViews = (
+  diagnostics: RequestDiagnosticTimeline,
+): TransformSegmentView[] => {
+  const events = transformDiagnosticEvents(diagnostics.events);
+  const context = diagnostics.transform_context;
+  return [context.request_segment, context.response_segment].map(
+    (segmentContext, index) => {
+      const segment = segmentContext.segment;
+      const segmentEvents = segment
+        ? transformEventsForSegment(events, segment)
+        : [];
+      return {
+        key: segment ?? `response-${index}`,
+        segment,
+        status: segmentContext.status,
+        summary:
+          segmentEvents.find(
+            (event): event is TransformSummaryEvent =>
+              event.kind === "TRANSFORM_SEGMENT_SUMMARIZED",
+          ) ?? null,
+        issues: segmentEvents.filter(
+          (event): event is TransformIssueEvent =>
+            event.kind === "TRANSFORM_ISSUE_GROUPED",
+        ),
+      };
+    },
+  );
+};
+
+export const transformOmittedIssueFactCount = (
+  detail: Extract<
+    TransformSummaryEvent,
+    { kind: "TRANSFORM_SEGMENT_SUMMARIZED" }
+  >["detail"],
+) =>
+  detail.omitted_fatal_issue_fact_count +
+  detail.omitted_reject_issue_fact_count +
+  detail.omitted_major_loss_issue_fact_count +
+  detail.omitted_observation_degraded_issue_fact_count +
+  detail.omitted_minor_loss_issue_fact_count;
 
 export const patchDiagnosticEvents = (events: RequestDiagnosticEvent[]) =>
   events.filter(

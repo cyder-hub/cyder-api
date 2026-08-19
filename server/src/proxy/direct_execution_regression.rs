@@ -42,7 +42,7 @@ use super::{
 use crate::{
     config::{
         ClientIdentityConfig, DatabaseIoConfig, EvidenceWriterConfig, OutboundHttpConfig,
-        ProxyRequestConfig,
+        ProxyRequestConfig, ProxyTimeoutConfig,
     },
     cost::{CostSnapshot, MeterKey},
     database::{
@@ -1575,6 +1575,15 @@ impl RouterFixture {
         self.app_state = Arc::new(app_state);
     }
 
+    fn replace_proxy_request_config_for_timeout_test(&mut self, proxy_request: ProxyRequestConfig) {
+        let mut app_state = (*self.app_state).clone();
+        app_state.infra = Arc::new(AppInfra::new_with_unvalidated_proxy_request_for_test(
+            OutboundHttpConfig::default(),
+            proxy_request,
+        ));
+        self.app_state = Arc::new(app_state);
+    }
+
     async fn replace_default_source_profile(
         &self,
         base_url: &str,
@@ -2418,6 +2427,30 @@ fn sse_proxy_config(
         .validate()
         .expect("test SSE response limits should validate");
     config
+}
+
+fn response_idle_timeout_proxy_config() -> ProxyRequestConfig {
+    ProxyRequestConfig {
+        timeouts: ProxyTimeoutConfig {
+            request_send_seconds: 5,
+            first_byte_seconds: 5,
+            response_idle_seconds: 1,
+            total_seconds: 5,
+        },
+        ..ProxyRequestConfig::default()
+    }
+}
+
+fn terminal_delivery_timeout_proxy_config() -> ProxyRequestConfig {
+    ProxyRequestConfig {
+        timeouts: ProxyTimeoutConfig {
+            request_send_seconds: 5,
+            first_byte_seconds: 5,
+            response_idle_seconds: 5,
+            total_seconds: 1,
+        },
+        ..ProxyRequestConfig::default()
+    }
 }
 
 fn parse_downstream_sse_events(body: &[u8]) -> Vec<SseEvent> {
@@ -5003,6 +5036,34 @@ fn r3_19_gemini_tool_and_reasoning_streams_preserve_ids_signatures_and_native_de
             assert_eq!(log.total_tokens, Some(7));
             assert_eq!(log.reasoning_tokens, Some(2));
             assert!(log.error_code.is_none());
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("Gemini stream loss diagnostics should query");
+            let stream_summary = diagnostics
+                .transform_segments
+                .iter()
+                .find(|segment| segment.segment == "STREAM_RESPONSE")
+                .expect("Gemini signature drops should persist one stream Summary");
+            assert_eq!(stream_summary.highest_outcome, "CONTROLLED_LOSS_MINOR");
+            let stream_issues = diagnostics
+                .transform_issues
+                .iter()
+                .filter(|issue| issue.segment == "STREAM_RESPONSE")
+                .collect::<Vec<_>>();
+            assert!(!stream_issues.is_empty());
+            assert!(stream_issues.iter().all(|issue| {
+                issue.outcome == "CONTROLLED_LOSS_MINOR" && issue.failure_origin.is_none()
+            }));
+            assert!(
+                !format!(
+                    "{:?}{:?}",
+                    diagnostics.transform_segments, diagnostics.transform_issues
+                )
+                .contains("sig-reasoning")
+            );
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(captured.len(), 1);
@@ -13269,6 +13330,51 @@ fn tool_request_is_not_rejected_by_model_capability_flags() {
 }
 
 #[test]
+fn same_wire_non_stream_normal_response_remains_sparse() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream =
+            TestUpstream::spawn_json(StatusCode::OK, fixture.non_stream.upstream_response.clone())
+                .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("same-wire response should read");
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &log.request_id,
+        )
+        .await
+        .expect("same-wire diagnostics should query");
+        assert!(
+            diagnostics
+                .transform_segments
+                .iter()
+                .all(|segment| segment.segment != "NON_STREAM_RESPONSE")
+        );
+        assert!(
+            diagnostics
+                .transform_issues
+                .iter()
+                .all(|issue| issue.segment != "NON_STREAM_RESPONSE")
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
 fn same_wire_non_stream_observation_failure_preserves_upstream_bytes() {
     let (name, fixture) = fixtures()
         .into_iter()
@@ -13298,9 +13404,268 @@ fn same_wire_non_stream_observation_failure_preserves_upstream_bytes() {
         assert!(log.error_code.is_none());
         assert_eq!(log.upstream_http_status, Some(200));
         assert_eq!(upstream.requests().await.len(), 1);
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &log.request_id,
+        )
+        .await
+        .expect("same-wire request diagnostics should query");
+        assert!(
+            diagnostics
+                .transform_segments
+                .iter()
+                .all(|segment| segment.segment != "REQUEST")
+        );
+        assert!(
+            diagnostics
+                .transform_issues
+                .iter()
+                .all(|issue| issue.segment != "REQUEST")
+        );
+        let response_summary = diagnostics
+            .transform_segments
+            .iter()
+            .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
+            .expect("same-wire observation degradation should persist a response summary");
+        assert_eq!(response_summary.highest_outcome, "OBSERVATION_DEGRADED");
+        assert_eq!(response_summary.observation_degraded_count, 1);
+        let response_issues = diagnostics
+            .transform_issues
+            .iter()
+            .filter(|issue| issue.segment == "NON_STREAM_RESPONSE")
+            .collect::<Vec<_>>();
+        assert_eq!(response_issues.len(), 1);
+        assert_eq!(response_issues[0].outcome, "OBSERVATION_DEGRADED");
+        assert_eq!(response_issues[0].failure_origin, None);
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
+}
+
+#[test]
+fn same_wire_non_stream_missing_usage_persists_degraded_observation() {
+    const PRIVATE_TEXT: &str = "missing-usage-private-response-text";
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn_json(
+            StatusCode::OK,
+            json!({
+                "id":"chatcmpl_missing_usage",
+                "object":"chat.completion",
+                "created":1,
+                "model":"openai-model",
+                "choices":[{
+                    "index":0,
+                    "message":{"role":"assistant","content":PRIVATE_TEXT},
+                    "finish_reason":"stop"
+                }]
+            }),
+        )
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("missing-usage response should read");
+        assert!(String::from_utf8_lossy(&body).contains(PRIVATE_TEXT));
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert!(log.total_tokens.is_none());
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &log.request_id,
+        )
+        .await
+        .expect("missing-usage diagnostics should query");
+        let response_summary = diagnostics
+            .transform_segments
+            .iter()
+            .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
+            .expect("missing usage should persist a response summary");
+        assert_eq!(response_summary.highest_outcome, "OBSERVATION_DEGRADED");
+        let issues = diagnostics
+            .transform_issues
+            .iter()
+            .filter(|issue| issue.segment == "NON_STREAM_RESPONSE")
+            .collect::<Vec<_>>();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].semantic_unit, "USAGE");
+        assert_eq!(issues[0].outcome, "OBSERVATION_DEGRADED");
+        assert_eq!(issues[0].reason_code, "UPSTREAM_USAGE_MISSING");
+        assert_eq!(issues[0].failure_origin, None);
+        assert!(
+            !format!(
+                "{:?}{:?}",
+                diagnostics.transform_segments, diagnostics.transform_issues
+            )
+            .contains(PRIVATE_TEXT)
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn cross_wire_non_stream_minor_loss_is_persisted_without_payload() {
+    const PRIVATE_SIGNATURE: &str = "non-stream-private-thinking-signature";
+    let (_, fixture) = anthropic_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
+        .expect("OpenAI downstream to Anthropic target fixture");
+    run_case(
+        "non-stream-response-minor-loss",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                json!({
+                    "id":"msg_non_stream_loss",
+                    "type":"message",
+                    "role":"assistant",
+                    "content":[
+                        {"type":"thinking","thinking":"reasoning","signature":PRIVATE_SIGNATURE},
+                        {"type":"text","text":"public answer"}
+                    ],
+                    "model":"anthropic-model",
+                    "stop_reason":"end_turn",
+                    "stop_sequence":null,
+                    "usage":{"input_tokens":11,"output_tokens":7}
+                }),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("minor-loss response should read");
+            assert!(!String::from_utf8_lossy(&body).contains(PRIVATE_SIGNATURE));
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &log.request_id,
+            )
+            .await
+            .expect("minor-loss response diagnostics should query");
+            let response_summary = diagnostics
+                .transform_segments
+                .iter()
+                .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
+                .expect("minor loss should persist a response summary");
+            assert_eq!(response_summary.highest_outcome, "CONTROLLED_LOSS_MINOR");
+            let issues = diagnostics
+                .transform_issues
+                .iter()
+                .filter(|issue| issue.segment == "NON_STREAM_RESPONSE")
+                .collect::<Vec<_>>();
+            assert!(!issues.is_empty());
+            assert!(issues.iter().all(|issue| {
+                issue.outcome == "CONTROLLED_LOSS_MINOR" && issue.failure_origin.is_none()
+            }));
+            assert!(
+                issues
+                    .iter()
+                    .any(|issue| issue.semantic_unit == "REASONING_CONTENT")
+            );
+            assert!(
+                !format!(
+                    "{:?}{:?}",
+                    diagnostics.transform_segments, diagnostics.transform_issues
+                )
+                .contains(PRIVATE_SIGNATURE)
+            );
+            assert_eq!(upstream.requests().await.len(), 1);
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        },
+    );
+}
+
+#[test]
+fn cross_wire_non_stream_target_reject_is_persisted_after_one_upstream_call() {
+    let (_, fixture) = gemini_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
+        .expect("OpenAI downstream to Gemini target fixture");
+    run_case(
+        "non-stream-response-target-reject",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                json!({
+                    "responseId":"gemini_media_reject",
+                    "candidates":[{
+                        "index":0,
+                        "content":{"role":"model","parts":[{
+                            "inlineData":{"mimeType":"audio/wav","data":"AA=="}
+                        }]},
+                        "finishReason":"STOP"
+                    }],
+                    "usageMetadata":{
+                        "promptTokenCount":1,
+                        "candidatesTokenCount":2,
+                        "totalTokenCount":3
+                    }
+                }),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let request_id = assert_downstream_request_identity(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("target rejection response should read");
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("target rejection RequestRecord should persist");
+            assert_eq!(record.terminal_stage, ExecutionStage::Capability);
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("target rejection diagnostics should query");
+            let response_summary = diagnostics
+                .transform_segments
+                .iter()
+                .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
+                .expect("target rejection should persist a response summary");
+            assert_eq!(response_summary.highest_outcome, "EXPLICIT_REJECT");
+            let issues = diagnostics
+                .transform_issues
+                .iter()
+                .filter(|issue| issue.segment == "NON_STREAM_RESPONSE")
+                .collect::<Vec<_>>();
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].outcome, "EXPLICIT_REJECT");
+            assert_eq!(issues[0].action, "REJECT");
+            assert_eq!(
+                issues[0].failure_origin.as_deref(),
+                Some("TARGET_CAPABILITY")
+            );
+            assert_eq!(upstream.requests().await.len(), 1);
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        },
+    );
 }
 
 #[test]
@@ -13366,6 +13731,30 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
         assert!(record.total_tokens.is_none());
         assert!(record.estimated_cost_nanos.is_none());
         assert_eq!(upstream.requests().await.len(), 1, "no retry or fallback");
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("cross-wire response failure diagnostics should query");
+        let response_summary = diagnostics
+            .transform_segments
+            .iter()
+            .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
+            .expect("cross-wire decode failure should persist a response summary");
+        assert_eq!(response_summary.highest_outcome, "FATAL_ERROR");
+        let response_issues = diagnostics
+            .transform_issues
+            .iter()
+            .filter(|issue| issue.segment == "NON_STREAM_RESPONSE")
+            .collect::<Vec<_>>();
+        assert_eq!(response_issues.len(), 1);
+        assert_eq!(response_issues[0].outcome, "FATAL_ERROR");
+        assert_eq!(response_issues[0].action, "TERMINATE");
+        assert_eq!(
+            response_issues[0].failure_origin.as_deref(),
+            Some("UPSTREAM_PAYLOAD")
+        );
         assert_single_persisted_terminal_fact(
             &persisted_sink,
             ExecutionStage::UpstreamResponse,
@@ -13443,6 +13832,39 @@ fn retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata(
             Some("provider_default_transform")
         );
         assert!(log.error_code.is_none());
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &log.request_id,
+        )
+        .await
+        .expect("controlled-loss request diagnostics should query");
+        let request_summary = diagnostics
+            .transform_segments
+            .iter()
+            .find(|segment| segment.segment == "REQUEST")
+            .expect("cross-wire controlled loss should persist a Request summary");
+        assert_eq!(request_summary.highest_outcome, "CONTROLLED_LOSS_MINOR");
+        assert_eq!(request_summary.issue_group_retained_count, 1);
+        let request_issues = diagnostics
+            .transform_issues
+            .iter()
+            .filter(|issue| issue.segment == "REQUEST")
+            .collect::<Vec<_>>();
+        assert_eq!(request_issues.len(), 1);
+        assert_eq!(request_issues[0].outcome, "CONTROLLED_LOSS_MINOR");
+        assert_eq!(request_issues[0].semantic_unit, "METADATA");
+        assert_eq!(request_issues[0].action, "DROP");
+        assert_eq!(request_issues[0].failure_origin, None);
+        let response_summary = diagnostics
+            .transform_segments
+            .iter()
+            .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
+            .expect("cross-wire response should persist a response summary");
+        assert!(response_summary.total_fact_count > 0);
+        assert!(matches!(
+            response_summary.highest_outcome.as_str(),
+            "LOSSLESS" | "CONTROLLED_LOSS_MINOR" | "CONTROLLED_LOSS_MAJOR"
+        ));
         {
             let contexts = persisted_sink.contexts.lock().await;
             assert_eq!(contexts.len(), 1);
@@ -13456,6 +13878,79 @@ fn retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata(
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
+}
+
+#[test]
+fn request_transform_explicit_reject_persists_before_zero_upstream_calls() {
+    let (_, fixture) = responses_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Responses)
+        .expect("Responses same-wire fixture");
+    run_case(
+        "request-transform-explicit-reject",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            router
+                .app_state
+                .secret_encryption
+                .reset_decrypt_call_count();
+            let mut request = fixture.request.downstream.clone();
+            request["store"] = json!(true);
+
+            let response = router.send(&fixture, false, &request).await;
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let request_id = assert_downstream_request_identity(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("request Transform rejection response should read");
+            assert!(upstream.requests().await.is_empty());
+            assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("request Transform rejection should persist RequestRecord");
+            assert_eq!(record.terminal_stage, ExecutionStage::Parse);
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("request Transform rejection diagnostics should query");
+            let request_summary = diagnostics
+                .transform_segments
+                .iter()
+                .find(|segment| segment.segment == "REQUEST")
+                .expect("explicit reject should persist a Request summary");
+            assert_eq!(request_summary.highest_outcome, "EXPLICIT_REJECT");
+            let request_issues = diagnostics
+                .transform_issues
+                .iter()
+                .filter(|issue| issue.segment == "REQUEST")
+                .collect::<Vec<_>>();
+            assert_eq!(request_issues.len(), 1);
+            assert_eq!(request_issues[0].outcome, "EXPLICIT_REJECT");
+            assert_eq!(request_issues[0].action, "REJECT");
+            assert_eq!(
+                request_issues[0].failure_origin.as_deref(),
+                Some("DOWNSTREAM_INPUT")
+            );
+            assert!(diagnostics.transform_segments.iter().all(|segment| {
+                segment.segment != "NON_STREAM_RESPONSE" && segment.segment != "STREAM_RESPONSE"
+            }));
+            assert!(diagnostics.transform_issues.iter().all(|issue| {
+                issue.segment != "NON_STREAM_RESPONSE" && issue.segment != "STREAM_RESPONSE"
+            }));
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        },
+    );
 }
 
 #[test]
@@ -14306,7 +14801,7 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
         assert_eq!(diagnostics.patch_evaluations[0].relevant_layer_count, 1);
         assert_eq!(diagnostics.patch_layers.len(), 1);
         assert_eq!(diagnostics.patch_layers[0].rule_count, RULE_COUNT as i64);
-        assert_eq!(diagnostics.patch_rules.len(), 246);
+        assert_eq!(diagnostics.patch_rules.len(), 50);
         assert!(
             diagnostics
                 .patch_rules
@@ -14319,17 +14814,17 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
             .map(|rule| rule.application_order.expect("applied Rule order"))
             .collect::<Vec<_>>();
         orders.sort_unstable();
-        assert_eq!(orders, (1_i64..=246).collect::<Vec<_>>());
+        assert_eq!(orders, (1_i64..=50).collect::<Vec<_>>());
         assert_eq!(diagnostics.truncations.len(), 1);
         let truncation = &diagnostics.truncations[0];
-        assert_eq!(truncation.event_limit, 256);
+        assert_eq!(truncation.event_limit, 128);
         assert_eq!(truncation.observed, 306);
-        assert_eq!(truncation.recorded, 252);
-        assert_eq!(truncation.omitted, 54);
-        assert_eq!(truncation.omitted_applied, 54);
+        assert_eq!(truncation.recorded, 56);
+        assert_eq!(truncation.omitted, 250);
+        assert_eq!(truncation.omitted_applied, 250);
         assert_eq!(truncation.omitted_overridden, 0);
         assert_eq!(truncation.omitted_conflict, 0);
-        assert_eq!(diagnostics.events.len(), 253);
+        assert_eq!(diagnostics.events.len(), 57);
         assert_eq!(
             diagnostics.events.last().map(|event| event.kind.as_str()),
             Some("COLLECTION_TRUNCATED")
@@ -16841,19 +17336,53 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
             )
             .await
             .expect("successful Source diagnostics should persist");
+            let expected_events = match fixture.protocol {
+                DownstreamProtocol::Openai | DownstreamProtocol::Gemini => vec![
+                    (1, "ACL_ALLOWED"),
+                    (2, "SOURCE_SELECTED"),
+                    (3, "GOVERNANCE_ADMITTED"),
+                    (4, "PROVIDER_KEY_SELECTED"),
+                ],
+                DownstreamProtocol::Responses => vec![
+                    (1, "ACL_ALLOWED"),
+                    (2, "SOURCE_SELECTED"),
+                    (3, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (4, "GOVERNANCE_ADMITTED"),
+                    (5, "PROVIDER_KEY_SELECTED"),
+                    (6, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                ],
+                DownstreamProtocol::Anthropic => vec![
+                    (1, "ACL_ALLOWED"),
+                    (2, "SOURCE_SELECTED"),
+                    (3, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (4, "GOVERNANCE_ADMITTED"),
+                    (5, "PROVIDER_KEY_SELECTED"),
+                    (6, "TRANSFORM_ISSUE_GROUPED"),
+                    (7, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                ],
+            };
             assert_eq!(
                 diagnostics
                     .events
                     .iter()
                     .map(|event| (event.sequence, event.kind.as_str()))
                     .collect::<Vec<_>>(),
-                vec![
-                    (1, "ACL_ALLOWED"),
-                    (2, "SOURCE_SELECTED"),
-                    (3, "GOVERNANCE_ADMITTED"),
-                    (4, "PROVIDER_KEY_SELECTED"),
-                ],
+                expected_events,
                 "{name}"
+            );
+            assert_eq!(
+                diagnostics.transform_segments.len(),
+                if expected_reason == "protocol_match" {
+                    0
+                } else {
+                    2
+                },
+                "{name}: same-Wire remains sparse and cross-Wire records both segments"
+            );
+            assert_eq!(
+                diagnostics.transform_issues.len(),
+                usize::from(fixture.protocol == DownstreamProtocol::Anthropic),
+                "{name}: only the Anthropic response records its expected grouped issue"
             );
             assert_eq!(diagnostics.acls.len(), 1, "{name}");
             assert!(diagnostics.acls[0].allowed, "{name}");
@@ -18508,6 +19037,38 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
                 Some(i64::from(fixture.usage.total)),
                 "{name}"
             );
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("successful stream diagnostics should query");
+            assert!(
+                diagnostics
+                    .transform_segments
+                    .iter()
+                    .all(|segment| segment.segment != "NON_STREAM_RESPONSE"),
+                "{name}: stream execution must never persist a non-stream segment"
+            );
+            let upstream_protocol =
+                upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+            let stream_segments = diagnostics
+                .transform_segments
+                .iter()
+                .filter(|segment| segment.segment == "STREAM_RESPONSE")
+                .collect::<Vec<_>>();
+            if crate::service::transform::protocols_share_wire_format(
+                fixture.protocol,
+                upstream_protocol,
+            ) {
+                assert!(
+                    stream_segments.is_empty(),
+                    "{name}: same-wire normal is sparse"
+                );
+            } else {
+                assert_eq!(stream_segments.len(), 1, "{name}: one stream summary");
+                assert!(stream_segments[0].total_fact_count > 0, "{name}");
+            }
             upstream.shutdown().await;
         });
     }
@@ -20633,6 +21194,29 @@ fn successful_stream_without_upstream_usage_keeps_tokens_unknown() {
         assert_eq!(log.total_input_tokens, None);
         assert_eq!(log.total_output_tokens, None);
         assert_eq!(log.total_tokens, None);
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &log.request_id,
+        )
+        .await
+        .expect("missing stream usage diagnostics should query");
+        let stream_summary = diagnostics
+            .transform_segments
+            .iter()
+            .find(|segment| segment.segment == "STREAM_RESPONSE")
+            .expect("missing stream usage should persist one Summary");
+        assert_eq!(stream_summary.highest_outcome, "OBSERVATION_DEGRADED");
+        let usage_issues = diagnostics
+            .transform_issues
+            .iter()
+            .filter(|issue| {
+                issue.segment == "STREAM_RESPONSE"
+                    && issue.semantic_unit == "USAGE"
+                    && issue.reason_code == "UPSTREAM_USAGE_MISSING"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(usage_issues.len(), 1);
+        assert_eq!(usage_issues[0].failure_origin, None);
         upstream.shutdown().await;
     });
 }
@@ -20760,6 +21344,30 @@ fn four_public_protocols_emit_one_native_terminal_on_cross_wire_stream_decode_fa
                 Some("upstream_response_error"),
                 "{name}"
             );
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("stream decode failure diagnostics should query");
+            let stream_summary = diagnostics
+                .transform_segments
+                .iter()
+                .find(|segment| segment.segment == "STREAM_RESPONSE")
+                .expect("stream decode failure should persist one Summary");
+            assert_eq!(stream_summary.highest_outcome, "FATAL_ERROR", "{name}");
+            let stream_issues = diagnostics
+                .transform_issues
+                .iter()
+                .filter(|issue| issue.segment == "STREAM_RESPONSE")
+                .collect::<Vec<_>>();
+            assert_eq!(stream_issues.len(), 1, "{name}");
+            assert_eq!(stream_issues[0].outcome, "FATAL_ERROR", "{name}");
+            assert_eq!(
+                stream_issues[0].failure_origin.as_deref(),
+                Some("UPSTREAM_PAYLOAD"),
+                "{name}"
+            );
             assert_single_persisted_terminal_fact(
                 &persisted_sink,
                 ExecutionStage::UpstreamResponse,
@@ -20852,6 +21460,30 @@ fn cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_res
             log.source_selection_reason.as_deref(),
             Some("provider_default_transform")
         );
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("stream target rejection diagnostics should query");
+        let stream_summary = diagnostics
+            .transform_segments
+            .iter()
+            .find(|segment| segment.segment == "STREAM_RESPONSE")
+            .expect("stream target rejection should persist one Summary");
+        assert_eq!(stream_summary.highest_outcome, "EXPLICIT_REJECT");
+        let stream_issues = diagnostics
+            .transform_issues
+            .iter()
+            .filter(|issue| issue.segment == "STREAM_RESPONSE")
+            .collect::<Vec<_>>();
+        assert_eq!(stream_issues.len(), 1);
+        assert_eq!(stream_issues[0].outcome, "EXPLICIT_REJECT");
+        assert_eq!(stream_issues[0].action, "REJECT");
+        assert_eq!(
+            stream_issues[0].failure_origin.as_deref(),
+            Some("TARGET_CAPABILITY")
+        );
         assert_single_persisted_terminal_fact(
             &persisted_sink,
             ExecutionStage::Capability,
@@ -20864,6 +21496,94 @@ fn cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_res
             1,
             "target rejection must not switch Source, retry, or fall back"
         );
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn unconsumed_transform_terminal_times_out_after_snapshot_without_double_finish() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: GoldenEvent {
+                event: None,
+                data: json!({
+                    "candidates":[{
+                        "index":0,
+                        "content":{"role":"model","parts":[{
+                            "inlineData":{"mimeType":"image/png","data":"AA=="}
+                        }]}
+                    }]
+                }),
+            },
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let source_id = router
+            .replace_default_source_profile(&upstream.base_url, UpstreamProfileType::Gemini)
+            .await;
+        router.replace_proxy_request_config_for_timeout_test(
+            terminal_delivery_timeout_proxy_config(),
+        );
+        let persisted_sink = router.install_recording_persisted_sink();
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let mut body = response.into_body().into_data_stream();
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        let terminal = timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("unconsumed terminal delivery should time out")
+            .expect("timed out Body should expose one terminal error");
+        assert!(terminal.is_err());
+        dropped.wait().await;
+
+        let log = router
+            .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
+            .await;
+        assert_eq!(log.request_id, request_id);
+        assert_eq!(log.error_code.as_deref(), Some("upstream_timeout_error"));
+        assert_eq!(log.terminal_stage, ExecutionStage::DownstreamSend);
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("unconsumed transform terminal diagnostics should query");
+        let stream_summary = diagnostics
+            .transform_segments
+            .iter()
+            .find(|segment| segment.segment == "STREAM_RESPONSE")
+            .expect("transform rejection snapshot must precede terminal delivery");
+        assert_eq!(stream_summary.highest_outcome, "EXPLICIT_REJECT");
+        let stream_issues = diagnostics
+            .transform_issues
+            .iter()
+            .filter(|issue| issue.segment == "STREAM_RESPONSE")
+            .collect::<Vec<_>>();
+        assert_eq!(stream_issues.len(), 1);
+        assert_eq!(
+            stream_issues[0].failure_origin.as_deref(),
+            Some("TARGET_CAPABILITY")
+        );
+        assert_single_persisted_terminal_fact(
+            &persisted_sink,
+            ExecutionStage::DownstreamSend,
+            ResponseVisibility::HeadersCommitted,
+        )
+        .await;
+        router.wait_for_api_key_lease_release().await;
+        assert_eq!(router.request_records().await.len(), 1);
+        assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -23032,6 +23752,41 @@ fn direct_execution_regression_client_cancellation_closes_upstream_and_logs_canc
                 "{name}: cancelled stream must persist the bounded public summary"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, name);
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("cancelled stream diagnostics should query");
+            assert!(
+                diagnostics
+                    .transform_segments
+                    .iter()
+                    .all(|segment| segment.segment != "NON_STREAM_RESPONSE"),
+                "{name}"
+            );
+            let upstream_protocol =
+                upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+            let stream_segments = diagnostics
+                .transform_segments
+                .iter()
+                .filter(|segment| segment.segment == "STREAM_RESPONSE")
+                .collect::<Vec<_>>();
+            if crate::service::transform::protocols_share_wire_format(
+                fixture.protocol,
+                upstream_protocol,
+            ) {
+                assert!(
+                    stream_segments.is_empty(),
+                    "{name}: cancellation must not infer unformed same-wire issues"
+                );
+            } else {
+                assert_eq!(
+                    stream_segments.len(),
+                    1,
+                    "{name}: cancellation should retain facts formed before drop"
+                );
+            }
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(name).await;
             assert_eq!(
@@ -23049,6 +23804,89 @@ fn direct_execution_regression_client_cancellation_closes_upstream_and_logs_canc
             upstream.shutdown().await;
         });
     }
+}
+
+#[test]
+fn cross_wire_stream_response_idle_timeout_preserves_only_formed_transform_facts() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "responses")
+        .expect("Responses downstream to OpenAI target fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: fixture.cancellation.first_upstream_event.clone(),
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router.replace_proxy_request_config_for_timeout_test(response_idle_timeout_proxy_config());
+        let persisted_sink = router.install_recording_persisted_sink();
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let mut body = response.into_body().into_data_stream();
+        let first = timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("first transformed frame deadline")
+            .expect("first transformed frame")
+            .expect("first transformed frame should be readable");
+        assert!(!first.is_empty());
+        let mut additional_successful_frames = 0;
+        loop {
+            let terminal = timeout(WAIT_TIMEOUT, body.next())
+                .await
+                .expect("response idle timeout should terminate Body");
+            match terminal {
+                Some(Ok(frame)) => {
+                    assert!(!frame.is_empty());
+                    additional_successful_frames += 1;
+                }
+                Some(Err(_)) => break,
+                None => panic!("response idle timeout must surface one Body error"),
+            }
+        }
+        assert!(additional_successful_frames <= 4);
+        dropped.wait().await;
+
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(log.request_id, request_id);
+        assert_eq!(log.error_code.as_deref(), Some("upstream_timeout_error"));
+        assert_eq!(log.terminal_stage, ExecutionStage::UpstreamResponse);
+        assert_eq!(log.visibility, ResponseVisibility::BodyStarted);
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("stream timeout diagnostics should query");
+        let stream_segments = diagnostics
+            .transform_segments
+            .iter()
+            .filter(|segment| segment.segment == "STREAM_RESPONSE")
+            .collect::<Vec<_>>();
+        assert_eq!(stream_segments.len(), 1);
+        assert!(stream_segments[0].total_fact_count > 0);
+        assert!(
+            diagnostics
+                .transform_segments
+                .iter()
+                .all(|segment| segment.segment != "NON_STREAM_RESPONSE")
+        );
+        assert_single_persisted_terminal_fact(
+            &persisted_sink,
+            ExecutionStage::UpstreamResponse,
+            ResponseVisibility::BodyStarted,
+        )
+        .await;
+        router.wait_for_api_key_lease_release().await;
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
 }
 
 #[test]
@@ -23165,6 +24003,15 @@ fn direct_execution_stream_interruption_before_first_chunk_is_headers_committed(
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.total_tokens.is_none());
         assert!(record.estimated_cost_nanos.is_none());
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("pre-first-chunk diagnostics should query");
+        assert!(diagnostics.transform_segments.iter().all(|segment| {
+            segment.segment != "STREAM_RESPONSE" && segment.segment != "NON_STREAM_RESPONSE"
+        }));
         assert_single_persisted_terminal_fact(
             &persisted_sink,
             ExecutionStage::UpstreamResponse,

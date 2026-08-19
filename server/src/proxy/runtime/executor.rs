@@ -8,7 +8,7 @@ use crate::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
         auth::admit_api_key_request_with_evidence,
         cancellation::ProxyCancellationContext,
-        logging::{TransformLogStage, log_transform_failure, log_transform_summary},
+        logging::{log_transform_failure, log_transform_summary},
         request_context::ProxyRequestContext,
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
@@ -40,11 +40,12 @@ use crate::{
         },
         provider_http::normalize_provider_base_url,
         request_evidence::{
-            DiagnosticDetailV1, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
+            DiagnosticDetailV2, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
             ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, ProviderKeySnapshot,
-            RequestEvidenceHandle, normalize_url,
+            RequestEvidenceHandle, TransformSegmentV2, normalize_url,
         },
         runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
+        transform::{TransformFailure, TransformOutcomeSummary, protocols_share_wire_format},
         upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
     },
 };
@@ -129,7 +130,7 @@ fn provider_key_selection_error(failure: ProviderKeySelectionFailure) -> Provide
     }
 }
 
-fn record_provider_key_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV1) {
+fn record_provider_key_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV2) {
     let kind = detail.kind().as_str();
     match evidence.record_diagnostic(ExecutionStage::Materialize, detail) {
         Ok(true) => {}
@@ -143,6 +144,37 @@ fn record_provider_key_diagnostic(evidence: &RequestEvidenceHandle, detail: Diag
             event_kind = kind,
             error = error.to_string(),
         ),
+    }
+}
+
+fn record_request_transform_diagnostics(
+    context: &crate::proxy::logging::RequestEvidenceContext,
+    summary: &TransformOutcomeSummary,
+    failure: Option<&TransformFailure>,
+) -> bool {
+    match context.evidence.record_transform_diagnostics(
+        TransformSegmentV2::Request,
+        protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
+        summary,
+        failure,
+    ) {
+        Ok(true) => true,
+        Ok(false) => {
+            crate::warn_event!(
+                "persistence.request_transform_diagnostic_not_recorded",
+                segment = "REQUEST",
+                reason = "duplicate_or_terminal",
+            );
+            false
+        }
+        Err(error) => {
+            crate::error_event!(
+                "persistence.request_transform_diagnostic_invalid",
+                segment = "REQUEST",
+                error = error.to_string(),
+            );
+            false
+        }
     }
 }
 
@@ -326,16 +358,22 @@ pub(in crate::proxy) async fn execute_request(
             *is_stream,
         ) {
             Ok(transformed) => {
+                record_request_transform_diagnostics(&evidence_context, &transformed.summary, None);
                 log_transform_summary(
-                    TransformLogStage::Request,
+                    TransformSegmentV2::Request,
                     &evidence_context,
                     &transformed.summary,
                 );
                 *data = transformed.value;
             }
             Err(failure) => {
+                record_request_transform_diagnostics(
+                    &evidence_context,
+                    &failure.transform_failure.summary,
+                    Some(&failure.transform_failure),
+                );
                 log_transform_failure(
-                    TransformLogStage::Request,
+                    TransformSegmentV2::Request,
                     &evidence_context,
                     &failure.transform_failure,
                 );
@@ -494,7 +532,7 @@ pub(in crate::proxy) async fn execute_request(
             Ok(ProviderCredentialSelectionOutcome::Selected(credential)) => {
                 record_provider_key_diagnostic(
                     &evidence_context.evidence,
-                    DiagnosticDetailV1::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                    DiagnosticDetailV2::ProviderKeySelected(ProviderKeySelectedDetailV1 {
                         strategy: provider_key_selection_strategy(credential.selection_strategy()),
                         eligible_count: credential.eligible_count(),
                         provider_key_id: credential.key_id(),
@@ -509,7 +547,7 @@ pub(in crate::proxy) async fn execute_request(
             }) => {
                 record_provider_key_diagnostic(
                     &evidence_context.evidence,
-                    DiagnosticDetailV1::ProviderKeySelectionFailed(
+                    DiagnosticDetailV2::ProviderKeySelectionFailed(
                         ProviderKeySelectionFailedDetailV1 {
                             strategy: provider_key_selection_strategy(strategy),
                             eligible_count,

@@ -29,7 +29,7 @@ pub(crate) enum EvidenceGapReason {
     RetryExhausted,
     PermanentPersistenceError,
     ConflictingTerminal,
-    LegacyRecordWithoutReceipt,
+    RecordWithoutReceipt,
     WorkerPanicked,
     AdmissionTaskUnavailable,
 }
@@ -47,7 +47,7 @@ impl EvidenceGapReason {
         Self::RetryExhausted,
         Self::PermanentPersistenceError,
         Self::ConflictingTerminal,
-        Self::LegacyRecordWithoutReceipt,
+        Self::RecordWithoutReceipt,
         Self::WorkerPanicked,
         Self::AdmissionTaskUnavailable,
     ];
@@ -64,7 +64,7 @@ impl EvidenceGapReason {
             Self::RetryExhausted => "retry_exhausted",
             Self::PermanentPersistenceError => "permanent_persistence_error",
             Self::ConflictingTerminal => "conflicting_terminal",
-            Self::LegacyRecordWithoutReceipt => "legacy_record_without_receipt",
+            Self::RecordWithoutReceipt => "record_without_receipt",
             Self::WorkerPanicked => "worker_panicked",
             Self::AdmissionTaskUnavailable => "admission_task_unavailable",
         }

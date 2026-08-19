@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 use reqwest::StatusCode;
 
@@ -7,7 +7,6 @@ use crate::{
     proxy::{
         ExecutionStage, ResponseVisibility,
         request_context::{ProxyRequestContext, RequestId},
-        runtime::route_resolver::SourceSelectionReason,
         runtime::transport::timing::TransportTimingState,
     },
     schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol},
@@ -15,12 +14,9 @@ use crate::{
         app_state::AppState,
         cache::types::{CacheApiKey, CacheCostCatalogVersion, CacheModel, CacheUpstreamSource},
         provider_http::normalize_provider_base_url,
-        request_evidence::{CostSummary, RequestEvidenceHandle, UsageSummary},
+        request_evidence::{CostSummary, RequestEvidenceHandle, TransformSegmentV2, UsageSummary},
         runtime::ApiKeyCompletionDelta,
-        transform::{
-            TransformAction, TransformFailure, TransformOutcomeKind, TransformOutcomeSummary,
-            TransformSemanticUnit, TransformSeverity,
-        },
+        transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
     },
     utils::{ID_GENERATOR, usage::UsageInfo},
 };
@@ -41,7 +37,6 @@ pub(crate) struct RequestEvidenceContext {
     pub request_id: RequestId,
     pub api_key_id: i64,
     pub source_id: i64,
-    pub source_selection_reason: Option<String>,
     pub source_profile_type: UpstreamProfileType,
     pub source_base_url: Option<String>,
     pub provider_api_key_id: Option<i64>,
@@ -79,7 +74,6 @@ impl RequestEvidenceContext {
         request_context: &ProxyRequestContext,
         downstream_protocol: DownstreamProtocol,
         upstream_protocol: UpstreamProtocol,
-        selection_reason: SourceSelectionReason,
     ) -> Self {
         Self {
             evidence: request_context
@@ -89,7 +83,6 @@ impl RequestEvidenceContext {
             request_id: request_context.request_id.clone(),
             api_key_id: api_key.id,
             source_id: source.id,
-            source_selection_reason: Some(selection_reason.as_key().to_string()),
             source_profile_type: source.profile_type,
             source_base_url: None,
             provider_api_key_id,
@@ -135,141 +128,67 @@ impl RequestEvidenceContext {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::proxy) enum TransformLogStage {
-    Request,
-    Response,
-    Stream,
-}
-
-impl TransformLogStage {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Request => "request",
-            Self::Response => "response",
-            Self::Stream => "stream",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TransformSummaryLogFields {
-    stage: &'static str,
+    segment: &'static str,
     request_id: String,
-    log_id: i64,
-    source_id: i64,
-    source_profile_type: &'static str,
-    model_kind: &'static str,
     downstream_protocol: &'static str,
     upstream_protocol: &'static str,
-    selection_reason: Option<String>,
-    transform_applied: bool,
     total_fact_count: u64,
-    retained_fact_count: usize,
-    dropped_diagnostic_count: u64,
-    max_severity: &'static str,
-    outcome_counts: String,
-    action_counts: String,
-    semantic_counts: String,
-    safe_summary_count: usize,
-    safe_summary_bytes: usize,
-    safe_summary_top_level_fields: usize,
-    safe_summary_event_count: usize,
-    safe_summary_sha256: Option<String>,
+    internal_retained_count: usize,
+    internal_dropped_count: u64,
+    issue_group_retained_count: usize,
+    issue_omitted_fact_count: u64,
+    omitted_fatal_issue_fact_count: u64,
+    omitted_reject_issue_fact_count: u64,
+    omitted_major_loss_issue_fact_count: u64,
+    omitted_observation_degraded_issue_fact_count: u64,
+    omitted_minor_loss_issue_fact_count: u64,
+    highest_outcome: &'static str,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct TransformLogIdentity<'a> {
     request_id: &'a str,
-    log_id: i64,
-    source_id: i64,
-    source_profile_type: UpstreamProfileType,
-    model_kind: ModelKind,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
-    selection_reason: Option<&'a str>,
 }
 
 impl<'a> From<&'a RequestEvidenceContext> for TransformLogIdentity<'a> {
     fn from(context: &'a RequestEvidenceContext) -> Self {
         Self {
             request_id: context.request_id.as_str(),
-            log_id: context.id,
-            source_id: context.source_id,
-            source_profile_type: context.source_profile_type,
-            model_kind: context.model_kind,
             downstream_protocol: context.downstream_protocol,
             upstream_protocol: context.upstream_protocol,
-            selection_reason: context.source_selection_reason.as_deref(),
         }
     }
 }
 
 fn transform_summary_log_fields(
-    stage: TransformLogStage,
+    segment: TransformSegmentV2,
     identity: TransformLogIdentity<'_>,
     summary: &TransformOutcomeSummary,
 ) -> TransformSummaryLogFields {
-    let safe_summaries = summary
-        .facts
-        .iter()
-        .filter_map(|fact| fact.safe_summary.as_ref())
-        .collect::<Vec<_>>();
     TransformSummaryLogFields {
-        stage: stage.as_str(),
+        segment: segment.as_str(),
         request_id: identity.request_id.to_string(),
-        log_id: identity.log_id,
-        source_id: identity.source_id,
-        source_profile_type: upstream_profile_type_name(identity.source_profile_type),
-        model_kind: model_kind_name(identity.model_kind),
         downstream_protocol: downstream_protocol_name(identity.downstream_protocol),
         upstream_protocol: upstream_protocol_name(identity.upstream_protocol),
-        selection_reason: identity.selection_reason.map(str::to_string),
-        transform_applied: !protocols_share_wire(
-            identity.downstream_protocol,
-            identity.upstream_protocol,
-        ),
         total_fact_count: summary.total_fact_count,
-        retained_fact_count: summary.facts.len(),
-        dropped_diagnostic_count: summary.dropped_diagnostic_count,
-        max_severity: summary
-            .max_severity
-            .map(TransformSeverity::as_str)
+        internal_retained_count: summary.facts.len(),
+        internal_dropped_count: summary.dropped_diagnostic_count,
+        issue_group_retained_count: summary.issue_group_retained_count(),
+        issue_omitted_fact_count: summary.issue_omissions.total(),
+        omitted_fatal_issue_fact_count: summary.issue_omissions.fatal,
+        omitted_reject_issue_fact_count: summary.issue_omissions.reject,
+        omitted_major_loss_issue_fact_count: summary.issue_omissions.major_loss,
+        omitted_observation_degraded_issue_fact_count: summary.issue_omissions.observation_degraded,
+        omitted_minor_loss_issue_fact_count: summary.issue_omissions.minor_loss,
+        highest_outcome: summary
+            .highest_outcome()
+            .map(|outcome| outcome.as_str())
             .unwrap_or("none"),
-        outcome_counts: format_transform_counts(
-            &summary.outcome_counts,
-            |value: TransformOutcomeKind| value.as_str(),
-        ),
-        action_counts: format_transform_counts(&summary.action_counts, |value: TransformAction| {
-            value.as_str()
-        }),
-        semantic_counts: format_transform_counts(
-            &summary.semantic_counts,
-            |value: TransformSemanticUnit| value.as_str(),
-        ),
-        safe_summary_count: safe_summaries.len(),
-        safe_summary_bytes: safe_summaries
-            .iter()
-            .fold(0usize, |total, value| total.saturating_add(value.bytes)),
-        safe_summary_top_level_fields: safe_summaries.iter().fold(0usize, |total, value| {
-            total.saturating_add(value.top_level_field_count)
-        }),
-        safe_summary_event_count: safe_summaries.iter().fold(0usize, |total, value| {
-            total.saturating_add(value.event_count)
-        }),
-        safe_summary_sha256: safe_summaries.first().map(|value| value.sha256.clone()),
     }
-}
-
-fn format_transform_counts<K: Copy + Ord>(
-    counts: &BTreeMap<K, u64>,
-    key: impl Fn(K) -> &'static str,
-) -> String {
-    counts
-        .iter()
-        .map(|(value, count)| format!("{}:{count}", key(*value)))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 fn downstream_protocol_name(protocol: DownstreamProtocol) -> &'static str {
@@ -310,32 +229,12 @@ fn model_kind_name(model_kind: ModelKind) -> &'static str {
     }
 }
 
-fn protocols_share_wire(
-    downstream_protocol: DownstreamProtocol,
-    upstream_protocol: UpstreamProtocol,
-) -> bool {
-    matches!(
-        (downstream_protocol, upstream_protocol),
-        (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
-            | (DownstreamProtocol::Responses, UpstreamProtocol::Responses)
-            | (DownstreamProtocol::Anthropic, UpstreamProtocol::Anthropic)
-            | (DownstreamProtocol::Gemini, UpstreamProtocol::Gemini)
-    )
-}
-
 fn transform_summary_event_fields(
     fields: &TransformSummaryLogFields,
 ) -> Vec<(&'static str, Option<String>)> {
     vec![
         ("request_id", Some(fields.request_id.clone())),
-        ("log_id", Some(fields.log_id.to_string())),
-        ("source_id", Some(fields.source_id.to_string())),
-        (
-            "source_profile_type",
-            Some(fields.source_profile_type.to_string()),
-        ),
-        ("model_kind", Some(fields.model_kind.to_string())),
-        ("stage", Some(fields.stage.to_string())),
+        ("segment", Some(fields.segment.to_string())),
         (
             "downstream_protocol",
             Some(fields.downstream_protocol.to_string()),
@@ -344,69 +243,85 @@ fn transform_summary_event_fields(
             "upstream_protocol",
             Some(fields.upstream_protocol.to_string()),
         ),
-        ("selection_reason", fields.selection_reason.clone()),
-        (
-            "transform_applied",
-            Some(fields.transform_applied.to_string()),
-        ),
         (
             "total_fact_count",
             Some(fields.total_fact_count.to_string()),
         ),
         (
-            "retained_fact_count",
-            Some(fields.retained_fact_count.to_string()),
+            "internal_retained_count",
+            Some(fields.internal_retained_count.to_string()),
         ),
         (
-            "dropped_diagnostic_count",
-            Some(fields.dropped_diagnostic_count.to_string()),
-        ),
-        ("max_severity", Some(fields.max_severity.to_string())),
-        ("outcome_counts", Some(fields.outcome_counts.clone())),
-        ("action_counts", Some(fields.action_counts.clone())),
-        ("semantic_counts", Some(fields.semantic_counts.clone())),
-        (
-            "safe_summary_count",
-            Some(fields.safe_summary_count.to_string()),
+            "internal_dropped_count",
+            Some(fields.internal_dropped_count.to_string()),
         ),
         (
-            "safe_summary_bytes",
-            Some(fields.safe_summary_bytes.to_string()),
+            "issue_group_retained_count",
+            Some(fields.issue_group_retained_count.to_string()),
         ),
         (
-            "safe_summary_top_level_fields",
-            Some(fields.safe_summary_top_level_fields.to_string()),
+            "issue_omitted_fact_count",
+            Some(fields.issue_omitted_fact_count.to_string()),
         ),
         (
-            "safe_summary_event_count",
-            Some(fields.safe_summary_event_count.to_string()),
+            "omitted_fatal_issue_fact_count",
+            Some(fields.omitted_fatal_issue_fact_count.to_string()),
         ),
-        ("safe_summary_sha256", fields.safe_summary_sha256.clone()),
+        (
+            "omitted_reject_issue_fact_count",
+            Some(fields.omitted_reject_issue_fact_count.to_string()),
+        ),
+        (
+            "omitted_major_loss_issue_fact_count",
+            Some(fields.omitted_major_loss_issue_fact_count.to_string()),
+        ),
+        (
+            "omitted_observation_degraded_issue_fact_count",
+            Some(
+                fields
+                    .omitted_observation_degraded_issue_fact_count
+                    .to_string(),
+            ),
+        ),
+        (
+            "omitted_minor_loss_issue_fact_count",
+            Some(fields.omitted_minor_loss_issue_fact_count.to_string()),
+        ),
+        ("highest_outcome", Some(fields.highest_outcome.to_string())),
     ]
 }
 
-pub(in crate::proxy) fn log_transform_summary(
-    stage: TransformLogStage,
-    context: &RequestEvidenceContext,
+fn transform_summary_log_level(
     summary: &TransformOutcomeSummary,
-) {
-    let fields = transform_summary_log_fields(stage, context.into(), summary);
-    let event_fields = transform_summary_event_fields(&fields);
-    let level = match summary.max_severity.unwrap_or(TransformSeverity::Debug) {
+) -> crate::logging::StructuredEventLevel {
+    match summary.max_severity.unwrap_or(TransformSeverity::Debug) {
         TransformSeverity::Debug => crate::logging::StructuredEventLevel::Debug,
         TransformSeverity::Warning => crate::logging::StructuredEventLevel::Warning,
         TransformSeverity::Error => crate::logging::StructuredEventLevel::Error,
-    };
-    crate::logging::log_structured_event(level, "proxy.transform_summary", &event_fields);
+    }
 }
 
-pub(in crate::proxy) fn log_transform_failure(
-    stage: TransformLogStage,
-    context: &RequestEvidenceContext,
+fn transform_failure_log_level(
+    origin: crate::service::transform::TransformFailureOrigin,
+) -> crate::logging::StructuredEventLevel {
+    match origin {
+        crate::service::transform::TransformFailureOrigin::DownstreamInput
+        | crate::service::transform::TransformFailureOrigin::TargetCapability => {
+            crate::logging::StructuredEventLevel::Debug
+        }
+        crate::service::transform::TransformFailureOrigin::UpstreamPayload
+        | crate::service::transform::TransformFailureOrigin::TargetEncoding
+        | crate::service::transform::TransformFailureOrigin::InternalInvariant => {
+            crate::logging::StructuredEventLevel::Error
+        }
+    }
+}
+
+fn transform_failure_event_fields(
+    fields: &TransformSummaryLogFields,
     failure: &TransformFailure,
-) {
-    let fields = transform_summary_log_fields(stage, context.into(), &failure.summary);
-    let mut event_fields = transform_summary_event_fields(&fields);
+) -> Vec<(&'static str, Option<String>)> {
+    let mut event_fields = transform_summary_event_fields(fields);
     event_fields.extend([
         ("failure_origin", Some(failure.origin.as_str().to_string())),
         ("failure_phase", Some(failure.phase.as_str().to_string())),
@@ -419,17 +334,28 @@ pub(in crate::proxy) fn log_transform_failure(
             Some(failure.reason_code.as_str().to_string()),
         ),
     ]);
-    let level = match failure.origin {
-        crate::service::transform::TransformFailureOrigin::DownstreamInput
-        | crate::service::transform::TransformFailureOrigin::TargetCapability => {
-            crate::logging::StructuredEventLevel::Debug
-        }
-        crate::service::transform::TransformFailureOrigin::UpstreamPayload
-        | crate::service::transform::TransformFailureOrigin::TargetEncoding
-        | crate::service::transform::TransformFailureOrigin::InternalInvariant => {
-            crate::logging::StructuredEventLevel::Error
-        }
-    };
+    event_fields
+}
+
+pub(in crate::proxy) fn log_transform_summary(
+    segment: TransformSegmentV2,
+    context: &RequestEvidenceContext,
+    summary: &TransformOutcomeSummary,
+) {
+    let fields = transform_summary_log_fields(segment, context.into(), summary);
+    let event_fields = transform_summary_event_fields(&fields);
+    let level = transform_summary_log_level(summary);
+    crate::logging::log_structured_event(level, "proxy.transform_summary", &event_fields);
+}
+
+pub(in crate::proxy) fn log_transform_failure(
+    segment: TransformSegmentV2,
+    context: &RequestEvidenceContext,
+    failure: &TransformFailure,
+) {
+    let fields = transform_summary_log_fields(segment, context.into(), &failure.summary);
+    let event_fields = transform_failure_event_fields(&fields, failure);
+    let level = transform_failure_log_level(failure.origin);
     crate::logging::log_structured_event(level, "proxy.transform_failure", &event_fields);
 }
 
@@ -651,9 +577,13 @@ fn build_cost_outcome(context: &RequestEvidenceContext) -> CostOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::transform::{
-        TransformDiagnosticCollector, TransformDiagnosticFact, TransformPhase, TransformReasonCode,
-        TransformSafeSummary,
+    use crate::{
+        logging::StructuredEventLevel,
+        service::transform::{
+            TransformAction, TransformDiagnosticCollector, TransformDiagnosticFact,
+            TransformFailureOrigin, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+            TransformSafeSummary, TransformSemanticUnit, transform_failure,
+        },
     };
 
     #[test]
@@ -668,48 +598,22 @@ mod tests {
     }
 
     #[test]
-    fn transform_summary_context_covers_all_selection_reasons_without_inferring_application() {
+    fn transform_summary_log_uses_authoritative_segment_and_protocol_fields() {
         let summary = TransformOutcomeSummary::default();
-        for selection_reason in [
-            "protocol_match",
-            "provider_default_transform",
-            "model_default_transform",
-        ] {
-            let fields = transform_summary_log_fields(
-                TransformLogStage::Request,
-                TransformLogIdentity {
-                    request_id: "req-safe",
-                    log_id: 41,
-                    source_id: 42,
-                    source_profile_type: UpstreamProfileType::Openai,
-                    model_kind: ModelKind::Chat,
-                    downstream_protocol: DownstreamProtocol::Openai,
-                    upstream_protocol: UpstreamProtocol::Openai,
-                    selection_reason: Some(selection_reason),
-                },
-                &summary,
-            );
-            assert_eq!(fields.selection_reason.as_deref(), Some(selection_reason));
-            assert_eq!(fields.source_profile_type, "openai");
-            assert_eq!(fields.model_kind, "chat");
-            assert!(!fields.transform_applied);
-        }
-
         let fields = transform_summary_log_fields(
-            TransformLogStage::Response,
+            TransformSegmentV2::NonStreamResponse,
             TransformLogIdentity {
                 request_id: "req-safe",
-                log_id: 41,
-                source_id: 42,
-                source_profile_type: UpstreamProfileType::Responses,
-                model_kind: ModelKind::Chat,
                 downstream_protocol: DownstreamProtocol::Openai,
                 upstream_protocol: UpstreamProtocol::Responses,
-                selection_reason: Some("protocol_match"),
             },
             &summary,
         );
-        assert!(fields.transform_applied);
+
+        assert_eq!(fields.request_id, "req-safe");
+        assert_eq!(fields.segment, "NON_STREAM_RESPONSE");
+        assert_eq!(fields.downstream_protocol, "openai");
+        assert_eq!(fields.upstream_protocol, "responses");
     }
 
     #[test]
@@ -737,40 +641,165 @@ mod tests {
         }
         let summary = collector.into_summary();
         let fields = transform_summary_log_fields(
-            TransformLogStage::Response,
+            TransformSegmentV2::NonStreamResponse,
             TransformLogIdentity {
                 request_id: "req-safe",
-                log_id: 41,
-                source_id: 42,
-                source_profile_type: UpstreamProfileType::Openai,
-                model_kind: ModelKind::Chat,
                 downstream_protocol: DownstreamProtocol::Openai,
                 upstream_protocol: UpstreamProtocol::Openai,
-                selection_reason: Some("protocol_match"),
             },
             &summary,
         );
-        let rendered = crate::logging::render_structured_event(
-            "proxy.transform_summary",
-            &transform_summary_event_fields(&fields),
-        );
+        let event_fields = transform_summary_event_fields(&fields);
+        let rendered =
+            crate::logging::render_structured_event("proxy.transform_summary", &event_fields);
 
         assert_eq!(fields.total_fact_count, 35);
-        assert_eq!(fields.retained_fact_count, 32);
-        assert_eq!(fields.dropped_diagnostic_count, 3);
-        assert_eq!(fields.source_profile_type, "openai");
-        assert_eq!(fields.model_kind, "chat");
-        assert_eq!(fields.safe_summary_count, 1);
+        assert_eq!(fields.internal_retained_count, 32);
+        assert_eq!(fields.internal_dropped_count, 3);
+        assert_eq!(fields.issue_group_retained_count, 1);
+        assert_eq!(fields.issue_omitted_fact_count, 0);
+        assert_eq!(fields.highest_outcome, "observation_degraded");
         assert_eq!(
-            fields.safe_summary_sha256.as_deref().map(str::len),
-            Some(64)
+            event_fields
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>(),
+            vec![
+                "request_id",
+                "segment",
+                "downstream_protocol",
+                "upstream_protocol",
+                "total_fact_count",
+                "internal_retained_count",
+                "internal_dropped_count",
+                "issue_group_retained_count",
+                "issue_omitted_fact_count",
+                "omitted_fatal_issue_fact_count",
+                "omitted_reject_issue_fact_count",
+                "omitted_major_loss_issue_fact_count",
+                "omitted_observation_degraded_issue_fact_count",
+                "omitted_minor_loss_issue_fact_count",
+                "highest_outcome",
+            ]
         );
-        assert!(fields.outcome_counts.contains("passthrough:34"));
-        assert!(fields.outcome_counts.contains("observation_degraded:1"));
-        assert!(rendered.contains("source_profile_type=openai"));
-        assert!(rendered.contains("model_kind=chat"));
-        for forbidden in ["must-not-appear", "tool_arguments", "private"] {
+        for forbidden in [
+            "safe_summary",
+            "sha256",
+            "body",
+            "header",
+            "sse",
+            "payload",
+            "bytes",
+            "must-not-appear",
+            "tool_arguments",
+            "private",
+        ] {
             assert!(!rendered.contains(forbidden));
         }
+    }
+
+    #[test]
+    fn transform_log_levels_follow_normal_degraded_fatal_and_expected_reject_matrix() {
+        let summary_for = |outcome, action| {
+            let mut collector = TransformDiagnosticCollector::default();
+            collector.record(TransformDiagnosticFact {
+                sequence: 0,
+                phase: TransformPhase::ResponseObserve,
+                semantic_unit: TransformSemanticUnit::ResponseEnvelope,
+                outcome,
+                action,
+                reason_code: TransformReasonCode::ObservationParseFailed,
+                safe_summary: None,
+            });
+            collector.into_summary()
+        };
+
+        assert_eq!(
+            transform_summary_log_level(&TransformOutcomeSummary::default()),
+            StructuredEventLevel::Debug
+        );
+        assert_eq!(
+            transform_summary_log_level(&summary_for(
+                TransformOutcomeKind::Lossless,
+                TransformAction::Send,
+            )),
+            StructuredEventLevel::Debug
+        );
+        for outcome in [
+            TransformOutcomeKind::ControlledLossMinor,
+            TransformOutcomeKind::ControlledLossMajor,
+            TransformOutcomeKind::ObservationDegraded,
+        ] {
+            assert_eq!(
+                transform_summary_log_level(&summary_for(outcome, TransformAction::Drop)),
+                StructuredEventLevel::Warning
+            );
+        }
+        assert_eq!(
+            transform_summary_log_level(&summary_for(
+                TransformOutcomeKind::FatalError,
+                TransformAction::Terminate,
+            )),
+            StructuredEventLevel::Error
+        );
+
+        for origin in [
+            TransformFailureOrigin::DownstreamInput,
+            TransformFailureOrigin::TargetCapability,
+        ] {
+            assert_eq!(
+                transform_failure_log_level(origin),
+                StructuredEventLevel::Debug
+            );
+        }
+        for origin in [
+            TransformFailureOrigin::UpstreamPayload,
+            TransformFailureOrigin::TargetEncoding,
+            TransformFailureOrigin::InternalInvariant,
+        ] {
+            assert_eq!(
+                transform_failure_log_level(origin),
+                StructuredEventLevel::Error
+            );
+        }
+    }
+
+    #[test]
+    fn transform_failure_log_adds_only_typed_failure_fields() {
+        let failure = transform_failure(
+            TransformFailureOrigin::UpstreamPayload,
+            TransformPhase::ResponseDecode,
+            TransformSemanticUnit::ResponseEnvelope,
+            TransformReasonCode::InvalidProtocolShape,
+            Some(TransformSafeSummary::from_json(&serde_json::json!({
+                "secret": "must-not-appear"
+            }))),
+        );
+        let fields = transform_summary_log_fields(
+            TransformSegmentV2::NonStreamResponse,
+            TransformLogIdentity {
+                request_id: "req-safe",
+                downstream_protocol: DownstreamProtocol::Openai,
+                upstream_protocol: UpstreamProtocol::Anthropic,
+            },
+            &failure.summary,
+        );
+        let event_fields = transform_failure_event_fields(&fields, &failure);
+        let rendered =
+            crate::logging::render_structured_event("proxy.transform_failure", &event_fields);
+
+        assert_eq!(event_fields.len(), 19);
+        for required in [
+            "failure_origin",
+            "failure_phase",
+            "semantic_unit",
+            "reason_code",
+        ] {
+            assert!(event_fields.iter().any(|(name, _)| *name == required));
+        }
+        assert!(rendered.contains("failure_origin=upstream_payload"));
+        assert!(!rendered.contains("must-not-appear"));
+        assert!(!rendered.contains("safe_summary"));
+        assert!(!rendered.contains("sha256"));
     }
 }

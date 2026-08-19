@@ -575,6 +575,7 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_r317_executable_evidence(&evidence)?;
     validate_r318_executable_evidence(&evidence)?;
     validate_r319_executable_evidence(&evidence)?;
+    validate_r44_executable_evidence(&evidence)?;
     validate_downstream_error_contracts(&matrix.downstream_error_contracts, &evidence)?;
     validate_transform_runtime_contract(&matrix.transform_runtime_contract, &evidence)?;
     validate_upstream_source_contract(&matrix.upstream_source_contract, &evidence)?;
@@ -1208,6 +1209,71 @@ fn validate_r319_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Res
         if item.kind != EvidenceKind::Test || item.reference != reference {
             return Err(format!(
                 "R3.19 evidence '{id}' must reference stable automated test '{reference}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const REQUIRED_R44_EXECUTABLE_EVIDENCE: [(&str, &str); 12] = [
+    (
+        "r4-4-diagnostic-domain",
+        "service::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128",
+    ),
+    (
+        "r4-4-relational-security",
+        "proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed",
+    ),
+    (
+        "r4-4-sqlite-migration",
+        "database::r4_4_migration_tests::sqlite_r44_clean_populated_constraints_cascade_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-4-postgres-migration",
+        "database::r4_4_migration_tests::postgres_r44_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-4-envelope-transaction",
+        "database::request_record::tests::postgres_v3_persist_envelope_matches_atomic_idempotent_race_contract",
+    ),
+    (
+        "r4-4-writer-runtime",
+        "service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract",
+    ),
+    (
+        "r4-4-request-transform-runtime",
+        "proxy::direct_execution_regression::request_transform_explicit_reject_persists_before_zero_upstream_calls",
+    ),
+    (
+        "r4-4-non-stream-transform-runtime",
+        "proxy::direct_execution_regression::cross_wire_non_stream_minor_loss_is_persisted_without_payload",
+    ),
+    (
+        "r4-4-stream-transform-runtime",
+        "proxy::direct_execution_regression::cross_wire_stream_response_idle_timeout_preserves_only_formed_transform_facts",
+    ),
+    (
+        "r4-4-transform-log-security",
+        "cargo run -p cyder-api --bin log_lint",
+    ),
+    (
+        "r4-4-manager-diagnostics",
+        "controller::request_record::tests::http_diagnostics_returns_bounded_ordered_typed_and_safe_union",
+    ),
+    (
+        "r4-4-record-transform-workbench",
+        "node --test front/tests/record-diagnostics-state.test.mjs front/tests/record-diagnostics-view.test.mjs front/tests/record-workbench.test.mjs",
+    ),
+];
+
+fn validate_r44_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Result<(), String> {
+    for (id, reference) in REQUIRED_R44_EXECUTABLE_EVIDENCE {
+        let item = evidence
+            .get(id)
+            .ok_or_else(|| format!("R4.4 requires executable evidence '{id}'"))?;
+        if item.kind != EvidenceKind::Test || item.reference != reference {
+            return Err(format!(
+                "R4.4 evidence '{id}' must reference stable automated test '{reference}'"
             ));
         }
     }
@@ -3773,6 +3839,30 @@ mod tests {
                 .unwrap_err()
                 .contains("transform_runtime_contract must pin")
         );
+    }
+
+    #[test]
+    fn r44_missing_or_renamed_executable_evidence_is_rejected() {
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .retain(|item| item.id != "r4-4-diagnostic-domain");
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("R4.4 requires executable evidence 'r4-4-diagnostic-domain'")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .iter_mut()
+            .find(|item| item.id == "r4-4-record-transform-workbench")
+            .expect("R4.4 workbench evidence")
+            .reference = "manual-only".to_string();
+        assert!(validate_matrix(&matrix).unwrap_err().contains(
+            "R4.4 evidence 'r4-4-record-transform-workbench' must reference stable automated test"
+        ));
     }
 
     #[test]

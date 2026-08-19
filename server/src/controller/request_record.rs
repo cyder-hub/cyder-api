@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
     database::{
-        request_diagnostic::{ReconstructedRequestDiagnosticEvent, RequestDiagnosticTimeline},
+        request_diagnostic::{
+            ReconstructedRequestDiagnosticEvent, RequestDiagnosticRecordContext,
+            RequestDiagnosticTimeline,
+        },
         request_record::{
             RequestRecordListFilters, RequestRecordListQuery, RequestRecordListRow,
             RequestRecordRepository, RequestRecordRow,
@@ -20,14 +23,17 @@ use crate::{
     service::{
         app_state::{AppState, StateRouter},
         request_evidence::{
-            DIAGNOSTIC_EVENT_SCHEMA_VERSION_V1, DiagnosticDetailV1, DiagnosticEventKindV1,
-            DiagnosticScopeV1, RequestRecordId,
+            DiagnosticDetailV2, DiagnosticEventKindV2, DiagnosticScopeV2, MAX_DIAGNOSTIC_EVENTS_V2,
+            RequestRecordId, TransformSegmentV2,
         },
+        transform::protocols_share_wire_format,
     },
     utils::HttpResult,
 };
 
 use super::error::BaseError;
+
+pub(crate) const DIAGNOSTICS_API_SCHEMA_VERSION_V2: u16 = 2;
 
 #[derive(Deserialize, Debug, Default)]
 #[serde(deny_unknown_fields)]
@@ -358,15 +364,210 @@ struct RequestDiagnosticTimelineResponse {
     request_id: String,
     event_count: u16,
     has_truncation: bool,
+    transform_context: TransformContextResponse,
     events: Vec<RequestDiagnosticEventResponse>,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum TransformSegmentStatusResponse {
+    NotReached,
+    NotRequired,
+    Observed,
+    EvidenceIncomplete,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct RequestTransformSegmentContextResponse {
+    segment: TransformSegmentV2,
+    status: TransformSegmentStatusResponse,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct ResponseTransformSegmentContextResponse {
+    segment: Option<TransformSegmentV2>,
+    status: TransformSegmentStatusResponse,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct TransformContextResponse {
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: Option<UpstreamProtocol>,
+    request_segment: RequestTransformSegmentContextResponse,
+    response_segment: ResponseTransformSegmentContextResponse,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct TransformSegmentEvidence {
+    has_event: bool,
+    has_issue: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct TransformEventPresence {
+    request: TransformSegmentEvidence,
+    non_stream_response: TransformSegmentEvidence,
+    stream_response: TransformSegmentEvidence,
+}
+
+impl TransformEventPresence {
+    fn try_from_events(events: &[ReconstructedRequestDiagnosticEvent]) -> Result<Self, BaseError> {
+        let mut presence = Self::default();
+        let mut request_has_summary = false;
+        let mut non_stream_has_summary = false;
+        let mut stream_has_summary = false;
+        for event in events {
+            let (segment, is_summary, is_issue) = match &event.detail {
+                DiagnosticDetailV2::TransformSegmentSummarized(detail) => {
+                    (detail.segment, true, false)
+                }
+                DiagnosticDetailV2::TransformIssueGrouped(detail) => (detail.segment, false, true),
+                _ => continue,
+            };
+            let (evidence, has_summary) = match segment {
+                TransformSegmentV2::Request => (&mut presence.request, &mut request_has_summary),
+                TransformSegmentV2::NonStreamResponse => (
+                    &mut presence.non_stream_response,
+                    &mut non_stream_has_summary,
+                ),
+                TransformSegmentV2::StreamResponse => {
+                    (&mut presence.stream_response, &mut stream_has_summary)
+                }
+            };
+            evidence.has_event = true;
+            evidence.has_issue |= is_issue;
+            *has_summary |= is_summary;
+        }
+        if (presence.request.has_issue && !request_has_summary)
+            || (presence.non_stream_response.has_issue && !non_stream_has_summary)
+            || (presence.stream_response.has_issue && !stream_has_summary)
+        {
+            return Err(inconsistent_diagnostics());
+        }
+        Ok(presence)
+    }
+}
+
+impl TransformContextResponse {
+    fn try_new(
+        record: &RequestDiagnosticRecordContext,
+        events: &[ReconstructedRequestDiagnosticEvent],
+    ) -> Result<Self, BaseError> {
+        let presence = TransformEventPresence::try_from_events(events)?;
+        let request_status = request_transform_status(record, presence.request);
+        let (response_segment, response_status) = match record.stream_mode {
+            RequestStreamMode::Unknown => {
+                if presence.non_stream_response.has_event || presence.stream_response.has_event {
+                    return Err(inconsistent_diagnostics());
+                }
+                (None, TransformSegmentStatusResponse::NotReached)
+            }
+            RequestStreamMode::NonStreaming => {
+                if presence.stream_response.has_event {
+                    return Err(inconsistent_diagnostics());
+                }
+                (
+                    Some(TransformSegmentV2::NonStreamResponse),
+                    response_transform_status(record, presence.non_stream_response),
+                )
+            }
+            RequestStreamMode::Streaming => {
+                if presence.non_stream_response.has_event {
+                    return Err(inconsistent_diagnostics());
+                }
+                (
+                    Some(TransformSegmentV2::StreamResponse),
+                    response_transform_status(record, presence.stream_response),
+                )
+            }
+        };
+        Ok(Self {
+            downstream_protocol: record.downstream_protocol,
+            upstream_protocol: record.upstream_protocol,
+            request_segment: RequestTransformSegmentContextResponse {
+                segment: TransformSegmentV2::Request,
+                status: request_status,
+            },
+            response_segment: ResponseTransformSegmentContextResponse {
+                segment: response_segment,
+                status: response_status,
+            },
+        })
+    }
+}
+
+fn request_transform_status(
+    record: &RequestDiagnosticRecordContext,
+    evidence: TransformSegmentEvidence,
+) -> TransformSegmentStatusResponse {
+    let request_transform_terminal =
+        record.terminal_stage == ExecutionStage::Transform && record.upstream_http_status.is_none();
+    if request_transform_terminal && !evidence.has_issue {
+        return TransformSegmentStatusResponse::EvidenceIncomplete;
+    }
+    if evidence.has_event {
+        return TransformSegmentStatusResponse::Observed;
+    }
+    let request_not_reached = record.upstream_protocol.is_none()
+        || matches!(
+            record.terminal_stage,
+            ExecutionStage::Receive
+                | ExecutionStage::Authentication
+                | ExecutionStage::Parse
+                | ExecutionStage::Capability
+        );
+    if request_not_reached {
+        return TransformSegmentStatusResponse::NotReached;
+    }
+    if record.upstream_protocol.is_some_and(|upstream_protocol| {
+        protocols_share_wire_format(record.downstream_protocol, upstream_protocol)
+    }) {
+        TransformSegmentStatusResponse::NotRequired
+    } else {
+        TransformSegmentStatusResponse::EvidenceIncomplete
+    }
+}
+
+fn response_transform_status(
+    record: &RequestDiagnosticRecordContext,
+    evidence: TransformSegmentEvidence,
+) -> TransformSegmentStatusResponse {
+    let response_transform_terminal = record.terminal_stage == ExecutionStage::Transform
+        && record
+            .upstream_http_status
+            .is_some_and(|status| (200..300).contains(&status));
+    if response_transform_terminal && !evidence.has_issue {
+        return TransformSegmentStatusResponse::EvidenceIncomplete;
+    }
+    if evidence.has_event {
+        return TransformSegmentStatusResponse::Observed;
+    }
+    let response_not_reached = record.terminal_stage == ExecutionStage::Connect
+        || !record
+            .upstream_http_status
+            .is_some_and(|status| (200..300).contains(&status));
+    if response_not_reached {
+        return TransformSegmentStatusResponse::NotReached;
+    }
+    if record.upstream_protocol.is_some_and(|upstream_protocol| {
+        protocols_share_wire_format(record.downstream_protocol, upstream_protocol)
+    }) {
+        TransformSegmentStatusResponse::NotRequired
+    } else {
+        TransformSegmentStatusResponse::EvidenceIncomplete
+    }
+}
+
+fn inconsistent_diagnostics() -> BaseError {
+    BaseError::InternalServerError(Some("Request diagnostics are inconsistent".to_string()))
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestDiagnosticEventResponse {
     sequence: u16,
-    scope: DiagnosticScopeV1,
+    scope: DiagnosticScopeV2,
     stage: ExecutionStage,
-    kind: DiagnosticEventKindV1,
+    kind: DiagnosticEventKindV2,
     event_schema_version: u16,
     occurred_after_ms: i64,
     summary: String,
@@ -376,7 +577,7 @@ struct RequestDiagnosticEventResponse {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct RequestDiagnosticDetailResponse(DiagnosticDetailV1);
+struct RequestDiagnosticDetailResponse(DiagnosticDetailV2);
 
 #[derive(Serialize)]
 struct EmptyDiagnosticDetailResponse {}
@@ -446,18 +647,18 @@ impl Serialize for RequestDiagnosticDetailResponse {
         S: Serializer,
     {
         match &self.0 {
-            DiagnosticDetailV1::SourceSelected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::SourceSelectionFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::AclAllowed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::AclDenied(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::GovernanceAdmitted => {
+            DiagnosticDetailV2::SourceSelected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::SourceSelectionFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::AclAllowed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::AclDenied(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::GovernanceAdmitted => {
                 EmptyDiagnosticDetailResponse {}.serialize(serializer)
             }
-            DiagnosticDetailV1::GovernanceRejected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::GovernanceFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::ProviderKeySelected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::ProviderKeySelectionFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::PatchEvaluated(detail) => PatchEvaluatedDetailResponse {
+            DiagnosticDetailV2::GovernanceRejected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::GovernanceFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::ProviderKeySelected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::ProviderKeySelectionFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::PatchEvaluated(detail) => PatchEvaluatedDetailResponse {
                 source_id: detail.source_id,
                 model_id: detail.model_id,
                 suffix: detail.suffix.as_ref().map(|suffix| suffix.value()),
@@ -471,8 +672,8 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 failure: detail.failure,
             }
             .serialize(serializer),
-            DiagnosticDetailV1::PatchLayer(detail) => detail.serialize(serializer),
-            DiagnosticDetailV1::PatchRuleApplied(detail) => PatchRuleAppliedDetailResponse {
+            DiagnosticDetailV2::PatchLayer(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::PatchRuleApplied(detail) => PatchRuleAppliedDetailResponse {
                 variant_id: detail.variant_id,
                 rule_id: detail.rule_id,
                 origin: detail.origin,
@@ -484,7 +685,7 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 application_order: detail.application_order,
             }
             .serialize(serializer),
-            DiagnosticDetailV1::PatchRuleOverridden(detail) => PatchRuleOverriddenDetailResponse {
+            DiagnosticDetailV2::PatchRuleOverridden(detail) => PatchRuleOverriddenDetailResponse {
                 variant_id: detail.variant_id,
                 rule_id: detail.rule_id,
                 origin: detail.origin,
@@ -496,7 +697,7 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 effective_rule_id: detail.effective_rule_id,
             }
             .serialize(serializer),
-            DiagnosticDetailV1::PatchConflict(detail) => PatchConflictDetailResponse {
+            DiagnosticDetailV2::PatchConflict(detail) => PatchConflictDetailResponse {
                 lower_variant_id: detail.lower_variant_id,
                 lower_rule_id: detail.lower_rule_id,
                 lower_origin: detail.lower_origin,
@@ -513,7 +714,9 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 target_relation: detail.target_relation,
             }
             .serialize(serializer),
-            DiagnosticDetailV1::CollectionTruncated(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::TransformSegmentSummarized(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::TransformIssueGrouped(detail) => detail.serialize(serializer),
+            DiagnosticDetailV2::CollectionTruncated(detail) => detail.serialize(serializer),
         }
     }
 }
@@ -522,16 +725,24 @@ impl TryFrom<RequestDiagnosticTimeline> for RequestDiagnosticTimelineResponse {
     type Error = BaseError;
 
     fn try_from(timeline: RequestDiagnosticTimeline) -> Result<Self, Self::Error> {
+        if timeline.events.len() > MAX_DIAGNOSTIC_EVENTS_V2 {
+            return Err(BaseError::InternalServerError(Some(
+                "Request diagnostics exceed the public event limit".to_string(),
+            )));
+        }
         let event_count = u16::try_from(timeline.events.len()).map_err(|_| {
             BaseError::InternalServerError(Some(
                 "Request diagnostics exceed the public event limit".to_string(),
             ))
         })?;
+        let transform_context =
+            TransformContextResponse::try_new(&timeline.record_context, &timeline.events)?;
         Ok(Self {
-            diagnostics_schema_version: DIAGNOSTIC_EVENT_SCHEMA_VERSION_V1,
+            diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V2,
             request_id: timeline.request_id,
             event_count,
             has_truncation: timeline.has_truncation,
+            transform_context,
             events: timeline.events.into_iter().map(Into::into).collect(),
         })
     }
@@ -1118,12 +1329,15 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{
-        RequestDiagnosticDetailResponse, RequestRecordListQuery, RequestRecordQueryParams,
-        create_request_record_router,
+        DIAGNOSTICS_API_SCHEMA_VERSION_V2, RequestDiagnosticDetailResponse, RequestRecordListQuery,
+        RequestRecordQueryParams, TransformContextResponse, TransformSegmentEvidence,
+        TransformSegmentStatusResponse, create_request_record_router, request_transform_status,
+        response_transform_status,
     };
     use crate::{
         database::{
             TestDatabase,
+            request_diagnostic::RequestDiagnosticRecordContext,
             request_record::{
                 RequestRecordRepository, models_list_record_fixture, parse_error_record_fixture,
                 success_record_fixture,
@@ -1136,7 +1350,8 @@ mod tests {
         service::{
             app_state::{AppState, create_test_app_state},
             request_evidence::{
-                DiagnosticCollectorV1, EvidenceEnvelopeV2, MAX_DIAGNOSTIC_EVENTS_V1,
+                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticCollectorV2, EvidenceEnvelopeV3,
+                MAX_DIAGNOSTIC_EVENTS_V2, TransformSegmentV2,
             },
         },
     };
@@ -1484,11 +1699,57 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = json_body(response).await;
-        assert_eq!(body["data"]["diagnostics_schema_version"], 1);
+        assert_eq!(body["data"]["diagnostics_schema_version"], 2);
         assert_eq!(body["data"]["request_id"], request_id);
         assert_eq!(body["data"]["event_count"], 0);
         assert_eq!(body["data"]["has_truncation"], false);
         assert_eq!(body["data"]["events"], json!([]));
+        assert_eq!(
+            body["data"]["transform_context"],
+            json!({
+                "downstream_protocol": "OPENAI",
+                "upstream_protocol": "OPENAI",
+                "request_segment": {
+                    "segment": "REQUEST",
+                    "status": "NOT_REQUIRED"
+                },
+                "response_segment": {
+                    "segment": "NON_STREAM_RESPONSE",
+                    "status": "NOT_REQUIRED"
+                }
+            })
+        );
+
+        let unfrozen_request_id = "af1cc9e5-12f7-45eb-a020-71a0b742fef9";
+        RequestRecordRepository::insert(
+            &app_state.database,
+            &parse_error_record_fixture(unfrozen_request_id, 1_700_000_001_001),
+        )
+        .await
+        .expect("unfrozen diagnostic fixture should insert");
+        let unfrozen = json_body(
+            send(
+                &app_state,
+                &format!("/request-records/{unfrozen_request_id}/diagnostics"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            unfrozen["data"]["transform_context"],
+            json!({
+                "downstream_protocol": "OPENAI",
+                "upstream_protocol": null,
+                "request_segment": {
+                    "segment": "REQUEST",
+                    "status": "NOT_REACHED"
+                },
+                "response_segment": {
+                    "segment": null,
+                    "status": "NOT_REACHED"
+                }
+            })
+        );
 
         assert_eq!(
             send(&app_state, "/request-records/not-a-uuid/diagnostics")
@@ -1533,13 +1794,13 @@ mod tests {
         let app_state = create_test_app_state(database.clone()).await;
         let request_id = "cf1cc9e5-12f7-45eb-a020-71a0b742fefc";
         let record = success_record_fixture(request_id, 1_700_000_001_100);
-        let diagnostics = DiagnosticCollectorV1::full_contract_for_test(
+        let diagnostics = DiagnosticCollectorV2::full_contract_for_test(
             record.request_id.clone(),
             &"诊断目标.".repeat(256),
         )
         .into_events();
-        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V1);
-        let envelope = EvidenceEnvelopeV2::try_new(record.request_id.clone(), record, diagnostics)
+        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V2);
+        let envelope = EvidenceEnvelopeV3::try_new(record.request_id.clone(), record, diagnostics)
             .expect("diagnostic controller fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -1553,15 +1814,16 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = json_body(response).await;
         let data = &body["data"];
-        assert_eq!(data["event_count"], 256);
+        assert_eq!(data["diagnostics_schema_version"], 2);
+        assert_eq!(data["event_count"], 128);
         assert_eq!(data["has_truncation"], true);
         let events = data["events"]
             .as_array()
             .expect("events should be an array");
-        assert_eq!(events.len(), 256);
+        assert_eq!(events.len(), 128);
         for (index, event) in events.iter().enumerate() {
             assert_eq!(event["sequence"], index + 1);
-            assert_eq!(event["event_schema_version"], 1);
+            assert_eq!(event["event_schema_version"], 2);
             assert!(event["detail"].is_object());
             assert!(event.get("event_id").is_none());
             assert!(event.get("detail_kind").is_none());
@@ -1581,9 +1843,55 @@ mod tests {
             "PATCH_RULE_OVERRIDDEN",
             "GOVERNANCE_ADMITTED",
             "PROVIDER_KEY_SELECTED",
+            "TRANSFORM_SEGMENT_SUMMARIZED",
+            "TRANSFORM_ISSUE_GROUPED",
             "COLLECTION_TRUNCATED",
         ] {
             assert!(kinds.contains(kind), "missing typed event kind {kind}");
+        }
+        let transform_summaries = events
+            .iter()
+            .filter(|event| event["kind"] == "TRANSFORM_SEGMENT_SUMMARIZED")
+            .collect::<Vec<_>>();
+        assert_eq!(transform_summaries.len(), 2);
+        assert_eq!(
+            transform_summaries
+                .iter()
+                .map(|event| event["detail"]["segment"].as_str().unwrap())
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["REQUEST", "NON_STREAM_RESPONSE"].into_iter().collect()
+        );
+        for event in transform_summaries {
+            assert_eq!(event["scope"], "TRANSFORM");
+            assert!(event["detail"]["total_fact_count"].as_u64().unwrap() > 0);
+            assert!(event["detail"]["internal_retained_count"].as_u64().unwrap() <= 32);
+            assert!(
+                event["detail"]["issue_group_retained_count"]
+                    .as_u64()
+                    .unwrap()
+                    <= 33
+            );
+            assert!(event["detail"]["highest_outcome"].is_string());
+        }
+        let transform_issue = events
+            .iter()
+            .find(|event| event["kind"] == "TRANSFORM_ISSUE_GROUPED")
+            .expect("grouped Transform Issue should be present");
+        for field in [
+            "segment",
+            "phase",
+            "semantic_unit",
+            "outcome",
+            "action",
+            "reason_code",
+            "occurrence_count",
+            "first_internal_sequence",
+            "failure_origin",
+        ] {
+            assert!(
+                transform_issue["detail"].get(field).is_some(),
+                "Transform Issue must expose typed field {field}"
+            );
         }
         let patch_rule = events
             .iter()
@@ -1595,8 +1903,23 @@ mod tests {
         assert!(patch_rule["detail"].get("value").is_none());
         let truncation = events.last().expect("truncation should be last");
         assert_eq!(truncation["kind"], "COLLECTION_TRUNCATED");
-        assert_eq!(truncation["detail"]["limit"], 256);
+        assert_eq!(truncation["detail"]["limit"], 128);
         assert!(truncation["detail"]["omitted"].as_u64().unwrap() > 0);
+        assert_eq!(
+            data["transform_context"],
+            json!({
+                "downstream_protocol": "OPENAI",
+                "upstream_protocol": "OPENAI",
+                "request_segment": {
+                    "segment": "REQUEST",
+                    "status": "OBSERVED"
+                },
+                "response_segment": {
+                    "segment": "NON_STREAM_RESPONSE",
+                    "status": "OBSERVED"
+                }
+            })
+        );
 
         let serialized = serde_json::to_string(data).expect("diagnostics should serialize");
         for forbidden in [
@@ -1607,12 +1930,193 @@ mod tests {
             "\"description\"",
             "\"raw_error\"",
             "\"context\"",
+            "safe_summary",
+            "sha256",
         ] {
             assert!(
                 !serialized.contains(forbidden),
                 "diagnostics exposed forbidden field {forbidden}"
             );
         }
+    }
+
+    #[test]
+    fn diagnostics_api_and_event_schema_versions_are_independent_v2_constants() {
+        assert_eq!(DIAGNOSTICS_API_SCHEMA_VERSION_V2, 2);
+        assert_eq!(DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, 2);
+        let source = include_str!("request_record.rs");
+        assert!(source.contains("diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V2"));
+        let forbidden_reuse = [
+            "diagnostics_schema_version: ",
+            "DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2",
+        ]
+        .concat();
+        assert!(!source.contains(&forbidden_reuse));
+    }
+
+    #[test]
+    fn transform_context_status_matrix_is_conservative_and_does_not_compare_stage_ordinals() {
+        let record = |downstream_protocol,
+                      stream_mode,
+                      upstream_protocol,
+                      upstream_http_status,
+                      terminal_stage| RequestDiagnosticRecordContext {
+            downstream_protocol,
+            stream_mode,
+            upstream_protocol,
+            upstream_http_status,
+            terminal_stage,
+        };
+        let no_evidence = TransformSegmentEvidence::default();
+        let summary = TransformSegmentEvidence {
+            has_event: true,
+            has_issue: false,
+        };
+        let issue = TransformSegmentEvidence {
+            has_event: true,
+            has_issue: true,
+        };
+
+        let early = record(
+            DownstreamProtocol::Openai,
+            RequestStreamMode::Unknown,
+            None,
+            None,
+            ExecutionStage::Parse,
+        );
+        assert_eq!(
+            request_transform_status(&early, no_evidence),
+            TransformSegmentStatusResponse::NotReached
+        );
+        assert_eq!(
+            request_transform_status(&early, issue),
+            TransformSegmentStatusResponse::Observed
+        );
+        let unknown = TransformContextResponse::try_new(&early, &[])
+            .expect("unfrozen stream mode should have an explicit empty response context");
+        assert_eq!(unknown.response_segment.segment, None);
+        assert_eq!(
+            unknown.response_segment.status,
+            TransformSegmentStatusResponse::NotReached
+        );
+
+        let same_wire = record(
+            DownstreamProtocol::Openai,
+            RequestStreamMode::NonStreaming,
+            Some(UpstreamProtocol::Openai),
+            Some(200),
+            ExecutionStage::DownstreamSend,
+        );
+        assert_eq!(
+            request_transform_status(&same_wire, no_evidence),
+            TransformSegmentStatusResponse::NotRequired
+        );
+        assert_eq!(
+            response_transform_status(&same_wire, no_evidence),
+            TransformSegmentStatusResponse::NotRequired
+        );
+        assert_eq!(
+            request_transform_status(&same_wire, summary),
+            TransformSegmentStatusResponse::Observed
+        );
+
+        let cross_wire = record(
+            DownstreamProtocol::Openai,
+            RequestStreamMode::Streaming,
+            Some(UpstreamProtocol::Anthropic),
+            Some(200),
+            ExecutionStage::DownstreamSend,
+        );
+        assert_eq!(
+            request_transform_status(&cross_wire, no_evidence),
+            TransformSegmentStatusResponse::EvidenceIncomplete
+        );
+        assert_eq!(
+            response_transform_status(&cross_wire, no_evidence),
+            TransformSegmentStatusResponse::EvidenceIncomplete
+        );
+        let cross_context = TransformContextResponse::try_new(&cross_wire, &[])
+            .expect("cross-wire context should remain queryable when evidence is missing");
+        assert_eq!(
+            cross_context.response_segment.segment,
+            Some(TransformSegmentV2::StreamResponse)
+        );
+        let ambiguous_cross_response = record(
+            DownstreamProtocol::Openai,
+            RequestStreamMode::NonStreaming,
+            Some(UpstreamProtocol::Anthropic),
+            Some(200),
+            ExecutionStage::UpstreamResponse,
+        );
+        assert_eq!(
+            response_transform_status(&ambiguous_cross_response, no_evidence),
+            TransformSegmentStatusResponse::EvidenceIncomplete
+        );
+
+        let patch_terminal = record(
+            DownstreamProtocol::Openai,
+            RequestStreamMode::NonStreaming,
+            Some(UpstreamProtocol::Openai),
+            None,
+            ExecutionStage::Patch,
+        );
+        assert_eq!(
+            request_transform_status(&patch_terminal, no_evidence),
+            TransformSegmentStatusResponse::NotRequired
+        );
+        assert_eq!(
+            response_transform_status(&patch_terminal, no_evidence),
+            TransformSegmentStatusResponse::NotReached
+        );
+
+        for (upstream_http_status, terminal_stage) in [
+            (None, ExecutionStage::Connect),
+            (Some(503), ExecutionStage::UpstreamResponse),
+            (Some(200), ExecutionStage::Connect),
+        ] {
+            let not_reached = record(
+                DownstreamProtocol::Openai,
+                RequestStreamMode::NonStreaming,
+                Some(UpstreamProtocol::Anthropic),
+                upstream_http_status,
+                terminal_stage,
+            );
+            assert_eq!(
+                response_transform_status(&not_reached, no_evidence),
+                TransformSegmentStatusResponse::NotReached
+            );
+        }
+
+        let request_terminal_gap = record(
+            DownstreamProtocol::Openai,
+            RequestStreamMode::NonStreaming,
+            Some(UpstreamProtocol::Openai),
+            None,
+            ExecutionStage::Transform,
+        );
+        assert_eq!(
+            request_transform_status(&request_terminal_gap, summary),
+            TransformSegmentStatusResponse::EvidenceIncomplete
+        );
+        assert_eq!(
+            request_transform_status(&request_terminal_gap, issue),
+            TransformSegmentStatusResponse::Observed
+        );
+        let response_terminal_gap = record(
+            DownstreamProtocol::Openai,
+            RequestStreamMode::NonStreaming,
+            Some(UpstreamProtocol::Openai),
+            Some(200),
+            ExecutionStage::Transform,
+        );
+        assert_eq!(
+            response_transform_status(&response_terminal_gap, summary),
+            TransformSegmentStatusResponse::EvidenceIncomplete
+        );
+        assert_eq!(
+            response_transform_status(&response_terminal_gap, issue),
+            TransformSegmentStatusResponse::Observed
+        );
     }
 
     #[tokio::test]
@@ -1625,9 +2129,9 @@ mod tests {
         let request_id = "df1cc9e5-12f7-45eb-a020-71a0b742fefd";
         let record = success_record_fixture(request_id, 1_700_000_001_200);
         let diagnostics =
-            DiagnosticCollectorV1::full_contract_for_test(record.request_id.clone(), "safe-target")
+            DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
-        let envelope = EvidenceEnvelopeV2::try_new(record.request_id.clone(), record, diagnostics)
+        let envelope = EvidenceEnvelopeV3::try_new(record.request_id.clone(), record, diagnostics)
             .expect("inconsistent fixture should start valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -1669,7 +2173,7 @@ mod tests {
         assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.1"));
         assert_eq!(
             document["x-cyder-diagnostics-event-limit"].as_u64(),
-            Some(256)
+            Some(128)
         );
 
         for path in [
@@ -1692,7 +2196,7 @@ mod tests {
 
         let schemas = &document["components"]["schemas"];
         let diagnostic_union = &schemas["RequestDiagnosticEvent"];
-        assert_eq!(diagnostic_union["oneOf"].as_sequence().unwrap().len(), 15);
+        assert_eq!(diagnostic_union["oneOf"].as_sequence().unwrap().len(), 17);
         assert_eq!(
             diagnostic_union["discriminator"]["propertyName"].as_str(),
             Some("kind")
@@ -1702,7 +2206,7 @@ mod tests {
                 .as_mapping()
                 .unwrap()
                 .len(),
-            15
+            17
         );
         let expected_kinds = [
             "SOURCE_SELECTED",
@@ -1719,6 +2223,8 @@ mod tests {
             "PATCH_RULE_APPLIED",
             "PATCH_RULE_OVERRIDDEN",
             "PATCH_CONFLICT",
+            "TRANSFORM_SEGMENT_SUMMARIZED",
+            "TRANSFORM_ISSUE_GROUPED",
             "COLLECTION_TRUNCATED",
         ];
         let documented_kinds = schemas["DiagnosticEventKind"]["enum"]
@@ -1732,6 +2238,41 @@ mod tests {
             expected_kinds
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert_eq!(
+            schemas["DiagnosticScope"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [
+                "SOURCE",
+                "API_KEY_ACL",
+                "API_KEY_GOVERNANCE",
+                "PROVIDER_KEY",
+                "REQUEST_PATCH",
+                "TRANSFORM",
+                "EVIDENCE",
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(
+            schemas["TransformSegmentStatus"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            [
+                "NOT_REACHED",
+                "NOT_REQUIRED",
+                "OBSERVED",
+                "EVIDENCE_INCOMPLETE",
+            ]
+            .into_iter()
+            .collect()
         );
         for (kind, event_schema, variant_schema, detail_schema) in [
             (
@@ -1819,6 +2360,18 @@ mod tests {
                 "PatchConflictDetail",
             ),
             (
+                "TRANSFORM_SEGMENT_SUMMARIZED",
+                "TransformSegmentSummarizedEvent",
+                "TransformSegmentSummarizedVariant",
+                "TransformSegmentSummaryDetail",
+            ),
+            (
+                "TRANSFORM_ISSUE_GROUPED",
+                "TransformIssueGroupedEvent",
+                "TransformIssueGroupedVariant",
+                "TransformIssueDetail",
+            ),
+            (
                 "COLLECTION_TRUNCATED",
                 "CollectionTruncatedEvent",
                 "CollectionTruncatedVariant",
@@ -1844,8 +2397,31 @@ mod tests {
         }
 
         let timeline = &schemas["RequestDiagnosticTimeline"];
-        assert_eq!(timeline["properties"]["event_count"]["maximum"], 256);
-        assert_eq!(timeline["properties"]["events"]["maxItems"], 256);
+        assert_eq!(
+            timeline["properties"]["diagnostics_schema_version"]["const"],
+            2
+        );
+        assert_eq!(
+            schemas["DiagnosticEventCommon"]["properties"]["event_schema_version"]["const"],
+            2
+        );
+        assert_eq!(timeline["properties"]["event_count"]["maximum"], 128);
+        assert_eq!(timeline["properties"]["events"]["maxItems"], 128);
+        assert_eq!(
+            schemas["ResponseTransformSegmentContext"]["oneOf"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            schemas["ResponseTransformSegmentContext"]["oneOf"][0]["properties"]["segment"]["type"],
+            "null"
+        );
+        assert_eq!(
+            schemas["ResponseTransformSegmentContext"]["oneOf"][0]["properties"]["status"]["const"],
+            "NOT_REACHED"
+        );
         let timeline_required = timeline["required"]
             .as_sequence()
             .unwrap()
@@ -1859,6 +2435,7 @@ mod tests {
                 "request_id",
                 "event_count",
                 "has_truncation",
+                "transform_context",
                 "events",
             ]
             .into_iter()
@@ -1898,6 +2475,11 @@ mod tests {
             "PatchLayerDetail",
             "PatchRuleCommon",
             "PatchConflictDetail",
+            "TransformSegmentSummaryDetail",
+            "TransformIssueDetail",
+            "RequestTransformSegmentContext",
+            "ResponseTransformSegmentContext",
+            "TransformContext",
             "CollectionTruncatedDetail",
             "RequestDiagnosticTimeline",
         ] {
@@ -1910,11 +2492,35 @@ mod tests {
                 "value_json",
                 "description",
                 "raw_error",
-                "context",
+                "free_form_context",
             ] {
                 assert!(
                     !schema.to_ascii_lowercase().contains(forbidden),
                     "{schema_name} documents forbidden field {forbidden}"
+                );
+            }
+        }
+        for schema_name in ["TransformSegmentSummaryDetail", "TransformIssueDetail"] {
+            let property_names = schemas[schema_name]["properties"]
+                .as_mapping()
+                .unwrap()
+                .keys()
+                .filter_map(serde_yaml::Value::as_str)
+                .collect::<Vec<_>>();
+            for forbidden in [
+                "payload",
+                "hash",
+                "safe_summary",
+                "bytes",
+                "body",
+                "header",
+                "sse",
+                "raw_error",
+                "context",
+            ] {
+                assert!(
+                    property_names.iter().all(|name| !name.contains(forbidden)),
+                    "{schema_name} documents forbidden property family {forbidden}"
                 );
             }
         }
@@ -1925,12 +2531,16 @@ mod tests {
         use crate::{
             schema::enum_def::{RequestPatchOperation, RequestPatchPlacement},
             service::request_evidence::*,
+            service::transform::{
+                TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
+                TransformReasonCode, TransformSemanticUnit,
+            },
         };
 
         let text = || DiagnosticTextV1::new("safe.target");
-        let cases: Vec<(DiagnosticDetailV1, &[&str])> = vec![
+        let cases: Vec<(DiagnosticDetailV2, &[&str])> = vec![
             (
-                DiagnosticDetailV1::SourceSelected(SourceSelectedDetailV1 {
+                DiagnosticDetailV2::SourceSelected(SourceSelectedDetailV1 {
                     mode: SourceSelectionModeV1::InheritAll,
                     downstream_protocol: DownstreamProtocol::Openai,
                     reason: SourceSelectionReasonV1::ProtocolMatch,
@@ -1950,7 +2560,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV1::SourceSelectionFailed(SourceSelectionFailedDetailV1 {
+                DiagnosticDetailV2::SourceSelectionFailed(SourceSelectionFailedDetailV1 {
                     mode: SourceSelectionModeV1::Explicit,
                     downstream_protocol: DownstreamProtocol::Gemini,
                     failure: SourceSelectionFailureV1::NoProtocolMatch,
@@ -1968,20 +2578,20 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV1::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
+                DiagnosticDetailV2::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
                 &["origin", "effect", "rule_id", "rule_scope"],
             ),
             (
-                DiagnosticDetailV1::AclDenied(AclDecisionDetailV1::rule(
+                DiagnosticDetailV2::AclDenied(AclDecisionDetailV1::rule(
                     1,
                     AclRuleScopeV1::Model,
                     AclEffectV1::Deny,
                 )),
                 &["origin", "effect", "rule_id", "rule_scope"],
             ),
-            (DiagnosticDetailV1::GovernanceAdmitted, &[]),
+            (DiagnosticDetailV2::GovernanceAdmitted, &[]),
             (
-                DiagnosticDetailV1::GovernanceRejected(GovernanceRejectedDetailV1 {
+                DiagnosticDetailV2::GovernanceRejected(GovernanceRejectedDetailV1 {
                     dimension: GovernanceDimensionV1::Rpm,
                     limit: 10,
                     observed: 11,
@@ -1997,13 +2607,13 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV1::GovernanceFailed(GovernanceFailedDetailV1 {
+                DiagnosticDetailV2::GovernanceFailed(GovernanceFailedDetailV1 {
                     failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
                 }),
                 &["failure"],
             ),
             (
-                DiagnosticDetailV1::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                DiagnosticDetailV2::ProviderKeySelected(ProviderKeySelectedDetailV1 {
                     strategy: ProviderKeySelectionStrategyV1::Queue,
                     eligible_count: 1,
                     provider_key_id: 2,
@@ -2011,7 +2621,7 @@ mod tests {
                 &["strategy", "eligible_count", "provider_key_id"],
             ),
             (
-                DiagnosticDetailV1::ProviderKeySelectionFailed(
+                DiagnosticDetailV2::ProviderKeySelectionFailed(
                     ProviderKeySelectionFailedDetailV1 {
                         strategy: ProviderKeySelectionStrategyV1::Random,
                         eligible_count: 0,
@@ -2021,7 +2631,7 @@ mod tests {
                 &["strategy", "eligible_count", "failure"],
             ),
             (
-                DiagnosticDetailV1::PatchEvaluated(PatchEvaluatedDetailV1 {
+                DiagnosticDetailV2::PatchEvaluated(PatchEvaluatedDetailV1 {
                     source_id: 1,
                     model_id: Some(2),
                     suffix: Some(text()),
@@ -2047,7 +2657,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV1::PatchLayer(PatchLayerDetailV1 {
+                DiagnosticDetailV2::PatchLayer(PatchLayerDetailV1 {
                     variant_id: 1,
                     origin: PatchVariantOriginV1::ModelSuffix,
                     status: PatchLayerStatusV1::Masked,
@@ -2065,7 +2675,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV1::PatchRuleApplied(PatchRuleAppliedDetailV1 {
+                DiagnosticDetailV2::PatchRuleApplied(PatchRuleAppliedDetailV1 {
                     variant_id: 1,
                     rule_id: 2,
                     origin: PatchVariantOriginV1::SourceBase,
@@ -2087,7 +2697,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV1::PatchRuleOverridden(PatchRuleOverriddenDetailV1 {
+                DiagnosticDetailV2::PatchRuleOverridden(PatchRuleOverriddenDetailV1 {
                     variant_id: 1,
                     rule_id: 2,
                     origin: PatchVariantOriginV1::ModelBase,
@@ -2109,7 +2719,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV1::PatchConflict(PatchConflictDetailV1 {
+                DiagnosticDetailV2::PatchConflict(PatchConflictDetailV1 {
                     lower_variant_id: 1,
                     lower_rule_id: 2,
                     lower_origin: PatchVariantOriginV1::SourceBase,
@@ -2139,10 +2749,76 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV1::CollectionTruncated(CollectionTruncatedDetailV1 {
-                    limit: 256,
-                    observed: 257,
-                    recorded: 255,
+                DiagnosticDetailV2::TransformSegmentSummarized(TransformSegmentSummaryDetailV2 {
+                    segment: TransformSegmentV2::Request,
+                    total_fact_count: 35,
+                    internal_retained_count: 32,
+                    internal_dropped_count: 3,
+                    issue_group_retained_count: 1,
+                    omitted_fatal_issue_fact_count: 0,
+                    omitted_reject_issue_fact_count: 0,
+                    omitted_major_loss_issue_fact_count: 0,
+                    omitted_observation_degraded_issue_fact_count: 0,
+                    omitted_minor_loss_issue_fact_count: 2,
+                    passthrough_count: 32,
+                    lossless_count: 0,
+                    controlled_loss_minor_count: 3,
+                    controlled_loss_major_count: 0,
+                    explicit_reject_count: 0,
+                    fatal_error_count: 0,
+                    observation_degraded_count: 0,
+                    highest_outcome: TransformOutcomeKind::ControlledLossMinor,
+                }),
+                &[
+                    "segment",
+                    "total_fact_count",
+                    "internal_retained_count",
+                    "internal_dropped_count",
+                    "issue_group_retained_count",
+                    "omitted_fatal_issue_fact_count",
+                    "omitted_reject_issue_fact_count",
+                    "omitted_major_loss_issue_fact_count",
+                    "omitted_observation_degraded_issue_fact_count",
+                    "omitted_minor_loss_issue_fact_count",
+                    "passthrough_count",
+                    "lossless_count",
+                    "controlled_loss_minor_count",
+                    "controlled_loss_major_count",
+                    "explicit_reject_count",
+                    "fatal_error_count",
+                    "observation_degraded_count",
+                    "highest_outcome",
+                ],
+            ),
+            (
+                DiagnosticDetailV2::TransformIssueGrouped(TransformIssueDetailV2 {
+                    segment: TransformSegmentV2::NonStreamResponse,
+                    phase: TransformPhase::ResponseDecode,
+                    semantic_unit: TransformSemanticUnit::ResponseEnvelope,
+                    outcome: TransformOutcomeKind::FatalError,
+                    action: TransformAction::Terminate,
+                    reason_code: TransformReasonCode::SourceDecodeFailed,
+                    occurrence_count: 1,
+                    first_internal_sequence: 34,
+                    failure_origin: Some(TransformFailureOrigin::UpstreamPayload),
+                }),
+                &[
+                    "segment",
+                    "phase",
+                    "semantic_unit",
+                    "outcome",
+                    "action",
+                    "reason_code",
+                    "occurrence_count",
+                    "first_internal_sequence",
+                    "failure_origin",
+                ],
+            ),
+            (
+                DiagnosticDetailV2::CollectionTruncated(CollectionTruncatedDetailV1 {
+                    limit: 128,
+                    observed: 129,
+                    recorded: 127,
                     omitted: 2,
                     omitted_applied: 1,
                     omitted_overridden: 1,
@@ -2159,7 +2835,7 @@ mod tests {
                 ],
             ),
         ];
-        assert_eq!(cases.len(), 15);
+        assert_eq!(cases.len(), 17);
 
         for (detail, expected_fields) in cases {
             let kind = detail.kind().as_str();
@@ -2182,6 +2858,24 @@ mod tests {
             assert!(value.get("value").is_none(), "{kind} exposed Patch value");
             assert!(value.get("description").is_none());
             assert!(value.get("context").is_none());
+            for forbidden in [
+                "payload",
+                "safe_summary",
+                "sha256",
+                "raw_error",
+                "body",
+                "header",
+                "sse",
+            ] {
+                assert!(
+                    value
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .all(|field| !field.contains(forbidden)),
+                    "{kind} exposed forbidden field family {forbidden}"
+                );
+            }
         }
     }
 }

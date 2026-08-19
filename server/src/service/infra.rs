@@ -68,6 +68,26 @@ impl HttpClientBundle {
     }
 
     #[cfg(test)]
+    pub(crate) fn build_with_unvalidated_proxy_request_for_test(
+        outbound_http: OutboundHttpConfig,
+        proxy_request: ProxyRequestConfig,
+    ) -> Result<HttpClientBundle, String> {
+        outbound_http.validate()?;
+        let client = Arc::new(build_http_client(
+            "default",
+            &outbound_http,
+            &proxy_request,
+            None,
+        )?);
+        Ok(HttpClientBundle {
+            client,
+            proxy_client: None,
+            outbound_http,
+            proxy_request,
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn build_with_test_resolver(
         outbound_http: OutboundHttpConfig,
         proxy_request: ProxyRequestConfig,
@@ -139,6 +159,24 @@ impl AppInfra {
         let http_clients = Arc::new(
             HttpClientBundle::build(outbound_http, proxy_request, proxy)
                 .expect("failed to build initial HTTP client bundle"),
+        );
+        Self {
+            http_clients,
+            request_cleanup_tasks: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_unvalidated_proxy_request_for_test(
+        outbound_http: OutboundHttpConfig,
+        proxy_request: ProxyRequestConfig,
+    ) -> Self {
+        let http_clients = Arc::new(
+            HttpClientBundle::build_with_unvalidated_proxy_request_for_test(
+                outbound_http,
+                proxy_request,
+            )
+            .expect("failed to build test HTTP client bundle"),
         );
         Self {
             http_clients,

@@ -156,6 +156,7 @@ impl BodyCancellationFinalizer {
         status_code: StatusCode,
         cost_catalog_version: Option<CacheCostCatalogVersion>,
         response_visibility: ResponseVisibilityTracker,
+        worker_completed: oneshot::Receiver<()>,
     ) -> Self {
         let stop = CancellationToken::new();
         let task_stop = stop.clone();
@@ -164,6 +165,7 @@ impl BodyCancellationFinalizer {
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {
+                    let _ = worker_completed.await;
                     let proxy_error = cancellation
                         .cancellation_error(
                             crate::proxy::ExecutionStage::DownstreamSend,
@@ -235,6 +237,7 @@ impl GuardedBodyStream {
         cost_catalog_version: Option<CacheCostCatalogVersion>,
         response_visibility: ResponseVisibilityTracker,
         drop_reason: String,
+        worker_completed: oneshot::Receiver<()>,
     ) -> Self {
         let timing = cancellation.timing();
         let cancellation_finalizer = BodyCancellationFinalizer::new(
@@ -245,6 +248,7 @@ impl GuardedBodyStream {
             status_code,
             cost_catalog_version,
             response_visibility.clone(),
+            worker_completed,
         );
         Self {
             receiver,

@@ -1,8 +1,10 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use strum_macros::EnumString;
 
 use super::TransformProtocol;
 use super::capability::TransformValueKind;
@@ -10,8 +12,11 @@ use super::policy::{PolicyDecision, PolicyEngine};
 use super::stream::StreamTransformContext;
 
 pub(crate) const TRANSFORM_DIAGNOSTIC_LIMIT: usize = 32;
+pub(crate) const TRANSFORM_ISSUE_GROUP_LIMIT: usize = 33;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumString)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformOutcomeKind {
     Passthrough,
     Lossless,
@@ -46,7 +51,9 @@ impl TransformOutcomeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumString)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformAction {
     PassThrough,
     Send,
@@ -69,7 +76,9 @@ impl TransformAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumString)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformPhase {
     RequestDecode,
     RequestEncode,
@@ -94,7 +103,9 @@ impl TransformPhase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumString)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformSemanticUnit {
     RequestEnvelope,
     ResponseEnvelope,
@@ -195,7 +206,9 @@ impl From<TransformValueKind> for TransformSemanticUnit {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, EnumString)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformReasonCode {
     SameWirePassthrough,
     PolicyOverride,
@@ -333,16 +346,6 @@ pub enum TransformSeverity {
     Error,
 }
 
-impl TransformSeverity {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Debug => "debug",
-            Self::Warning => "warning",
-            Self::Error => "error",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransformSafeSummary {
     pub bytes: usize,
@@ -387,6 +390,82 @@ pub struct TransformDiagnosticFact {
     pub safe_summary: Option<TransformSafeSummary>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct TransformIssueKey {
+    pub(crate) phase: TransformPhase,
+    pub(crate) semantic_unit: TransformSemanticUnit,
+    pub(crate) outcome: TransformOutcomeKind,
+    pub(crate) action: TransformAction,
+    pub(crate) reason_code: TransformReasonCode,
+}
+
+impl TransformIssueKey {
+    fn from_fact(fact: &TransformDiagnosticFact) -> Option<Self> {
+        is_issue_outcome(fact.outcome).then_some(Self {
+            phase: fact.phase,
+            semantic_unit: fact.semantic_unit,
+            outcome: fact.outcome,
+            action: fact.action,
+            reason_code: fact.reason_code,
+        })
+    }
+
+    const fn is_control(self) -> bool {
+        matches!(
+            self.action,
+            TransformAction::Reject | TransformAction::Terminate
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TransformIssueGroup {
+    pub(crate) key: TransformIssueKey,
+    pub(crate) occurrence_count: u64,
+    pub(crate) first_internal_sequence: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TransformIssueOmissionCounts {
+    pub(crate) fatal: u64,
+    pub(crate) reject: u64,
+    pub(crate) major_loss: u64,
+    pub(crate) observation_degraded: u64,
+    pub(crate) minor_loss: u64,
+}
+
+impl TransformIssueOmissionCounts {
+    fn omit(&mut self, outcome: TransformOutcomeKind, count: u64) {
+        let target = match outcome {
+            TransformOutcomeKind::FatalError => &mut self.fatal,
+            TransformOutcomeKind::ExplicitReject => &mut self.reject,
+            TransformOutcomeKind::ControlledLossMajor => &mut self.major_loss,
+            TransformOutcomeKind::ObservationDegraded => &mut self.observation_degraded,
+            TransformOutcomeKind::ControlledLossMinor => &mut self.minor_loss,
+            TransformOutcomeKind::Passthrough | TransformOutcomeKind::Lossless => return,
+        };
+        *target = target.saturating_add(count);
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.fatal = self.fatal.saturating_add(other.fatal);
+        self.reject = self.reject.saturating_add(other.reject);
+        self.major_loss = self.major_loss.saturating_add(other.major_loss);
+        self.observation_degraded = self
+            .observation_degraded
+            .saturating_add(other.observation_degraded);
+        self.minor_loss = self.minor_loss.saturating_add(other.minor_loss);
+    }
+
+    pub(crate) const fn total(&self) -> u64 {
+        self.fatal
+            .saturating_add(self.reject)
+            .saturating_add(self.major_loss)
+            .saturating_add(self.observation_degraded)
+            .saturating_add(self.minor_loss)
+    }
+}
+
 impl TransformDiagnosticFact {
     pub(crate) fn from_policy(
         phase: TransformPhase,
@@ -417,6 +496,9 @@ pub struct TransformOutcomeSummary {
     pub semantic_counts: BTreeMap<TransformSemanticUnit, u64>,
     pub overflow_outcome_counts: BTreeMap<TransformOutcomeKind, u64>,
     pub overflow_semantic_counts: BTreeMap<TransformSemanticUnit, u64>,
+    pub(crate) issue_groups: Vec<TransformIssueGroup>,
+    pub(crate) issue_omissions: TransformIssueOmissionCounts,
+    pinned_control_issue: Option<TransformIssueKey>,
 }
 
 impl TransformOutcomeSummary {
@@ -430,6 +512,30 @@ impl TransformOutcomeSummary {
             })
         })
     }
+
+    pub(crate) fn issue_groups_in_sequence(&self) -> Vec<TransformIssueGroup> {
+        let mut groups = self.issue_groups.clone();
+        groups.sort_by_key(|group| group.first_internal_sequence);
+        groups
+    }
+
+    pub(crate) fn issue_group_retained_count(&self) -> usize {
+        self.issue_groups.len()
+    }
+
+    pub(crate) fn highest_outcome(&self) -> Option<TransformOutcomeKind> {
+        [
+            TransformOutcomeKind::FatalError,
+            TransformOutcomeKind::ExplicitReject,
+            TransformOutcomeKind::ControlledLossMajor,
+            TransformOutcomeKind::ObservationDegraded,
+            TransformOutcomeKind::ControlledLossMinor,
+            TransformOutcomeKind::Lossless,
+            TransformOutcomeKind::Passthrough,
+        ]
+        .into_iter()
+        .find(|outcome| self.outcome_counts.get(outcome).copied().unwrap_or(0) > 0)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -440,6 +546,11 @@ pub(crate) struct TransformDiagnosticCollector {
 impl TransformDiagnosticCollector {
     pub(crate) fn record(&mut self, mut fact: TransformDiagnosticFact) {
         fact.sequence = self.summary.total_fact_count;
+        self.record_issue(&fact);
+        self.record_raw(fact);
+    }
+
+    fn record_raw(&mut self, fact: TransformDiagnosticFact) {
         self.summary.total_fact_count += 1;
         *self.summary.outcome_counts.entry(fact.outcome).or_default() += 1;
         *self.summary.action_counts.entry(fact.action).or_default() += 1;
@@ -504,8 +615,13 @@ impl TransformDiagnosticCollector {
         let retained_actions = count_retained_actions(&summary.facts);
         let retained_semantics = count_retained_semantics(&summary.facts);
 
-        for fact in summary.facts {
-            self.record(fact);
+        let incoming_issue_groups = summary.issue_groups.clone();
+        let incoming_issue_omissions = summary.issue_omissions.clone();
+        let incoming_pinned_control_issue = summary.pinned_control_issue;
+
+        for mut fact in summary.facts {
+            fact.sequence = self.summary.total_fact_count;
+            self.record_raw(fact);
         }
 
         let missing = summary
@@ -538,10 +654,123 @@ impl TransformDiagnosticCollector {
             summary.semantic_counts,
             retained_semantics,
         );
+        self.summary
+            .issue_omissions
+            .absorb(incoming_issue_omissions);
+        for mut group in incoming_issue_groups {
+            group.first_internal_sequence =
+                sequence_offset.saturating_add(group.first_internal_sequence);
+            let pin = self.summary.pinned_control_issue.is_none()
+                && incoming_pinned_control_issue == Some(group.key);
+            self.absorb_issue_group(group, pin);
+        }
     }
 
     pub(crate) fn into_summary(self) -> TransformOutcomeSummary {
         self.summary
+    }
+
+    fn record_issue(&mut self, fact: &TransformDiagnosticFact) {
+        let Some(key) = TransformIssueKey::from_fact(fact) else {
+            return;
+        };
+        let pin = self.summary.pinned_control_issue.is_none() && key.is_control();
+        self.absorb_issue_group(
+            TransformIssueGroup {
+                key,
+                occurrence_count: 1,
+                first_internal_sequence: fact.sequence,
+            },
+            pin,
+        );
+    }
+
+    fn absorb_issue_group(&mut self, group: TransformIssueGroup, pin: bool) {
+        if let Some(existing) = self
+            .summary
+            .issue_groups
+            .iter_mut()
+            .find(|existing| existing.key == group.key)
+        {
+            existing.occurrence_count = existing
+                .occurrence_count
+                .saturating_add(group.occurrence_count);
+            if pin {
+                self.summary.pinned_control_issue = Some(group.key);
+            }
+            return;
+        }
+
+        if self.summary.issue_groups.len() < TRANSFORM_ISSUE_GROUP_LIMIT {
+            if pin {
+                self.summary.pinned_control_issue = Some(group.key);
+            }
+            self.summary.issue_groups.push(group);
+            return;
+        }
+
+        let Some(eviction_index) = self.issue_eviction_candidate() else {
+            self.summary
+                .issue_omissions
+                .omit(group.key.outcome, group.occurrence_count);
+            return;
+        };
+        let evicted = &self.summary.issue_groups[eviction_index];
+        if !pin && issue_priority(group.key.outcome) <= issue_priority(evicted.key.outcome) {
+            self.summary
+                .issue_omissions
+                .omit(group.key.outcome, group.occurrence_count);
+            return;
+        }
+
+        let evicted = self.summary.issue_groups.swap_remove(eviction_index);
+        self.summary
+            .issue_omissions
+            .omit(evicted.key.outcome, evicted.occurrence_count);
+        if pin {
+            self.summary.pinned_control_issue = Some(group.key);
+        }
+        self.summary.issue_groups.push(group);
+    }
+
+    fn issue_eviction_candidate(&self) -> Option<usize> {
+        self.summary
+            .issue_groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| Some(group.key) != self.summary.pinned_control_issue)
+            .min_by(|(_, left), (_, right)| {
+                issue_priority(left.key.outcome)
+                    .cmp(&issue_priority(right.key.outcome))
+                    .then_with(|| {
+                        right
+                            .first_internal_sequence
+                            .cmp(&left.first_internal_sequence)
+                    })
+            })
+            .map(|(index, _)| index)
+    }
+}
+
+const fn is_issue_outcome(outcome: TransformOutcomeKind) -> bool {
+    matches!(
+        outcome,
+        TransformOutcomeKind::ControlledLossMinor
+            | TransformOutcomeKind::ControlledLossMajor
+            | TransformOutcomeKind::ExplicitReject
+            | TransformOutcomeKind::FatalError
+            | TransformOutcomeKind::ObservationDegraded
+    )
+}
+
+const fn issue_priority(outcome: TransformOutcomeKind) -> u8 {
+    match outcome {
+        TransformOutcomeKind::ControlledLossMinor => 0,
+        TransformOutcomeKind::ObservationDegraded => 1,
+        TransformOutcomeKind::ControlledLossMajor => 2,
+        TransformOutcomeKind::ExplicitReject => 3,
+        TransformOutcomeKind::FatalError => 4,
+        TransformOutcomeKind::Passthrough | TransformOutcomeKind::Lossless => 0,
     }
 }
 
@@ -588,7 +817,9 @@ fn absorb_count_delta<K: Ord + Copy>(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, EnumString)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum TransformFailureOrigin {
     DownstreamInput,
     TargetCapability,
@@ -687,7 +918,7 @@ pub(crate) fn transform_failure(
     }
 }
 
-pub(in crate::service::transform) fn merge_transform_summaries(
+pub(crate) fn merge_transform_summaries(
     summaries: impl IntoIterator<Item = TransformOutcomeSummary>,
 ) -> TransformOutcomeSummary {
     let mut summaries = summaries
@@ -783,6 +1014,39 @@ mod tests {
         }
     }
 
+    fn distinct_issue(
+        index: usize,
+        outcome: TransformOutcomeKind,
+        action: TransformAction,
+    ) -> TransformDiagnosticFact {
+        let phases = [
+            TransformPhase::RequestDecode,
+            TransformPhase::RequestEncode,
+            TransformPhase::ResponseObserve,
+            TransformPhase::ResponseDecode,
+            TransformPhase::ResponseEncode,
+            TransformPhase::StreamDecode,
+            TransformPhase::StreamEncode,
+        ];
+        let semantics = [
+            TransformSemanticUnit::RequestEnvelope,
+            TransformSemanticUnit::ResponseEnvelope,
+            TransformSemanticUnit::StreamFrame,
+            TransformSemanticUnit::TopKParameter,
+            TransformSemanticUnit::ToolDefinitions,
+            TransformSemanticUnit::ToolRoleMessage,
+        ];
+        TransformDiagnosticFact {
+            sequence: 0,
+            phase: phases[index % phases.len()],
+            semantic_unit: semantics[(index / phases.len()) % semantics.len()],
+            outcome,
+            action,
+            reason_code: TransformReasonCode::UnsupportedContent,
+            safe_summary: None,
+        }
+    }
+
     #[test]
     fn collector_preserves_order_caps_details_and_counts_overflow() {
         let mut collector = TransformDiagnosticCollector::default();
@@ -857,6 +1121,161 @@ mod tests {
             control_fact.semantic_unit,
             TransformSemanticUnit::ReasoningContent
         );
+    }
+
+    #[test]
+    fn issue_aggregator_deduplicates_before_raw_fact_overflow() {
+        let mut collector = TransformDiagnosticCollector::default();
+        for _ in 0..40 {
+            collector.record(fact(
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformAction::Drop,
+                TransformSemanticUnit::TopKParameter,
+            ));
+        }
+
+        let summary = collector.into_summary();
+        assert_eq!(summary.facts.len(), TRANSFORM_DIAGNOSTIC_LIMIT);
+        assert_eq!(summary.dropped_diagnostic_count, 8);
+        assert_eq!(summary.issue_groups.len(), 1);
+        assert_eq!(summary.issue_groups[0].occurrence_count, 40);
+        assert_eq!(summary.issue_groups[0].first_internal_sequence, 0);
+        assert_eq!(summary.issue_omissions.total(), 0);
+    }
+
+    #[test]
+    fn issue_aggregator_keeps_first_seen_at_equal_priority() {
+        let mut collector = TransformDiagnosticCollector::default();
+        for index in 0..=TRANSFORM_ISSUE_GROUP_LIMIT {
+            collector.record(distinct_issue(
+                index,
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformAction::Drop,
+            ));
+        }
+
+        let summary = collector.into_summary();
+        assert_eq!(summary.issue_groups.len(), TRANSFORM_ISSUE_GROUP_LIMIT);
+        assert_eq!(summary.issue_omissions.minor_loss, 1);
+        assert!(
+            summary
+                .issue_groups
+                .iter()
+                .all(|group| group.first_internal_sequence < TRANSFORM_ISSUE_GROUP_LIMIT as u64)
+        );
+    }
+
+    #[test]
+    fn issue_aggregator_evicts_latest_low_priority_group_for_control() {
+        let mut collector = TransformDiagnosticCollector::default();
+        for index in 0..TRANSFORM_ISSUE_GROUP_LIMIT {
+            collector.record(distinct_issue(
+                index,
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformAction::Drop,
+            ));
+        }
+        collector.record(distinct_issue(
+            TRANSFORM_ISSUE_GROUP_LIMIT,
+            TransformOutcomeKind::FatalError,
+            TransformAction::Terminate,
+        ));
+
+        let summary = collector.into_summary();
+        assert_eq!(summary.issue_groups.len(), TRANSFORM_ISSUE_GROUP_LIMIT);
+        assert_eq!(summary.issue_omissions.minor_loss, 1);
+        assert!(summary.issue_groups.iter().any(|group| {
+            group.key.outcome == TransformOutcomeKind::FatalError
+                && group.first_internal_sequence == TRANSFORM_ISSUE_GROUP_LIMIT as u64
+        }));
+        assert!(!summary.issue_groups.iter().any(|group| {
+            group.key.outcome == TransformOutcomeKind::ControlledLossMinor
+                && group.first_internal_sequence == (TRANSFORM_ISSUE_GROUP_LIMIT - 1) as u64
+        }));
+    }
+
+    #[test]
+    fn issue_aggregator_accounts_for_each_omitted_outcome_class() {
+        let mut collector = TransformDiagnosticCollector::default();
+        for index in 0..TRANSFORM_ISSUE_GROUP_LIMIT {
+            collector.record(distinct_issue(
+                index,
+                TransformOutcomeKind::FatalError,
+                TransformAction::Terminate,
+            ));
+        }
+        for (index, outcome, action) in [
+            (
+                TRANSFORM_ISSUE_GROUP_LIMIT,
+                TransformOutcomeKind::FatalError,
+                TransformAction::Terminate,
+            ),
+            (
+                TRANSFORM_ISSUE_GROUP_LIMIT + 1,
+                TransformOutcomeKind::ExplicitReject,
+                TransformAction::Reject,
+            ),
+            (
+                TRANSFORM_ISSUE_GROUP_LIMIT + 2,
+                TransformOutcomeKind::ControlledLossMajor,
+                TransformAction::Drop,
+            ),
+            (
+                TRANSFORM_ISSUE_GROUP_LIMIT + 3,
+                TransformOutcomeKind::ObservationDegraded,
+                TransformAction::PassThrough,
+            ),
+            (
+                TRANSFORM_ISSUE_GROUP_LIMIT + 4,
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformAction::Drop,
+            ),
+        ] {
+            collector.record(distinct_issue(index, outcome, action));
+        }
+
+        let summary = collector.into_summary();
+        assert_eq!(summary.issue_groups.len(), TRANSFORM_ISSUE_GROUP_LIMIT);
+        assert_eq!(summary.issue_omissions.fatal, 1);
+        assert_eq!(summary.issue_omissions.reject, 1);
+        assert_eq!(summary.issue_omissions.major_loss, 1);
+        assert_eq!(summary.issue_omissions.observation_degraded, 1);
+        assert_eq!(summary.issue_omissions.minor_loss, 1);
+        assert_eq!(summary.issue_omissions.total(), 5);
+        assert_eq!(summary.issue_groups[0].first_internal_sequence, 0);
+    }
+
+    #[test]
+    fn merge_preserves_group_occurrence_and_omission_accounting() {
+        let make_summary = || {
+            let mut collector = TransformDiagnosticCollector::default();
+            for _ in 0..40 {
+                collector.record(fact(
+                    TransformOutcomeKind::ControlledLossMajor,
+                    TransformAction::Drop,
+                    TransformSemanticUnit::ReasoningContent,
+                ));
+            }
+            for index in 0..=TRANSFORM_ISSUE_GROUP_LIMIT {
+                collector.record(distinct_issue(
+                    index,
+                    TransformOutcomeKind::ControlledLossMinor,
+                    TransformAction::Drop,
+                ));
+            }
+            collector.into_summary()
+        };
+
+        let summary = merge_transform_summaries([make_summary(), make_summary()]);
+        let major = summary
+            .issue_groups
+            .iter()
+            .find(|group| group.key.outcome == TransformOutcomeKind::ControlledLossMajor)
+            .expect("higher-priority repeated group must be retained");
+        assert_eq!(major.occurrence_count, 80);
+        assert_eq!(major.first_internal_sequence, 0);
+        assert_eq!(summary.issue_groups.len(), TRANSFORM_ISSUE_GROUP_LIMIT);
+        assert_eq!(summary.issue_omissions.minor_loss, 4);
     }
 
     #[test]

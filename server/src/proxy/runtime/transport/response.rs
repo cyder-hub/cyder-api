@@ -77,7 +77,12 @@ pub(crate) fn process_success_response_body(
                 output.summary,
             ))
         }
-        Err(_) if protocols_share_wire_format(upstream_protocol, downstream_protocol) => {
+        Err(_)
+            if crate::service::transform::protocols_share_wire_format(
+                downstream_protocol,
+                upstream_protocol,
+            ) =>
+        {
             let mut collector = TransformDiagnosticCollector::default();
             collector.record(TransformDiagnosticFact {
                 sequence: 0,
@@ -108,19 +113,6 @@ pub(crate) fn process_success_response_body(
             Some(TransformSafeSummary::from_bytes(decompressed_body)),
         )),
     }
-}
-
-fn protocols_share_wire_format(
-    upstream_protocol: UpstreamProtocol,
-    downstream_protocol: DownstreamProtocol,
-) -> bool {
-    matches!(
-        (upstream_protocol, downstream_protocol),
-        (UpstreamProtocol::Openai, DownstreamProtocol::Openai)
-            | (UpstreamProtocol::Responses, DownstreamProtocol::Responses)
-            | (UpstreamProtocol::Anthropic, DownstreamProtocol::Anthropic)
-            | (UpstreamProtocol::Gemini, DownstreamProtocol::Gemini)
-    )
 }
 
 #[cfg(test)]

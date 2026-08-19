@@ -29,7 +29,10 @@
         @update:model-value="changeTab"
       >
         <div class="flex-none border-b border-gray-100 bg-white px-4 py-2.5 sm:px-6">
-          <TabsList :aria-label="t('recordPage.detail.tabs.label')">
+          <TabsList
+            :aria-label="t('recordPage.detail.tabs.label')"
+            class="w-full justify-start overflow-x-auto sm:w-auto"
+          >
             <TabsTrigger value="overview">
               {{ t("recordPage.detail.tabs.overview") }}
             </TabsTrigger>
@@ -38,6 +41,9 @@
             </TabsTrigger>
             <TabsTrigger value="patch">
               {{ t("recordPage.detail.tabs.patch") }}
+            </TabsTrigger>
+            <TabsTrigger value="transform">
+              {{ t("recordPage.detail.tabs.transform") }}
             </TabsTrigger>
           </TabsList>
         </div>
@@ -64,6 +70,14 @@
         </TabsContent>
         <TabsContent value="patch" class="overflow-y-auto" tabindex="0">
           <RecordPatchPanel
+            :loading="diagnosticsLoading"
+            :error="diagnosticsError"
+            :diagnostics="diagnostics"
+            @retry="$emit('retry-diagnostics')"
+          />
+        </TabsContent>
+        <TabsContent value="transform" class="overflow-y-auto" tabindex="0">
+          <RecordTransformPanel
             :loading="diagnosticsLoading"
             :error="diagnosticsError"
             :diagnostics="diagnostics"
@@ -113,6 +127,7 @@ import {
 import RecordOverviewPanel from "./RecordOverviewPanel.vue";
 import RecordPatchPanel from "./RecordPatchPanel.vue";
 import RecordTimelinePanel from "./RecordTimelinePanel.vue";
+import RecordTransformPanel from "./RecordTransformPanel.vue";
 
 const props = defineProps<{
   open: boolean;

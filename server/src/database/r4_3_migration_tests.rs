@@ -16,10 +16,11 @@ use super::{
     POSTGRES_ARCHIVED_UPGRADE_VERSIONS, POSTGRES_CLEAN_BASELINE_MIGRATIONS,
     POSTGRES_UPGRADE_MIGRATIONS, SQLITE_ARCHIVED_UPGRADE_VERSIONS,
     SQLITE_CLEAN_BASELINE_MIGRATIONS, SQLITE_UPGRADE_MIGRATIONS, open_test_sqlite_connection,
-    record_postgres_migration_versions, record_sqlite_migration_versions, run_postgres_migrations,
+    record_postgres_migration_versions, record_sqlite_migration_versions,
 };
 
 const R43_VERSION: &str = "20260819120000";
+const R44_VERSION: &str = "20260820090000";
 const POSTGRES_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
 const POSTGRES_DATABASE: &str = "cyder_r1_migration_smoke";
 const REQUEST_ID: &str = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
@@ -101,6 +102,8 @@ fn migrate_sqlite_to_before_r43(connection: &mut SqliteConnection) -> Box<dyn Mi
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite pending migrations should load");
+    let r44 = pending.pop().expect("R4.4 SQLite migration should exist");
+    assert_eq!(r44.name().version().to_string(), R44_VERSION);
     let r43 = pending.pop().expect("R4.3 SQLite migration should exist");
     assert_eq!(r43.name().version().to_string(), R43_VERSION);
     connection
@@ -118,6 +121,10 @@ fn migrate_postgres_to_before_r43(connection: &mut PgConnection) -> Box<dyn Migr
     let mut pending = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("PostgreSQL pending migrations should load");
+    let r44 = pending
+        .pop()
+        .expect("R4.4 PostgreSQL migration should exist");
+    assert_eq!(r44.name().version().to_string(), R44_VERSION);
     let r43 = pending
         .pop()
         .expect("R4.3 PostgreSQL migration should exist");
@@ -126,6 +133,32 @@ fn migrate_postgres_to_before_r43(connection: &mut PgConnection) -> Box<dyn Migr
         .run_migrations(&pending)
         .expect("PostgreSQL migrations before R4.3 should run");
     r43
+}
+
+fn run_pending_sqlite_r43_only(connection: &mut SqliteConnection) {
+    let pending = connection
+        .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
+        .expect("SQLite pending migrations should load");
+    let r43 = pending
+        .into_iter()
+        .find(|migration| migration.name().version().to_string() == R43_VERSION)
+        .expect("R4.3 SQLite migration should be pending");
+    connection
+        .run_migration(r43.as_ref())
+        .expect("R4.3 SQLite migration should run");
+}
+
+fn run_pending_postgres_r43_only(connection: &mut PgConnection) {
+    let pending = connection
+        .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
+        .expect("PostgreSQL pending migrations should load");
+    let r43 = pending
+        .into_iter()
+        .find(|migration| migration.name().version().to_string() == R43_VERSION)
+        .expect("R4.3 PostgreSQL migration should be pending");
+    connection
+        .run_migration(r43.as_ref())
+        .expect("R4.3 PostgreSQL migration should run");
 }
 
 fn seed_sqlite_r42_state(connection: &mut SqliteConnection) {
@@ -646,7 +679,10 @@ fn assert_immutable_and_cascade_postgres(connection: &mut PgConnection) {
 #[test]
 fn sqlite_r43_clean_populated_constraints_cascade_and_up_down_up_are_exact() {
     let (_clean_temp, mut clean) = open_test_sqlite_connection("r43-clean.sqlite");
-    super::run_sqlite_migrations(&mut clean).expect("clean SQLite R4.3 chain should run");
+    let clean_r43 = migrate_sqlite_to_before_r43(&mut clean);
+    clean
+        .run_migration(clean_r43.as_ref())
+        .expect("clean SQLite R4.3 chain should run");
     assert_sqlite_schema(&mut clean);
     assert_sqlite_client_request_keyset_index(&mut clean);
 
@@ -688,9 +724,7 @@ fn sqlite_r43_clean_populated_constraints_cascade_and_up_down_up_are_exact() {
     );
     assert_configuration_preserved_sqlite(&mut connection);
     insert_r42_shape_evidence(&mut connection);
-    connection
-        .run_pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
-        .expect("R4.3 SQLite re-upgrade should run");
+    run_pending_sqlite_r43_only(&mut connection);
     assert_sqlite_schema(&mut connection);
     assert_sqlite_client_request_keyset_index(&mut connection);
     assert_cleared_sqlite(&mut connection);
@@ -791,7 +825,9 @@ fn postgres_r43_clean_populated_constraints_cascade_rollback_and_up_down_up_are_
         .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         .expect("dedicated PostgreSQL schema should reset");
     let result = catch_unwind(AssertUnwindSafe(|| {
-        run_postgres_migrations(&mut connection)
+        let clean_r43 = migrate_postgres_to_before_r43(&mut connection);
+        connection
+            .run_migration(clean_r43.as_ref())
             .expect("clean PostgreSQL baseline plus R4.3 should run");
         assert_postgres_schema(&mut connection);
         assert_postgres_client_request_keyset_index(&mut connection);
@@ -837,9 +873,7 @@ fn postgres_r43_clean_populated_constraints_cascade_rollback_and_up_down_up_are_
         );
         assert_configuration_preserved_postgres(&mut connection);
         insert_r42_shape_evidence(&mut connection);
-        connection
-            .run_pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
-            .expect("R4.3 PostgreSQL re-upgrade should run");
+        run_pending_postgres_r43_only(&mut connection);
         assert_postgres_schema(&mut connection);
         assert_postgres_client_request_keyset_index(&mut connection);
         assert_cleared_postgres(&mut connection);

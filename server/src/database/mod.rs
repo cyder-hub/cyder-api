@@ -49,6 +49,8 @@ mod r3_22_postgres_boundary_tests;
 mod r4_2_migration_tests;
 #[cfg(test)]
 mod r4_3_migration_tests;
+#[cfg(test)]
+mod r4_4_migration_tests;
 
 pub enum DbType {
     Postgres,

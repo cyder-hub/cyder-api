@@ -9,20 +9,23 @@ use crate::{
     db_object_no_default,
     schema::enum_def::{
         DownstreamProtocol, ExecutionStage, RequestPatchOperation, RequestPatchPlacement,
+        RequestStreamMode, UpstreamProtocol,
     },
     service::request_evidence::{
         AclDecisionDetailV1, AclDecisionOriginV1, AclEffectV1, AclRuleScopeV1,
-        CollectionTruncatedDetailV1, DIAGNOSTIC_EVENT_SCHEMA_VERSION_V1, DiagnosticDetailV1,
-        DiagnosticEventV1, DiagnosticScopeV1, DiagnosticTextV1, GovernanceDimensionV1,
+        CollectionTruncatedDetailV1, DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticDetailV2,
+        DiagnosticEventV2, DiagnosticScopeV2, DiagnosticTextV1, GovernanceDimensionV1,
         GovernanceFailedDetailV1, GovernanceFailureKindV1, GovernanceRejectedDetailV1,
-        MAX_DIAGNOSTIC_EVENTS_V1, MAX_DIAGNOSTIC_SUMMARY_BYTES_V1, PatchConflictDetailV1,
+        MAX_DIAGNOSTIC_EVENTS_V2, MAX_DIAGNOSTIC_SUMMARY_BYTES_V1, PatchConflictDetailV1,
         PatchEvaluatedDetailV1, PatchEvaluationFailureKindV1, PatchLayerDetailV1,
         PatchLayerStatusV1, PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1,
         PatchTargetRelationV1, PatchVariantOriginV1, ProviderKeySelectedDetailV1,
         ProviderKeySelectionFailedDetailV1, ProviderKeySelectionFailureV1,
         ProviderKeySelectionStrategyV1, SourceSelectedDetailV1, SourceSelectionFailedDetailV1,
         SourceSelectionFailureV1, SourceSelectionModeV1, SourceSelectionReasonV1,
+        TransformIssueDetailV2, TransformSegmentSummaryDetailV2, TransformSegmentV2,
     },
+    service::transform::TransformFailureOrigin,
 };
 
 db_object_no_default! {
@@ -166,6 +169,47 @@ db_object_no_default! {
         pub(crate) higher_target_truncated: bool,
         pub(crate) higher_target_original_bytes: i64,
         pub(crate) target_relation: String,
+    }
+
+    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
+    #[diesel(table_name = request_diagnostic_transform_segment)]
+    #[diesel(primary_key(event_id))]
+    pub struct RequestDiagnosticTransformSegmentRow {
+        pub(crate) event_id: i64,
+        pub(crate) segment: String,
+        pub(crate) total_fact_count: i64,
+        pub(crate) internal_retained_count: i64,
+        pub(crate) internal_dropped_count: i64,
+        pub(crate) issue_group_retained_count: i64,
+        pub(crate) omitted_fatal_issue_fact_count: i64,
+        pub(crate) omitted_reject_issue_fact_count: i64,
+        pub(crate) omitted_major_loss_issue_fact_count: i64,
+        pub(crate) omitted_observation_degraded_issue_fact_count: i64,
+        pub(crate) omitted_minor_loss_issue_fact_count: i64,
+        pub(crate) passthrough_count: i64,
+        pub(crate) lossless_count: i64,
+        pub(crate) controlled_loss_minor_count: i64,
+        pub(crate) controlled_loss_major_count: i64,
+        pub(crate) explicit_reject_count: i64,
+        pub(crate) fatal_error_count: i64,
+        pub(crate) observation_degraded_count: i64,
+        pub(crate) highest_outcome: String,
+    }
+
+    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
+    #[diesel(table_name = request_diagnostic_transform_issue)]
+    #[diesel(primary_key(event_id))]
+    pub struct RequestDiagnosticTransformIssueRow {
+        pub(crate) event_id: i64,
+        pub(crate) segment: String,
+        pub(crate) phase: String,
+        pub(crate) semantic_unit: String,
+        pub(crate) outcome: String,
+        pub(crate) action: String,
+        pub(crate) reason_code: String,
+        pub(crate) occurrence_count: i64,
+        pub(crate) first_internal_sequence: i64,
+        pub(crate) failure_origin: Option<String>,
     }
 
     #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
@@ -324,6 +368,47 @@ db_object_no_default! {
     }
 
     #[derive(Insertable, Debug, Clone)]
+    #[diesel(table_name = request_diagnostic_transform_segment)]
+    #[diesel(treat_none_as_default_value = false)]
+    pub struct NewRequestDiagnosticTransformSegmentRow {
+        pub(crate) event_id: i64,
+        pub(crate) segment: String,
+        pub(crate) total_fact_count: i64,
+        pub(crate) internal_retained_count: i64,
+        pub(crate) internal_dropped_count: i64,
+        pub(crate) issue_group_retained_count: i64,
+        pub(crate) omitted_fatal_issue_fact_count: i64,
+        pub(crate) omitted_reject_issue_fact_count: i64,
+        pub(crate) omitted_major_loss_issue_fact_count: i64,
+        pub(crate) omitted_observation_degraded_issue_fact_count: i64,
+        pub(crate) omitted_minor_loss_issue_fact_count: i64,
+        pub(crate) passthrough_count: i64,
+        pub(crate) lossless_count: i64,
+        pub(crate) controlled_loss_minor_count: i64,
+        pub(crate) controlled_loss_major_count: i64,
+        pub(crate) explicit_reject_count: i64,
+        pub(crate) fatal_error_count: i64,
+        pub(crate) observation_degraded_count: i64,
+        pub(crate) highest_outcome: String,
+    }
+
+    #[derive(Insertable, Debug, Clone)]
+    #[diesel(table_name = request_diagnostic_transform_issue)]
+    #[diesel(treat_none_as_default_value = false)]
+    pub struct NewRequestDiagnosticTransformIssueRow {
+        pub(crate) event_id: i64,
+        pub(crate) segment: String,
+        pub(crate) phase: String,
+        pub(crate) semantic_unit: String,
+        pub(crate) outcome: String,
+        pub(crate) action: String,
+        pub(crate) reason_code: String,
+        pub(crate) occurrence_count: i64,
+        pub(crate) first_internal_sequence: i64,
+        pub(crate) failure_origin: Option<String>,
+    }
+
+    #[derive(Insertable, Debug, Clone)]
     #[diesel(table_name = request_diagnostic_truncation)]
     #[diesel(treat_none_as_default_value = false)]
     pub struct NewRequestDiagnosticTruncationRow {
@@ -354,6 +439,8 @@ pub(crate) enum MappedRequestDiagnosticDetail {
     PatchLayer(NewRequestDiagnosticPatchLayerRow),
     PatchRule(NewRequestDiagnosticPatchRuleRow),
     PatchConflict(NewRequestDiagnosticPatchConflictRow),
+    TransformSegment(NewRequestDiagnosticTransformSegmentRow),
+    TransformIssue(NewRequestDiagnosticTransformIssueRow),
     Truncation(NewRequestDiagnosticTruncationRow),
 }
 
@@ -362,7 +449,7 @@ pub(crate) struct RequestDiagnosticRowMappingError;
 
 impl MappedRequestDiagnosticEvent {
     pub(crate) fn try_from_domain(
-        event: &DiagnosticEventV1,
+        event: &DiagnosticEventV2,
         request_record_id: i64,
     ) -> Result<Self, RequestDiagnosticRowMappingError> {
         let summary_original_bytes = i64::try_from(event.summary().original_bytes())
@@ -403,16 +490,18 @@ impl MappedRequestDiagnosticDetail {
             Self::PatchLayer(row) => row.event_id = event_id,
             Self::PatchRule(row) => row.event_id = event_id,
             Self::PatchConflict(row) => row.event_id = event_id,
+            Self::TransformSegment(row) => row.event_id = event_id,
+            Self::TransformIssue(row) => row.event_id = event_id,
             Self::Truncation(row) => row.event_id = event_id,
         }
     }
 }
 
 fn map_detail(
-    detail: &DiagnosticDetailV1,
+    detail: &DiagnosticDetailV2,
 ) -> Result<MappedRequestDiagnosticDetail, RequestDiagnosticRowMappingError> {
     Ok(match detail {
-        DiagnosticDetailV1::SourceSelected(detail) => {
+        DiagnosticDetailV2::SourceSelected(detail) => {
             MappedRequestDiagnosticDetail::Source(NewRequestDiagnosticSourceRow {
                 event_id: 0,
                 selected: true,
@@ -426,7 +515,7 @@ fn map_detail(
                 protocol_match_count: i64::from(detail.protocol_match_count),
             })
         }
-        DiagnosticDetailV1::SourceSelectionFailed(detail) => {
+        DiagnosticDetailV2::SourceSelectionFailed(detail) => {
             MappedRequestDiagnosticDetail::Source(NewRequestDiagnosticSourceRow {
                 event_id: 0,
                 selected: false,
@@ -440,9 +529,9 @@ fn map_detail(
                 protocol_match_count: i64::from(detail.protocol_match_count),
             })
         }
-        DiagnosticDetailV1::AclAllowed(detail) => map_acl(detail, true),
-        DiagnosticDetailV1::AclDenied(detail) => map_acl(detail, false),
-        DiagnosticDetailV1::GovernanceAdmitted => {
+        DiagnosticDetailV2::AclAllowed(detail) => map_acl(detail, true),
+        DiagnosticDetailV2::AclDenied(detail) => map_acl(detail, false),
+        DiagnosticDetailV2::GovernanceAdmitted => {
             MappedRequestDiagnosticDetail::Governance(NewRequestDiagnosticGovernanceRow {
                 event_id: 0,
                 decision: "ADMITTED".to_string(),
@@ -454,7 +543,7 @@ fn map_detail(
                 failure_kind: None,
             })
         }
-        DiagnosticDetailV1::GovernanceRejected(detail) => {
+        DiagnosticDetailV2::GovernanceRejected(detail) => {
             MappedRequestDiagnosticDetail::Governance(NewRequestDiagnosticGovernanceRow {
                 event_id: 0,
                 decision: "REJECTED".to_string(),
@@ -466,7 +555,7 @@ fn map_detail(
                 failure_kind: None,
             })
         }
-        DiagnosticDetailV1::GovernanceFailed(detail) => {
+        DiagnosticDetailV2::GovernanceFailed(detail) => {
             MappedRequestDiagnosticDetail::Governance(NewRequestDiagnosticGovernanceRow {
                 event_id: 0,
                 decision: "FAILED".to_string(),
@@ -478,7 +567,7 @@ fn map_detail(
                 failure_kind: Some(detail.failure.as_str().to_string()),
             })
         }
-        DiagnosticDetailV1::ProviderKeySelected(detail) => {
+        DiagnosticDetailV2::ProviderKeySelected(detail) => {
             MappedRequestDiagnosticDetail::ProviderKey(NewRequestDiagnosticProviderKeyRow {
                 event_id: 0,
                 selected: true,
@@ -488,7 +577,7 @@ fn map_detail(
                 failure_kind: None,
             })
         }
-        DiagnosticDetailV1::ProviderKeySelectionFailed(detail) => {
+        DiagnosticDetailV2::ProviderKeySelectionFailed(detail) => {
             MappedRequestDiagnosticDetail::ProviderKey(NewRequestDiagnosticProviderKeyRow {
                 event_id: 0,
                 selected: false,
@@ -498,7 +587,7 @@ fn map_detail(
                 failure_kind: Some(detail.failure.as_str().to_string()),
             })
         }
-        DiagnosticDetailV1::PatchEvaluated(detail) => {
+        DiagnosticDetailV2::PatchEvaluated(detail) => {
             let (suffix, suffix_truncated, suffix_original_bytes) = optional_text(&detail.suffix)?;
             MappedRequestDiagnosticDetail::PatchEvaluation(NewRequestDiagnosticPatchEvaluationRow {
                 event_id: 0,
@@ -515,7 +604,7 @@ fn map_detail(
                 failure_kind: detail.failure.map(|value| value.as_str().to_string()),
             })
         }
-        DiagnosticDetailV1::PatchLayer(detail) => {
+        DiagnosticDetailV2::PatchLayer(detail) => {
             MappedRequestDiagnosticDetail::PatchLayer(NewRequestDiagnosticPatchLayerRow {
                 event_id: 0,
                 variant_id: detail.variant_id,
@@ -526,7 +615,7 @@ fn map_detail(
                 tombstone: detail.tombstone,
             })
         }
-        DiagnosticDetailV1::PatchRuleApplied(detail) => {
+        DiagnosticDetailV2::PatchRuleApplied(detail) => {
             MappedRequestDiagnosticDetail::PatchRule(NewRequestDiagnosticPatchRuleRow {
                 event_id: 0,
                 disposition: "APPLIED".to_string(),
@@ -542,7 +631,7 @@ fn map_detail(
                 effective_rule_id: None,
             })
         }
-        DiagnosticDetailV1::PatchRuleOverridden(detail) => {
+        DiagnosticDetailV2::PatchRuleOverridden(detail) => {
             MappedRequestDiagnosticDetail::PatchRule(NewRequestDiagnosticPatchRuleRow {
                 event_id: 0,
                 disposition: "OVERRIDDEN".to_string(),
@@ -558,7 +647,7 @@ fn map_detail(
                 effective_rule_id: Some(detail.effective_rule_id),
             })
         }
-        DiagnosticDetailV1::PatchConflict(detail) => {
+        DiagnosticDetailV2::PatchConflict(detail) => {
             MappedRequestDiagnosticDetail::PatchConflict(NewRequestDiagnosticPatchConflictRow {
                 event_id: 0,
                 lower_variant_id: detail.lower_variant_id,
@@ -577,7 +666,58 @@ fn map_detail(
                 target_relation: detail.target_relation.as_str().to_string(),
             })
         }
-        DiagnosticDetailV1::CollectionTruncated(detail) => {
+        DiagnosticDetailV2::TransformSegmentSummarized(detail) => {
+            MappedRequestDiagnosticDetail::TransformSegment(
+                NewRequestDiagnosticTransformSegmentRow {
+                    event_id: 0,
+                    segment: detail.segment.as_str().to_string(),
+                    total_fact_count: count_i64(detail.total_fact_count)?,
+                    internal_retained_count: i64::from(detail.internal_retained_count),
+                    internal_dropped_count: count_i64(detail.internal_dropped_count)?,
+                    issue_group_retained_count: i64::from(detail.issue_group_retained_count),
+                    omitted_fatal_issue_fact_count: count_i64(
+                        detail.omitted_fatal_issue_fact_count,
+                    )?,
+                    omitted_reject_issue_fact_count: count_i64(
+                        detail.omitted_reject_issue_fact_count,
+                    )?,
+                    omitted_major_loss_issue_fact_count: count_i64(
+                        detail.omitted_major_loss_issue_fact_count,
+                    )?,
+                    omitted_observation_degraded_issue_fact_count: count_i64(
+                        detail.omitted_observation_degraded_issue_fact_count,
+                    )?,
+                    omitted_minor_loss_issue_fact_count: count_i64(
+                        detail.omitted_minor_loss_issue_fact_count,
+                    )?,
+                    passthrough_count: count_i64(detail.passthrough_count)?,
+                    lossless_count: count_i64(detail.lossless_count)?,
+                    controlled_loss_minor_count: count_i64(detail.controlled_loss_minor_count)?,
+                    controlled_loss_major_count: count_i64(detail.controlled_loss_major_count)?,
+                    explicit_reject_count: count_i64(detail.explicit_reject_count)?,
+                    fatal_error_count: count_i64(detail.fatal_error_count)?,
+                    observation_degraded_count: count_i64(detail.observation_degraded_count)?,
+                    highest_outcome: evidence_enum(detail.highest_outcome.as_str()),
+                },
+            )
+        }
+        DiagnosticDetailV2::TransformIssueGrouped(detail) => {
+            MappedRequestDiagnosticDetail::TransformIssue(NewRequestDiagnosticTransformIssueRow {
+                event_id: 0,
+                segment: detail.segment.as_str().to_string(),
+                phase: evidence_enum(detail.phase.as_str()),
+                semantic_unit: evidence_enum(detail.semantic_unit.as_str()),
+                outcome: evidence_enum(detail.outcome.as_str()),
+                action: evidence_enum(detail.action.as_str()),
+                reason_code: evidence_enum(detail.reason_code.as_str()),
+                occurrence_count: count_i64(detail.occurrence_count)?,
+                first_internal_sequence: count_i64(detail.first_internal_sequence)?,
+                failure_origin: detail
+                    .failure_origin
+                    .map(|origin| evidence_enum(origin.as_str())),
+            })
+        }
+        DiagnosticDetailV2::CollectionTruncated(detail) => {
             MappedRequestDiagnosticDetail::Truncation(NewRequestDiagnosticTruncationRow {
                 event_id: 0,
                 event_limit: i64::from(detail.limit),
@@ -595,6 +735,14 @@ fn map_detail(
             })
         }
     })
+}
+
+fn count_i64(value: u64) -> Result<i64, RequestDiagnosticRowMappingError> {
+    i64::try_from(value).map_err(|_| RequestDiagnosticRowMappingError)
+}
+
+fn evidence_enum(value: &str) -> String {
+    value.to_ascii_uppercase()
 }
 
 fn map_acl(detail: &AclDecisionDetailV1, allowed: bool) -> MappedRequestDiagnosticDetail {
@@ -626,8 +774,18 @@ fn text_original_bytes(text: &DiagnosticTextV1) -> Result<i64, RequestDiagnostic
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RequestDiagnosticRecordContext {
+    pub(crate) downstream_protocol: DownstreamProtocol,
+    pub(crate) stream_mode: RequestStreamMode,
+    pub(crate) upstream_protocol: Option<UpstreamProtocol>,
+    pub(crate) upstream_http_status: Option<i32>,
+    pub(crate) terminal_stage: ExecutionStage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RequestDiagnosticTimeline {
     pub(crate) request_id: String,
+    pub(crate) record_context: RequestDiagnosticRecordContext,
     pub(crate) events: Vec<ReconstructedRequestDiagnosticEvent>,
     pub(crate) has_truncation: bool,
 }
@@ -635,14 +793,14 @@ pub(crate) struct RequestDiagnosticTimeline {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReconstructedRequestDiagnosticEvent {
     pub(crate) sequence: u16,
-    pub(crate) scope: DiagnosticScopeV1,
+    pub(crate) scope: DiagnosticScopeV2,
     pub(crate) stage: ExecutionStage,
     pub(crate) event_schema_version: u16,
     pub(crate) occurred_after_ms: i64,
     pub(crate) summary: String,
     pub(crate) summary_truncated: bool,
     pub(crate) summary_original_bytes: u64,
-    pub(crate) detail: DiagnosticDetailV1,
+    pub(crate) detail: DiagnosticDetailV2,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -655,6 +813,8 @@ pub(crate) struct RequestDiagnosticDetailRows {
     pub(crate) patch_layers: Vec<RequestDiagnosticPatchLayerRow>,
     pub(crate) patch_rules: Vec<RequestDiagnosticPatchRuleRow>,
     pub(crate) patch_conflicts: Vec<RequestDiagnosticPatchConflictRow>,
+    pub(crate) transform_segments: Vec<RequestDiagnosticTransformSegmentRow>,
+    pub(crate) transform_issues: Vec<RequestDiagnosticTransformIssueRow>,
     pub(crate) truncations: Vec<RequestDiagnosticTruncationRow>,
 }
 
@@ -682,6 +842,8 @@ struct DetailMaps {
     patch_layers: BTreeMap<i64, RequestDiagnosticPatchLayerRow>,
     patch_rules: BTreeMap<i64, RequestDiagnosticPatchRuleRow>,
     patch_conflicts: BTreeMap<i64, RequestDiagnosticPatchConflictRow>,
+    transform_segments: BTreeMap<i64, RequestDiagnosticTransformSegmentRow>,
+    transform_issues: BTreeMap<i64, RequestDiagnosticTransformIssueRow>,
     truncations: BTreeMap<i64, RequestDiagnosticTruncationRow>,
 }
 
@@ -698,6 +860,8 @@ impl DetailMaps {
             patch_layers: unique_rows(rows.patch_layers, |row| row.event_id)?,
             patch_rules: unique_rows(rows.patch_rules, |row| row.event_id)?,
             patch_conflicts: unique_rows(rows.patch_conflicts, |row| row.event_id)?,
+            transform_segments: unique_rows(rows.transform_segments, |row| row.event_id)?,
+            transform_issues: unique_rows(rows.transform_issues, |row| row.event_id)?,
             truncations: unique_rows(rows.truncations, |row| row.event_id)?,
         })
     }
@@ -711,6 +875,8 @@ impl DetailMaps {
             && self.patch_layers.is_empty()
             && self.patch_rules.is_empty()
             && self.patch_conflicts.is_empty()
+            && self.transform_segments.is_empty()
+            && self.transform_issues.is_empty()
             && self.truncations.is_empty()
     }
 }
@@ -730,10 +896,11 @@ fn unique_rows<T>(
 
 pub(crate) fn reconstruct_request_diagnostics(
     request_id: String,
+    record_context: RequestDiagnosticRecordContext,
     events: Vec<RequestDiagnosticEventRow>,
     rows: RequestDiagnosticDetailRows,
 ) -> Result<RequestDiagnosticTimeline, RequestDiagnosticReconstructionError> {
-    if events.len() > MAX_DIAGNOSTIC_EVENTS_V1 {
+    if events.len() > MAX_DIAGNOSTIC_EVENTS_V2 {
         return Err(reconstruction_error("event count exceeds the sealed limit"));
     }
     let mut details = DetailMaps::try_new(rows)?;
@@ -746,7 +913,7 @@ pub(crate) fn reconstruct_request_diagnostics(
             || event.event_id <= 0
             || event.request_record_id <= 0
             || usize::try_from(event.sequence).ok() != Some(expected_sequence)
-            || event.event_schema_version != i32::from(DIAGNOSTIC_EVENT_SCHEMA_VERSION_V1)
+            || event.event_schema_version != i32::from(DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2)
             || event.occurred_after_ms < 0
         {
             return Err(reconstruction_error("invalid event identity or ordering"));
@@ -776,7 +943,7 @@ pub(crate) fn reconstruct_request_diagnostics(
                 "event summary does not match the sealed detail",
             ));
         }
-        has_truncation |= matches!(detail, DiagnosticDetailV1::CollectionTruncated(_));
+        has_truncation |= matches!(detail, DiagnosticDetailV2::CollectionTruncated(_));
         reconstructed.push(ReconstructedRequestDiagnosticEvent {
             sequence: u16::try_from(event.sequence)
                 .map_err(|_| reconstruction_error("invalid event sequence"))?,
@@ -798,6 +965,7 @@ pub(crate) fn reconstruct_request_diagnostics(
     }
     Ok(RequestDiagnosticTimeline {
         request_id,
+        record_context,
         events: reconstructed,
         has_truncation,
     })
@@ -826,7 +994,7 @@ fn reconstruct_detail(
     event_id: i64,
     kind: &str,
     rows: &mut DetailMaps,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
     match kind {
         "SOURCE_SELECTED" | "SOURCE_SELECTION_FAILED" => {
             reconstruct_source(take(&mut rows.sources, event_id)?)
@@ -846,6 +1014,12 @@ fn reconstruct_detail(
             reconstruct_patch_rule(take(&mut rows.patch_rules, event_id)?)
         }
         "PATCH_CONFLICT" => reconstruct_patch_conflict(take(&mut rows.patch_conflicts, event_id)?),
+        "TRANSFORM_SEGMENT_SUMMARIZED" => {
+            reconstruct_transform_segment(take(&mut rows.transform_segments, event_id)?)
+        }
+        "TRANSFORM_ISSUE_GROUPED" => {
+            reconstruct_transform_issue(take(&mut rows.transform_issues, event_id)?)
+        }
         "COLLECTION_TRUNCATED" => reconstruct_truncation(take(&mut rows.truncations, event_id)?),
         _ => Err(reconstruction_error("unknown event kind")),
     }
@@ -861,7 +1035,7 @@ fn take<T>(
 
 fn reconstruct_source(
     row: RequestDiagnosticSourceRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
     let mode = parse_source_mode(&row.selection_mode)?;
     let total_count = u32_value(row.total_count)?;
     let eligible_count = u32_value(row.eligible_count)?;
@@ -870,7 +1044,7 @@ fn reconstruct_source(
         if row.selection_failure.is_some() {
             return Err(reconstruction_error("invalid Source success fields"));
         }
-        Ok(DiagnosticDetailV1::SourceSelected(SourceSelectedDetailV1 {
+        Ok(DiagnosticDetailV2::SourceSelected(SourceSelectedDetailV1 {
             mode,
             downstream_protocol: row.downstream_protocol,
             reason: parse_source_reason(&required(row.selection_reason)?)?,
@@ -883,7 +1057,7 @@ fn reconstruct_source(
         if row.selection_reason.is_some() || row.source_id.is_some() {
             return Err(reconstruction_error("invalid Source failure fields"));
         }
-        Ok(DiagnosticDetailV1::SourceSelectionFailed(
+        Ok(DiagnosticDetailV2::SourceSelectionFailed(
             SourceSelectionFailedDetailV1 {
                 mode,
                 downstream_protocol: row.downstream_protocol,
@@ -898,7 +1072,7 @@ fn reconstruct_source(
 
 fn reconstruct_acl(
     row: RequestDiagnosticAclRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
     let detail = AclDecisionDetailV1 {
         origin: parse_acl_origin(&row.decision_origin)?,
         effect: parse_acl_effect(&row.effect)?,
@@ -906,15 +1080,15 @@ fn reconstruct_acl(
         rule_scope: row.rule_scope.as_deref().map(parse_acl_scope).transpose()?,
     };
     Ok(if row.allowed {
-        DiagnosticDetailV1::AclAllowed(detail)
+        DiagnosticDetailV2::AclAllowed(detail)
     } else {
-        DiagnosticDetailV1::AclDenied(detail)
+        DiagnosticDetailV2::AclDenied(detail)
     })
 }
 
 fn reconstruct_governance(
     row: RequestDiagnosticGovernanceRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
     match row.decision.as_str() {
         "ADMITTED"
             if row.dimension.is_none()
@@ -924,9 +1098,9 @@ fn reconstruct_governance(
                 && row.retry_after_ms.is_none()
                 && row.failure_kind.is_none() =>
         {
-            Ok(DiagnosticDetailV1::GovernanceAdmitted)
+            Ok(DiagnosticDetailV2::GovernanceAdmitted)
         }
-        "REJECTED" if row.failure_kind.is_none() => Ok(DiagnosticDetailV1::GovernanceRejected(
+        "REJECTED" if row.failure_kind.is_none() => Ok(DiagnosticDetailV2::GovernanceRejected(
             GovernanceRejectedDetailV1 {
                 dimension: parse_governance_dimension(&required(row.dimension)?)?,
                 limit: required(row.limit_value)?,
@@ -942,7 +1116,7 @@ fn reconstruct_governance(
                 && row.currency.is_none()
                 && row.retry_after_ms.is_none() =>
         {
-            Ok(DiagnosticDetailV1::GovernanceFailed(
+            Ok(DiagnosticDetailV2::GovernanceFailed(
                 GovernanceFailedDetailV1 {
                     failure: parse_governance_failure(&required(row.failure_kind)?)?,
                 },
@@ -954,14 +1128,14 @@ fn reconstruct_governance(
 
 fn reconstruct_provider_key(
     row: RequestDiagnosticProviderKeyRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
     let strategy = parse_provider_key_strategy(&row.strategy)?;
     let eligible_count = u32_value(row.eligible_count)?;
     if row.selected {
         if row.failure_kind.is_some() {
             return Err(reconstruction_error("invalid Provider Key success fields"));
         }
-        Ok(DiagnosticDetailV1::ProviderKeySelected(
+        Ok(DiagnosticDetailV2::ProviderKeySelected(
             ProviderKeySelectedDetailV1 {
                 strategy,
                 eligible_count,
@@ -972,7 +1146,7 @@ fn reconstruct_provider_key(
         if row.provider_key_id.is_some() {
             return Err(reconstruction_error("invalid Provider Key failure fields"));
         }
-        Ok(DiagnosticDetailV1::ProviderKeySelectionFailed(
+        Ok(DiagnosticDetailV2::ProviderKeySelectionFailed(
             ProviderKeySelectionFailedDetailV1 {
                 strategy,
                 eligible_count,
@@ -984,10 +1158,10 @@ fn reconstruct_provider_key(
 
 fn reconstruct_patch_evaluation(
     row: RequestDiagnosticPatchEvaluationRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
     let suffix =
         optional_diagnostic_text(row.suffix, row.suffix_truncated, row.suffix_original_bytes)?;
-    Ok(DiagnosticDetailV1::PatchEvaluated(PatchEvaluatedDetailV1 {
+    Ok(DiagnosticDetailV2::PatchEvaluated(PatchEvaluatedDetailV1 {
         source_id: row.source_id,
         model_id: row.model_id,
         suffix,
@@ -1006,8 +1180,8 @@ fn reconstruct_patch_evaluation(
 
 fn reconstruct_patch_layer(
     row: RequestDiagnosticPatchLayerRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
-    Ok(DiagnosticDetailV1::PatchLayer(PatchLayerDetailV1 {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
+    Ok(DiagnosticDetailV2::PatchLayer(PatchLayerDetailV1 {
         variant_id: row.variant_id,
         origin: parse_patch_origin(&row.origin)?,
         status: parse_patch_layer_status(&row.status)?,
@@ -1019,11 +1193,11 @@ fn reconstruct_patch_layer(
 
 fn reconstruct_patch_rule(
     row: RequestDiagnosticPatchRuleRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
     let target = diagnostic_text(row.target, row.target_truncated, row.target_original_bytes)?;
     let origin = parse_patch_origin(&row.origin)?;
     match row.disposition.as_str() {
-        "APPLIED" if row.effective_rule_id.is_none() => Ok(DiagnosticDetailV1::PatchRuleApplied(
+        "APPLIED" if row.effective_rule_id.is_none() => Ok(DiagnosticDetailV2::PatchRuleApplied(
             PatchRuleAppliedDetailV1 {
                 variant_id: row.variant_id,
                 rule_id: row.rule_id,
@@ -1035,7 +1209,7 @@ fn reconstruct_patch_rule(
             },
         )),
         "OVERRIDDEN" if row.application_order.is_none() => Ok(
-            DiagnosticDetailV1::PatchRuleOverridden(PatchRuleOverriddenDetailV1 {
+            DiagnosticDetailV2::PatchRuleOverridden(PatchRuleOverriddenDetailV1 {
                 variant_id: row.variant_id,
                 rule_id: row.rule_id,
                 origin,
@@ -1053,8 +1227,8 @@ fn reconstruct_patch_rule(
 
 fn reconstruct_patch_conflict(
     row: RequestDiagnosticPatchConflictRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
-    Ok(DiagnosticDetailV1::PatchConflict(PatchConflictDetailV1 {
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
+    Ok(DiagnosticDetailV2::PatchConflict(PatchConflictDetailV1 {
         lower_variant_id: row.lower_variant_id,
         lower_rule_id: row.lower_rule_id,
         lower_origin: parse_patch_origin(&row.lower_origin)?,
@@ -1076,10 +1250,65 @@ fn reconstruct_patch_conflict(
     }))
 }
 
+fn reconstruct_transform_segment(
+    row: RequestDiagnosticTransformSegmentRow,
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
+    Ok(DiagnosticDetailV2::TransformSegmentSummarized(
+        TransformSegmentSummaryDetailV2 {
+            segment: parse_transform_segment(&row.segment)?,
+            total_fact_count: u64_value(row.total_fact_count)?,
+            internal_retained_count: u32_value(row.internal_retained_count)?,
+            internal_dropped_count: u64_value(row.internal_dropped_count)?,
+            issue_group_retained_count: u32_value(row.issue_group_retained_count)?,
+            omitted_fatal_issue_fact_count: u64_value(row.omitted_fatal_issue_fact_count)?,
+            omitted_reject_issue_fact_count: u64_value(row.omitted_reject_issue_fact_count)?,
+            omitted_major_loss_issue_fact_count: u64_value(
+                row.omitted_major_loss_issue_fact_count,
+            )?,
+            omitted_observation_degraded_issue_fact_count: u64_value(
+                row.omitted_observation_degraded_issue_fact_count,
+            )?,
+            omitted_minor_loss_issue_fact_count: u64_value(
+                row.omitted_minor_loss_issue_fact_count,
+            )?,
+            passthrough_count: u64_value(row.passthrough_count)?,
+            lossless_count: u64_value(row.lossless_count)?,
+            controlled_loss_minor_count: u64_value(row.controlled_loss_minor_count)?,
+            controlled_loss_major_count: u64_value(row.controlled_loss_major_count)?,
+            explicit_reject_count: u64_value(row.explicit_reject_count)?,
+            fatal_error_count: u64_value(row.fatal_error_count)?,
+            observation_degraded_count: u64_value(row.observation_degraded_count)?,
+            highest_outcome: parse_transform_enum(&row.highest_outcome)?,
+        },
+    ))
+}
+
+fn reconstruct_transform_issue(
+    row: RequestDiagnosticTransformIssueRow,
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
+    Ok(DiagnosticDetailV2::TransformIssueGrouped(
+        TransformIssueDetailV2 {
+            segment: parse_transform_segment(&row.segment)?,
+            phase: parse_transform_enum(&row.phase)?,
+            semantic_unit: parse_transform_enum(&row.semantic_unit)?,
+            outcome: parse_transform_enum(&row.outcome)?,
+            action: parse_transform_enum(&row.action)?,
+            reason_code: parse_transform_enum(&row.reason_code)?,
+            occurrence_count: u64_value(row.occurrence_count)?,
+            first_internal_sequence: u64_value(row.first_internal_sequence)?,
+            failure_origin: row
+                .failure_origin
+                .as_deref()
+                .map(parse_transform_enum::<TransformFailureOrigin>)
+                .transpose()?,
+        },
+    ))
+}
+
 fn reconstruct_truncation(
     row: RequestDiagnosticTruncationRow,
-) -> Result<DiagnosticDetailV1, RequestDiagnosticReconstructionError> {
-    Ok(DiagnosticDetailV1::CollectionTruncated(
+) -> Result<DiagnosticDetailV2, RequestDiagnosticReconstructionError> {
+    Ok(DiagnosticDetailV2::CollectionTruncated(
         CollectionTruncatedDetailV1 {
             limit: u32_value(row.event_limit)?,
             observed: u64_value(row.observed)?,
@@ -1132,6 +1361,14 @@ fn u64_value(value: i64) -> Result<u64, RequestDiagnosticReconstructionError> {
     u64::try_from(value).map_err(|_| reconstruction_error("detail count is negative"))
 }
 
+fn parse_transform_enum<T: std::str::FromStr>(
+    value: &str,
+) -> Result<T, RequestDiagnosticReconstructionError> {
+    value
+        .parse()
+        .map_err(|_| reconstruction_error("unknown Transform detail enum value"))
+}
+
 macro_rules! parse_enum {
     ($name:ident, $type:ty, { $($value:literal => $variant:path),+ $(,)? }) => {
         fn $name(value: &str) -> Result<$type, RequestDiagnosticReconstructionError> {
@@ -1143,13 +1380,19 @@ macro_rules! parse_enum {
     };
 }
 
-parse_enum!(parse_scope, DiagnosticScopeV1, {
-    "SOURCE" => DiagnosticScopeV1::Source,
-    "API_KEY_ACL" => DiagnosticScopeV1::ApiKeyAcl,
-    "API_KEY_GOVERNANCE" => DiagnosticScopeV1::ApiKeyGovernance,
-    "PROVIDER_KEY" => DiagnosticScopeV1::ProviderKey,
-    "REQUEST_PATCH" => DiagnosticScopeV1::RequestPatch,
-    "EVIDENCE" => DiagnosticScopeV1::Evidence,
+parse_enum!(parse_scope, DiagnosticScopeV2, {
+    "SOURCE" => DiagnosticScopeV2::Source,
+    "API_KEY_ACL" => DiagnosticScopeV2::ApiKeyAcl,
+    "API_KEY_GOVERNANCE" => DiagnosticScopeV2::ApiKeyGovernance,
+    "PROVIDER_KEY" => DiagnosticScopeV2::ProviderKey,
+    "REQUEST_PATCH" => DiagnosticScopeV2::RequestPatch,
+    "TRANSFORM" => DiagnosticScopeV2::Transform,
+    "EVIDENCE" => DiagnosticScopeV2::Evidence,
+});
+parse_enum!(parse_transform_segment, TransformSegmentV2, {
+    "REQUEST" => TransformSegmentV2::Request,
+    "NON_STREAM_RESPONSE" => TransformSegmentV2::NonStreamResponse,
+    "STREAM_RESPONSE" => TransformSegmentV2::StreamResponse,
 });
 parse_enum!(parse_source_mode, SourceSelectionModeV1, {
     "INHERIT_ALL" => SourceSelectionModeV1::InheritAll,
@@ -1228,3 +1471,108 @@ parse_enum!(parse_patch_target_relation, PatchTargetRelationV1, {
     "LOWER_ANCESTOR_OF_HIGHER" => PatchTargetRelationV1::LowerAncestorOfHigher,
     "LOWER_DESCENDANT_OF_HIGHER" => PatchTargetRelationV1::LowerDescendantOfHigher,
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::transform::{
+        TransformAction, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+        TransformSemanticUnit,
+    };
+
+    #[test]
+    fn transform_segment_all_typed_fields_round_trip_through_relational_row() {
+        let detail =
+            DiagnosticDetailV2::TransformSegmentSummarized(TransformSegmentSummaryDetailV2 {
+                segment: TransformSegmentV2::StreamResponse,
+                total_fact_count: 7,
+                internal_retained_count: 2,
+                internal_dropped_count: 5,
+                issue_group_retained_count: 1,
+                omitted_fatal_issue_fact_count: 11,
+                omitted_reject_issue_fact_count: 12,
+                omitted_major_loss_issue_fact_count: 13,
+                omitted_observation_degraded_issue_fact_count: 14,
+                omitted_minor_loss_issue_fact_count: 15,
+                passthrough_count: 1,
+                lossless_count: 1,
+                controlled_loss_minor_count: 1,
+                controlled_loss_major_count: 1,
+                explicit_reject_count: 1,
+                fatal_error_count: 1,
+                observation_degraded_count: 1,
+                highest_outcome: TransformOutcomeKind::FatalError,
+            });
+        let MappedRequestDiagnosticDetail::TransformSegment(row) =
+            map_detail(&detail).expect("valid Transform segment should map")
+        else {
+            panic!("Transform segment mapped to the wrong relational family");
+        };
+        let persisted = RequestDiagnosticTransformSegmentRow {
+            event_id: 41,
+            segment: row.segment,
+            total_fact_count: row.total_fact_count,
+            internal_retained_count: row.internal_retained_count,
+            internal_dropped_count: row.internal_dropped_count,
+            issue_group_retained_count: row.issue_group_retained_count,
+            omitted_fatal_issue_fact_count: row.omitted_fatal_issue_fact_count,
+            omitted_reject_issue_fact_count: row.omitted_reject_issue_fact_count,
+            omitted_major_loss_issue_fact_count: row.omitted_major_loss_issue_fact_count,
+            omitted_observation_degraded_issue_fact_count: row
+                .omitted_observation_degraded_issue_fact_count,
+            omitted_minor_loss_issue_fact_count: row.omitted_minor_loss_issue_fact_count,
+            passthrough_count: row.passthrough_count,
+            lossless_count: row.lossless_count,
+            controlled_loss_minor_count: row.controlled_loss_minor_count,
+            controlled_loss_major_count: row.controlled_loss_major_count,
+            explicit_reject_count: row.explicit_reject_count,
+            fatal_error_count: row.fatal_error_count,
+            observation_degraded_count: row.observation_degraded_count,
+            highest_outcome: row.highest_outcome,
+        };
+        assert_eq!(reconstruct_transform_segment(persisted).unwrap(), detail);
+    }
+
+    #[test]
+    fn transform_issue_all_typed_fields_round_trip_and_unknown_enum_fails_closed() {
+        let detail = DiagnosticDetailV2::TransformIssueGrouped(TransformIssueDetailV2 {
+            segment: TransformSegmentV2::Request,
+            phase: TransformPhase::RequestDecode,
+            semantic_unit: TransformSemanticUnit::ToolDefinitions,
+            outcome: TransformOutcomeKind::ExplicitReject,
+            action: TransformAction::Reject,
+            reason_code: TransformReasonCode::UnsupportedToolDefinitions,
+            occurrence_count: 3,
+            first_internal_sequence: 9,
+            failure_origin: Some(TransformFailureOrigin::DownstreamInput),
+        });
+        let MappedRequestDiagnosticDetail::TransformIssue(row) =
+            map_detail(&detail).expect("valid Transform Issue should map")
+        else {
+            panic!("Transform Issue mapped to the wrong relational family");
+        };
+        let persisted = RequestDiagnosticTransformIssueRow {
+            event_id: 42,
+            segment: row.segment,
+            phase: row.phase,
+            semantic_unit: row.semantic_unit,
+            outcome: row.outcome,
+            action: row.action,
+            reason_code: row.reason_code,
+            occurrence_count: row.occurrence_count,
+            first_internal_sequence: row.first_internal_sequence,
+            failure_origin: row.failure_origin,
+        };
+        assert_eq!(
+            reconstruct_transform_issue(persisted.clone()).unwrap(),
+            detail
+        );
+
+        let mut invalid = persisted;
+        invalid.phase = "UNKNOWN".to_string();
+        assert_eq!(
+            reconstruct_transform_issue(invalid).unwrap_err().reason(),
+            "unknown Transform detail enum value"
+        );
+    }
+}

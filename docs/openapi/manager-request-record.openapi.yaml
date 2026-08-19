@@ -9,7 +9,7 @@ security:
   - managerAccessToken: []
 x-cyder-default-cache-control: no-store
 x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
-x-cyder-diagnostics-event-limit: 256
+x-cyder-diagnostics-event-limit: 128
 paths:
   /ai/manager/api/request-records:
     get:
@@ -81,7 +81,7 @@ paths:
       x-cyder-error-codes: [1001, 1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
       responses:
         "200":
-          description: Zero to 256 typed diagnostic events. Existing records with no events return an empty events array.
+          description: Zero to 128 typed diagnostic events plus an authoritative Transform segment context. Existing records with no events return an empty events array.
           headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
           content:
             application/json:
@@ -396,18 +396,18 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/RequestRecordDetail" }
-    DiagnosticScope: { type: string, enum: [SOURCE, API_KEY_ACL, API_KEY_GOVERNANCE, PROVIDER_KEY, REQUEST_PATCH, EVIDENCE] }
+    DiagnosticScope: { type: string, enum: [SOURCE, API_KEY_ACL, API_KEY_GOVERNANCE, PROVIDER_KEY, REQUEST_PATCH, TRANSFORM, EVIDENCE] }
     DiagnosticEventKind:
       type: string
-      enum: [SOURCE_SELECTED, SOURCE_SELECTION_FAILED, ACL_ALLOWED, ACL_DENIED, GOVERNANCE_ADMITTED, GOVERNANCE_REJECTED, GOVERNANCE_FAILED, PROVIDER_KEY_SELECTED, PROVIDER_KEY_SELECTION_FAILED, PATCH_EVALUATED, PATCH_LAYER, PATCH_RULE_APPLIED, PATCH_RULE_OVERRIDDEN, PATCH_CONFLICT, COLLECTION_TRUNCATED]
+      enum: [SOURCE_SELECTED, SOURCE_SELECTION_FAILED, ACL_ALLOWED, ACL_DENIED, GOVERNANCE_ADMITTED, GOVERNANCE_REJECTED, GOVERNANCE_FAILED, PROVIDER_KEY_SELECTED, PROVIDER_KEY_SELECTION_FAILED, PATCH_EVALUATED, PATCH_LAYER, PATCH_RULE_APPLIED, PATCH_RULE_OVERRIDDEN, PATCH_CONFLICT, TRANSFORM_SEGMENT_SUMMARIZED, TRANSFORM_ISSUE_GROUPED, COLLECTION_TRUNCATED]
     DiagnosticEventCommon:
       type: object
       required: [sequence, scope, stage, event_schema_version, occurred_after_ms, summary, summary_truncated, summary_original_bytes]
       properties:
-        sequence: { type: integer, minimum: 1, maximum: 256 }
+        sequence: { type: integer, minimum: 1, maximum: 128 }
         scope: { $ref: "#/components/schemas/DiagnosticScope" }
         stage: { $ref: "#/components/schemas/ExecutionStage" }
-        event_schema_version: { type: integer, const: 1 }
+        event_schema_version: { type: integer, const: 2 }
         occurred_after_ms: { type: integer, format: int64, minimum: 0 }
         summary: { type: string, maxLength: 512 }
         summary_truncated: { type: boolean }
@@ -428,6 +428,8 @@ components:
         - { $ref: "#/components/schemas/PatchRuleAppliedEvent" }
         - { $ref: "#/components/schemas/PatchRuleOverriddenEvent" }
         - { $ref: "#/components/schemas/PatchConflictEvent" }
+        - { $ref: "#/components/schemas/TransformSegmentSummarizedEvent" }
+        - { $ref: "#/components/schemas/TransformIssueGroupedEvent" }
         - { $ref: "#/components/schemas/CollectionTruncatedEvent" }
       discriminator:
         propertyName: kind
@@ -446,6 +448,8 @@ components:
           PATCH_RULE_APPLIED: "#/components/schemas/PatchRuleAppliedEvent"
           PATCH_RULE_OVERRIDDEN: "#/components/schemas/PatchRuleOverriddenEvent"
           PATCH_CONFLICT: "#/components/schemas/PatchConflictEvent"
+          TRANSFORM_SEGMENT_SUMMARIZED: "#/components/schemas/TransformSegmentSummarizedEvent"
+          TRANSFORM_ISSUE_GROUPED: "#/components/schemas/TransformIssueGroupedEvent"
           COLLECTION_TRUNCATED: "#/components/schemas/CollectionTruncatedEvent"
     SourceSelectionMode: { type: string, enum: [INHERIT_ALL, EXPLICIT] }
     SourceSelectionReason: { type: string, enum: [PROTOCOL_MATCH, PROVIDER_DEFAULT_TRANSFORM, MODEL_DEFAULT_TRANSFORM] }
@@ -586,14 +590,105 @@ components:
         higher_target_truncated: { type: boolean }
         higher_target_original_bytes: { type: integer, minimum: 0 }
         target_relation: { type: string, enum: [EQUAL, LOWER_ANCESTOR_OF_HIGHER, LOWER_DESCENDANT_OF_HIGHER] }
+    TransformSegment: { type: string, enum: [REQUEST, NON_STREAM_RESPONSE, STREAM_RESPONSE] }
+    TransformSegmentStatus: { type: string, enum: [NOT_REACHED, NOT_REQUIRED, OBSERVED, EVIDENCE_INCOMPLETE] }
+    TransformPhase: { type: string, enum: [REQUEST_DECODE, REQUEST_ENCODE, RESPONSE_OBSERVE, RESPONSE_DECODE, RESPONSE_ENCODE, STREAM_DECODE, STREAM_ENCODE] }
+    TransformOutcome: { type: string, enum: [PASSTHROUGH, LOSSLESS, CONTROLLED_LOSS_MINOR, CONTROLLED_LOSS_MAJOR, EXPLICIT_REJECT, FATAL_ERROR, OBSERVATION_DEGRADED] }
+    TransformIssueOutcome: { type: string, enum: [CONTROLLED_LOSS_MINOR, CONTROLLED_LOSS_MAJOR, EXPLICIT_REJECT, FATAL_ERROR, OBSERVATION_DEGRADED] }
+    TransformAction: { type: string, enum: [PASS_THROUGH, SEND, DROP, SYNTHESIZE, REJECT, TERMINATE] }
+    TransformFailureOrigin: { type: string, enum: [DOWNSTREAM_INPUT, TARGET_CAPABILITY, UPSTREAM_PAYLOAD, TARGET_ENCODING, INTERNAL_INVARIANT] }
+    TransformSemanticUnit:
+      type: string
+      enum: [REQUEST_ENVELOPE, RESPONSE_ENVELOPE, STREAM_FRAME, TOP_K_PARAMETER, TOOL_DEFINITIONS, TOOL_ROLE_MESSAGE, RESPONSES_UNKNOWN_ITEM, TEXT, REFUSAL, IMAGE_URL, IMAGE_DATA, AUDIO_DATA, FILE_URL, FILE_DATA, FILE_ID, EXECUTABLE_CODE, TOOL_CALL, TOOL_RESULT, REASONING_CONTENT, IMAGE_DELTA, TOOL_CALL_DELTA, REASONING_DELTA, BLOB_DELTA, STREAM_ERROR, USAGE, MODEL, ROLE, STRUCTURED_OUTPUT, METADATA, LIFECYCLE]
+    TransformReasonCode:
+      type: string
+      enum: [SAME_WIRE_PASSTHROUGH, POLICY_OVERRIDE, LOSSLESS_CONVERSION, UNSUPPORTED_TOP_K, UNSUPPORTED_TOOL_DEFINITIONS, UNSUPPORTED_TOOL_ROLE_MESSAGE, UNSUPPORTED_TOOL_CALL_DELTA, UNSUPPORTED_REASONING, UNSUPPORTED_BLOB_DELTA, UNSUPPORTED_STRUCTURED_ERROR, UNSUPPORTED_REFUSAL, UNSUPPORTED_CONTENT, UNSUPPORTED_IMAGE_DETAIL, MEDIA_DETAIL_NOT_PORTABLE, MEDIA_FILENAME_NOT_PORTABLE, MEDIA_DATA_URL_PARAMETERS_NOT_PORTABLE, TEXT_DOCUMENT_MIME_NORMALIZED, STRUCTURED_OUTPUT_METADATA_DROPPED, STRUCTURED_OUTPUT_OUTER_METADATA_NOT_PORTABLE, STRUCTURED_OUTPUT_ENVELOPE_NOT_PORTABLE, GEMINI_PROPERTY_ORDERING_DROPPED, UNSUPPORTED_IMAGE_DELTA, UNKNOWN_SEMANTIC_UNIT, DETERMINISTIC_TEXT_DOWNGRADE, OBSERVATION_PARSE_FAILED, SOURCE_DECODE_FAILED, TARGET_ENCODE_FAILED, TARGET_SERIALIZE_FAILED, INVALID_PROTOCOL_SHAPE, DIAGNOSTIC_OVERFLOW, SYNTHETIC_ENVELOPE, SYNTHETIC_ANTHROPIC_MAX_TOKENS, SYNTHETIC_CORRELATION_ID, SYNTHETIC_INDEX, SYSTEM_INSTRUCTION_MERGED, CONSECUTIVE_ROLE_MERGED, TOOL_STRICTNESS_NOT_PORTABLE, PARALLEL_TOOL_POLICY_NOT_PORTABLE, THOUGHT_SIGNATURE_NOT_PORTABLE, THOUGHT_SIGNATURE_REQUIRED, TOOL_CORRELATION_SEED_REQUIRED, REASONING_EFFORT_CLAMPED_TO_HIGH, NO_SEMANTIC_OUTPUT, UPSTREAM_USAGE_MISSING, UPSTREAM_APPLICATION_FAILED, ILLEGAL_UPSTREAM_TERMINAL, UNKNOWN_INCOMPLETE_REASON, UNKNOWN_STOP_REASON, USAGE_COMPONENT_CONFLICT, USAGE_SNAPSHOT_REGRESSED, USAGE_OVERFLOW, STREAM_EVENT_TYPE_MISMATCH]
+    TransformSegmentSummaryDetail:
+      type: object
+      additionalProperties: false
+      required: [segment, total_fact_count, internal_retained_count, internal_dropped_count, issue_group_retained_count, omitted_fatal_issue_fact_count, omitted_reject_issue_fact_count, omitted_major_loss_issue_fact_count, omitted_observation_degraded_issue_fact_count, omitted_minor_loss_issue_fact_count, passthrough_count, lossless_count, controlled_loss_minor_count, controlled_loss_major_count, explicit_reject_count, fatal_error_count, observation_degraded_count, highest_outcome]
+      properties:
+        segment: { $ref: "#/components/schemas/TransformSegment" }
+        total_fact_count: { type: integer, format: int64, minimum: 1 }
+        internal_retained_count: { type: integer, minimum: 0, maximum: 32 }
+        internal_dropped_count: { type: integer, format: int64, minimum: 0 }
+        issue_group_retained_count: { type: integer, minimum: 0, maximum: 33 }
+        omitted_fatal_issue_fact_count: { type: integer, format: int64, minimum: 0 }
+        omitted_reject_issue_fact_count: { type: integer, format: int64, minimum: 0 }
+        omitted_major_loss_issue_fact_count: { type: integer, format: int64, minimum: 0 }
+        omitted_observation_degraded_issue_fact_count: { type: integer, format: int64, minimum: 0 }
+        omitted_minor_loss_issue_fact_count: { type: integer, format: int64, minimum: 0 }
+        passthrough_count: { type: integer, format: int64, minimum: 0 }
+        lossless_count: { type: integer, format: int64, minimum: 0 }
+        controlled_loss_minor_count: { type: integer, format: int64, minimum: 0 }
+        controlled_loss_major_count: { type: integer, format: int64, minimum: 0 }
+        explicit_reject_count: { type: integer, format: int64, minimum: 0 }
+        fatal_error_count: { type: integer, format: int64, minimum: 0 }
+        observation_degraded_count: { type: integer, format: int64, minimum: 0 }
+        highest_outcome: { $ref: "#/components/schemas/TransformOutcome" }
+    TransformIssueDetail:
+      type: object
+      additionalProperties: false
+      required: [segment, phase, semantic_unit, outcome, action, reason_code, occurrence_count, first_internal_sequence, failure_origin]
+      properties:
+        segment: { $ref: "#/components/schemas/TransformSegment" }
+        phase: { $ref: "#/components/schemas/TransformPhase" }
+        semantic_unit: { $ref: "#/components/schemas/TransformSemanticUnit" }
+        outcome: { $ref: "#/components/schemas/TransformIssueOutcome" }
+        action: { $ref: "#/components/schemas/TransformAction" }
+        reason_code: { $ref: "#/components/schemas/TransformReasonCode" }
+        occurrence_count: { type: integer, format: int64, minimum: 1 }
+        first_internal_sequence: { type: integer, format: int64, minimum: 0 }
+        failure_origin:
+          oneOf:
+            - { $ref: "#/components/schemas/TransformFailureOrigin" }
+            - { type: "null" }
+    RequestTransformSegmentContext:
+      type: object
+      additionalProperties: false
+      required: [segment, status]
+      properties:
+        segment: { type: string, const: REQUEST }
+        status: { $ref: "#/components/schemas/TransformSegmentStatus" }
+    ResponseTransformSegmentContext:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [segment, status]
+          properties:
+            segment: { type: "null" }
+            status: { type: string, const: NOT_REACHED }
+        - type: object
+          additionalProperties: false
+          required: [segment, status]
+          properties:
+            segment: { type: string, enum: [NON_STREAM_RESPONSE, STREAM_RESPONSE] }
+            status: { $ref: "#/components/schemas/TransformSegmentStatus" }
+    TransformContext:
+      type: object
+      additionalProperties: false
+      required: [downstream_protocol, upstream_protocol, request_segment, response_segment]
+      properties:
+        downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
+        upstream_protocol:
+          oneOf:
+            - { $ref: "#/components/schemas/UpstreamProtocol" }
+            - { type: "null" }
+        request_segment: { $ref: "#/components/schemas/RequestTransformSegmentContext" }
+        response_segment: { $ref: "#/components/schemas/ResponseTransformSegmentContext" }
+      example:
+        downstream_protocol: OPENAI
+        upstream_protocol: ANTHROPIC
+        request_segment: { segment: REQUEST, status: OBSERVED }
+        response_segment: { segment: STREAM_RESPONSE, status: EVIDENCE_INCOMPLETE }
     CollectionTruncatedDetail:
       type: object
       additionalProperties: false
       required: [limit, observed, recorded, omitted, omitted_applied, omitted_overridden, omitted_conflict]
       properties:
-        limit: { type: integer, const: 256 }
+        limit: { type: integer, const: 128 }
         observed: { type: integer, format: int64, minimum: 1 }
-        recorded: { type: integer, minimum: 0, maximum: 255 }
+        recorded: { type: integer, minimum: 0, maximum: 127 }
         omitted: { type: integer, format: int64, minimum: 1 }
         omitted_applied: { type: integer, format: int64, minimum: 0 }
         omitted_overridden: { type: integer, format: int64, minimum: 0 }
@@ -613,6 +708,8 @@ components:
     PatchRuleAppliedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/PatchRuleAppliedVariant" }] }
     PatchRuleOverriddenEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/PatchRuleOverriddenVariant" }] }
     PatchConflictEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/PatchConflictVariant" }] }
+    TransformSegmentSummarizedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/TransformSegmentSummarizedVariant" }] }
+    TransformIssueGroupedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/TransformIssueGroupedVariant" }] }
     CollectionTruncatedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/CollectionTruncatedVariant" }] }
     SourceSelectedVariant: { type: object, required: [kind, detail], properties: { kind: { const: SOURCE_SELECTED }, detail: { $ref: "#/components/schemas/SourceSelectedDetail" } } }
     SourceSelectionFailedVariant: { type: object, required: [kind, detail], properties: { kind: { const: SOURCE_SELECTION_FAILED }, detail: { $ref: "#/components/schemas/SourceSelectionFailedDetail" } } }
@@ -628,19 +725,22 @@ components:
     PatchRuleAppliedVariant: { type: object, required: [kind, detail], properties: { kind: { const: PATCH_RULE_APPLIED }, detail: { $ref: "#/components/schemas/PatchRuleAppliedDetail" } } }
     PatchRuleOverriddenVariant: { type: object, required: [kind, detail], properties: { kind: { const: PATCH_RULE_OVERRIDDEN }, detail: { $ref: "#/components/schemas/PatchRuleOverriddenDetail" } } }
     PatchConflictVariant: { type: object, required: [kind, detail], properties: { kind: { const: PATCH_CONFLICT }, detail: { $ref: "#/components/schemas/PatchConflictDetail" } } }
+    TransformSegmentSummarizedVariant: { type: object, required: [kind, detail], properties: { kind: { const: TRANSFORM_SEGMENT_SUMMARIZED }, detail: { $ref: "#/components/schemas/TransformSegmentSummaryDetail" } } }
+    TransformIssueGroupedVariant: { type: object, required: [kind, detail], properties: { kind: { const: TRANSFORM_ISSUE_GROUPED }, detail: { $ref: "#/components/schemas/TransformIssueDetail" } } }
     CollectionTruncatedVariant: { type: object, required: [kind, detail], properties: { kind: { const: COLLECTION_TRUNCATED }, detail: { $ref: "#/components/schemas/CollectionTruncatedDetail" } } }
     RequestDiagnosticTimeline:
       type: object
       additionalProperties: false
-      required: [diagnostics_schema_version, request_id, event_count, has_truncation, events]
+      required: [diagnostics_schema_version, request_id, event_count, has_truncation, transform_context, events]
       properties:
-        diagnostics_schema_version: { type: integer, const: 1 }
+        diagnostics_schema_version: { type: integer, const: 2 }
         request_id: { $ref: "#/components/schemas/RequestId" }
-        event_count: { type: integer, minimum: 0, maximum: 256 }
+        event_count: { type: integer, minimum: 0, maximum: 128 }
         has_truncation: { type: boolean }
+        transform_context: { $ref: "#/components/schemas/TransformContext" }
         events:
           type: array
-          maxItems: 256
+          maxItems: 128
           items: { $ref: "#/components/schemas/RequestDiagnosticEvent" }
     RequestDiagnosticTimelineEnvelope:
       type: object

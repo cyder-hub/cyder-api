@@ -1165,19 +1165,6 @@ pub(in crate::service::transform) fn validate_final_generation_request_for_downs
     }
 }
 
-fn protocols_share_wire_format(
-    downstream_protocol: DownstreamProtocol,
-    upstream_protocol: UpstreamProtocol,
-) -> bool {
-    matches!(
-        (downstream_protocol, upstream_protocol),
-        (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
-            | (DownstreamProtocol::Responses, UpstreamProtocol::Responses)
-            | (DownstreamProtocol::Anthropic, UpstreamProtocol::Anthropic)
-            | (DownstreamProtocol::Gemini, UpstreamProtocol::Gemini)
-    )
-}
-
 fn invalid_openai_stream_usage(data: &Value) -> TransformFailure {
     transform_failure(
         TransformFailureOrigin::DownstreamInput,
@@ -1280,18 +1267,24 @@ pub(in crate::service::transform) fn transform_request_data(
         {
             normalize_same_wire_responses_tool_call_ids(&mut data);
         }
-        let mut result = if protocols_share_wire_format(downstream_protocol, upstream_protocol) {
-            Ok(transform_success(
-                data,
-                TransformPhase::RequestEncode,
-                TransformSemanticUnit::RequestEnvelope,
-                TransformOutcomeKind::Passthrough,
-                TransformAction::PassThrough,
-                TransformReasonCode::SameWirePassthrough,
-            ))
-        } else {
-            transform_request_data_inner(data, downstream_protocol, upstream_protocol, is_stream)
-        };
+        let mut result =
+            if super::protocols_share_wire_format(downstream_protocol, upstream_protocol) {
+                Ok(transform_success(
+                    data,
+                    TransformPhase::RequestEncode,
+                    TransformSemanticUnit::RequestEnvelope,
+                    TransformOutcomeKind::Passthrough,
+                    TransformAction::PassThrough,
+                    TransformReasonCode::SameWirePassthrough,
+                ))
+            } else {
+                transform_request_data_inner(
+                    data,
+                    downstream_protocol,
+                    upstream_protocol,
+                    is_stream,
+                )
+            };
 
         if upstream_protocol == UpstreamProtocol::Openai {
             if let Ok(success) = &mut result {

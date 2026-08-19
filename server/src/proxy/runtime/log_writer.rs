@@ -52,7 +52,6 @@ pub(in crate::proxy) fn new_request_evidence_context(
         input.request_context,
         input.downstream_protocol,
         input.target.upstream_protocol,
-        input.selection_reason,
     );
     context
         .set_model_resolution_trace(input.base_requested_model_name, input.resolved_patch_suffix);

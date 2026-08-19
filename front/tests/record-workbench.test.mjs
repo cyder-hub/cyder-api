@@ -84,6 +84,11 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
     "patch",
   );
   assert.equal(
+    parseRecordRouteState({ request_id: "direct", record_tab: "transform" })
+      .recordTab,
+    "transform",
+  );
+  assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "payload" })
       .invalidRecordTab,
     true,
@@ -96,10 +101,15 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
     buildRecordTabQuery(open.query, "timeline"),
     { ...open.query, record_tab: "timeline" },
   );
+  assert.deepEqual(
+    buildRecordTabQuery(open.query, "transform"),
+    { ...open.query, record_tab: "transform" },
+  );
   assert.deepEqual(buildRecordTabQuery(query, "patch"), query);
   assert.equal(recordTabRequiresDiagnostics("overview"), false);
   assert.equal(recordTabRequiresDiagnostics("timeline"), true);
   assert.equal(recordTabRequiresDiagnostics("patch"), true);
+  assert.equal(recordTabRequiresDiagnostics("transform"), true);
 });
 
 test("filter application resets cursor while preserving unrelated route state", () => {
@@ -241,7 +251,7 @@ test("Drawer close requests are one-shot until a new open cycle", () => {
   assert.equal(closeCount, 2);
 });
 
-test("Record page implements push/back/replace restoration and the responsive three-tab Drawer", async () => {
+test("Record page implements push/back/replace restoration and the responsive four-tab Drawer", async () => {
   const [page, drawer, overview] = await Promise.all([
     readSource("src/pages/record/RecordPage.vue"),
     readSource("src/pages/record/components/RecordDetailDrawer.vue"),
@@ -268,13 +278,16 @@ test("Record page implements push/back/replace restoration and the responsive th
   assert.match(drawer, /TabsTrigger value="overview"/);
   assert.match(drawer, /TabsTrigger value="timeline"/);
   assert.match(drawer, /TabsTrigger value="patch"/);
+  assert.match(drawer, /TabsTrigger value="transform"/);
+  assert.match(drawer, /RecordTransformPanel/);
+  assert.match(drawer, /overflow-x-auto/);
   assert.doesNotMatch(drawer, /payload/i);
   assert.match(overview, /sectionProps\.fields\.map\(\(detailField\) =>/);
   assert.doesNotMatch(overview, /\(\) =>\s*sectionProps\.fields\?\.map/);
   assert.doesNotMatch(overview, /Timeline|Payload|record_tab/);
 });
 
-test("stage-aware and three-tab Drawer keys exist in every locale", async () => {
+test("stage-aware and four-tab Drawer keys exist in every locale", async () => {
   const locales = await Promise.all(
     ["en", "zh"].map((locale) =>
       readSource(`src/i18n/locales/${locale}/messages.json`).then(JSON.parse),
@@ -287,9 +300,11 @@ test("stage-aware and three-tab Drawer keys exist in every locale", async () => 
     assert.ok(messages.recordPage.detail.tabs.overview);
     assert.ok(messages.recordPage.detail.tabs.timeline);
     assert.ok(messages.recordPage.detail.tabs.patch);
+    assert.ok(messages.recordPage.detail.tabs.transform);
     assert.ok(messages.recordPage.diagnostics.lifecycle.synthesized);
     assert.ok(messages.recordPage.diagnostics.decisions.emptyTitle);
     assert.ok(messages.recordPage.diagnostics.patch.emptyTitle);
+    assert.ok(messages.recordPage.diagnostics.transform.title);
     assert.ok(messages.recordPage.value.notFormedAtStage);
     assert.ok(messages.recordPage.value.unavailable);
   }

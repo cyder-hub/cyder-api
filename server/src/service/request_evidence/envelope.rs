@@ -17,13 +17,13 @@ use crate::{
 };
 
 use super::{
-    ApiKeySnapshot, CostSummary, DiagnosticEventKindV1, DiagnosticEventV1, ErrorFacts,
-    MAX_DIAGNOSTIC_EVENTS_V1, ModelSnapshot, NormalizedText, ProviderKeySnapshot, ProviderSnapshot,
+    ApiKeySnapshot, CostSummary, DiagnosticEventKindV2, DiagnosticEventV2, ErrorFacts,
+    MAX_DIAGNOSTIC_EVENTS_V2, ModelSnapshot, NormalizedText, ProviderKeySnapshot, ProviderSnapshot,
     RequestRecord, RequestRecordId, RequestTiming, SourceSnapshot, TargetSnapshot, TerminalOutcome,
     UpstreamSnapshot, UrlSnapshot, UsageSummary,
 };
 
-pub(crate) const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V2: u32 = 2;
+pub(crate) const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V3: u32 = 3;
 pub(crate) const MAX_RUNTIME_COST_ITEMS: usize = 8;
 pub(crate) const MAX_RUNTIME_COST_WARNINGS: usize = 10;
 pub(crate) const MAX_RUNTIME_COST_DETAIL_ATTRIBUTES: usize = 3;
@@ -33,20 +33,20 @@ pub(crate) const MAX_RUNTIME_COST_DETAIL_ATTRIBUTES: usize = 3;
 /// The canonical representation is streamed into a counter and SHA-256. The
 /// writer never retains a second full canonical byte buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EvidenceEnvelopeV2 {
+pub(crate) struct EvidenceEnvelopeV3 {
     request_id: RequestRecordId,
     request_record: RequestRecord,
-    diagnostic_events: Vec<DiagnosticEventV1>,
+    diagnostic_events: Vec<DiagnosticEventV2>,
     canonical_size_bytes: usize,
     content_sha256: String,
     _sealed: (),
 }
 
-impl EvidenceEnvelopeV2 {
+impl EvidenceEnvelopeV3 {
     pub(crate) fn try_new(
         request_id: RequestRecordId,
         request_record: RequestRecord,
-        diagnostic_events: Vec<DiagnosticEventV1>,
+        diagnostic_events: Vec<DiagnosticEventV2>,
     ) -> Result<Self, EvidenceEnvelopeValidationError> {
         if request_id != request_record.request_id {
             return Err(EvidenceEnvelopeValidationError::RequestIdMismatch);
@@ -59,7 +59,7 @@ impl EvidenceEnvelopeV2 {
         )?;
         validate_diagnostic_events(&request_id, &diagnostic_events)?;
 
-        let canonical = CanonicalEnvelopeV2::new(&request_id, &request_record, &diagnostic_events);
+        let canonical = CanonicalEnvelopeV3::new(&request_id, &request_record, &diagnostic_events);
         let mut writer = DigestCountingWriter::default();
         serde_json::to_writer(&mut writer, &canonical)
             .map_err(|_| EvidenceEnvelopeValidationError::CanonicalEncodingFailed)?;
@@ -80,14 +80,14 @@ impl EvidenceEnvelopeV2 {
     }
 
     pub(crate) const fn schema_version(&self) -> u32 {
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V2
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V3
     }
 
     pub(crate) fn request_record(&self) -> &RequestRecord {
         &self.request_record
     }
 
-    pub(crate) fn diagnostic_events(&self) -> &[DiagnosticEventV1] {
+    pub(crate) fn diagnostic_events(&self) -> &[DiagnosticEventV2] {
         &self.diagnostic_events
     }
 
@@ -101,12 +101,12 @@ impl EvidenceEnvelopeV2 {
 
     #[cfg(test)]
     fn canonical_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&CanonicalEnvelopeV2::new(
+        serde_json::to_vec(&CanonicalEnvelopeV3::new(
             &self.request_id,
             &self.request_record,
             &self.diagnostic_events,
         ))
-        .expect("canonical V2 test encoding should succeed")
+        .expect("canonical V3 test encoding should succeed")
     }
 }
 
@@ -118,7 +118,7 @@ pub(crate) enum EvidenceEnvelopeValidationError {
     UnsupportedCostSnapshotVersion,
     #[error("evidence envelope cost collection `{field}` exceeds its runtime bound")]
     CostCollectionTooLarge { field: &'static str },
-    #[error("evidence envelope diagnostic event count exceeds the V1 collection bound")]
+    #[error("evidence envelope diagnostic event count exceeds the V3 collection bound")]
     DiagnosticEventCountTooLarge,
     #[error("evidence envelope diagnostic event request_id does not match the envelope")]
     DiagnosticEventRequestIdMismatch,
@@ -136,9 +136,9 @@ pub(crate) enum EvidenceEnvelopeValidationError {
 
 fn validate_diagnostic_events(
     request_id: &RequestRecordId,
-    events: &[DiagnosticEventV1],
+    events: &[DiagnosticEventV2],
 ) -> Result<(), EvidenceEnvelopeValidationError> {
-    if events.len() > MAX_DIAGNOSTIC_EVENTS_V1 {
+    if events.len() > MAX_DIAGNOSTIC_EVENTS_V2 {
         return Err(EvidenceEnvelopeValidationError::DiagnosticEventCountTooLarge);
     }
     let mut truncation_seen = false;
@@ -149,13 +149,13 @@ fn validate_diagnostic_events(
         if usize::from(event.sequence()) != index + 1 {
             return Err(EvidenceEnvelopeValidationError::DiagnosticEventSequenceInvalid);
         }
-        if event.event_schema_version() != super::DIAGNOSTIC_EVENT_SCHEMA_VERSION_V1 {
+        if event.event_schema_version() != super::DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2 {
             return Err(EvidenceEnvelopeValidationError::UnsupportedDiagnosticEventVersion);
         }
         if event.scope() != event.detail().scope() || event.kind() != event.detail().kind() {
             return Err(EvidenceEnvelopeValidationError::DiagnosticEventMappingInvalid);
         }
-        if event.kind() == DiagnosticEventKindV1::CollectionTruncated {
+        if event.kind() == DiagnosticEventKindV2::CollectionTruncated {
             if truncation_seen || index + 1 != events.len() {
                 return Err(EvidenceEnvelopeValidationError::DiagnosticTruncationInvalid);
             }
@@ -239,50 +239,50 @@ impl Write for DigestCountingWriter {
 }
 
 #[derive(Serialize)]
-struct CanonicalEnvelopeV2<'a> {
+struct CanonicalEnvelopeV3<'a> {
     schema_version: u32,
     request_id: &'a str,
-    request_record: CanonicalRequestRecordV2<'a>,
-    diagnostic_events: &'a [DiagnosticEventV1],
+    request_record: CanonicalRequestRecordV3<'a>,
+    diagnostic_events: &'a [DiagnosticEventV2],
 }
 
-impl<'a> CanonicalEnvelopeV2<'a> {
+impl<'a> CanonicalEnvelopeV3<'a> {
     fn new(
         request_id: &'a RequestRecordId,
         record: &'a RequestRecord,
-        diagnostic_events: &'a [DiagnosticEventV1],
+        diagnostic_events: &'a [DiagnosticEventV2],
     ) -> Self {
         Self {
-            schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V2,
+            schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V3,
             request_id: request_id.as_str(),
-            request_record: CanonicalRequestRecordV2::from(record),
+            request_record: CanonicalRequestRecordV3::from(record),
             diagnostic_events,
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalRequestRecordV2<'a> {
-    identity: CanonicalIdentityV2<'a>,
-    request: CanonicalRequestV2<'a>,
-    target: Option<CanonicalTargetV2<'a>>,
-    upstream: Option<CanonicalUpstreamV2<'a>>,
-    outcome: CanonicalOutcomeV2<'a>,
-    timing: CanonicalTimingV2,
-    usage_summary: Option<CanonicalUsageSummaryV2>,
-    cost_summary: Option<CanonicalCostSummaryV2<'a>>,
+struct CanonicalRequestRecordV3<'a> {
+    identity: CanonicalIdentityV3<'a>,
+    request: CanonicalRequestV3<'a>,
+    target: Option<CanonicalTargetV3<'a>>,
+    upstream: Option<CanonicalUpstreamV3<'a>>,
+    outcome: CanonicalOutcomeV3<'a>,
+    timing: CanonicalTimingV3,
+    usage_summary: Option<CanonicalUsageSummaryV3>,
+    cost_summary: Option<CanonicalCostSummaryV3<'a>>,
 }
 
-impl<'a> From<&'a RequestRecord> for CanonicalRequestRecordV2<'a> {
+impl<'a> From<&'a RequestRecord> for CanonicalRequestRecordV3<'a> {
     fn from(record: &'a RequestRecord) -> Self {
         Self {
-            identity: CanonicalIdentityV2 {
+            identity: CanonicalIdentityV3 {
                 request_id: record.request_id.as_str(),
                 client_request_id: record.client_request_id.as_deref(),
-                api_key: CanonicalApiKeyV2::from(&record.api_key),
+                api_key: CanonicalApiKeyV3::from(&record.api_key),
                 client_ip: record.client_ip.as_deref(),
             },
-            request: CanonicalRequestV2 {
+            request: CanonicalRequestV3 {
                 operation: record.operation,
                 downstream_protocol: record.downstream_protocol,
                 stream_mode: record.stream_mode,
@@ -290,44 +290,44 @@ impl<'a> From<&'a RequestRecord> for CanonicalRequestRecordV2<'a> {
                 downstream_request_url: record
                     .downstream_request_url
                     .as_ref()
-                    .map(CanonicalUrlV2::from),
+                    .map(CanonicalUrlV3::from),
                 requested_model_name: record.requested_model_name.as_deref(),
                 base_requested_model_name: record.base_requested_model_name.as_deref(),
                 resolved_patch_suffix: record.resolved_patch_suffix.as_deref(),
             },
-            target: record.target.as_ref().map(CanonicalTargetV2::from),
-            upstream: record.upstream.as_ref().map(CanonicalUpstreamV2::from),
-            outcome: CanonicalOutcomeV2::from(&record.outcome),
-            timing: CanonicalTimingV2::from(&record.timing),
+            target: record.target.as_ref().map(CanonicalTargetV3::from),
+            upstream: record.upstream.as_ref().map(CanonicalUpstreamV3::from),
+            outcome: CanonicalOutcomeV3::from(&record.outcome),
+            timing: CanonicalTimingV3::from(&record.timing),
             usage_summary: record
                 .usage_summary
                 .as_ref()
-                .map(CanonicalUsageSummaryV2::from),
+                .map(CanonicalUsageSummaryV3::from),
             cost_summary: record
                 .cost_summary
                 .as_ref()
-                .map(CanonicalCostSummaryV2::from),
+                .map(CanonicalCostSummaryV3::from),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalIdentityV2<'a> {
+struct CanonicalIdentityV3<'a> {
     request_id: &'a str,
     client_request_id: Option<&'a str>,
-    api_key: CanonicalApiKeyV2<'a>,
+    api_key: CanonicalApiKeyV3<'a>,
     client_ip: Option<&'a str>,
 }
 
 #[derive(Serialize)]
-struct CanonicalApiKeyV2<'a> {
+struct CanonicalApiKeyV3<'a> {
     id: i64,
     name: &'a str,
     key_prefix: &'a str,
     key_last4: &'a str,
 }
 
-impl<'a> From<&'a ApiKeySnapshot> for CanonicalApiKeyV2<'a> {
+impl<'a> From<&'a ApiKeySnapshot> for CanonicalApiKeyV3<'a> {
     fn from(value: &'a ApiKeySnapshot) -> Self {
         Self {
             id: value.id,
@@ -339,25 +339,25 @@ impl<'a> From<&'a ApiKeySnapshot> for CanonicalApiKeyV2<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalRequestV2<'a> {
+struct CanonicalRequestV3<'a> {
     operation: RequestOperation,
     downstream_protocol: DownstreamProtocol,
     stream_mode: RequestStreamMode,
     downstream_method: &'a str,
-    downstream_request_url: Option<CanonicalUrlV2<'a>>,
+    downstream_request_url: Option<CanonicalUrlV3<'a>>,
     requested_model_name: Option<&'a str>,
     base_requested_model_name: Option<&'a str>,
     resolved_patch_suffix: Option<&'a str>,
 }
 
 #[derive(Serialize)]
-struct CanonicalUrlV2<'a> {
+struct CanonicalUrlV3<'a> {
     value: &'a str,
     truncated: bool,
     original_bytes: usize,
 }
 
-impl<'a> From<&'a UrlSnapshot> for CanonicalUrlV2<'a> {
+impl<'a> From<&'a UrlSnapshot> for CanonicalUrlV3<'a> {
     fn from(value: &'a UrlSnapshot) -> Self {
         Self {
             value: value.value(),
@@ -368,30 +368,30 @@ impl<'a> From<&'a UrlSnapshot> for CanonicalUrlV2<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalTargetV2<'a> {
-    provider: CanonicalProviderV2<'a>,
-    model: CanonicalModelV2<'a>,
-    source: Option<CanonicalSourceV2<'a>>,
+struct CanonicalTargetV3<'a> {
+    provider: CanonicalProviderV3<'a>,
+    model: CanonicalModelV3<'a>,
+    source: Option<CanonicalSourceV3<'a>>,
 }
 
-impl<'a> From<&'a TargetSnapshot> for CanonicalTargetV2<'a> {
+impl<'a> From<&'a TargetSnapshot> for CanonicalTargetV3<'a> {
     fn from(value: &'a TargetSnapshot) -> Self {
         Self {
-            provider: CanonicalProviderV2::from(&value.provider),
-            model: CanonicalModelV2::from(&value.model),
-            source: value.source.as_ref().map(CanonicalSourceV2::from),
+            provider: CanonicalProviderV3::from(&value.provider),
+            model: CanonicalModelV3::from(&value.model),
+            source: value.source.as_ref().map(CanonicalSourceV3::from),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalProviderV2<'a> {
+struct CanonicalProviderV3<'a> {
     id: i64,
     provider_key: &'a str,
     name: &'a str,
 }
 
-impl<'a> From<&'a ProviderSnapshot> for CanonicalProviderV2<'a> {
+impl<'a> From<&'a ProviderSnapshot> for CanonicalProviderV3<'a> {
     fn from(value: &'a ProviderSnapshot) -> Self {
         Self {
             id: value.id,
@@ -402,14 +402,14 @@ impl<'a> From<&'a ProviderSnapshot> for CanonicalProviderV2<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalModelV2<'a> {
+struct CanonicalModelV3<'a> {
     id: i64,
     name: &'a str,
     real_model_name: &'a str,
     model_kind: ModelKind,
 }
 
-impl<'a> From<&'a ModelSnapshot> for CanonicalModelV2<'a> {
+impl<'a> From<&'a ModelSnapshot> for CanonicalModelV3<'a> {
     fn from(value: &'a ModelSnapshot) -> Self {
         Self {
             id: value.id,
@@ -421,39 +421,39 @@ impl<'a> From<&'a ModelSnapshot> for CanonicalModelV2<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalSourceV2<'a> {
+struct CanonicalSourceV3<'a> {
     id: i64,
     profile_type: UpstreamProfileType,
-    base_url: Option<CanonicalUrlV2<'a>>,
+    base_url: Option<CanonicalUrlV3<'a>>,
     upstream_protocol: UpstreamProtocol,
     selection_reason: &'static str,
-    provider_key: Option<CanonicalProviderKeyV2<'a>>,
+    provider_key: Option<CanonicalProviderKeyV3<'a>>,
 }
 
-impl<'a> From<&'a SourceSnapshot> for CanonicalSourceV2<'a> {
+impl<'a> From<&'a SourceSnapshot> for CanonicalSourceV3<'a> {
     fn from(value: &'a SourceSnapshot) -> Self {
         Self {
             id: value.id,
             profile_type: value.profile_type,
-            base_url: value.base_url.as_ref().map(CanonicalUrlV2::from),
+            base_url: value.base_url.as_ref().map(CanonicalUrlV3::from),
             upstream_protocol: value.upstream_protocol,
             selection_reason: value.selection_reason.as_key(),
             provider_key: value
                 .provider_key
                 .as_ref()
-                .map(CanonicalProviderKeyV2::from),
+                .map(CanonicalProviderKeyV3::from),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalProviderKeyV2<'a> {
+struct CanonicalProviderKeyV3<'a> {
     id: i64,
     key_prefix: &'a str,
     key_last4: &'a str,
 }
 
-impl<'a> From<&'a ProviderKeySnapshot> for CanonicalProviderKeyV2<'a> {
+impl<'a> From<&'a ProviderKeySnapshot> for CanonicalProviderKeyV3<'a> {
     fn from(value: &'a ProviderKeySnapshot) -> Self {
         Self {
             id: value.id,
@@ -464,70 +464,70 @@ impl<'a> From<&'a ProviderKeySnapshot> for CanonicalProviderKeyV2<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalUpstreamV2<'a> {
+struct CanonicalUpstreamV3<'a> {
     method: Option<&'a str>,
-    request_url: Option<CanonicalUrlV2<'a>>,
+    request_url: Option<CanonicalUrlV3<'a>>,
     http_status: Option<u16>,
 }
 
-impl<'a> From<&'a UpstreamSnapshot> for CanonicalUpstreamV2<'a> {
+impl<'a> From<&'a UpstreamSnapshot> for CanonicalUpstreamV3<'a> {
     fn from(value: &'a UpstreamSnapshot) -> Self {
         Self {
             method: value.method.as_deref(),
-            request_url: value.request_url.as_ref().map(CanonicalUrlV2::from),
+            request_url: value.request_url.as_ref().map(CanonicalUrlV3::from),
             http_status: value.http_status,
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalOutcomeV2<'a> {
+struct CanonicalOutcomeV3<'a> {
     status: RequestRecordStatus,
     stage: ExecutionStage,
     visibility: ResponseVisibility,
-    error: Option<CanonicalErrorV2<'a>>,
+    error: Option<CanonicalErrorV3<'a>>,
 }
 
-impl<'a> From<&'a TerminalOutcome> for CanonicalOutcomeV2<'a> {
+impl<'a> From<&'a TerminalOutcome> for CanonicalOutcomeV3<'a> {
     fn from(value: &'a TerminalOutcome) -> Self {
         Self {
             status: value.status,
             stage: value.stage,
             visibility: value.visibility,
-            error: value.error.as_ref().map(CanonicalErrorV2::from),
+            error: value.error.as_ref().map(CanonicalErrorV3::from),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalErrorV2<'a> {
+struct CanonicalErrorV3<'a> {
     code: ProxyErrorCode,
     http_status: u16,
     timeout_phase: Option<TimeoutPhase>,
     retry_after_seconds: Option<u64>,
-    summary: CanonicalNormalizedTextV2<'a>,
+    summary: CanonicalNormalizedTextV3<'a>,
 }
 
-impl<'a> From<&'a ErrorFacts> for CanonicalErrorV2<'a> {
+impl<'a> From<&'a ErrorFacts> for CanonicalErrorV3<'a> {
     fn from(value: &'a ErrorFacts) -> Self {
         Self {
             code: value.code,
             http_status: value.http_status,
             timeout_phase: value.timeout_phase,
             retry_after_seconds: value.retry_after_seconds,
-            summary: CanonicalNormalizedTextV2::from(&value.summary),
+            summary: CanonicalNormalizedTextV3::from(&value.summary),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalNormalizedTextV2<'a> {
+struct CanonicalNormalizedTextV3<'a> {
     value: &'a str,
     truncated: bool,
     original_bytes: usize,
 }
 
-impl<'a> From<&'a NormalizedText> for CanonicalNormalizedTextV2<'a> {
+impl<'a> From<&'a NormalizedText> for CanonicalNormalizedTextV3<'a> {
     fn from(value: &'a NormalizedText) -> Self {
         Self {
             value: value.value(),
@@ -538,7 +538,7 @@ impl<'a> From<&'a NormalizedText> for CanonicalNormalizedTextV2<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalTimingV2 {
+struct CanonicalTimingV3 {
     received_at: i64,
     completed_at: i64,
     total_duration_ms: i64,
@@ -550,7 +550,7 @@ struct CanonicalTimingV2 {
     max_upstream_response_idle_ms: Option<i64>,
 }
 
-impl From<&RequestTiming> for CanonicalTimingV2 {
+impl From<&RequestTiming> for CanonicalTimingV3 {
     fn from(value: &RequestTiming) -> Self {
         Self {
             received_at: value.received_at,
@@ -567,7 +567,7 @@ impl From<&RequestTiming> for CanonicalTimingV2 {
 }
 
 #[derive(Serialize)]
-struct CanonicalUsageSummaryV2 {
+struct CanonicalUsageSummaryV3 {
     total_input_tokens: i64,
     total_output_tokens: i64,
     input_text_tokens: i64,
@@ -580,7 +580,7 @@ struct CanonicalUsageSummaryV2 {
     total_tokens: i64,
 }
 
-impl From<&UsageSummary> for CanonicalUsageSummaryV2 {
+impl From<&UsageSummary> for CanonicalUsageSummaryV3 {
     fn from(value: &UsageSummary) -> Self {
         Self {
             total_input_tokens: value.total_input_tokens,
@@ -598,39 +598,39 @@ impl From<&UsageSummary> for CanonicalUsageSummaryV2 {
 }
 
 #[derive(Serialize)]
-struct CanonicalCostSummaryV2<'a> {
+struct CanonicalCostSummaryV3<'a> {
     estimated_cost_nanos: i64,
     estimated_cost_currency: &'a str,
     cost_catalog_id: i64,
     cost_catalog_version_id: i64,
-    snapshot: CanonicalCostSnapshotV2<'a>,
+    snapshot: CanonicalCostSnapshotV3<'a>,
 }
 
-impl<'a> From<&'a CostSummary> for CanonicalCostSummaryV2<'a> {
+impl<'a> From<&'a CostSummary> for CanonicalCostSummaryV3<'a> {
     fn from(value: &'a CostSummary) -> Self {
         Self {
             estimated_cost_nanos: value.estimated_cost_nanos,
             estimated_cost_currency: &value.estimated_cost_currency,
             cost_catalog_id: value.cost_catalog_id,
             cost_catalog_version_id: value.cost_catalog_version_id,
-            snapshot: CanonicalCostSnapshotV2::from(&value.snapshot),
+            snapshot: CanonicalCostSnapshotV3::from(&value.snapshot),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalCostSnapshotV2<'a> {
+struct CanonicalCostSnapshotV3<'a> {
     schema_version: u32,
     cost_catalog_id: i64,
     cost_catalog_version_id: i64,
     total_cost_nanos: i64,
     currency: &'a str,
-    detail_lines: CanonicalCostDetailLinesV2<'a>,
+    detail_lines: CanonicalCostDetailLinesV3<'a>,
     unmatched_items: &'a [String],
     warnings: &'a [String],
 }
 
-impl<'a> From<&'a CostSnapshot> for CanonicalCostSnapshotV2<'a> {
+impl<'a> From<&'a CostSnapshot> for CanonicalCostSnapshotV3<'a> {
     fn from(value: &'a CostSnapshot) -> Self {
         Self {
             schema_version: value.schema_version,
@@ -638,30 +638,30 @@ impl<'a> From<&'a CostSnapshot> for CanonicalCostSnapshotV2<'a> {
             cost_catalog_version_id: value.cost_catalog_version_id,
             total_cost_nanos: value.total_cost_nanos,
             currency: &value.currency,
-            detail_lines: CanonicalCostDetailLinesV2(&value.detail_lines),
+            detail_lines: CanonicalCostDetailLinesV3(&value.detail_lines),
             unmatched_items: &value.unmatched_items,
             warnings: &value.warnings,
         }
     }
 }
 
-struct CanonicalCostDetailLinesV2<'a>(&'a [CostDetailLine]);
+struct CanonicalCostDetailLinesV3<'a>(&'a [CostDetailLine]);
 
-impl Serialize for CanonicalCostDetailLinesV2<'_> {
+impl Serialize for CanonicalCostDetailLinesV3<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
         let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
         for line in self.0 {
-            sequence.serialize_element(&CanonicalCostDetailLineV2::from(line))?;
+            sequence.serialize_element(&CanonicalCostDetailLineV3::from(line))?;
         }
         sequence.end()
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalCostDetailLineV2<'a> {
+struct CanonicalCostDetailLineV3<'a> {
     meter_key: MeterKey,
     quantity: i64,
     unit: CostUnit,
@@ -674,7 +674,7 @@ struct CanonicalCostDetailLineV2<'a> {
     attributes: &'a BTreeMap<String, String>,
 }
 
-impl<'a> From<&'a CostDetailLine> for CanonicalCostDetailLineV2<'a> {
+impl<'a> From<&'a CostDetailLine> for CanonicalCostDetailLineV3<'a> {
     fn from(value: &'a CostDetailLine) -> Self {
         Self {
             meter_key: value.meter_key,
@@ -698,22 +698,27 @@ mod tests {
         cost::{ChargeKind, CostDetailLine, CostUnit, MeterKey},
         database::request_record::{models_list_record_fixture, success_record_fixture},
         service::request_evidence::{
-            DiagnosticCollectorV1, DiagnosticDetailV1, DiagnosticScopeV1,
-            ProviderKeySelectedDetailV1, ProviderKeySelectionStrategyV1,
+            DiagnosticCollectorV2, DiagnosticDetailV2, DiagnosticScopeV2,
+            ProviderKeySelectedDetailV1, ProviderKeySelectionStrategyV1, TransformIssueDetailV2,
+            TransformSegmentSummaryDetailV2, TransformSegmentV2,
+        },
+        service::transform::{
+            TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
+            TransformReasonCode, TransformSemanticUnit,
         },
     };
 
     const REQUEST_ID: &str = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV2 {
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV3 {
         envelope_with_events(record, Vec::new())
     }
 
     fn envelope_with_events(
         record: RequestRecord,
-        diagnostic_events: Vec<DiagnosticEventV1>,
-    ) -> EvidenceEnvelopeV2 {
-        EvidenceEnvelopeV2::try_new(
+        diagnostic_events: Vec<DiagnosticEventV2>,
+    ) -> EvidenceEnvelopeV3 {
+        EvidenceEnvelopeV3::try_new(
             RequestRecordId::parse(REQUEST_ID).expect("request id should parse"),
             record,
             diagnostic_events,
@@ -721,12 +726,12 @@ mod tests {
         .expect("fixture should produce a valid envelope")
     }
 
-    fn diagnostic_events(governance_first: bool, eligible_count: u32) -> Vec<DiagnosticEventV1> {
-        let mut collector = DiagnosticCollectorV1::new(
+    fn diagnostic_events(governance_first: bool, eligible_count: u32) -> Vec<DiagnosticEventV2> {
+        let mut collector = DiagnosticCollectorV2::new(
             RequestRecordId::parse(REQUEST_ID).expect("request id should parse"),
         );
-        let governance = DiagnosticDetailV1::GovernanceAdmitted;
-        let provider_key = DiagnosticDetailV1::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+        let governance = DiagnosticDetailV2::GovernanceAdmitted;
+        let provider_key = DiagnosticDetailV2::ProviderKeySelected(ProviderKeySelectedDetailV1 {
             strategy: ProviderKeySelectionStrategyV1::Queue,
             eligible_count,
             provider_key_id: 17,
@@ -741,6 +746,55 @@ mod tests {
                 .try_record(ExecutionStage::Governance, offset as i64, detail)
                 .expect("diagnostic fixture should be valid");
         }
+        collector.into_events()
+    }
+
+    fn transform_events(failure_origin: Option<TransformFailureOrigin>) -> Vec<DiagnosticEventV2> {
+        let mut collector = DiagnosticCollectorV2::new(
+            RequestRecordId::parse(REQUEST_ID).expect("request id should parse"),
+        );
+        collector
+            .record_transform_segment(
+                ExecutionStage::Transform,
+                9,
+                TransformSegmentV2::Request,
+                vec![
+                    DiagnosticDetailV2::TransformIssueGrouped(TransformIssueDetailV2 {
+                        segment: TransformSegmentV2::Request,
+                        phase: TransformPhase::RequestDecode,
+                        semantic_unit: TransformSemanticUnit::RequestEnvelope,
+                        outcome: TransformOutcomeKind::ExplicitReject,
+                        action: TransformAction::Reject,
+                        reason_code: TransformReasonCode::InvalidProtocolShape,
+                        occurrence_count: 1,
+                        first_internal_sequence: 1,
+                        failure_origin,
+                    }),
+                    DiagnosticDetailV2::TransformSegmentSummarized(
+                        TransformSegmentSummaryDetailV2 {
+                            segment: TransformSegmentV2::Request,
+                            total_fact_count: 1,
+                            internal_retained_count: 1,
+                            internal_dropped_count: 0,
+                            issue_group_retained_count: 1,
+                            omitted_fatal_issue_fact_count: 0,
+                            omitted_reject_issue_fact_count: 0,
+                            omitted_major_loss_issue_fact_count: 0,
+                            omitted_observation_degraded_issue_fact_count: 0,
+                            omitted_minor_loss_issue_fact_count: 0,
+                            passthrough_count: 0,
+                            lossless_count: 0,
+                            controlled_loss_minor_count: 0,
+                            controlled_loss_major_count: 0,
+                            explicit_reject_count: 1,
+                            fatal_error_count: 0,
+                            observation_degraded_count: 0,
+                            highest_outcome: TransformOutcomeKind::ExplicitReject,
+                        },
+                    ),
+                ],
+            )
+            .expect("Transform digest fixture should be valid");
         collector.into_events()
     }
 
@@ -760,19 +814,19 @@ mod tests {
     }
 
     #[test]
-    fn canonical_v2_zero_event_golden_bytes_and_digest_are_stable() {
+    fn canonical_v3_zero_event_golden_bytes_and_digest_are_stable() {
         let envelope = envelope(models_list_record_fixture(REQUEST_ID, 1_700_000_000_000));
         let bytes = envelope.canonical_bytes();
 
         assert_eq!(
             std::str::from_utf8(&bytes).expect("canonical JSON should be UTF-8"),
-            r#"{"schema_version":2,"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","request_record":{"identity":{"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","client_request_id":null,"api_key":{"id":101,"name":"deleted-later-api-key","key_prefix":"cyde","key_last4":"last"},"client_ip":"127.0.0.1"},"request":{"operation":"MODELS_LIST","downstream_protocol":"OPENAI","stream_mode":"NON_STREAMING","downstream_method":"GET","downstream_request_url":{"value":"/ai/openai/v1/models","truncated":false,"original_bytes":20},"requested_model_name":null,"base_requested_model_name":null,"resolved_patch_suffix":null},"target":null,"upstream":null,"outcome":{"status":"SUCCESS","stage":"downstream_send","visibility":"headers_committed","error":null},"timing":{"received_at":1700000000000,"completed_at":1700000000025,"total_duration_ms":25,"upstream_request_sent_after_ms":null,"upstream_response_headers_after_ms":null,"upstream_first_body_chunk_after_ms":null,"first_response_body_after_ms":null,"first_token_after_ms":null,"max_upstream_response_idle_ms":null},"usage_summary":null,"cost_summary":null},"diagnostic_events":[]}"#
+            r#"{"schema_version":3,"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","request_record":{"identity":{"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","client_request_id":null,"api_key":{"id":101,"name":"deleted-later-api-key","key_prefix":"cyde","key_last4":"last"},"client_ip":"127.0.0.1"},"request":{"operation":"MODELS_LIST","downstream_protocol":"OPENAI","stream_mode":"NON_STREAMING","downstream_method":"GET","downstream_request_url":{"value":"/ai/openai/v1/models","truncated":false,"original_bytes":20},"requested_model_name":null,"base_requested_model_name":null,"resolved_patch_suffix":null},"target":null,"upstream":null,"outcome":{"status":"SUCCESS","stage":"downstream_send","visibility":"headers_committed","error":null},"timing":{"received_at":1700000000000,"completed_at":1700000000025,"total_duration_ms":25,"upstream_request_sent_after_ms":null,"upstream_response_headers_after_ms":null,"upstream_first_body_chunk_after_ms":null,"first_response_body_after_ms":null,"first_token_after_ms":null,"max_upstream_response_idle_ms":null},"usage_summary":null,"cost_summary":null},"diagnostic_events":[]}"#
         );
         assert_eq!(
             envelope.content_sha256(),
-            "330b3174319fa979f652a08176b148ba5e33707d3e5e24384ba500d283e680eb"
+            "b0fef91d60b9d74205040b2091abbc2cc983747af4068b52b9b7a67eb03ebf83"
         );
-        assert_eq!(envelope.schema_version(), 2);
+        assert_eq!(envelope.schema_version(), 3);
         assert!(envelope.diagnostic_events().is_empty());
         assert_eq!(envelope.canonical_size_bytes(), bytes.len());
     }
@@ -791,37 +845,57 @@ mod tests {
         for database_generated_field in ["request_record_id", "event_id", "persisted_at"] {
             assert!(
                 !canonical.contains(database_generated_field),
-                "database-generated field leaked into canonical V2: {database_generated_field}"
+                "database-generated field leaked into canonical V3: {database_generated_field}"
             );
         }
     }
 
     #[test]
+    fn transform_typed_field_not_present_in_summary_participates_in_the_digest() {
+        let record = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
+        let without_origin = envelope_with_events(record.clone(), transform_events(None));
+        let with_origin = envelope_with_events(
+            record,
+            transform_events(Some(TransformFailureOrigin::DownstreamInput)),
+        );
+
+        assert_eq!(
+            without_origin.diagnostic_events()[0].summary(),
+            with_origin.diagnostic_events()[0].summary(),
+        );
+        assert_ne!(
+            without_origin.content_sha256(),
+            with_origin.content_sha256(),
+            "failure_origin must participate in the canonical V3 digest",
+        );
+    }
+
+    #[test]
     fn maximum_event_and_text_bounds_use_the_single_pass_size_and_digest_writer() {
         let target = "x".repeat(super::super::MAX_DIAGNOSTIC_TEXT_BYTES_V1 + 1);
-        let events = DiagnosticCollectorV1::full_contract_for_test(
+        let events = DiagnosticCollectorV2::full_contract_for_test(
             RequestRecordId::parse(REQUEST_ID).unwrap(),
             &target,
         )
         .into_events();
-        assert_eq!(events.len(), MAX_DIAGNOSTIC_EVENTS_V1);
+        assert_eq!(events.len(), MAX_DIAGNOSTIC_EVENTS_V2);
         assert_eq!(
             events.last().unwrap().kind(),
-            DiagnosticEventKindV1::CollectionTruncated
+            DiagnosticEventKindV2::CollectionTruncated
         );
 
         let envelope = envelope_with_events(
             models_list_record_fixture(REQUEST_ID, 1_700_000_000_000),
             events,
         );
-        assert!(envelope.canonical_size_bytes() > MAX_DIAGNOSTIC_EVENTS_V1 * 1_024);
+        assert!(envelope.canonical_size_bytes() > MAX_DIAGNOSTIC_EVENTS_V2 * 1_024);
         assert_eq!(envelope.content_sha256().len(), 64);
 
         let source = include_str!("envelope.rs");
         let constructor = source
             .split("pub(crate) fn try_new(")
             .nth(1)
-            .expect("V2 constructor should exist")
+            .expect("V3 constructor should exist")
             .split("pub(crate) fn request_id")
             .next()
             .expect("constructor should precede accessors");
@@ -840,7 +914,7 @@ mod tests {
             RequestRecordId::parse("6f1cc9e5-12f7-45eb-a020-71a0b742fef6").unwrap(),
         );
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(request_id.clone(), record.clone(), wrong_request)
+            EvidenceEnvelopeV3::try_new(request_id.clone(), record.clone(), wrong_request)
                 .unwrap_err(),
             EvidenceEnvelopeValidationError::DiagnosticEventRequestIdMismatch
         );
@@ -848,30 +922,30 @@ mod tests {
         let mut wrong_sequence = valid.clone();
         wrong_sequence[0].set_sequence_for_test(2);
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(request_id.clone(), record.clone(), wrong_sequence)
+            EvidenceEnvelopeV3::try_new(request_id.clone(), record.clone(), wrong_sequence)
                 .unwrap_err(),
             EvidenceEnvelopeValidationError::DiagnosticEventSequenceInvalid
         );
 
         let mut wrong_version = valid.clone();
-        wrong_version[0].set_schema_version_for_test(2);
+        wrong_version[0].set_schema_version_for_test(1);
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(request_id.clone(), record.clone(), wrong_version)
+            EvidenceEnvelopeV3::try_new(request_id.clone(), record.clone(), wrong_version)
                 .unwrap_err(),
             EvidenceEnvelopeValidationError::UnsupportedDiagnosticEventVersion
         );
 
         let mut wrong_mapping = valid.clone();
-        wrong_mapping[0].set_scope_for_test(DiagnosticScopeV1::Source);
+        wrong_mapping[0].set_scope_for_test(DiagnosticScopeV2::Source);
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(request_id.clone(), record.clone(), wrong_mapping)
+            EvidenceEnvelopeV3::try_new(request_id.clone(), record.clone(), wrong_mapping)
                 .unwrap_err(),
             EvidenceEnvelopeValidationError::DiagnosticEventMappingInvalid
         );
 
-        let too_many = vec![valid[0].clone(); MAX_DIAGNOSTIC_EVENTS_V1 + 1];
+        let too_many = vec![valid[0].clone(); MAX_DIAGNOSTIC_EVENTS_V2 + 1];
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(request_id, record, too_many).unwrap_err(),
+            EvidenceEnvelopeV3::try_new(request_id, record, too_many).unwrap_err(),
             EvidenceEnvelopeValidationError::DiagnosticEventCountTooLarge
         );
     }
@@ -879,7 +953,7 @@ mod tests {
     #[test]
     fn request_id_mismatch_is_rejected() {
         let record = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
-        let error = EvidenceEnvelopeV2::try_new(
+        let error = EvidenceEnvelopeV3::try_new(
             RequestRecordId::parse("6f1cc9e5-12f7-45eb-a020-71a0b742fef6").unwrap(),
             record,
             Vec::new(),
@@ -928,7 +1002,7 @@ mod tests {
             assert_ne!(
                 envelope(changed).content_sha256(),
                 original_digest,
-                "a persisted fact group was omitted from canonical V2"
+                "a persisted fact group was omitted from canonical V3"
             );
         }
     }
@@ -972,7 +1046,7 @@ mod tests {
         record.cost_summary.as_mut().unwrap().snapshot.warnings =
             vec!["warning".to_string(); MAX_RUNTIME_COST_WARNINGS + 1];
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(
+            EvidenceEnvelopeV3::try_new(
                 RequestRecordId::parse(REQUEST_ID).unwrap(),
                 record,
                 Vec::new(),
@@ -994,7 +1068,7 @@ mod tests {
             .snapshot
             .schema_version = 2;
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(
+            EvidenceEnvelopeV3::try_new(
                 RequestRecordId::parse(REQUEST_ID).unwrap(),
                 wrong_version,
                 Vec::new(),
@@ -1008,7 +1082,7 @@ mod tests {
         snapshot.detail_lines = vec![cost_line(BTreeMap::new())];
         snapshot.unmatched_items = vec!["invoke.request_calls".to_string(); MAX_RUNTIME_COST_ITEMS];
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(
+            EvidenceEnvelopeV3::try_new(
                 RequestRecordId::parse(REQUEST_ID).unwrap(),
                 too_many_items,
                 Vec::new(),
@@ -1030,7 +1104,7 @@ mod tests {
             .snapshot
             .detail_lines = vec![cost_line(attributes)];
         assert_eq!(
-            EvidenceEnvelopeV2::try_new(
+            EvidenceEnvelopeV3::try_new(
                 RequestRecordId::parse(REQUEST_ID).unwrap(),
                 too_many_attributes,
                 Vec::new(),

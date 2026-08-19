@@ -8,17 +8,28 @@ import {
   patchDiagnosticEvents,
   patchEventsByKind,
   timelineDecisionEvents,
+  transformDiagnosticEvents,
+  transformEventsForSegment,
+  transformOmittedIssueFactCount,
+  transformSegmentViews,
 } from "../src/pages/record/composables/diagnosticPresentation.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
 
-const common = (sequence, kind, scope, detail, occurredAfterMs = sequence) => ({
+const common = (
+  sequence,
+  kind,
+  scope,
+  detail,
+  occurredAfterMs = sequence,
+  stage = "patch",
+) => ({
   sequence,
   scope,
-  stage: "patch",
+  stage,
   kind,
-  event_schema_version: 1,
+  event_schema_version: 2,
   occurred_after_ms: occurredAfterMs,
   summary: `summary-${kind}`,
   summary_truncated: false,
@@ -136,19 +147,50 @@ const events = [
     higher_target_original_bytes: 11,
     target_relation: "LOWER_ANCESTOR_OF_HIGHER",
   }),
-  common(15, "COLLECTION_TRUNCATED", "EVIDENCE", {
-    limit: 256,
+  common(15, "TRANSFORM_SEGMENT_SUMMARIZED", "TRANSFORM", {
+    segment: "REQUEST",
+    total_fact_count: 40,
+    internal_retained_count: 32,
+    internal_dropped_count: 8,
+    issue_group_retained_count: 1,
+    omitted_fatal_issue_fact_count: 0,
+    omitted_reject_issue_fact_count: 0,
+    omitted_major_loss_issue_fact_count: 2,
+    omitted_observation_degraded_issue_fact_count: 1,
+    omitted_minor_loss_issue_fact_count: 3,
+    passthrough_count: 10,
+    lossless_count: 20,
+    controlled_loss_minor_count: 6,
+    controlled_loss_major_count: 2,
+    explicit_reject_count: 0,
+    fatal_error_count: 0,
+    observation_degraded_count: 2,
+    highest_outcome: "CONTROLLED_LOSS_MAJOR",
+  }, 15, "transform"),
+  common(16, "TRANSFORM_ISSUE_GROUPED", "TRANSFORM", {
+    segment: "REQUEST",
+    phase: "REQUEST_ENCODE",
+    semantic_unit: "TOOL_DEFINITIONS",
+    outcome: "CONTROLLED_LOSS_MAJOR",
+    action: "DROP",
+    reason_code: "UNSUPPORTED_TOOL_DEFINITIONS",
+    occurrence_count: 2,
+    first_internal_sequence: 7,
+    failure_origin: null,
+  }, 15, "transform"),
+  common(17, "COLLECTION_TRUNCATED", "EVIDENCE", {
+    limit: 128,
     observed: 300,
-    recorded: 256,
-    omitted: 44,
+    recorded: 127,
+    omitted: 173,
     omitted_applied: 20,
     omitted_overridden: 20,
-    omitted_conflict: 4,
+    omitted_conflict: 133,
   }),
 ];
 
-test("all 15 v1 kinds have exhaustive typed field presentations", () => {
-  assert.equal(events.length, 15);
+test("all 17 v2 kinds have exhaustive typed field presentations", () => {
+  assert.equal(events.length, 17);
   assert.deepEqual(
     events.map((event) => event.kind),
     [
@@ -166,6 +208,8 @@ test("all 15 v1 kinds have exhaustive typed field presentations", () => {
       "PATCH_RULE_APPLIED",
       "PATCH_RULE_OVERRIDDEN",
       "PATCH_CONFLICT",
+      "TRANSFORM_SEGMENT_SUMMARIZED",
+      "TRANSFORM_ISSUE_GROUPED",
       "COLLECTION_TRUNCATED",
     ],
   );
@@ -194,7 +238,7 @@ test("Patch projection is typed, includes truncation, and preserves event order"
   const projected = patchDiagnosticEvents(events);
   assert.deepEqual(
     projected.map((event) => event.sequence),
-    [10, 11, 12, 13, 14, 15],
+    [10, 11, 12, 13, 14, 17],
   );
   assert.deepEqual(
     patchEventsByKind(projected, ["PATCH_RULE_APPLIED", "PATCH_CONFLICT"]).map(
@@ -204,14 +248,122 @@ test("Patch projection is typed, includes truncation, and preserves event order"
   );
 });
 
+test("Transform projection preserves sequence, segments, and typed omission totals", () => {
+  const projected = transformDiagnosticEvents(events);
+  assert.deepEqual(
+    projected.map((event) => event.sequence),
+    [15, 16],
+  );
+  assert.equal(transformEventsForSegment(projected, "REQUEST").length, 2);
+  assert.equal(transformEventsForSegment(projected, "STREAM_RESPONSE").length, 0);
+  assert.equal(transformOmittedIssueFactCount(projected[0].detail), 6);
+});
+
+test("Transform segment views consume all API context states without recreating wire rules", () => {
+  const timeline = (transformContext, timelineEvents = []) => ({
+    diagnostics_schema_version: 2,
+    request_id: "request-transform",
+    event_count: timelineEvents.length,
+    has_truncation: false,
+    transform_context: transformContext,
+    events: timelineEvents,
+  });
+  const sameWire = transformSegmentViews(
+    timeline({
+      downstream_protocol: "OPENAI",
+      upstream_protocol: "OPENAI",
+      request_segment: { segment: "REQUEST", status: "NOT_REQUIRED" },
+      response_segment: {
+        segment: "NON_STREAM_RESPONSE",
+        status: "NOT_REQUIRED",
+      },
+    }),
+  );
+  assert.deepEqual(
+    sameWire.map(({ segment, status, summary, issues }) => ({
+      segment,
+      status,
+      summary,
+      issues,
+    })),
+    [
+      {
+        segment: "REQUEST",
+        status: "NOT_REQUIRED",
+        summary: null,
+        issues: [],
+      },
+      {
+        segment: "NON_STREAM_RESPONSE",
+        status: "NOT_REQUIRED",
+        summary: null,
+        issues: [],
+      },
+    ],
+  );
+
+  const unknown = transformSegmentViews(
+    timeline({
+      downstream_protocol: "GEMINI",
+      upstream_protocol: null,
+      request_segment: { segment: "REQUEST", status: "NOT_REACHED" },
+      response_segment: { segment: null, status: "NOT_REACHED" },
+    }),
+  );
+  assert.equal(unknown[1].segment, null);
+  assert.equal(unknown[1].status, "NOT_REACHED");
+
+  const losslessSummary = {
+    ...events[14],
+    detail: {
+      ...events[14].detail,
+      total_fact_count: 1,
+      internal_retained_count: 1,
+      internal_dropped_count: 0,
+      issue_group_retained_count: 0,
+      omitted_fatal_issue_fact_count: 0,
+      omitted_reject_issue_fact_count: 0,
+      omitted_major_loss_issue_fact_count: 0,
+      omitted_observation_degraded_issue_fact_count: 0,
+      omitted_minor_loss_issue_fact_count: 0,
+      passthrough_count: 0,
+      lossless_count: 1,
+      controlled_loss_minor_count: 0,
+      controlled_loss_major_count: 0,
+      explicit_reject_count: 0,
+      fatal_error_count: 0,
+      observation_degraded_count: 0,
+      highest_outcome: "LOSSLESS",
+    },
+  };
+  const crossWire = transformSegmentViews(
+    timeline(
+      {
+        downstream_protocol: "OPENAI",
+        upstream_protocol: "ANTHROPIC",
+        request_segment: { segment: "REQUEST", status: "OBSERVED" },
+        response_segment: {
+          segment: "STREAM_RESPONSE",
+          status: "EVIDENCE_INCOMPLETE",
+        },
+      },
+      [losslessSummary],
+    ),
+  );
+  assert.equal(crossWire[0].summary.detail.highest_outcome, "LOSSLESS");
+  assert.equal(crossWire[0].issues.length, 0);
+  assert.equal(crossWire[1].status, "EVIDENCE_INCOMPLETE");
+});
+
 test("Drawer integrates complete responsive panels without raw JSON rendering", async () => {
-  const [page, drawer, overview, timeline, patch, card, presentation] =
+  const [page, drawer, overview, timeline, patch, transform, card, presentation] =
     await Promise.all([
       readSource("src/pages/record/RecordPage.vue"),
       readSource("src/pages/record/components/RecordDetailDrawer.vue"),
       readSource("src/pages/record/components/RecordOverviewPanel.vue"),
       readSource("src/pages/record/components/RecordTimelinePanel.vue"),
       readSource("src/pages/record/components/RecordPatchPanel.vue"),
+      readSource("src/pages/record/components/RecordTransformPanel.vue"),
       readSource("src/pages/record/components/DiagnosticEventCard.vue"),
       readSource("src/pages/record/composables/diagnosticPresentation.ts"),
     ]);
@@ -230,10 +382,12 @@ test("Drawer integrates complete responsive panels without raw JSON rendering", 
   assert.match(drawer, /TabsTrigger value="overview"/);
   assert.match(drawer, /TabsTrigger value="timeline"/);
   assert.match(drawer, /TabsTrigger value="patch"/);
-  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 3);
+  assert.match(drawer, /TabsTrigger value="transform"/);
+  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 4);
   assert.match(drawer, /RecordOverviewPanel/);
   assert.match(drawer, /RecordTimelinePanel/);
   assert.match(drawer, /RecordPatchPanel/);
+  assert.match(drawer, /RecordTransformPanel/);
 
   for (const section of ["identity", "request", "target", "upstream", "outcome", "timing", "usage", "cost"]) {
     assert.match(overview, new RegExp(`sections\\.${section}`));
@@ -250,7 +404,14 @@ test("Drawer integrates complete responsive panels without raw JSON rendering", 
   assert.match(patch, /diagnostics\.has_truncation/);
   assert.match(card, /diagnosticFields\(props\.event\)/);
   assert.match(card, /event\.summary/);
-  assert.doesNotMatch(`${timeline}\n${patch}\n${card}`, /JSON\.stringify|<pre|v-html/);
+  assert.match(transform, /diagnostics\.transform_context/);
+  assert.match(transform, /transformSegmentViews\(props\.diagnostics\)/);
+  assert.match(transform, /transformOmittedIssueFactCount/);
+  assert.match(transform, /segmentView\.issues/);
+  assert.doesNotMatch(
+    `${timeline}\n${patch}\n${transform}\n${card}`,
+    /JSON\.stringify|<pre|v-html|value_json|raw_error|sha256|payload_preview/i,
+  );
   assert.doesNotMatch(presentation, /summary\.(?:match|split)|value_json|raw_error/);
 });
 
@@ -265,11 +426,22 @@ test("every locale covers tab, state, kind, field, and enum renderers", async ()
     assert.ok(messages.recordPage.detail.tabs.overview);
     assert.ok(messages.recordPage.detail.tabs.timeline);
     assert.ok(messages.recordPage.detail.tabs.patch);
+    assert.ok(messages.recordPage.detail.tabs.transform);
     assert.ok(diagnostics.loading);
     assert.ok(diagnostics.errorTitle);
     assert.ok(diagnostics.truncatedWarning);
     assert.ok(diagnostics.decisions.emptyTitle);
     assert.ok(diagnostics.patch.emptyTitle);
+    assert.ok(diagnostics.transform.title);
+    for (const status of [
+      "NOT_REACHED",
+      "NOT_REQUIRED",
+      "OBSERVED",
+      "EVIDENCE_INCOMPLETE",
+    ]) {
+      assert.ok(diagnostics.transform.status[status].label);
+      assert.ok(diagnostics.transform.status[status].description);
+    }
     for (const event of events) {
       assert.ok(diagnostics.kinds[event.kind], event.kind);
       assert.ok(diagnostics.enum[event.scope], event.scope);

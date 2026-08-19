@@ -13,8 +13,8 @@ use super::{
     request_diagnostic::{
         self, _postgres_model as diagnostic_postgres_model,
         _sqlite_model as diagnostic_sqlite_model, MappedRequestDiagnosticDetail,
-        MappedRequestDiagnosticEvent, RequestDiagnosticDetailRows, RequestDiagnosticTimeline,
-        reconstruct_request_diagnostics,
+        MappedRequestDiagnosticEvent, RequestDiagnosticDetailRows, RequestDiagnosticRecordContext,
+        RequestDiagnosticTimeline, reconstruct_request_diagnostics,
     },
     runtime::{
         DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
@@ -29,7 +29,7 @@ use crate::{
         UpstreamProfileType, UpstreamProtocol,
     },
     service::request_evidence::{
-        EvidenceEnvelopeV2, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
+        EvidenceEnvelopeV3, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
         UrlSnapshot,
     },
 };
@@ -347,7 +347,7 @@ pub(crate) struct RequestRecordRepository;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EvidenceConflictKind {
     ConflictingTerminal,
-    LegacyRecordWithoutReceipt,
+    RecordWithoutReceipt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,10 +449,13 @@ enum DiagnosticDetailTable {
     PatchLayer,
     PatchRule,
     PatchConflict,
+    TransformSegment,
+    TransformIssue,
     Truncation,
 }
 
 pub(crate) struct LoadedRequestDiagnosticRows {
+    pub(crate) record_context: RequestDiagnosticRecordContext,
     pub(crate) events: Vec<request_diagnostic::RequestDiagnosticEventRow>,
     pub(crate) sources: Vec<request_diagnostic::RequestDiagnosticSourceRow>,
     pub(crate) acls: Vec<request_diagnostic::RequestDiagnosticAclRow>,
@@ -462,6 +465,8 @@ pub(crate) struct LoadedRequestDiagnosticRows {
     pub(crate) patch_layers: Vec<request_diagnostic::RequestDiagnosticPatchLayerRow>,
     pub(crate) patch_rules: Vec<request_diagnostic::RequestDiagnosticPatchRuleRow>,
     pub(crate) patch_conflicts: Vec<request_diagnostic::RequestDiagnosticPatchConflictRow>,
+    pub(crate) transform_segments: Vec<request_diagnostic::RequestDiagnosticTransformSegmentRow>,
+    pub(crate) transform_issues: Vec<request_diagnostic::RequestDiagnosticTransformIssueRow>,
     pub(crate) truncations: Vec<request_diagnostic::RequestDiagnosticTruncationRow>,
 }
 
@@ -486,7 +491,7 @@ impl RequestRecordRow {
 impl RequestRecordRepository {
     pub(crate) async fn persist_envelope(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV2,
+        envelope: &EvidenceEnvelopeV3,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, PersistEnvelopeFailpoint::None).await
     }
@@ -494,7 +499,7 @@ impl RequestRecordRepository {
     #[cfg(test)]
     async fn persist_envelope_with_failpoint(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV2,
+        envelope: &EvidenceEnvelopeV3,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, failpoint).await
@@ -502,7 +507,7 @@ impl RequestRecordRepository {
 
     async fn persist_envelope_inner(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV2,
+        envelope: &EvidenceEnvelopeV3,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         let new_record =
@@ -590,7 +595,8 @@ impl RequestRecordRepository {
                                 if let Some(existing_request_record_id) = existing_record_id {
                                     // Under PostgreSQL READ COMMITTED, a receipt can become visible
                                     // between the first receipt query and this Record query. Check
-                                    // once more before classifying an actual R4.2 winner as legacy.
+                                    // once more before classifying an actual concurrent winner as
+                                    // a Record-without-receipt conflict.
                                     let query = request_evidence_envelope_receipt::table
                                         .filter(
                                             request_evidence_envelope_receipt::dsl::request_id
@@ -615,7 +621,7 @@ impl RequestRecordRepository {
                                     return Ok(PersistOutcome::Conflict {
                                         existing_request_record_id,
                                         conflict_kind:
-                                            EvidenceConflictKind::LegacyRecordWithoutReceipt,
+                                            EvidenceConflictKind::RecordWithoutReceipt,
                                     });
                                 }
 
@@ -725,6 +731,12 @@ impl RequestRecordRepository {
                                 let mut patch_conflict_rows: Vec<
                                     request_diagnostic::NewRequestDiagnosticPatchConflictRow,
                                 > = Vec::new();
+                                let mut transform_segment_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticTransformSegmentRow,
+                                > = Vec::new();
+                                let mut transform_issue_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticTransformIssueRow,
+                                > = Vec::new();
                                 let mut truncation_rows: Vec<
                                     request_diagnostic::NewRequestDiagnosticTruncationRow,
                                 > = Vec::new();
@@ -764,6 +776,12 @@ impl RequestRecordRepository {
                                         }
                                         MappedRequestDiagnosticDetail::PatchConflict(row) => {
                                             patch_conflict_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::TransformSegment(row) => {
+                                            transform_segment_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::TransformIssue(row) => {
+                                            transform_issue_rows.push(row)
                                         }
                                         MappedRequestDiagnosticDetail::Truncation(row) => {
                                             truncation_rows.push(row)
@@ -853,6 +871,20 @@ impl RequestRecordRepository {
                                     request_diagnostic_patch_conflict,
                                     NewRequestDiagnosticPatchConflictRowDb,
                                     PatchConflict
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    transform_segment_rows,
+                                    request_diagnostic_transform_segment,
+                                    NewRequestDiagnosticTransformSegmentRowDb,
+                                    TransformSegment
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    transform_issue_rows,
+                                    request_diagnostic_transform_issue,
+                                    NewRequestDiagnosticTransformIssueRowDb,
+                                    TransformIssue
                                 );
                                 insert_detail_rows!(
                                     detail_rows_inserted,
@@ -955,7 +987,7 @@ impl RequestRecordRepository {
                                             } else {
                                                 PersistOutcome::Conflict {
                                                     existing_request_record_id,
-                                                    conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
+                                                    conflict_kind: EvidenceConflictKind::RecordWithoutReceipt,
                                                 }
                                             }
                                         }
@@ -1072,7 +1104,7 @@ impl RequestRecordRepository {
                             ),
                             None => PersistOutcome::Conflict {
                                 existing_request_record_id,
-                                conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
+                                conflict_kind: EvidenceConflictKind::RecordWithoutReceipt,
                             },
                         }))
                     })
@@ -1087,7 +1119,7 @@ impl RequestRecordRepository {
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
         let envelope =
-            EvidenceEnvelopeV2::try_new(record.request_id.clone(), record.clone(), Vec::new())
+            EvidenceEnvelopeV3::try_new(record.request_id.clone(), record.clone(), Vec::new())
                 .map_err(|error| BaseError::InternalServerError(Some(error.to_string())))?;
         let request_record_id = match Self::persist_envelope(database, &envelope).await {
             Ok(PersistOutcome::Inserted { request_record_id }) => request_record_id,
@@ -1107,7 +1139,7 @@ impl RequestRecordRepository {
     }
 
     #[cfg(test)]
-    async fn insert_legacy_record_for_test(
+    async fn insert_record_without_receipt_for_test(
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
@@ -1206,27 +1238,46 @@ impl RequestRecordRepository {
                         connection as conn,
                         models(diagnostic_postgres_model, diagnostic_sqlite_model),
                         {
-                            use diesel::OptionalExtension;
-
                             let query = request_record::table
                                 .filter(request_record::dsl::request_id.eq(&request_id))
-                                .select(request_record::dsl::record_id);
-                            let request_record_id = diesel_async::RunQueryDsl::first::<i64>(
-                                query,
-                                &mut **conn,
-                            )
+                                .select((
+                                    request_record::dsl::downstream_protocol,
+                                    request_record::dsl::stream_mode,
+                                    request_record::dsl::upstream_protocol,
+                                    request_record::dsl::upstream_http_status,
+                                    request_record::dsl::terminal_stage,
+                                ));
+                            let record_context = diesel_async::RunQueryDsl::first::<(
+                                DownstreamProtocol,
+                                RequestStreamMode,
+                                Option<UpstreamProtocol>,
+                                Option<i32>,
+                                ExecutionStage,
+                            )>(query, &mut **conn)
                             .await
-                            .optional()
-                            .map_err(|error| {
-                                BaseError::DatabaseFatal(Some(format!(
-                                    "Failed to locate RequestRecord {request_id}: {error}"
-                                )))
+                            .map(
+                                |(
+                                    downstream_protocol,
+                                    stream_mode,
+                                    upstream_protocol,
+                                    upstream_http_status,
+                                    terminal_stage,
+                                )| RequestDiagnosticRecordContext {
+                                    downstream_protocol,
+                                    stream_mode,
+                                    upstream_protocol,
+                                    upstream_http_status,
+                                    terminal_stage,
+                                },
+                            )
+                            .map_err(|error| match error {
+                                diesel::result::Error::NotFound => BaseError::NotFound(Some(
+                                    format!("RequestRecord {request_id} was not found"),
+                                )),
+                                other => BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to locate RequestRecord {request_id}: {other}"
+                                ))),
                             })?;
-                            if request_record_id.is_none() {
-                                return Err(BaseError::NotFound(Some(format!(
-                                    "RequestRecord {request_id} was not found"
-                                ))));
-                            }
 
                             let query = request_diagnostic_event::table
                                 .filter(request_diagnostic_event::dsl::request_id.eq(&request_id))
@@ -1390,12 +1441,23 @@ impl RequestRecordRepository {
                                 RequestDiagnosticPatchConflictRowDb,
                                 "Patch conflict"
                             );
+                            let transform_segments = load_test_detail_rows!(
+                                request_diagnostic_transform_segment,
+                                RequestDiagnosticTransformSegmentRowDb,
+                                "Transform segment"
+                            );
+                            let transform_issues = load_test_detail_rows!(
+                                request_diagnostic_transform_issue,
+                                RequestDiagnosticTransformIssueRowDb,
+                                "Transform Issue"
+                            );
                             let truncations = load_test_detail_rows!(
                                 request_diagnostic_truncation,
                                 RequestDiagnosticTruncationRowDb,
                                 "truncation"
                             );
                             Ok(LoadedRequestDiagnosticRows {
+                                record_context,
                                 events,
                                 sources,
                                 acls,
@@ -1405,6 +1467,8 @@ impl RequestRecordRepository {
                                 patch_layers,
                                 patch_rules,
                                 patch_conflicts,
+                                transform_segments,
+                                transform_issues,
                                 truncations,
                             })
                         }
@@ -1421,6 +1485,7 @@ impl RequestRecordRepository {
         let loaded = Self::load_diagnostic_rows(database, request_id).await?;
         reconstruct_request_diagnostics(
             request_id.to_string(),
+            loaded.record_context,
             loaded.events,
             RequestDiagnosticDetailRows {
                 sources: loaded.sources,
@@ -1431,6 +1496,8 @@ impl RequestRecordRepository {
                 patch_layers: loaded.patch_layers,
                 patch_rules: loaded.patch_rules,
                 patch_conflicts: loaded.patch_conflicts,
+                transform_segments: loaded.transform_segments,
+                transform_issues: loaded.transform_issues,
                 truncations: loaded.truncations,
             },
         )
@@ -2335,7 +2402,7 @@ mod tests {
     use crate::{
         database::TestDatabase,
         service::request_evidence::{
-            DiagnosticCollectorV1, EvidenceEnvelopeV2, MAX_DIAGNOSTIC_EVENTS_V1, RequestRecord,
+            DiagnosticCollectorV2, EvidenceEnvelopeV3, MAX_DIAGNOSTIC_EVENTS_V2, RequestRecord,
         },
     };
 
@@ -2360,6 +2427,8 @@ mod tests {
         patch_layer_count: i64,
         patch_rule_count: i64,
         patch_conflict_count: i64,
+        transform_segment_count: i64,
+        transform_issue_count: i64,
         truncation_count: i64,
         receipt_event_count: Option<i32>,
         minimum_sequence: Option<i32>,
@@ -2370,38 +2439,38 @@ mod tests {
         success_record_fixture(request_id, received_at)
     }
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV2 {
-        EvidenceEnvelopeV2::try_new(record.request_id.clone(), record, Vec::new())
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV3 {
+        EvidenceEnvelopeV3::try_new(record.request_id.clone(), record, Vec::new())
             .expect("test RequestRecord should form a valid Envelope")
     }
 
-    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV2 {
+    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV3 {
         full_diagnostic_envelope_with_target(record, &"诊断路径.".repeat(256))
     }
 
     fn full_diagnostic_envelope_with_target(
         record: RequestRecord,
         target: &str,
-    ) -> EvidenceEnvelopeV2 {
+    ) -> EvidenceEnvelopeV3 {
         let diagnostics =
-            DiagnosticCollectorV1::full_contract_for_test(record.request_id.clone(), target)
+            DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), target)
                 .into_events();
-        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V1);
-        EvidenceEnvelopeV2::try_new(record.request_id.clone(), record, diagnostics)
+        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V2);
+        EvidenceEnvelopeV3::try_new(record.request_id.clone(), record, diagnostics)
             .expect("full diagnostic fixture should form a valid Envelope")
     }
 
-    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV2) -> EvidenceEnvelopeV2 {
+    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV3) -> EvidenceEnvelopeV3 {
         full_diagnostic_envelope_with_target(
             envelope.request_record().clone(),
             &"different-target.".repeat(128),
         )
     }
 
-    fn conflicting_envelope(envelope: &EvidenceEnvelopeV2) -> EvidenceEnvelopeV2 {
+    fn conflicting_envelope(envelope: &EvidenceEnvelopeV3) -> EvidenceEnvelopeV3 {
         let mut record = envelope.request_record().clone();
         record.client_ip = Some("192.0.2.44".to_string());
-        EvidenceEnvelopeV2::try_new(
+        EvidenceEnvelopeV3::try_new(
             record.request_id.clone(),
             record,
             envelope.diagnostic_events().to_vec(),
@@ -2529,6 +2598,10 @@ mod tests {
                         let patch_rule_count = count_for_request!(request_diagnostic_patch_rule);
                         let patch_conflict_count =
                             count_for_request!(request_diagnostic_patch_conflict);
+                        let transform_segment_count =
+                            count_for_request!(request_diagnostic_transform_segment);
+                        let transform_issue_count =
+                            count_for_request!(request_diagnostic_transform_issue);
                         let truncation_count = count_for_request!(request_diagnostic_truncation);
                         let detail_count = source_count
                             + acl_count
@@ -2538,6 +2611,8 @@ mod tests {
                             + patch_layer_count
                             + patch_rule_count
                             + patch_conflict_count
+                            + transform_segment_count
+                            + transform_issue_count
                             + truncation_count;
                         let receipt_event_count = diesel_async::RunQueryDsl::first::<i32>(
                             request_evidence_envelope_receipt::table
@@ -2577,6 +2652,8 @@ mod tests {
                             patch_layer_count,
                             patch_rule_count,
                             patch_conflict_count,
+                            transform_segment_count,
+                            transform_issue_count,
                             truncation_count,
                             receipt_event_count,
                             minimum_sequence,
@@ -2591,20 +2668,22 @@ mod tests {
 
     fn full_diagnostic_storage_facts() -> DiagnosticStorageFacts {
         DiagnosticStorageFacts {
-            event_count: 256,
-            detail_count: 256,
+            event_count: 128,
+            detail_count: 128,
             source_count: 1,
             acl_count: 1,
             governance_count: 1,
             provider_key_count: 1,
             patch_evaluation_count: 1,
             patch_layer_count: 4,
-            patch_rule_count: 245,
+            patch_rule_count: 49,
             patch_conflict_count: 1,
+            transform_segment_count: 2,
+            transform_issue_count: 66,
             truncation_count: 1,
-            receipt_event_count: Some(256),
+            receipt_event_count: Some(128),
             minimum_sequence: Some(1),
-            maximum_sequence: Some(256),
+            maximum_sequence: Some(128),
         }
     }
 
@@ -2620,6 +2699,8 @@ mod tests {
             patch_layer_count: 0,
             patch_rule_count: 0,
             patch_conflict_count: 0,
+            transform_segment_count: 0,
+            transform_issue_count: 0,
             truncation_count: 0,
             receipt_event_count: None,
             minimum_sequence: None,
@@ -2731,23 +2812,23 @@ mod tests {
     }
 
     #[test]
-    fn receipt_v2_identity_includes_diagnostic_event_count() {
+    fn receipt_v3_identity_includes_diagnostic_event_count() {
         let receipt = RequestEvidenceEnvelopeReceiptRow {
             request_id: "001cc9e5-12f7-45eb-a020-71a0b742fef0".to_string(),
             request_record_id: 7,
-            schema_version: 2,
+            schema_version: 3,
             content_sha256: "digest".to_string(),
-            diagnostic_event_count: 256,
+            diagnostic_event_count: 128,
             persisted_at: 1,
         };
         assert_eq!(
-            outcome_for_receipt(&receipt, 2, "digest", 256),
+            outcome_for_receipt(&receipt, 3, "digest", 128),
             PersistOutcome::AlreadyPersisted {
                 request_record_id: 7,
             }
         );
         assert_eq!(
-            outcome_for_receipt(&receipt, 2, "digest", 255),
+            outcome_for_receipt(&receipt, 3, "digest", 127),
             PersistOutcome::Conflict {
                 existing_request_record_id: 7,
                 conflict_kind: EvidenceConflictKind::ConflictingTerminal,
@@ -2772,12 +2853,33 @@ mod tests {
         .await
         .expect("typed diagnostics should reconstruct");
         assert_eq!(timeline.request_id, request_id);
-        assert_eq!(timeline.events.len(), MAX_DIAGNOSTIC_EVENTS_V1);
+        assert_eq!(
+            timeline.record_context,
+            RequestDiagnosticRecordContext {
+                downstream_protocol: DownstreamProtocol::Openai,
+                stream_mode: RequestStreamMode::NonStreaming,
+                upstream_protocol: Some(UpstreamProtocol::Openai),
+                upstream_http_status: Some(200),
+                terminal_stage: ExecutionStage::DownstreamSend,
+            }
+        );
+        assert_eq!(timeline.events.len(), MAX_DIAGNOSTIC_EVENTS_V2);
         assert!(timeline.has_truncation);
-        for (index, event) in timeline.events.iter().enumerate() {
+        for (index, (event, domain_event)) in timeline
+            .events
+            .iter()
+            .zip(full_envelope.diagnostic_events())
+            .enumerate()
+        {
             assert_eq!(usize::from(event.sequence), index + 1);
-            assert_eq!(event.event_schema_version, 1);
+            assert_eq!(event.event_schema_version, 2);
             assert_eq!(event.scope, event.detail.scope());
+            assert_eq!(event.sequence, domain_event.sequence());
+            assert_eq!(event.scope, domain_event.scope());
+            assert_eq!(event.stage, domain_event.stage());
+            assert_eq!(event.occurred_after_ms, domain_event.occurred_after_ms());
+            assert_eq!(event.summary, domain_event.summary().value());
+            assert_eq!(event.detail, *domain_event.detail());
         }
         assert_eq!(
             timeline.events.last().unwrap().detail.kind().as_str(),
@@ -2801,6 +2903,12 @@ mod tests {
         .await
         .expect("empty diagnostics should reconstruct");
         assert!(empty.events.is_empty());
+        assert_eq!(
+            empty.record_context.stream_mode,
+            RequestStreamMode::NonStreaming
+        );
+        assert_eq!(empty.record_context.upstream_protocol, None);
+        assert_eq!(empty.record_context.upstream_http_status, None);
         assert!(!empty.has_truncation);
     }
 
@@ -2892,19 +3000,19 @@ mod tests {
 
         let legacy_id = "0b1cc9e5-12f7-45eb-a020-71a0b742fef1";
         let legacy_record = models_list_record_fixture(legacy_id, received_at + 1);
-        let legacy = RequestRecordRepository::insert_legacy_record_for_test(
+        let legacy = RequestRecordRepository::insert_record_without_receipt_for_test(
             runtime.as_ref(),
             &legacy_record,
         )
         .await
-        .expect("legacy R4.1-style record should insert");
+        .expect("Record-without-receipt fixture should insert");
         assert_eq!(
             RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope(legacy_record),)
                 .await
-                .expect("legacy collision is a typed outcome"),
+                .expect("Record-without-receipt collision is a typed outcome"),
             PersistOutcome::Conflict {
                 existing_request_record_id: legacy.record_id,
-                conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
+                conflict_kind: EvidenceConflictKind::RecordWithoutReceipt,
             }
         );
         let legacy_facts = evidence_storage_facts(&database, legacy_id, None).await;
@@ -2940,6 +3048,12 @@ mod tests {
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::PatchRule),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::PatchConflict,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::TransformSegment,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::TransformIssue,
             ),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::Truncation,
@@ -3492,8 +3606,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the dedicated R4.3 PostgreSQL 17 database"]
-    async fn postgres_v2_persist_envelope_matches_atomic_idempotent_race_contract() {
+    #[ignore = "requires the dedicated R4.4 PostgreSQL 17 database"]
+    async fn postgres_v3_persist_envelope_matches_atomic_idempotent_race_contract() {
         use diesel::connection::SimpleConnection;
 
         const DATABASE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
@@ -3501,7 +3615,7 @@ mod tests {
         const DATABASE_USER: &str = "postgres";
 
         let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.3 PostgreSQL 17 database")
+            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.4 PostgreSQL 17 database")
         });
         TestDatabase::reset_dedicated_postgres17_schema(
             &database_url,
@@ -3518,7 +3632,7 @@ mod tests {
             let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
                 startup.backend_mut()
             else {
-                panic!("R4.3 PostgreSQL test opened the wrong backend")
+                panic!("R4.4 PostgreSQL test opened the wrong backend")
             };
             connection
                 .batch_execute(
@@ -3553,6 +3667,12 @@ mod tests {
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::PatchRule),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::PatchConflict,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::TransformSegment,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::TransformIssue,
             ),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::Truncation,
@@ -3680,19 +3800,19 @@ mod tests {
 
         let legacy_id = "3c1cc9e5-12f7-45eb-a020-71a0b742fefc";
         let legacy_record = models_list_record_fixture(legacy_id, 1_700_000_004_102);
-        let legacy = RequestRecordRepository::insert_legacy_record_for_test(
+        let legacy = RequestRecordRepository::insert_record_without_receipt_for_test(
             runtime.as_ref(),
             &legacy_record,
         )
         .await
-        .expect("PostgreSQL legacy R4.1-style record should insert");
+        .expect("PostgreSQL Record-without-receipt fixture should insert");
         assert_eq!(
             RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope(legacy_record),)
                 .await
                 .unwrap(),
             PersistOutcome::Conflict {
                 existing_request_record_id: legacy.record_id,
-                conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
+                conflict_kind: EvidenceConflictKind::RecordWithoutReceipt,
             }
         );
 

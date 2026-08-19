@@ -18,14 +18,23 @@ const deferred = () => {
 };
 
 const timeline = (requestId, events = []) => ({
-  diagnostics_schema_version: 1,
+  diagnostics_schema_version: 2,
   request_id: requestId,
   event_count: events.length,
   has_truncation: false,
+  transform_context: {
+    downstream_protocol: "OPENAI",
+    upstream_protocol: "OPENAI",
+    request_segment: { segment: "REQUEST", status: "NOT_REQUIRED" },
+    response_segment: {
+      segment: "NON_STREAM_RESPONSE",
+      status: "NOT_REQUIRED",
+    },
+  },
   events,
 });
 
-test("Timeline and Patch share one in-flight request and cache a zero-event result", async () => {
+test("Timeline, Patch, and Transform share one in-flight request and cache a zero-event result", async () => {
   const pending = deferred();
   const calls = [];
   const state = useRecordDiagnostics((key) => key, {
@@ -37,7 +46,9 @@ test("Timeline and Patch share one in-flight request and cache a zero-event resu
 
   const timelineLoad = state.load("request-a");
   const patchLoad = state.load("request-a");
+  const transformLoad = state.load("request-a");
   assert.equal(timelineLoad, patchLoad);
+  assert.equal(timelineLoad, transformLoad);
   assert.deepEqual(calls, ["request-a"]);
   assert.equal(state.loading.value, true);
 
@@ -144,11 +155,17 @@ test("typed service and Reka Tabs stay conditionally lazy, value-free, keyboard-
     "PATCH_RULE_APPLIED",
     "PATCH_RULE_OVERRIDDEN",
     "PATCH_CONFLICT",
+    "TRANSFORM_SEGMENT_SUMMARIZED",
+    "TRANSFORM_ISSUE_GROUPED",
     "COLLECTION_TRUNCATED",
   ]) {
     assert.match(types, new RegExp(`"${kind}"`));
   }
   assert.match(types, /target: string/);
+  assert.match(types, /diagnostics_schema_version: 2/);
+  assert.match(types, /event_schema_version: 2/);
+  assert.match(types, /transform_context: TransformContext/);
+  assert.match(types, /limit: 128/);
   assert.doesNotMatch(
     types,
     /value_json|raw_error|arbitrary_context|Record<string|Map</,

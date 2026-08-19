@@ -9,16 +9,18 @@ use std::{
 use crate::schema::enum_def::{
     DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode, ResponseVisibility,
 };
+use crate::service::transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
-    ApiKeySnapshot, CostSummary, DiagnosticCollectorV1, DiagnosticDetailV1,
-    DiagnosticValidationError, ErrorFacts, EvidenceAdmissionResult, EvidenceEnvelopeV2,
+    ApiKeySnapshot, CostSummary, DiagnosticCollectorV2, DiagnosticDetailV2,
+    DiagnosticValidationError, ErrorFacts, EvidenceAdmissionResult, EvidenceEnvelopeV3,
     EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission,
     EvidenceWriter, ModelSnapshot, PatchConflictDetailV1, PatchEvaluatedDetailV1,
     PatchLayerDetailV1, PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1, ProviderKeySnapshot,
     ProviderSnapshot, RequestRecord, RequestRecordId, RequestRecordInput,
     RequestRecordValidationError, RequestTiming, RequestTimingInput, SourceSnapshot,
-    TargetSnapshot, TerminalOutcome, UpstreamSnapshot, UrlSnapshot, UsageSummary,
+    TargetSnapshot, TerminalOutcome, TransformSegmentV2, UpstreamSnapshot, UrlSnapshot,
+    UsageSummary, project_transform_segment,
 };
 
 #[derive(Debug, Clone)]
@@ -75,7 +77,7 @@ struct RequestEvidenceDraft {
     timing: RequestEvidenceTimingFacts,
     usage_summary: Option<UsageSummary>,
     cost_summary: Option<CostSummary>,
-    diagnostics: DiagnosticCollectorV1,
+    diagnostics: DiagnosticCollectorV2,
 }
 
 struct RequestEvidenceInner {
@@ -112,7 +114,7 @@ impl RequestEvidenceHandle {
         start: RequestEvidenceStart,
     ) -> Result<Self, RequestRecordValidationError> {
         let request_id = RequestRecordId::parse(start.request_id)?;
-        let diagnostics = DiagnosticCollectorV1::new(request_id.clone());
+        let diagnostics = DiagnosticCollectorV2::new(request_id.clone());
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
                 terminal: AtomicBool::new(false),
@@ -303,7 +305,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn record_diagnostic(
         &self,
         stage: ExecutionStage,
-        detail: DiagnosticDetailV1,
+        detail: DiagnosticDetailV2,
     ) -> Result<bool, DiagnosticValidationError> {
         if self.is_terminal() {
             return Ok(false);
@@ -351,13 +353,13 @@ impl RequestEvidenceHandle {
         draft.diagnostics.try_record(
             ExecutionStage::Patch,
             occurred_after_ms,
-            DiagnosticDetailV1::PatchEvaluated(evaluation),
+            DiagnosticDetailV2::PatchEvaluated(evaluation),
         )?;
         for layer in layers {
             draft.diagnostics.try_record(
                 ExecutionStage::Patch,
                 occurred_after_ms,
-                DiagnosticDetailV1::PatchLayer(layer),
+                DiagnosticDetailV2::PatchLayer(layer),
             )?;
         }
         draft.diagnostics.record_patch_details(
@@ -368,6 +370,38 @@ impl RequestEvidenceHandle {
             overridden,
         )?;
         Ok(true)
+    }
+
+    pub(crate) fn record_transform_diagnostics(
+        &self,
+        segment: TransformSegmentV2,
+        protocols_share_wire_format: bool,
+        summary: &TransformOutcomeSummary,
+        failure: Option<&TransformFailure>,
+    ) -> Result<bool, DiagnosticValidationError> {
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let details =
+            project_transform_segment(segment, protocols_share_wire_format, summary, failure)?;
+        if details.is_empty() {
+            return Ok(true);
+        }
+        let mut draft = self.lock_draft();
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let occurred_after_ms = draft
+            .received_instant
+            .elapsed()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        draft.diagnostics.record_transform_segment(
+            ExecutionStage::Transform,
+            occurred_after_ms,
+            segment,
+            details,
+        )
     }
 
     #[cfg(test)]
@@ -578,7 +612,7 @@ impl RequestEvidenceHandle {
 
         let record = RequestRecord::try_new(input)
             .map_err(|error| self.invalid_snapshot(sequence, &request_id, error))?;
-        let envelope = EvidenceEnvelopeV2::try_new(request_id.clone(), record, diagnostic_events)
+        let envelope = EvidenceEnvelopeV3::try_new(request_id.clone(), record, diagnostic_events)
             .map_err(|error| self.invalid_envelope(sequence, &request_id, error))?;
         Ok(EvidenceSubmission::new(sequence, envelope))
     }
@@ -721,8 +755,13 @@ mod tests {
         },
         schema::enum_def::{ProxyErrorCode, RequestRecordStatus},
         service::request_evidence::{
-            AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV1, DiagnosticEventKindV1,
+            AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV2, DiagnosticEventKindV2,
             normalize_url,
+        },
+        service::transform::{
+            TransformAction, TransformDiagnosticCollector, TransformDiagnosticFact,
+            TransformFailureOrigin, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+            TransformSemanticUnit, transform_failure,
         },
     };
     use tokio::sync::{Barrier, Notify};
@@ -810,6 +849,273 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn request_fatal_is_persisted_once_and_terminal_or_duplicate_mutation_is_ignored() {
+        let database = TestDatabase::new_sqlite_default("request-transform-fatal.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "901cc9e5-12f7-45eb-a020-71a0b742fef9";
+        let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id))
+            .expect("handle should construct");
+        let failure = transform_failure(
+            TransformFailureOrigin::InternalInvariant,
+            TransformPhase::RequestEncode,
+            TransformSemanticUnit::RequestEnvelope,
+            TransformReasonCode::TargetSerializeFailed,
+            None,
+        );
+
+        assert!(
+            handle
+                .record_transform_diagnostics(
+                    TransformSegmentV2::Request,
+                    false,
+                    &failure.summary,
+                    Some(&failure),
+                )
+                .expect("fatal request evidence should be valid")
+        );
+        assert!(
+            !handle
+                .record_transform_diagnostics(
+                    TransformSegmentV2::Request,
+                    false,
+                    &failure.summary,
+                    Some(&failure),
+                )
+                .expect("duplicate request segment should be a no-op")
+        );
+        assert_eq!(
+            handle
+                .finish_error_async(
+                    ExecutionStage::Transform,
+                    ResponseVisibility::NotVisible,
+                    error_facts(),
+                )
+                .await,
+            RequestEvidenceFinish::Submitted,
+        );
+        assert!(
+            !handle
+                .record_transform_diagnostics(
+                    TransformSegmentV2::Request,
+                    false,
+                    &failure.summary,
+                    Some(&failure),
+                )
+                .expect("terminal mutation should be a no-op")
+        );
+
+        writer
+            .flush()
+            .await
+            .expect("fatal RequestRecord should flush");
+        let timeline =
+            RequestRecordRepository::get_diagnostics_by_request_id(&database, request_id)
+                .await
+                .expect("fatal request diagnostics should reconstruct");
+        assert_eq!(timeline.events.len(), 2);
+        let DiagnosticDetailV2::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
+            panic!("fatal request should persist an Issue first");
+        };
+        assert_eq!(issue.segment, TransformSegmentV2::Request);
+        assert_eq!(issue.outcome, TransformOutcomeKind::FatalError);
+        assert_eq!(issue.action, TransformAction::Terminate);
+        assert_eq!(
+            issue.failure_origin,
+            Some(TransformFailureOrigin::InternalInvariant),
+        );
+        assert!(matches!(
+            timeline.events[1].detail,
+            DiagnosticDetailV2::TransformSegmentSummarized(_)
+        ));
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn non_stream_loss_segment_is_persisted_once_and_frozen_at_terminal() {
+        let database = TestDatabase::new_sqlite_default("non-stream-transform-loss.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "911cc9e5-12f7-45eb-a020-71a0b742fef9";
+        let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id))
+            .expect("handle should construct");
+        let mut collector = TransformDiagnosticCollector::default();
+        for (outcome, semantic_unit, reason_code) in [
+            (
+                TransformOutcomeKind::ControlledLossMinor,
+                TransformSemanticUnit::ReasoningContent,
+                TransformReasonCode::UnsupportedReasoning,
+            ),
+            (
+                TransformOutcomeKind::ControlledLossMajor,
+                TransformSemanticUnit::ToolResult,
+                TransformReasonCode::DeterministicTextDowngrade,
+            ),
+        ] {
+            collector.record(TransformDiagnosticFact {
+                sequence: 0,
+                phase: TransformPhase::ResponseDecode,
+                semantic_unit,
+                outcome,
+                action: TransformAction::Drop,
+                reason_code,
+                safe_summary: None,
+            });
+        }
+        let summary = collector.into_summary();
+
+        assert!(
+            handle
+                .record_transform_diagnostics(
+                    TransformSegmentV2::NonStreamResponse,
+                    false,
+                    &summary,
+                    None,
+                )
+                .expect("non-stream response loss evidence should be valid")
+        );
+        assert!(
+            !handle
+                .record_transform_diagnostics(
+                    TransformSegmentV2::NonStreamResponse,
+                    false,
+                    &summary,
+                    None,
+                )
+                .expect("duplicate non-stream response segment should be a no-op")
+        );
+        assert_eq!(
+            handle
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted,
+        );
+        assert!(
+            !handle
+                .record_transform_diagnostics(
+                    TransformSegmentV2::NonStreamResponse,
+                    false,
+                    &summary,
+                    None,
+                )
+                .expect("terminal mutation should be a no-op")
+        );
+
+        writer.flush().await.expect("RequestRecord should flush");
+        let timeline =
+            RequestRecordRepository::get_diagnostics_by_request_id(&database, request_id)
+                .await
+                .expect("non-stream response diagnostics should reconstruct");
+        assert_eq!(timeline.events.len(), 3);
+        let issues = timeline
+            .events
+            .iter()
+            .filter_map(|event| match &event.detail {
+                DiagnosticDetailV2::TransformIssueGrouped(issue) => Some(issue),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(issues.len(), 2);
+        assert!(issues.iter().all(|issue| {
+            issue.segment == TransformSegmentV2::NonStreamResponse && issue.failure_origin.is_none()
+        }));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.outcome == TransformOutcomeKind::ControlledLossMinor)
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.outcome == TransformOutcomeKind::ControlledLossMajor)
+        );
+        let DiagnosticDetailV2::TransformSegmentSummarized(segment) = &timeline.events[2].detail
+        else {
+            panic!("non-stream response segment must end with a Summary")
+        };
+        assert_eq!(segment.segment, TransformSegmentV2::NonStreamResponse);
+        assert_eq!(
+            segment.highest_outcome,
+            TransformOutcomeKind::ControlledLossMajor
+        );
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn non_stream_typed_fatal_origins_reconstruct_without_payload() {
+        let database = TestDatabase::new_sqlite_default("non-stream-transform-fatal.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let cases = [
+            (
+                "921cc9e5-12f7-45eb-a020-71a0b742fef9",
+                TransformFailureOrigin::UpstreamPayload,
+                TransformPhase::ResponseDecode,
+                TransformReasonCode::SourceDecodeFailed,
+            ),
+            (
+                "931cc9e5-12f7-45eb-a020-71a0b742fef9",
+                TransformFailureOrigin::TargetEncoding,
+                TransformPhase::ResponseEncode,
+                TransformReasonCode::TargetEncodeFailed,
+            ),
+            (
+                "941cc9e5-12f7-45eb-a020-71a0b742fef9",
+                TransformFailureOrigin::InternalInvariant,
+                TransformPhase::ResponseEncode,
+                TransformReasonCode::TargetSerializeFailed,
+            ),
+        ];
+
+        for (request_id, origin, phase, reason_code) in cases {
+            let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id))
+                .expect("handle should construct");
+            let failure = transform_failure(
+                origin,
+                phase,
+                TransformSemanticUnit::ResponseEnvelope,
+                reason_code,
+                None,
+            );
+            assert!(
+                handle
+                    .record_transform_diagnostics(
+                        TransformSegmentV2::NonStreamResponse,
+                        false,
+                        &failure.summary,
+                        Some(&failure),
+                    )
+                    .expect("typed response failure evidence should be valid")
+            );
+            assert_eq!(
+                handle
+                    .finish_error_async(
+                        ExecutionStage::Transform,
+                        ResponseVisibility::NotVisible,
+                        error_facts(),
+                    )
+                    .await,
+                RequestEvidenceFinish::Submitted,
+            );
+        }
+
+        writer.flush().await.expect("RequestRecords should flush");
+        for (request_id, expected_origin, _, _) in cases {
+            let timeline =
+                RequestRecordRepository::get_diagnostics_by_request_id(&database, request_id)
+                    .await
+                    .expect("typed response failure diagnostics should reconstruct");
+            assert_eq!(timeline.events.len(), 2);
+            let DiagnosticDetailV2::TransformIssueGrouped(issue) = &timeline.events[0].detail
+            else {
+                panic!("typed response failure must persist an Issue")
+            };
+            assert_eq!(issue.segment, TransformSegmentV2::NonStreamResponse);
+            assert_eq!(issue.outcome, TransformOutcomeKind::FatalError);
+            assert_eq!(issue.action, TransformAction::Terminate);
+            assert_eq!(issue.failure_origin, Some(expected_origin));
+        }
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
     async fn competing_terminal_owners_submit_exactly_once() {
         let database = TestDatabase::new_sqlite_default("request-evidence-race.sqlite").await;
         let handle = RequestEvidenceHandle::try_new(
@@ -883,7 +1189,7 @@ mod tests {
             handle
                 .record_diagnostic(
                     ExecutionStage::Authentication,
-                    DiagnosticDetailV1::AclAllowed(AclDecisionDetailV1::default(
+                    DiagnosticDetailV2::AclAllowed(AclDecisionDetailV1::default(
                         AclEffectV1::Allow,
                     )),
                 )
@@ -899,7 +1205,7 @@ mod tests {
             !handle
                 .record_diagnostic(
                     ExecutionStage::Governance,
-                    DiagnosticDetailV1::GovernanceAdmitted,
+                    DiagnosticDetailV2::GovernanceAdmitted,
                 )
                 .expect("post-terminal mutation should be a no-op")
         );
@@ -908,7 +1214,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].sequence(), 1);
         assert!(events[0].occurred_after_ms() >= 0);
-        assert_eq!(events[0].kind(), DiagnosticEventKindV1::AclAllowed);
+        assert_eq!(events[0].kind(), DiagnosticEventKindV2::AclAllowed);
         writer.close_and_drain().await;
     }
 
@@ -1034,7 +1340,7 @@ mod tests {
             handle
                 .record_diagnostic(
                     ExecutionStage::Authentication,
-                    DiagnosticDetailV1::AclAllowed(AclDecisionDetailV1::default(
+                    DiagnosticDetailV2::AclAllowed(AclDecisionDetailV1::default(
                         AclEffectV1::Allow,
                     )),
                 )

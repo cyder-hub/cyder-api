@@ -32,19 +32,6 @@ pub enum ResponseApplicationOutcome {
     Indeterminate,
 }
 
-fn protocols_share_wire_format(
-    upstream_protocol: UpstreamProtocol,
-    downstream_protocol: DownstreamProtocol,
-) -> bool {
-    matches!(
-        (upstream_protocol, downstream_protocol),
-        (UpstreamProtocol::Openai, DownstreamProtocol::Openai)
-            | (UpstreamProtocol::Responses, DownstreamProtocol::Responses)
-            | (UpstreamProtocol::Anthropic, DownstreamProtocol::Anthropic)
-            | (UpstreamProtocol::Gemini, DownstreamProtocol::Gemini)
-    )
-}
-
 pub(in crate::service::transform) fn transform_result(
     data: Value,
     upstream_protocol: UpstreamProtocol,
@@ -66,7 +53,7 @@ pub(in crate::service::transform) fn transform_result_with_cost(
     let mut application_outcome =
         observe_application_outcome(&data, upstream_protocol, downstream_protocol)?;
 
-    if protocols_share_wire_format(upstream_protocol, downstream_protocol) {
+    if super::protocols_share_wire_format(downstream_protocol, upstream_protocol) {
         let source_adapter = upstream_adapter_for(upstream_protocol);
         let observation = (source_adapter.response.decode)(data.clone());
         let (usage_info, usage_normalization, observation_summary) = match observation {

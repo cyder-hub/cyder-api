@@ -103,18 +103,30 @@ evidence:
     kind: test
     reference: "proxy::direct_execution_regression::four_public_downstream_generation_paths_call_upstream_at_most_once"
     summary: "Pins each of the four public downstream generation paths to one frozen OpenAI Source and exactly one real Chat Completions request."
-  - id: r4-3-relational-scope-contract
+  - id: r4-4-diagnostic-domain
     kind: test
-    reference: "proxy::record_evidence_regression::core_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed"
-    summary: "Pins the R4.3 migrations and production boundary to Envelope V2, ten typed relational event/detail tables, the 256 cap, cascade deletion, no diagnostic JSON or payload fields, and no future/retired product contracts."
-  - id: r4-3-diagnostic-domain
+    reference: "service::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128"
+    summary: "Pins the sealed Event V2 collector to the exact 4 core + 1 Patch evaluation + 4 Patch layer + 50 Patch detail + 68 Transform + 1 truncation partition, deterministic priority, contiguous sequence, and the 128-event hard limit."
+  - id: r4-4-relational-security
     kind: test
-    reference: "service::request_evidence::diagnostic::tests::full_contract_budget_retains_late_non_patch_decisions_and_caps_at_256"
-    summary: "Pins the sealed Diagnostic Event collector to sparse non-Patch decisions, the 246 Patch-detail budget, exact truncation accounting, contiguous sequence, and the 256-event hard limit."
-  - id: r4-3-envelope-transaction
+    reference: "proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed"
+    summary: "Pins Envelope V3 and Event V2 to eleven typed relational detail families, receipt v3, cascade deletion, and a payload/SafeSummary/hash/raw-error-free persistence and API boundary without retired product contracts."
+  - id: r4-4-sqlite-migration
     kind: test
-    reference: "database::request_record::tests::sqlite_persist_envelope_is_atomic_idempotent_and_first_writer_wins"
-    summary: "Executes SQLite Envelope V2 RequestRecord/event/detail/receipt atomicity, failure rollback, exact duplicate idempotency, and first-writer-wins conflict behavior."
+    reference: "database::r4_4_migration_tests::sqlite_r44_clean_populated_constraints_cascade_and_up_down_up_are_exact"
+    summary: "Executes SQLite clean and populated destructive upgrade, Up/Down/Up, typed constraints, cross-row invariants, immutability, cascade behavior, and rollback for the R4.4 schema."
+  - id: r4-4-postgres-migration
+    kind: test
+    reference: "database::r4_4_migration_tests::postgres_r44_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"
+    summary: "Executes the equivalent R4.4 clean/populated/Up-Down-Up/negative/rollback contract against real PostgreSQL 17."
+  - id: r4-4-envelope-transaction
+    kind: test
+    reference: "database::request_record::tests::postgres_v3_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Executes Envelope V3 RequestRecord/Event V2/detail/receipt v3 atomicity, single canonical digest, exact duplicate idempotency, rollback, and first-writer-wins races."
+  - id: r4-4-writer-runtime
+    kind: test
+    reference: "service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract"
+    summary: "Exercises the sole bounded Evidence Writer across queue admission, PostgreSQL concurrency, retry/recovery, conflict, drain, post-commit Metrics, and typed-gap completion."
   - id: r4-3-four-protocol-success
     kind: test
     reference: "proxy::direct_execution_regression::request_record_generation_routes_persist_typed_metadata_for_every_protocol_and_alias"
@@ -151,14 +163,30 @@ evidence:
     kind: test
     reference: "database::r4_3_migration_tests::postgres_r43_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"
     summary: "Executes the PostgreSQL 17 clean/populated/up-down-up R4.3 boundary with equivalent typed constraints, destructive rollback, immutability, and cascade behavior."
-  - id: r4-3-manager-diagnostics
+  - id: r4-4-request-transform-runtime
+    kind: test
+    reference: "proxy::direct_execution_regression::request_transform_explicit_reject_persists_before_zero_upstream_calls"
+    summary: "Executes request Transform rejection through the production terminal path, preserving typed failure evidence exactly once before freeze with zero Provider calls."
+  - id: r4-4-non-stream-transform-runtime
+    kind: test
+    reference: "proxy::direct_execution_regression::cross_wire_non_stream_minor_loss_is_persisted_without_payload"
+    summary: "Executes a cross-Wire non-stream response with controlled loss, one upstream call, typed summary/grouped Issue accounting, and no payload persistence."
+  - id: r4-4-stream-transform-runtime
+    kind: test
+    reference: "proxy::direct_execution_regression::cross_wire_stream_response_idle_timeout_preserves_only_formed_transform_facts"
+    summary: "Exercises the stream terminal coordinator through response-idle timeout, proving one terminal snapshot, only formed typed Transform facts, and no duplicate projection."
+  - id: r4-4-transform-log-security
+    kind: test
+    reference: "cargo run -p cyder-api --bin log_lint"
+    summary: "Scans the three confirmed Transform structured events for SafeSummary, body/header/SSE/payload, bytes, hash, digest, fingerprint, size, and shape fields while preserving the explicit generic-log exclusion."
+  - id: r4-4-manager-diagnostics
     kind: test
     reference: "controller::request_record::tests::http_diagnostics_returns_bounded_ordered_typed_and_safe_union"
-    summary: "Executes the Manager diagnostics endpoint over the complete bounded ordered union and rejects event identity, Patch values, raw errors, and arbitrary context from the response."
-  - id: r4-3-record-workbench
+    summary: "Executes diagnostics API schema v2 over all 17 Event V2 variants, 128 ordered events, Transform context, omission counts, and the payload/hash/raw-error-free response boundary."
+  - id: r4-4-record-transform-workbench
     kind: test
-    reference: "node --test front/tests/record-workbench.test.mjs front/tests/record-diagnostics-state.test.mjs front/tests/record-diagnostics-view.test.mjs"
-    summary: "Executes Record tab routing, shared lazy diagnostics state, stale-response guards, exhaustive typed Timeline/Patch presentation, responsive shell, and bilingual view contracts."
+    reference: "node --test front/tests/record-diagnostics-state.test.mjs front/tests/record-diagnostics-view.test.mjs front/tests/record-workbench.test.mjs"
+    summary: "Executes four-tab routing, shared Timeline/Patch/Transform lazy state, stale-response guards, four Transform context states, typed Issue/omission presentation, responsive shell, and bilingual contracts."
   - id: r3-9-primary-source-aggregate
     kind: test
     reference: "database::provider::tests::provider_aggregate_reads_fail_closed_for_missing_or_ambiguous_source"

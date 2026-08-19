@@ -37,7 +37,8 @@ use crate::{
         },
         transform::{
             TransformFailure, TransformFailureOrigin, TransformPhase, TransformReasonCode,
-            TransformSemanticUnit, TransformSuccess, finalize_request_data, transform_request_data,
+            TransformSemanticUnit, TransformSuccess, finalize_request_data,
+            merge_transform_summaries, transform_failure, transform_request_data,
             validate_final_generation_request_for_downstream,
         },
         upstream_response::apply_upstream_accept_encoding,
@@ -460,13 +461,15 @@ pub(in crate::proxy) fn preflight_generation_request(
         target.upstream_protocol,
         &target.upstream_source.profile_type,
     ) {
-        let transform_failure = TransformFailure {
-            origin: TransformFailureOrigin::DownstreamInput,
-            phase: TransformPhase::RequestEncode,
-            semantic_unit: TransformSemanticUnit::RequestEnvelope,
-            reason_code: TransformReasonCode::InvalidProtocolShape,
-            summary: transformed.summary.clone(),
-        };
+        let mut transform_failure = transform_failure(
+            TransformFailureOrigin::DownstreamInput,
+            TransformPhase::RequestEncode,
+            TransformSemanticUnit::RequestEnvelope,
+            TransformReasonCode::InvalidProtocolShape,
+            None,
+        );
+        transform_failure.summary =
+            merge_transform_summaries([transformed.summary.clone(), transform_failure.summary]);
         return Err(PreflightGenerationFailure {
             proxy_error: ProxyError::gateway(
                 ProxyErrorCode::InvalidRequestError,

@@ -64,6 +64,9 @@ fn collect_log_lint_violations(root: &Path) -> Result<Vec<LintViolation>, String
             .map_err(|err| format!("read source file {}: {err}", path.display()))?;
         violations.extend(scan_builder_usage(root, &path, &contents));
         violations.extend(scan_log_invocations(&path, &contents));
+        violations.extend(scan_confirmed_transform_event_boundaries(
+            root, &path, &contents,
+        ));
     }
 
     violations.sort_by(|left, right| {
@@ -282,6 +285,123 @@ fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
     violations
 }
 
+const CONFIRMED_TRANSFORM_EVENT_FORBIDDEN_TERMS: [&str; 22] = [
+    "safe_summary",
+    "sha256",
+    "body",
+    "header",
+    "sse",
+    "payload",
+    "bytes",
+    "hash",
+    "digest",
+    "fingerprint",
+    "checksum",
+    "top_level",
+    "event_count",
+    "length",
+    "size",
+    "shape",
+    "field_count",
+    "content",
+    "octet",
+    "blob",
+    "frame",
+    "chunk",
+];
+
+fn scan_confirmed_transform_event_boundaries(
+    root: &Path,
+    path: &Path,
+    contents: &str,
+) -> Vec<LintViolation> {
+    let logging_path = root
+        .join("server")
+        .join("src")
+        .join("proxy")
+        .join("logging.rs");
+    let non_stream_path = root
+        .join("server")
+        .join("src")
+        .join("proxy")
+        .join("runtime")
+        .join("transport")
+        .join("non_stream.rs");
+    let mut violations = Vec::new();
+
+    if path == logging_path {
+        for anchor in [
+            "fn transform_summary_log_fields(",
+            "fn transform_summary_event_fields(",
+            "fn transform_failure_event_fields(",
+            "fn log_transform_summary(",
+            "fn log_transform_failure(",
+        ] {
+            let Some(boundary) = extract_braced_item(contents, anchor) else {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    reason: "confirmed Transform structured event boundary is missing",
+                    excerpt: anchor.to_string(),
+                });
+                continue;
+            };
+            violations.extend(scan_confirmed_transform_boundary(path, &boundary));
+        }
+    }
+
+    if path == non_stream_path {
+        let matching_invocations = extract_log_invocations(contents)
+            .into_iter()
+            .filter(|invocation| {
+                invocation
+                    .snippet
+                    .contains("proxy.gemini_count_tokens_observation_degraded")
+            })
+            .collect::<Vec<_>>();
+        if matching_invocations.len() != 1 {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: 1,
+                reason: "Gemini count-tokens degraded event boundary must exist exactly once",
+                excerpt: format!("found {} invocation(s)", matching_invocations.len()),
+            });
+        }
+        for invocation in matching_invocations {
+            violations.extend(scan_confirmed_transform_boundary(path, &invocation));
+        }
+    }
+
+    violations
+}
+
+fn scan_confirmed_transform_boundary(
+    path: &Path,
+    boundary: &MacroInvocation,
+) -> Vec<LintViolation> {
+    let normalized = boundary.snippet.to_ascii_lowercase();
+    CONFIRMED_TRANSFORM_EVENT_FORBIDDEN_TERMS
+        .iter()
+        .filter(|term| normalized.contains(**term))
+        .map(|_| LintViolation {
+            path: path.to_path_buf(),
+            line: boundary.line,
+            reason: "Payload-derived field is forbidden in confirmed Transform structured events",
+            excerpt: compact_excerpt(&boundary.snippet),
+        })
+        .collect()
+}
+
+fn extract_braced_item(contents: &str, anchor: &str) -> Option<MacroInvocation> {
+    let start = contents.find(anchor)?;
+    let open = start + contents[start..].find('{')?;
+    let end = find_delimited_end(contents, open, b'{', b'}')?;
+    Some(MacroInvocation {
+        line: line_number(contents, start),
+        snippet: contents[start..end].to_string(),
+    })
+}
+
 fn find_substring_violations(
     path: &Path,
     contents: &str,
@@ -388,9 +508,18 @@ fn starts_with_macro(contents: &str, index: usize, macro_name: &str) -> bool {
 }
 
 fn find_invocation_end(contents: &str, open_paren_index: usize) -> Option<usize> {
+    find_delimited_end(contents, open_paren_index, b'(', b')')
+}
+
+fn find_delimited_end(
+    contents: &str,
+    open_index: usize,
+    open_delimiter: u8,
+    close_delimiter: u8,
+) -> Option<usize> {
     let bytes = contents.as_bytes();
     let mut depth = 0usize;
-    let mut index = open_paren_index;
+    let mut index = open_index;
     let mut in_string = false;
     let mut string_delimiter = b'"';
     let mut escaped = false;
@@ -453,9 +582,9 @@ fn find_invocation_end(contents: &str, open_paren_index: usize) -> Option<usize>
             continue;
         }
 
-        if current == b'(' {
+        if current == open_delimiter {
             depth += 1;
-        } else if current == b')' {
+        } else if current == close_delimiter {
             depth = depth.saturating_sub(1);
             if depth == 0 {
                 return Some(index + 1);
@@ -504,7 +633,8 @@ mod tests {
 
     use super::{
         collect_log_lint_violations, compact_excerpt, extract_log_invocations,
-        logs_auth_header_value, scan_builder_usage, scan_log_invocations, workspace_root,
+        logs_auth_header_value, scan_builder_usage, scan_confirmed_transform_event_boundaries,
+        scan_log_invocations, workspace_root,
     };
 
     #[test]
@@ -698,6 +828,46 @@ mod tests {
         assert!(
             violations.is_empty(),
             "unexpected violations: {violations:#?}"
+        );
+    }
+
+    #[test]
+    fn confirmed_transform_event_scan_rejects_renamed_fingerprints_but_not_generic_logs() {
+        let root = PathBuf::from("/repo");
+        let logging_path = root.join("server/src/proxy/logging.rs");
+        let logging_source = r#"
+            fn transform_summary_log_fields() { let response_digest = value; }
+            fn transform_summary_event_fields() {}
+            fn transform_failure_event_fields() {}
+            fn log_transform_summary() {}
+            fn log_transform_failure() {}
+        "#;
+        let violations =
+            scan_confirmed_transform_event_boundaries(&root, &logging_path, logging_source);
+        assert_eq!(violations.len(), 1);
+        assert_eq!(
+            violations[0].reason,
+            "Payload-derived field is forbidden in confirmed Transform structured events"
+        );
+
+        let non_stream_path = root.join("server/src/proxy/runtime/transport/non_stream.rs");
+        let non_stream_source = r#"
+            crate::warn_event!(
+                "proxy.gemini_count_tokens_observation_degraded",
+                request_id = request_id,
+                response_length = value,
+            );
+            crate::debug_event!(
+                "proxy.upstream_error_body",
+                response_body_bytes = value,
+            );
+        "#;
+        let violations =
+            scan_confirmed_transform_event_boundaries(&root, &non_stream_path, non_stream_source);
+        assert_eq!(violations.len(), 1);
+        assert_eq!(
+            violations[0].reason,
+            "Payload-derived field is forbidden in confirmed Transform structured events"
         );
     }
 

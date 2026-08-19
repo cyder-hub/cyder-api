@@ -146,11 +146,11 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
 }
 
 #[test]
-fn core_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed() {
+fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed() {
     let sqlite_migration =
-        include_str!("../../migrations/sqlite/2026-08-19-120000_core_diagnostic_timeline/up.sql");
+        include_str!("../../migrations/sqlite/2026-08-20-090000_transform_evidence_v2/up.sql");
     let postgres_migration =
-        include_str!("../../migrations/postgres/2026-08-19-120000_core_diagnostic_timeline/up.sql");
+        include_str!("../../migrations/postgres/2026-08-20-090000_transform_evidence_v2/up.sql");
     let migrations = [sqlite_migration, postgres_migration];
 
     for table in [
@@ -163,13 +163,15 @@ fn core_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed(
         "request_diagnostic_patch_layer",
         "request_diagnostic_patch_rule",
         "request_diagnostic_patch_conflict",
+        "request_diagnostic_transform_segment",
+        "request_diagnostic_transform_issue",
         "request_diagnostic_truncation",
     ] {
         assert!(
             migrations
                 .iter()
                 .all(|migration| migration.contains(&format!("CREATE TABLE {table}"))),
-            "both R4.3 migrations must create typed relation {table}"
+            "both R4.4 migrations must create typed relation {table}"
         );
     }
     for migration in migrations {
@@ -188,10 +190,10 @@ fn core_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed(
         ] {
             assert!(
                 !migration.contains(forbidden),
-                "R4.3 relational migration must not contain {forbidden}"
+                "R4.4 relational migration must not contain {forbidden}"
             );
         }
-        assert!(migration.contains("sequence between 1 and 256"));
+        assert!(migration.contains("sequence between 1 and 128"));
         assert!(migration.contains("on delete cascade"));
     }
 
@@ -210,10 +212,11 @@ fn core_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed(
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV2"));
+    assert!(production.contains("EvidenceEnvelopeV3"));
+    assert!(!production.contains("EvidenceEnvelopeV2"));
     assert!(!production.contains("EvidenceEnvelopeV1"));
-    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V1: usize = 256"));
-    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V1: usize = 246"));
+    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V2: usize = 128"));
+    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V2: usize = 50"));
     assert!(controller.contains("/request-records/{request_id}/diagnostics"));
     assert!(!production.contains("serde_json::Value"));
     assert!(!production.contains("HashMap<String"));
@@ -231,7 +234,7 @@ fn core_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed(
     ] {
         assert!(
             !production.contains(forbidden),
-            "R4.3 production boundary must not restore or prebuild {forbidden}"
+            "R4.4 production boundary must not restore or prebuild {forbidden}"
         );
     }
 }

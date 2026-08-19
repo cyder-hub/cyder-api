@@ -16,6 +16,7 @@ pub(crate) mod stream;
 mod stream_audit;
 pub(crate) mod structured;
 pub mod unified;
+mod wire;
 use capability::TransformValueKind;
 pub(crate) use diagnostics::TransformDiagnosticCollector;
 pub(in crate::service::transform) use diagnostics::record_stream_diagnostic;
@@ -26,6 +27,7 @@ pub use diagnostics::{
     TransformSuccess,
 };
 use diagnostics::{TransformDiagnosticFact as DiagnosticFact, record_captured_transform_fact};
+pub(crate) use diagnostics::{merge_transform_summaries, transform_failure};
 pub use facade::{
     ResponseApplicationOutcome, ResponseTransformValue, finalize_request_data,
     transform_request_data, transform_result, transform_result_with_cost,
@@ -44,6 +46,7 @@ pub(crate) use stream::{
     FatalStreamEncodeError, FatalStreamErrorFact, SourceStreamTermination,
     encode_fatal_stream_error,
 };
+pub(crate) use wire::protocols_share_wire_format;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TransformProtocol {

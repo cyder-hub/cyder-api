@@ -479,6 +479,49 @@ diesel::table! {
 }
 
 diesel::table! {
+    use diesel::sql_types::{BigInt, Text};
+
+    request_diagnostic_transform_segment (event_id) {
+        event_id -> BigInt,
+        segment -> Text,
+        total_fact_count -> BigInt,
+        internal_retained_count -> BigInt,
+        internal_dropped_count -> BigInt,
+        issue_group_retained_count -> BigInt,
+        omitted_fatal_issue_fact_count -> BigInt,
+        omitted_reject_issue_fact_count -> BigInt,
+        omitted_major_loss_issue_fact_count -> BigInt,
+        omitted_observation_degraded_issue_fact_count -> BigInt,
+        omitted_minor_loss_issue_fact_count -> BigInt,
+        passthrough_count -> BigInt,
+        lossless_count -> BigInt,
+        controlled_loss_minor_count -> BigInt,
+        controlled_loss_major_count -> BigInt,
+        explicit_reject_count -> BigInt,
+        fatal_error_count -> BigInt,
+        observation_degraded_count -> BigInt,
+        highest_outcome -> Text,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{BigInt, Nullable, Text};
+
+    request_diagnostic_transform_issue (event_id) {
+        event_id -> BigInt,
+        segment -> Text,
+        phase -> Text,
+        semantic_unit -> Text,
+        outcome -> Text,
+        action -> Text,
+        reason_code -> Text,
+        occurrence_count -> BigInt,
+        first_internal_sequence -> BigInt,
+        failure_origin -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
     use diesel::sql_types::BigInt;
 
     request_diagnostic_truncation (event_id) {
@@ -682,6 +725,8 @@ diesel::joinable!(request_diagnostic_patch_layer -> request_diagnostic_event (ev
 diesel::joinable!(request_diagnostic_patch_rule -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_provider_key -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_source -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_transform_issue -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_transform_segment -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_truncation -> request_diagnostic_event (event_id));
 diesel::joinable!(request_patch_rule -> request_patch_variant (variant_id));
 diesel::joinable!(request_patch_variant -> model (model_id));
@@ -716,6 +761,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     request_diagnostic_patch_rule,
     request_diagnostic_provider_key,
     request_diagnostic_source,
+    request_diagnostic_transform_issue,
+    request_diagnostic_transform_segment,
     request_diagnostic_truncation,
     request_patch_variant,
     request_evidence_envelope_receipt,

@@ -31,8 +31,8 @@ use crate::{
         cancellation::ProxyCancellationContext,
         classify_transform_failure,
         logging::{
-            RequestEvidenceContext, RequestEvidenceStatus, TransformLogStage,
-            log_transform_failure, log_transform_summary,
+            RequestEvidenceContext, RequestEvidenceStatus, log_transform_failure,
+            log_transform_summary,
         },
         proxy_error_category,
         request_context::RequestId,
@@ -45,9 +45,12 @@ use crate::{
     service::{
         app_state::AppState,
         cache::types::CacheCostCatalogVersion,
+        request_evidence::TransformSegmentV2,
         transform::{
             FatalStreamEncodeError, FatalStreamErrorFact, SourceStreamTermination,
-            StreamTransformer, TransformFailure, encode_fatal_stream_error,
+            StreamTransformer, TransformAction, TransformFailure, TransformOutcomeKind,
+            TransformOutcomeSummary, encode_fatal_stream_error, merge_transform_summaries,
+            protocols_share_wire_format,
         },
         upstream_response::{UpstreamContentEncoding, parse_content_encoding},
     },
@@ -57,6 +60,16 @@ use crate::{
 struct StreamReadFailure {
     operator_message: String,
     response_visibility: ResponseVisibilityTracker,
+}
+
+struct StreamWorkerCompletion(Option<oneshot::Sender<()>>);
+
+impl Drop for StreamWorkerCompletion {
+    fn drop(&mut self) {
+        if let Some(completed) = self.0.take() {
+            let _ = completed.send(());
+        }
+    }
 }
 
 fn validate_sse_content_encoding(
@@ -416,24 +429,98 @@ async fn finalize_guarded_stream_failure_delivery(
     }
 }
 
-async fn log_stream_transform_summary_once(
+fn record_stream_transform_diagnostics(
+    context: &RequestEvidenceContext,
+    summary: &TransformOutcomeSummary,
+    failure: Option<&TransformFailure>,
+) -> bool {
+    match context.evidence.record_transform_diagnostics(
+        TransformSegmentV2::StreamResponse,
+        protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
+        summary,
+        failure,
+    ) {
+        Ok(true) => true,
+        Ok(false) => {
+            crate::warn_event!(
+                "persistence.stream_response_transform_diagnostic_not_recorded",
+                segment = "STREAM_RESPONSE",
+                reason = "duplicate_or_terminal",
+            );
+            false
+        }
+        Err(error) => {
+            crate::error_event!(
+                "persistence.stream_response_transform_diagnostic_invalid",
+                segment = "STREAM_RESPONSE",
+                error = error.to_string(),
+            );
+            false
+        }
+    }
+}
+
+async fn snapshot_and_record_stream_transform_summary_once(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     transformer: &StreamTransformer,
 ) {
     let summary = transformer.diagnostics_snapshot();
     let context = evidence_context.lock().await;
-    log_transform_summary(TransformLogStage::Stream, &context, &summary);
+    record_stream_transform_diagnostics(&context, &summary, None);
+    log_transform_summary(TransformSegmentV2::StreamResponse, &context, &summary);
 }
 
-async fn log_stream_transform_failure_once(
+fn aggregate_stream_transform_failure(
+    transformer: &StreamTransformer,
+    failure: &TransformFailure,
+) -> TransformFailure {
+    let stream_summary = transformer.diagnostics_snapshot();
+    let matching_control_is_already_aggregated =
+        stream_summary.control_fact().is_some_and(|fact| {
+            let (outcome, action) = match failure.origin {
+                crate::service::transform::TransformFailureOrigin::DownstreamInput
+                | crate::service::transform::TransformFailureOrigin::TargetCapability => (
+                    TransformOutcomeKind::ExplicitReject,
+                    TransformAction::Reject,
+                ),
+                crate::service::transform::TransformFailureOrigin::UpstreamPayload
+                | crate::service::transform::TransformFailureOrigin::TargetEncoding
+                | crate::service::transform::TransformFailureOrigin::InternalInvariant => {
+                    (TransformOutcomeKind::FatalError, TransformAction::Terminate)
+                }
+            };
+            fact.phase == failure.phase
+                && fact.semantic_unit == failure.semantic_unit
+                && fact.outcome == outcome
+                && fact.action == action
+                && fact.reason_code == failure.reason_code
+        });
+    let mut aggregate_failure = failure.clone();
+    aggregate_failure.summary = if matching_control_is_already_aggregated {
+        stream_summary
+    } else {
+        merge_transform_summaries([stream_summary, failure.summary.clone()])
+    };
+    aggregate_failure
+}
+
+async fn snapshot_and_record_stream_transform_failure_once(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     transformer: &StreamTransformer,
     failure: &TransformFailure,
 ) {
-    let mut aggregate_failure = failure.clone();
-    aggregate_failure.summary = transformer.diagnostics_snapshot();
+    let aggregate_failure = aggregate_stream_transform_failure(transformer, failure);
     let context = evidence_context.lock().await;
-    log_transform_failure(TransformLogStage::Stream, &context, &aggregate_failure);
+    record_stream_transform_diagnostics(
+        &context,
+        &aggregate_failure.summary,
+        Some(&aggregate_failure),
+    );
+    log_transform_failure(
+        TransformSegmentV2::StreamResponse,
+        &context,
+        &aggregate_failure,
+    );
 }
 
 async fn finalize_guarded_stream_success(
@@ -471,7 +558,12 @@ async fn finalize_guarded_stream_success(
             );
             context.usage = usage;
             context.usage_normalization = usage_normalization;
-            log_transform_summary(TransformLogStage::Stream, &context, &transform_summary);
+            record_stream_transform_diagnostics(&context, &transform_summary, None);
+            log_transform_summary(
+                TransformSegmentV2::StreamResponse,
+                &context,
+                &transform_summary,
+            );
             crate::proxy::logging::log_usage_normalization_warnings(
                 &context,
                 model_str,
@@ -519,7 +611,9 @@ async fn run_guarded_stream_worker(
     sender: mpsc::Sender<BodyFrame>,
     request_id: RequestId,
     log_id: i64,
+    worker_completed: oneshot::Sender<()>,
 ) {
+    let _worker_completion = StreamWorkerCompletion(Some(worker_completed));
     if headers_committed.await.is_err() {
         api_key_request_lease.release().await;
         return;
@@ -552,7 +646,7 @@ async fn run_guarded_stream_worker(
         let read_result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
-                log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
                 return;
             },
             result = timeout_at(read_deadline, stream.next()) => match result {
@@ -595,7 +689,7 @@ async fn run_guarded_stream_worker(
                     format!("LLM stream exceeded the {phase:?} timeout"),
                 )),
                 None => {
-                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                    snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
                     return;
                 }
             },
@@ -618,7 +712,11 @@ async fn run_guarded_stream_worker(
                             None,
                             failure.operator_message,
                         );
-                        log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                        snapshot_and_record_stream_transform_summary_once(
+                            &evidence_context,
+                            &transformer,
+                        )
+                        .await;
                         finalize_guarded_stream_failure(
                             &app_state,
                             &cancellation,
@@ -651,7 +749,8 @@ async fn run_guarded_stream_worker(
             }
             Ok(None) => parser.finish(),
             Err(proxy_error) => {
-                log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                    .await;
                 finalize_guarded_stream_failure(
                     &app_state,
                     &cancellation,
@@ -680,7 +779,11 @@ async fn run_guarded_stream_worker(
                         &response_visibility,
                         format!("SSE response parsing failed: {parse_error}"),
                     );
-                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
                     finalize_guarded_stream_failure(
                         &app_state,
                         &cancellation,
@@ -707,7 +810,7 @@ async fn run_guarded_stream_worker(
                             &failure,
                             response_visibility.current(),
                         );
-                        log_stream_transform_failure_once(
+                        snapshot_and_record_stream_transform_failure_once(
                             &evidence_context,
                             &transformer,
                             &failure,
@@ -761,8 +864,11 @@ async fn run_guarded_stream_worker(
                         let proxy_error = match delivery_error {
                             FrameDeliveryError::ClientCancelled
                             | FrameDeliveryError::DownstreamDropped => {
-                                log_stream_transform_summary_once(&evidence_context, &transformer)
-                                    .await;
+                                snapshot_and_record_stream_transform_summary_once(
+                                    &evidence_context,
+                                    &transformer,
+                                )
+                                .await;
                                 cancellation.cancel_now(
                                     "downstream stopped consuming the guarded stream body",
                                 );
@@ -775,7 +881,11 @@ async fn run_guarded_stream_worker(
                                 format!("guarded stream body exceeded the {phase:?} timeout"),
                             ),
                         };
-                        log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                        snapshot_and_record_stream_transform_summary_once(
+                            &evidence_context,
+                            &transformer,
+                        )
+                        .await;
                         coordinator.try_terminate_error(&proxy_error);
                         finalize_streaming_error_and_release(
                             &app_state,
@@ -843,7 +953,11 @@ async fn run_guarded_stream_worker(
                             &response_visibility,
                             "Upstream stream reported an application failure",
                         );
-                        log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                        snapshot_and_record_stream_transform_summary_once(
+                            &evidence_context,
+                            &transformer,
+                        )
+                        .await;
                         coordinator.try_terminate_error(&proxy_error);
                         finalize_streaming_error_and_release(
                             &app_state,
@@ -875,12 +989,17 @@ async fn run_guarded_stream_worker(
     }
 
     if cancellation.is_cancelled() {
-        log_stream_transform_summary_once(&evidence_context, &transformer).await;
+        snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
         return;
     }
     if let Err(failure) = transformer.validate_source_termination() {
         let proxy_error = transform_failure_to_proxy_error(&failure, response_visibility.current());
-        log_stream_transform_failure_once(&evidence_context, &transformer, &failure).await;
+        snapshot_and_record_stream_transform_failure_once(
+            &evidence_context,
+            &transformer,
+            &failure,
+        )
+        .await;
         finalize_guarded_transform_failure(
             &app_state,
             &cancellation,
@@ -904,7 +1023,12 @@ async fn run_guarded_stream_worker(
         Err(failure) => {
             let proxy_error =
                 transform_failure_to_proxy_error(&failure, response_visibility.current());
-            log_stream_transform_failure_once(&evidence_context, &transformer, &failure).await;
+            snapshot_and_record_stream_transform_failure_once(
+                &evidence_context,
+                &transformer,
+                &failure,
+            )
+            .await;
             finalize_guarded_transform_failure(
                 &app_state,
                 &cancellation,
@@ -938,7 +1062,11 @@ async fn run_guarded_stream_worker(
         if let Err(delivery_error) = delivery {
             match delivery_error {
                 FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
-                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
                     cancellation.cancel_now("downstream stopped consuming the guarded stream body");
                 }
                 FrameDeliveryError::Timeout { phase } => {
@@ -948,7 +1076,11 @@ async fn run_guarded_stream_worker(
                         response_visibility.current(),
                         format!("guarded stream body exceeded the {phase:?} timeout"),
                     );
-                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
                     coordinator.try_terminate_error(&proxy_error);
                     finalize_streaming_error_and_release(
                         &app_state,
@@ -988,7 +1120,11 @@ async fn run_guarded_stream_worker(
         if let Err(delivery_error) = delivery {
             match delivery_error {
                 FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
-                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
                     cancellation.cancel_now("downstream stopped consuming the guarded stream body");
                 }
                 FrameDeliveryError::Timeout { phase } => {
@@ -998,7 +1134,11 @@ async fn run_guarded_stream_worker(
                         response_visibility.current(),
                         format!("guarded stream body exceeded the {phase:?} timeout"),
                     );
-                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
                     coordinator.try_terminate_error(&proxy_error);
                     finalize_streaming_error_and_release(
                         &app_state,
@@ -1082,6 +1222,7 @@ pub(super) async fn handle_streaming_response_guarded(
     let coordinator = cancellation.coordinator();
     let (sender, receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
     let (headers_committed_sender, headers_committed_receiver) = oneshot::channel();
+    let (worker_completed_sender, worker_completed_receiver) = oneshot::channel();
     let worker = app_state
         .infra
         .spawn_background_task(run_guarded_stream_worker(
@@ -1104,6 +1245,7 @@ pub(super) async fn handle_streaming_response_guarded(
             sender,
             request_id,
             log_id,
+            worker_completed_sender,
         ));
     let body = guarded_body(GuardedBodyStream::new(
         Arc::clone(app_state),
@@ -1117,6 +1259,7 @@ pub(super) async fn handle_streaming_response_guarded(
         cost_catalog_version,
         response_visibility.clone(),
         format!("Client disconnected while receiving streaming response for log_id {log_id}."),
+        worker_completed_receiver,
     ));
     match build_response_builder(status_code, &response_headers).body(body) {
         Ok(response) => {
@@ -1137,15 +1280,20 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_ENCODING};
 
     use super::{
-        downstream_response_build_error, encode_guarded_transform_terminal, upstream_stream_error,
-        validate_sse_content_encoding, validate_stream_chunk,
+        aggregate_stream_transform_failure, downstream_response_build_error,
+        encode_guarded_transform_terminal, upstream_stream_error, validate_sse_content_encoding,
+        validate_stream_chunk,
     };
     use crate::proxy::{
         ExecutionStage, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
     };
     use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
-    use crate::service::transform::FatalStreamEncodeError;
-    use crate::service::transform::StreamTransformer;
+    use crate::service::{
+        request_evidence::{DiagnosticDetailV2, TransformSegmentV2, project_transform_segment},
+        transform::{
+            FatalStreamEncodeError, StreamTransformer, TransformOutcomeKind, TransformReasonCode,
+        },
+    };
     use crate::utils::sse::SseEvent;
     use tokio::time::Instant;
 
@@ -1240,6 +1388,101 @@ mod tests {
         assert!(!timing.mark_first_token(1_130, base + std::time::Duration::from_millis(130)));
         assert_eq!(timing.snapshot().first_token_at, Some(1_120));
         assert_eq!(timing.time_to_first_token_ms(), Some(120));
+    }
+
+    #[test]
+    fn terminal_failure_snapshot_adds_missing_control_once_and_never_double_counts_absorbed_control()
+     {
+        let empty = StreamTransformer::new(UpstreamProtocol::Responses, DownstreamProtocol::Openai);
+        let validation_failure = empty
+            .validate_source_termination()
+            .expect_err("empty Responses stream must fail terminal validation");
+        let aggregate = aggregate_stream_transform_failure(&empty, &validation_failure);
+        assert_eq!(aggregate.summary.total_fact_count, 1);
+        assert_eq!(
+            aggregate
+                .summary
+                .outcome_counts
+                .get(&TransformOutcomeKind::FatalError),
+            Some(&1)
+        );
+        assert_eq!(
+            aggregate.reason_code,
+            TransformReasonCode::IllegalUpstreamTerminal
+        );
+        assert!(
+            project_transform_segment(
+                TransformSegmentV2::StreamResponse,
+                false,
+                &aggregate.summary,
+                Some(&aggregate),
+            )
+            .expect("generated terminal failure should project")
+            .iter()
+            .any(|detail| matches!(detail, DiagnosticDetailV2::TransformIssueGrouped(_)))
+        );
+
+        let mut absorbed =
+            StreamTransformer::new(UpstreamProtocol::Openai, DownstreamProtocol::Anthropic);
+        let failure = absorbed
+            .transform_event(SseEvent {
+                data: "{not-json}".to_string(),
+                ..Default::default()
+            })
+            .expect_err("malformed cross-wire frame must fail");
+        let before = absorbed.diagnostics_snapshot();
+        let aggregate = aggregate_stream_transform_failure(&absorbed, &failure);
+        assert_eq!(aggregate.summary.total_fact_count, before.total_fact_count);
+        assert_eq!(
+            aggregate
+                .summary
+                .outcome_counts
+                .get(&TransformOutcomeKind::FatalError),
+            Some(&1)
+        );
+    }
+
+    #[test]
+    fn late_stream_control_fact_survives_internal_fact_limit_without_recount() {
+        let mut transformer =
+            StreamTransformer::new(UpstreamProtocol::Openai, DownstreamProtocol::Anthropic);
+        for _ in 0..40 {
+            transformer
+                .transform_event(SseEvent::default())
+                .expect("empty frames should remain benign");
+        }
+        let failure = transformer
+            .transform_event(SseEvent {
+                data: "{late-control-not-json}".to_string(),
+                ..Default::default()
+            })
+            .expect_err("late malformed frame must fail");
+        let before = transformer.diagnostics_snapshot();
+        assert_eq!(before.total_fact_count, 41);
+        assert_eq!(before.facts.len(), 32);
+
+        let aggregate = aggregate_stream_transform_failure(&transformer, &failure);
+        assert_eq!(aggregate.summary.total_fact_count, 41);
+        assert_eq!(
+            aggregate
+                .summary
+                .outcome_counts
+                .get(&TransformOutcomeKind::FatalError),
+            Some(&1)
+        );
+        let details = project_transform_segment(
+            TransformSegmentV2::StreamResponse,
+            false,
+            &aggregate.summary,
+            Some(&aggregate),
+        )
+        .expect("late control fact should remain projectable");
+        assert_eq!(details.len(), 2, "frame count must not determine row count");
+        assert!(details.iter().any(|detail| matches!(
+            detail,
+            DiagnosticDetailV2::TransformIssueGrouped(issue)
+                if issue.failure_origin == Some(aggregate.origin)
+        )));
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub(crate) mod envelope;
 pub(crate) mod handle;
 pub(crate) mod normalization;
 pub(crate) mod status;
+pub(crate) mod transform;
 pub(crate) mod types;
 pub(crate) mod writer;
 
@@ -13,6 +14,7 @@ pub(crate) use envelope::*;
 pub(crate) use handle::*;
 pub(crate) use normalization::normalize_url;
 pub(crate) use status::*;
+pub(crate) use transform::*;
 pub(crate) use types::*;
 #[cfg(test)]
 pub(crate) use writer::TestRequestRecordPersistedSinkHub;

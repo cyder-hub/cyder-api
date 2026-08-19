@@ -23,7 +23,6 @@ pub(in crate::proxy) struct GenerationOrchestrationInput {
     pub execution_plan: ExecutionPlan,
     pub is_stream: bool,
     pub original_headers: HeaderMap,
-    pub client_ip_addr: Option<String>,
     pub request_context: Arc<ProxyRequestContext>,
     pub data: Value,
 }
@@ -34,7 +33,6 @@ pub(in crate::proxy) struct UtilityOrchestrationInput {
     pub operation: UtilityOperation,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
-    pub client_ip_addr: Option<String>,
     pub request_context: Arc<ProxyRequestContext>,
     pub data: Value,
 }
@@ -50,7 +48,6 @@ pub(in crate::proxy) async fn execute_generation(
             api_key: input.api_key,
             execution_plan: input.execution_plan,
             original_headers: input.original_headers,
-            client_ip_addr: input.client_ip_addr,
             request_context: input.request_context,
             kind: RequestExecutionKind::Generation {
                 downstream_protocol: input.downstream_protocol,
@@ -73,7 +70,6 @@ pub(in crate::proxy) async fn execute_utility(
             api_key: input.api_key,
             execution_plan: input.execution_plan,
             original_headers: input.original_headers,
-            client_ip_addr: input.client_ip_addr,
             request_context: input.request_context,
             kind: RequestExecutionKind::Utility {
                 operation: input.operation,

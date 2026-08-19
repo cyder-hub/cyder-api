@@ -1,319 +1,186 @@
 <template>
   <div class="app-page flex h-full min-h-0 flex-col overflow-hidden">
-    <div class="app-page-shell flex min-h-0 flex-1 flex-col">
-      <div class="flex min-h-0 flex-1 flex-col gap-4 sm:gap-6">
-        <PageHeader :title="$t('recordPage.title')" />
+    <div
+      ref="listScrollElement"
+      class="app-page-shell min-h-0 flex-1 overflow-y-auto"
+      @scroll.passive="rememberScroll"
+    >
+      <div class="flex min-h-full flex-col gap-4 sm:gap-6">
+        <PageHeader :title="t('recordPage.title')" />
 
         <RecordFilters
-          v-model:search-input="searchInput"
-          :filters="filters"
-          :filter-summary="filterSummary"
-          :is-filter-panel-open="isFilterPanelOpen"
-          :is-advanced-filter-open="isAdvancedFilterOpen"
-          :has-active-filters="hasActiveFilters"
-          :advanced-active-filter-count="advancedActiveFilterCount"
-          :api-key-options="apiKeyOptions"
-          :provider-options="providerOptions"
-          :source-options="sourceOptions"
-          :model-options="modelOptions"
-          :status-options="statusOptions"
-          :downstream-protocol-options="downstreamProtocolOptions"
-          @toggle-filter-panel="toggleFilterPanel"
-          @toggle-advanced-filters="toggleAdvancedFilters"
-          @update-filter="handleFilterChange"
-          @update-number-filter="handleNumberFilterChange"
-          @update-status-filter="handleStatusFilterChange"
-          @apply="handleApplyFilter"
-          @clear-search="handleClearSearch"
-          @reset="handleResetFilter"
+          :filters="draftFilters"
+          :panel-open="filterPanelOpen"
+          :advanced-open="advancedFiltersOpen"
+          @update-filter="updateDraftFilter"
+          @toggle-panel="filterPanelOpen = !filterPanelOpen"
+          @toggle-advanced="advancedFiltersOpen = !advancedFiltersOpen"
+          @apply="applyFilters"
+          @reset="resetFilters"
         />
 
         <RecordTable
           :records="records"
-          :loading="isLoading"
-          :error-msg="errorMsg"
-          :current-page="currentPage"
-          :page-size="pageSize"
-          :total-pages="totalPages"
-          :total-records="totalRecords"
-          @view-details="handleViewDetails"
-          @page-change="handlePageChange"
-          @page-size-change="handlePageSizeChange"
+          :loading="loading"
+          :loading-more="loadingMore"
+          :error="error"
+          :next-cursor="nextCursor"
+          @open="openRecord"
+          @continue="loadNext"
+          @retry="retryList"
         />
       </div>
     </div>
 
-    <RecordDetailSheet
-      v-model:open="isDetailModalOpen"
-      v-model:active-tab="selectedTab"
-      :loading="isDetailLoading"
-      :record="detailedRecord"
-      :api-key-name="detailApiKeyName"
-      :provider-name="detailProviderName"
+    <RecordOverviewDrawer
+      :open="Boolean(selectedRequestId)"
+      :request-id="selectedRequestId"
+      :loading="detail.loading.value"
+      :error="detail.error.value"
+      :record="detail.record.value"
+      @close="closeRecord"
+      @retry="detail.retry"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { nextTick, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRoute, useRouter } from "vue-router";
+import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
-import RecordDetailSheet from "./components/RecordDetailSheet.vue";
+import * as recordService from "@/services/records";
 import RecordFilters from "./components/RecordFilters.vue";
+import RecordOverviewDrawer from "./components/RecordOverviewDrawer.vue";
 import RecordTable from "./components/RecordTable.vue";
-import { toastController } from "../../services/uiFeedback";
-import { normalizeError } from "../../utils/error";
-import * as recordService from "../../services/records";
-import { useApiKeyStore } from "../../store/apiKeyStore";
-import { useModelStore } from "../../store/modelStore";
-import { useProviderStore } from "../../store/providerStore";
-import type { RecordFilters as RecordFiltersState } from "./types";
-import { RECORD_DETAIL_TABS } from "./composables/useRecordDetail";
 import { useRecordDetail } from "./composables/useRecordDetail";
 import { useRecordList } from "./composables/useRecordList";
 import {
   DEFAULT_RECORD_FILTERS,
-  DEFAULT_RECORD_PAGE,
-  VALID_RECORD_STATUSES,
-  useRecordQuery,
+  buildClosedRecordQuery,
+  buildOpenRecordLocation,
+  mergeRecordFiltersIntoQuery,
+  parseRecordRouteState,
 } from "./composables/useRecordQuery";
+import type { RecordFilters as RecordFilterState } from "./types";
 
-const { t: $t } = useI18n();
+const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
-const providerStore = useProviderStore();
-const apiKeyStore = useApiKeyStore();
-const modelStore = useModelStore();
+const listScrollElement = ref<HTMLElement | null>(null);
+const filterPanelOpen = ref(false);
+const advancedFiltersOpen = ref(false);
+const selectedRequestId = ref("");
+const ready = ref(false);
+const draftFilters = reactive<RecordFilterState>({ ...DEFAULT_RECORD_FILTERS });
 
-const isInitialized = ref(false);
-const isFilterPanelOpen = ref(false);
-
-const queryState = useRecordQuery({
-  route,
-  router,
-  validators: {
-    hasProviderId: (id) => providerStore.providers.some((item) => item.id === id),
-    hasApiKeyId: (id) => apiKeyStore.apiKeys.some((item) => item.id === id),
-    hasModelId: (id) => modelStore.modelOptions.some((item) => Number(item.value) === id),
-  },
-});
-
-const {
-  currentPage,
-  pageSize,
-  searchInput,
-  filters,
-  isAdvancedFilterOpen,
-  selectedRecordId,
-  selectedTab,
-  applyQueryToState,
-  syncRouteWithState,
-  buildListParams,
-  clearDetailSelection,
-} = queryState;
-
-const recordList = useRecordList({
-  filters,
-  currentPage,
-  pageSize,
-  buildListParams,
-  t: $t,
-  providerStore,
-  apiKeyStore,
-  modelStore,
-  api: recordService,
-});
-
+const list = useRecordList(t, recordService);
 const {
   records,
-  totalRecords,
-  totalPages,
-  isLoading,
-  errorMsg,
-  apiKeyOptions,
-  providerOptions,
-  sourceOptions,
-  modelOptions,
-  statusOptions,
-  downstreamProtocolOptions,
-  hasActiveFilters,
-  advancedActiveFilterCount,
-  filterSummary,
-  fetchRecords,
-  loadFilterOptions,
-  getProviderName,
-  getApiKeyName,
-} = recordList;
+  nextCursor,
+  loading,
+  loadingMore,
+  error,
+  loadFirst,
+  loadNext,
+  matchesCache,
+  store,
+} = list;
+const detail = useRecordDetail(t, recordService);
 
-const recordDetail = useRecordDetail({
-  t: $t,
-  getApiKeyName,
-  getProviderName,
-  api: recordService,
-});
-
-const {
-  isDetailLoading,
-  detailedRecord,
-  detailApiKeyName,
-  detailProviderName,
-  loadDetail,
-  resetDetail,
-} = recordDetail;
-
-const isDetailModalOpen = computed({
-  get: () => selectedRecordId.value != null,
-  set: (open: boolean) => {
-    if (open) return;
-    clearDetailSelection();
-    resetDetail();
-    void syncRouteWithState();
-  },
-});
-
-const closeMobileFilterPanel = () => {
-  isFilterPanelOpen.value = false;
+const restoreScroll = async () => {
+  await nextTick();
+  listScrollElement.value?.scrollTo({ top: store.scrollPosition });
 };
 
-const refreshFromState = () => {
-  void syncRouteWithState().then((updated) => {
-    if (!updated) void fetchRecords();
-  });
+const rememberScroll = () => {
+  if (!selectedRequestId.value && listScrollElement.value) {
+    store.rememberScroll(listScrollElement.value.scrollTop);
+  }
 };
 
-const handleApplyFilter = () => {
-  filters.search = searchInput.value.trim();
-  currentPage.value = DEFAULT_RECORD_PAGE;
-  closeMobileFilterPanel();
-  refreshFromState();
+const normalizeInvalidTab = async () => {
+  const parsed = parseRecordRouteState(route.query);
+  if (!parsed.invalidRecordTab) return;
+  const query: LocationQueryRaw = { ...route.query };
+  if (parsed.selectedRequestId) query.record_tab = "overview";
+  else delete query.record_tab;
+  await router.replace({ query });
 };
 
-const handleClearSearch = () => {
-  if (!searchInput.value && !filters.search) return;
-  searchInput.value = DEFAULT_RECORD_FILTERS.search;
-  filters.search = DEFAULT_RECORD_FILTERS.search;
-  currentPage.value = DEFAULT_RECORD_PAGE;
-  closeMobileFilterPanel();
-  refreshFromState();
+const applyRouteState = async () => {
+  const parsed = parseRecordRouteState(route.query);
+  Object.assign(draftFilters, parsed.filters);
+  const previousRequestId = selectedRequestId.value;
+  selectedRequestId.value = parsed.selectedRequestId;
+  let detailRequest: Promise<void> | undefined;
+  if (parsed.selectedRequestId && parsed.selectedRequestId !== previousRequestId) {
+    detailRequest = detail.load(parsed.selectedRequestId);
+  } else if (!parsed.selectedRequestId && previousRequestId) {
+    detail.reset();
+    await restoreScroll();
+  }
+
+  const listRequest = !matchesCache(parsed.filters, parsed.cursor, parsed.limit)
+    ? loadFirst(parsed.filters, parsed.cursor, parsed.limit)
+    : undefined;
+  await Promise.all([detailRequest, listRequest]);
 };
 
-const handleFilterChange = (key: keyof RecordFiltersState, value: string) => {
-  if (
-    key === "api_key_id" ||
-    key === "provider_id" ||
-    key === "source_id" ||
-    key === "model_id"
-  ) {
-    handleNumberFilterChange(key, value);
+const updateDraftFilter = (key: keyof RecordFilterState, value: string) => {
+  draftFilters[key] = value as never;
+};
+
+const applyFilters = async () => {
+  filterPanelOpen.value = false;
+  const query = mergeRecordFiltersIntoQuery(route.query, draftFilters);
+  await router.replace({ query });
+};
+
+const resetFilters = async () => {
+  Object.assign(draftFilters, DEFAULT_RECORD_FILTERS);
+  advancedFiltersOpen.value = false;
+  filterPanelOpen.value = false;
+  const query = mergeRecordFiltersIntoQuery(route.query, draftFilters);
+  await router.replace({ query });
+};
+
+const openRecord = async (requestId: string) => {
+  if (listScrollElement.value) {
+    store.rememberScroll(listScrollElement.value.scrollTop);
+  }
+  const historyState = (globalThis.history?.state || {}) as Record<string, unknown>;
+  await router.push(buildOpenRecordLocation(route.query, requestId, historyState));
+};
+
+const closeRecord = async () => {
+  const historyState = (globalThis.history?.state || {}) as Record<string, unknown>;
+  if (historyState.requestRecordDrawerFromList === true) {
+    router.back();
     return;
   }
-  filters[key] = value as never;
-  currentPage.value = DEFAULT_RECORD_PAGE;
-  refreshFromState();
+  await router.replace({ query: buildClosedRecordQuery(route.query) });
+  await restoreScroll();
 };
 
-const handleNumberFilterChange = (
-  key: "api_key_id" | "provider_id" | "source_id" | "model_id",
-  value: string,
-) => {
-  const nextId = Number(value);
-  filters[key] = Number.isInteger(nextId) && nextId >= 0 ? nextId : 0;
-  currentPage.value = DEFAULT_RECORD_PAGE;
-  refreshFromState();
-};
-
-const handleStatusFilterChange = (value: string) => {
-  filters.status = VALID_RECORD_STATUSES.has(value)
-    ? value
-    : DEFAULT_RECORD_FILTERS.status;
-  currentPage.value = DEFAULT_RECORD_PAGE;
-  refreshFromState();
-};
-
-const handleResetFilter = () => {
-  searchInput.value = DEFAULT_RECORD_FILTERS.search;
-  Object.assign(filters, DEFAULT_RECORD_FILTERS);
-  currentPage.value = DEFAULT_RECORD_PAGE;
-  closeMobileFilterPanel();
-  isAdvancedFilterOpen.value = false;
-  refreshFromState();
-};
-
-const handlePageChange = (page: number) => {
-  currentPage.value = page;
-  refreshFromState();
-};
-
-const handlePageSizeChange = (value: string) => {
-  const size = Number(value);
-  if (!Number.isInteger(size) || size <= 0) return;
-  pageSize.value = size;
-  localStorage.setItem("pageSize", String(size));
-  currentPage.value = DEFAULT_RECORD_PAGE;
-  refreshFromState();
-};
-
-const handleViewDetails = (id: number) => {
-  selectedRecordId.value = id;
-  selectedTab.value = "overview";
-  void syncRouteWithState();
-};
-
-const toggleFilterPanel = () => {
-  isFilterPanelOpen.value = !isFilterPanelOpen.value;
-};
-
-const toggleAdvancedFilters = () => {
-  isAdvancedFilterOpen.value = !isAdvancedFilterOpen.value;
+const retryList = () => {
+  const parsed = parseRecordRouteState(route.query);
+  return loadFirst(parsed.filters, parsed.cursor, parsed.limit);
 };
 
 watch(
   () => route.query,
-  async (query) => {
-    if (!isInitialized.value) return;
-    applyQueryToState(query);
-    const updated = await syncRouteWithState();
-    if (!updated) {
-      await fetchRecords();
-    }
+  async () => {
+    if (!ready.value) return;
+    await normalizeInvalidTab();
+    await applyRouteState();
   },
 );
 
-watch(selectedRecordId, async (recordId) => {
-  if (recordId == null) {
-    resetDetail();
-    return;
-  }
-
-  try {
-    await loadDetail(recordId);
-  } catch (err: unknown) {
-    toastController.error(
-      $t("recordPage.detailModal.fetchFailed"),
-      normalizeError(err, $t("recordPage.detailModal.fetchFailed")).message,
-    );
-  }
-});
-
-watch(selectedTab, (tab) => {
-  if (!RECORD_DETAIL_TABS.some((item) => item.value === tab)) {
-    selectedTab.value = "overview";
-  }
-  void syncRouteWithState();
-});
-
 onMounted(async () => {
-  try {
-    await loadFilterOptions();
-    applyQueryToState(route.query);
-    isInitialized.value = true;
-    const updated = await syncRouteWithState();
-    if (!updated) {
-      await fetchRecords();
-    }
-  } catch (error: unknown) {
-    errorMsg.value = normalizeError(error, $t("recordPage.loadFailed")).message;
-  }
+  await normalizeInvalidTab();
+  await applyRouteState();
+  ready.value = true;
+  await restoreScroll();
 });
 </script>

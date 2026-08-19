@@ -43,7 +43,7 @@
   "real_model_name": "真实模型名称",
   "reasoning": "推理",
   "request": "请求",
-  "request_log": "请求记录",
+  "request_record": "请求记录",
   "request_patch": "请求改写",
   "response": "响应",
   "responses_api": "Responses API",

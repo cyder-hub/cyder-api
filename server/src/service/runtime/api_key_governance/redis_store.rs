@@ -17,6 +17,8 @@ use super::types::{
     retry_after_to_next_minute, retry_after_to_next_month,
 };
 
+const API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v2";
+
 const ADMISSION_SCRIPT: &str = r#"
 local state_key = KEYS[1]
 local leases_key = KEYS[2]
@@ -271,15 +273,21 @@ impl RedisApiKeyRuntimeStore {
     }
 
     fn state_key(&self, api_key_id: i64) -> String {
-        format!("{}api_key:{}:state", self.key_prefix, api_key_id)
+        format!(
+            "{}{API_KEY_RUNTIME_NAMESPACE}:{}:state",
+            self.key_prefix, api_key_id
+        )
     }
 
     fn leases_key(&self, api_key_id: i64) -> String {
-        format!("{}api_key:{}:leases", self.key_prefix, api_key_id)
+        format!(
+            "{}{API_KEY_RUNTIME_NAMESPACE}:{}:leases",
+            self.key_prefix, api_key_id
+        )
     }
 
     fn active_key(&self) -> String {
-        format!("{}api_key:active", self.key_prefix)
+        format!("{}{API_KEY_RUNTIME_NAMESPACE}:active", self.key_prefix)
     }
 
     fn state_ttl_seconds(&self) -> u64 {
@@ -719,7 +727,10 @@ mod tests {
     use super::super::types::{day_bucket_start, month_bucket_start};
     use crate::database::TestDatabase;
     use crate::schema::enum_def::Action;
-    use crate::service::runtime::{ApiKeyGovernanceService, FixedApiKeyGovernanceClock};
+    use crate::service::runtime::{
+        ApiKeyGovernanceService, FixedApiKeyGovernanceClock,
+        provider_key_selection::{ProviderKeyCursorStore, RedisProviderKeyCursorStore},
+    };
 
     #[test]
     fn redis_admission_result_mapping_preserves_exact_reset_facts_offline() {
@@ -857,6 +868,68 @@ mod tests {
             Duration::from_secs(60),
             Duration::from_secs(3600),
         )
+    }
+
+    #[tokio::test]
+    async fn redis_v2_api_key_namespace_ignores_v1_state_and_preserves_provider_cursor() {
+        let Some(pool) = redis_pool_or_skip().await else {
+            return;
+        };
+        let prefix = format!("runtime:test:{}:", Uuid::new_v4());
+        let api_key = cache_api_key(710_000);
+        let now_ms = Utc::now().timestamp_millis();
+        let baseline = ApiKeyRollupBaseline {
+            day_bucket: day_bucket_start(now_ms),
+            month_bucket: month_bucket_start(now_ms),
+            ..ApiKeyRollupBaseline::default()
+        };
+        let cursor = RedisProviderKeyCursorStore::new(
+            pool.clone(),
+            prefix.clone(),
+            Duration::from_secs(3_600),
+        );
+        assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 0);
+        assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 1);
+
+        let mut connection = pool.get().await.expect("Redis test connection");
+        let old_state_key = format!("{}api_key:{}:state", prefix, api_key.id);
+        let old_active_key = format!("{}api_key:active", prefix);
+        let _: i64 = cmd("HSET")
+            .arg(&old_state_key)
+            .arg("current_minute_request_count")
+            .arg(99)
+            .arg("daily_request_count")
+            .arg(99)
+            .query_async(&mut *connection)
+            .await
+            .expect("old API key namespace state should seed");
+        let _: i64 = cmd("SADD")
+            .arg(&old_active_key)
+            .arg(api_key.id)
+            .query_async(&mut *connection)
+            .await
+            .expect("old API key namespace active set should seed");
+        drop(connection);
+
+        let store = redis_store(pool, &prefix);
+        let initial = store
+            .snapshot(api_key.id)
+            .await
+            .expect("v2 snapshot should load");
+        assert_eq!(initial.current_minute_request_count, 0);
+        assert_eq!(initial.daily_request_count, 0);
+
+        store
+            .try_begin_request(&api_key, now_ms, &baseline)
+            .await
+            .expect("v2 request should be admitted");
+        let current = store
+            .snapshot(api_key.id)
+            .await
+            .expect("v2 snapshot should load after admission");
+        assert_eq!(current.current_minute_request_count, 1);
+        assert_eq!(current.daily_request_count, 1);
+        assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 2);
     }
 
     #[tokio::test]

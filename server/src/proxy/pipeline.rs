@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use axum::{body::Body, extract::Request, http::HeaderMap, response::Response};
 
 use super::{
-    ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
+    ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
     auth::{
         authenticate_anthropic_request, authenticate_gemini_request, authenticate_openai_request,
     },
@@ -11,14 +11,23 @@ use super::{
     generation::{GenerationExecutionInput, execute_generation_proxy, extract_model_from_request},
     models::execute_models_listing,
     request::parse_json_request,
-    request_context::ProxyRequestContext,
-    runtime::route_resolver::{ExecutionPlan, ExecutionPlanBuildError, build_execution_plan},
+    request_context::{ProxyRequestContext, ProxyRouteMetadata},
+    runtime::{
+        log_writer::finish_request_evidence_error,
+        route_resolver::{ExecutionPlan, ExecutionPlanBuildError, build_execution_plan},
+    },
     utility::{UtilityExecutionInput, UtilityOperation, execute_utility_proxy},
 };
 use crate::{
     ingress::client_identity::ClientIdentity,
-    schema::enum_def::{DownstreamProtocol, ModelKind},
-    service::{app_state::AppState, cache::types::CacheApiKey},
+    schema::enum_def::{DownstreamProtocol, ModelKind, RequestOperation, RequestStreamMode},
+    service::{
+        app_state::AppState,
+        cache::types::CacheApiKey,
+        request_evidence::{
+            ApiKeySnapshot, RequestEvidenceHandle, RequestEvidenceStart, normalize_url,
+        },
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,18 +78,75 @@ pub(super) struct ProxyPipelineContext {
     pub app_state: Arc<AppState>,
     pub api_key: Arc<CacheApiKey>,
     pub original_headers: HeaderMap,
-    pub client_ip_addr: Option<String>,
     pub request_context: Arc<ProxyRequestContext>,
+}
+
+/// Owns the terminal evidence edge while the authenticated operation future is alive.
+/// Axum can drop that future when the downstream connection disappears, so cleanup
+/// must be synchronous and request-scoped rather than relying on control returning
+/// from the operation await.
+struct RequestEvidenceDropFinalizer {
+    cancellation: ProxyCancellationContext,
+    evidence: RequestEvidenceHandle,
+    response_visibility: ResponseVisibilityTracker,
+    armed: bool,
+}
+
+impl RequestEvidenceDropFinalizer {
+    fn new(
+        cancellation: ProxyCancellationContext,
+        evidence: RequestEvidenceHandle,
+        response_visibility: ResponseVisibilityTracker,
+    ) -> Self {
+        Self {
+            cancellation,
+            evidence,
+            response_visibility,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RequestEvidenceDropFinalizer {
+    fn drop(&mut self) {
+        if !self.armed || self.evidence.is_terminal() {
+            return;
+        }
+
+        let reason = "Client disconnected before proxy request completed.";
+        let error = ProxyError::gateway(
+            ProxyErrorCode::ClientCancelledError,
+            self.cancellation.current_stage(),
+            self.response_visibility.current(),
+            None,
+            reason,
+        );
+        self.cancellation.cancel_now(reason);
+        finish_request_evidence_error(&self.evidence, &error);
+    }
 }
 
 pub(super) struct OperationAdapter {
     auth: AuthenticationStrategy,
     operation: ProxyOperation,
+    route_metadata: ProxyRouteMetadata,
 }
 
 impl OperationAdapter {
-    pub(super) fn new(auth: AuthenticationStrategy, operation: ProxyOperation) -> Self {
-        Self { auth, operation }
+    fn new(
+        auth: AuthenticationStrategy,
+        operation: ProxyOperation,
+        route_metadata: ProxyRouteMetadata,
+    ) -> Self {
+        Self {
+            auth,
+            operation,
+            route_metadata,
+        }
     }
 
     pub(super) fn openai_generation(downstream_protocol: DownstreamProtocol) -> Self {
@@ -91,6 +157,11 @@ impl OperationAdapter {
                 model_source: ModelSource::RequestBodyField,
                 stream_mode: StreamMode::RequestBodyField,
             }),
+            ProxyRouteMetadata {
+                operation: RequestOperation::Generation,
+                downstream_protocol,
+                initial_stream_mode: RequestStreamMode::Unknown,
+            },
         )
     }
 
@@ -107,16 +178,31 @@ impl OperationAdapter {
                 model_source: ModelSource::Fixed(model_name),
                 stream_mode: StreamMode::Fixed(is_stream),
             }),
+            ProxyRouteMetadata {
+                operation: RequestOperation::Generation,
+                downstream_protocol,
+                initial_stream_mode: if is_stream {
+                    RequestStreamMode::Streaming
+                } else {
+                    RequestStreamMode::NonStreaming
+                },
+            },
         )
     }
 
     pub(super) fn utility(auth: AuthenticationStrategy, operation: UtilityOperation) -> Self {
+        let route_metadata = ProxyRouteMetadata {
+            operation: operation.request_operation,
+            downstream_protocol: operation.downstream_protocol,
+            initial_stream_mode: RequestStreamMode::NonStreaming,
+        };
         Self::new(
             auth,
             ProxyOperation::Utility(UtilityPipelineOperation {
                 operation,
                 model_source: ModelSource::RequestBodyField,
             }),
+            route_metadata,
         )
     }
 
@@ -125,12 +211,18 @@ impl OperationAdapter {
         operation: UtilityOperation,
         model_name: String,
     ) -> Self {
+        let route_metadata = ProxyRouteMetadata {
+            operation: operation.request_operation,
+            downstream_protocol: operation.downstream_protocol,
+            initial_stream_mode: RequestStreamMode::NonStreaming,
+        };
         Self::new(
             auth,
             ProxyOperation::Utility(UtilityPipelineOperation {
                 operation,
                 model_source: ModelSource::Fixed(model_name),
             }),
+            route_metadata,
         )
     }
 
@@ -140,6 +232,11 @@ impl OperationAdapter {
             ProxyOperation::Models(ModelsOperation {
                 downstream_protocol,
             }),
+            ProxyRouteMetadata {
+                operation: RequestOperation::ModelsList,
+                downstream_protocol,
+                initial_stream_mode: RequestStreamMode::NonStreaming,
+            },
         )
     }
 
@@ -176,15 +273,83 @@ impl OperationAdapter {
                 )
             })?;
         let original_headers = request.headers().clone();
+        let downstream_method = request.method().as_str().to_string();
+        let downstream_request_url = normalize_url(
+            request
+                .uri()
+                .path_and_query()
+                .map(|value| value.as_str())
+                .unwrap_or_else(|| request.uri().path()),
+        );
+        if downstream_request_url.is_none() {
+            crate::warn_event!(
+                "persistence.request_record_normalization_rejected",
+                field_kind = "downstream_request",
+                reason = "invalid_or_unsafe",
+            );
+        }
 
+        if !request_context.attach_route_metadata(self.route_metadata) {
+            return Err(ProxyError::gateway(
+                ProxyErrorCode::ServerError,
+                ExecutionStage::Receive,
+                ResponseVisibility::NotVisible,
+                None,
+                "proxy route metadata was initialized more than once",
+            ));
+        }
         let api_key = self
             .authenticate(&app_state, &original_headers, &query_params)
             .await?;
+        let route_metadata = request_context
+            .route_metadata()
+            .expect("registered proxy route metadata should be attached");
+        let evidence = RequestEvidenceHandle::try_new(
+            app_state.infra.evidence_writer_handle(),
+            RequestEvidenceStart {
+                request_id: request_context.request_id.as_str().to_string(),
+                client_request_id: request_context
+                    .client_request_id
+                    .as_ref()
+                    .map(|value| value.as_str().to_string()),
+                api_key: ApiKeySnapshot {
+                    id: api_key.id,
+                    name: api_key.name.clone(),
+                    key_prefix: api_key.key_prefix.clone(),
+                    key_last4: api_key.key_last4.clone(),
+                },
+                client_ip: Some(client_ip_addr.clone()),
+                operation: route_metadata.operation,
+                downstream_protocol: route_metadata.downstream_protocol,
+                stream_mode: route_metadata.initial_stream_mode,
+                downstream_method,
+                downstream_request_url,
+                received_at: request_context.received_at_ms,
+                received_instant: request_context.received_at_instant,
+            },
+        )
+        .map_err(|error| {
+            ProxyError::gateway(
+                ProxyErrorCode::ServerError,
+                ExecutionStage::Receive,
+                ResponseVisibility::NotVisible,
+                None,
+                format!("failed to initialize request evidence: {error}"),
+            )
+        })?;
+        if !request_context.attach_evidence(evidence.clone()) {
+            return Err(ProxyError::gateway(
+                ProxyErrorCode::ServerError,
+                ExecutionStage::Receive,
+                ResponseVisibility::NotVisible,
+                None,
+                "request evidence was initialized more than once",
+            ));
+        }
         let context = ProxyPipelineContext {
             app_state,
             api_key,
             original_headers,
-            client_ip_addr: Some(client_ip_addr),
             request_context,
         };
         #[cfg(test)]
@@ -195,8 +360,26 @@ impl OperationAdapter {
             .unwrap_or_else(ProxyCancellationContext::new);
         #[cfg(not(test))]
         let cancellation = ProxyCancellationContext::new();
+        let timing_origin_set =
+            cancellation.set_timing_origin(context.request_context.received_at_instant);
+        debug_assert!(
+            timing_origin_set,
+            "request timing origin must be initialized exactly once"
+        );
 
-        match self.operation {
+        let is_models = matches!(&self.operation, ProxyOperation::Models(_));
+        cancellation.set_stage(if is_models {
+            ExecutionStage::Capability
+        } else {
+            ExecutionStage::Parse
+        });
+        let mut drop_finalizer = RequestEvidenceDropFinalizer::new(
+            cancellation.clone(),
+            evidence.clone(),
+            context.request_context.response_visibility.clone(),
+        );
+        let terminal_request_context = Arc::clone(&context.request_context);
+        let result = match self.operation {
             ProxyOperation::Generation(operation) => {
                 execute_generation_operation(context, cancellation, operation, request).await
             }
@@ -212,7 +395,21 @@ impl OperationAdapter {
                 )
                 .await
             }
+        };
+        match &result {
+            Ok(_) if is_models => {
+                terminal_request_context
+                    .response_visibility
+                    .advance_to(ResponseVisibility::HeadersCommitted);
+                evidence.finish_success(ResponseVisibility::HeadersCommitted);
+            }
+            Err(error) => {
+                finish_request_evidence_error(&evidence, error);
+            }
+            Ok(_) => {}
         }
+        drop_finalizer.disarm();
+        result
     }
 
     async fn authenticate(
@@ -253,10 +450,26 @@ async fn execute_generation_operation(
     operation: GenerationOperation,
     request: Request<Body>,
 ) -> Result<Response<Body>, ProxyError> {
+    cancellation.set_stage(ExecutionStage::Parse);
     let max_body_size = context.app_state.max_body_size;
     let parsed_request = parse_json_request(request, max_body_size).await?;
     let requested_model = resolve_model_source(&operation.model_source, &parsed_request.data)?;
+    context
+        .request_context
+        .evidence()
+        .expect("authenticated request evidence should be attached")
+        .record_requested_model(&requested_model, &requested_model, None);
     let is_stream = resolve_stream_mode(operation.stream_mode, &parsed_request.data);
+    context
+        .request_context
+        .evidence()
+        .expect("authenticated request evidence should be attached")
+        .record_stream_mode(if is_stream {
+            RequestStreamMode::Streaming
+        } else {
+            RequestStreamMode::NonStreaming
+        });
+    cancellation.set_stage(ExecutionStage::Capability);
     let execution_plan = build_execution_plan(
         &context.app_state,
         &context.api_key,
@@ -285,7 +498,6 @@ async fn execute_generation_operation(
             execution_plan,
             is_stream,
             original_headers: context.original_headers,
-            client_ip_addr: context.client_ip_addr,
             request_context: context.request_context,
             parsed_request,
         },
@@ -299,10 +511,17 @@ async fn execute_utility_operation(
     operation: UtilityPipelineOperation,
     request: Request<Body>,
 ) -> Result<Response<Body>, ProxyError> {
+    cancellation.set_stage(ExecutionStage::Parse);
     let max_body_size = context.app_state.max_body_size;
     let parsed_request = parse_json_request(request, max_body_size).await?;
     let requested_model = resolve_model_source(&operation.model_source, &parsed_request.data)?;
+    context
+        .request_context
+        .evidence()
+        .expect("authenticated request evidence should be attached")
+        .record_requested_model(&requested_model, &requested_model, None);
     let required_model_kind = operation.operation.required_model_kind();
+    cancellation.set_stage(ExecutionStage::Capability);
     let execution_plan = build_execution_plan(
         &context.app_state,
         &context.api_key,
@@ -330,7 +549,6 @@ async fn execute_utility_operation(
             operation: operation.operation,
             execution_plan,
             original_headers: context.original_headers,
-            client_ip_addr: context.client_ip_addr,
             request_context: context.request_context,
             parsed_request,
         },
@@ -420,11 +638,26 @@ fn resolve_stream_mode(stream_mode: StreamMode, request_data: &serde_json::Value
 #[cfg(test)]
 mod tests {
     use super::{
-        ExecutionPlanBuildError, ModelSource, StreamMode, execution_plan_build_error,
-        resolve_model_source, resolve_stream_mode,
+        ExecutionPlanBuildError, ModelSource, RequestEvidenceDropFinalizer, StreamMode,
+        execution_plan_build_error, resolve_model_source, resolve_stream_mode,
     };
-    use crate::proxy::{ExecutionStage, ProxyErrorCode};
+    use crate::{
+        database::{TestDatabase, request_record::RequestRecordRepository},
+        proxy::{
+            ExecutionStage, ProxyCancellationContext, ProxyErrorCode, ResponseVisibility,
+            ResponseVisibilityTracker,
+        },
+        schema::enum_def::{
+            DownstreamProtocol, RequestOperation, RequestRecordStatus, RequestStreamMode,
+        },
+        service::request_evidence::{
+            ApiKeySnapshot, EvidenceWriter, RequestEvidenceHandle, RequestEvidenceStart,
+            normalize_url,
+        },
+    };
     use serde_json::json;
+    use std::{sync::Arc, time::Instant};
+    use tokio::sync::Notify;
 
     #[test]
     fn resolve_model_source_reads_request_body_field() {
@@ -496,5 +729,64 @@ mod tests {
             assert_eq!(error.code(), expected_code);
             assert_eq!(error.stage(), expected_stage);
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_an_authenticated_operation_future_submits_cancelled_evidence() {
+        let database = TestDatabase::new_sqlite_default("pipeline-drop-evidence.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "6f1cc9e5-12f7-45eb-a020-71a0b742fef6";
+        let evidence = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            RequestEvidenceStart {
+                request_id: request_id.to_string(),
+                client_request_id: None,
+                api_key: ApiKeySnapshot {
+                    id: 1,
+                    name: "test key".to_string(),
+                    key_prefix: "cyde".to_string(),
+                    key_last4: "last".to_string(),
+                },
+                client_ip: Some("127.0.0.1".to_string()),
+                operation: RequestOperation::ModelsList,
+                downstream_protocol: DownstreamProtocol::Openai,
+                stream_mode: RequestStreamMode::NonStreaming,
+                downstream_method: "GET".to_string(),
+                downstream_request_url: normalize_url("/ai/openai/v1/models"),
+                received_at: 1_700_000_000_000,
+                received_instant: Instant::now(),
+            },
+        )
+        .expect("request evidence should construct");
+        let cancellation = ProxyCancellationContext::new();
+        cancellation.set_stage(ExecutionStage::Governance);
+        let started = Arc::new(Notify::new());
+        let task = {
+            let started = Arc::clone(&started);
+            let guard = RequestEvidenceDropFinalizer::new(
+                cancellation,
+                evidence,
+                ResponseVisibilityTracker::new(),
+            );
+            tokio::spawn(async move {
+                let _guard = guard;
+                started.notify_one();
+                std::future::pending::<()>().await;
+            })
+        };
+        started.notified().await;
+
+        task.abort();
+        let _ = task.await;
+        writer.flush().await;
+
+        let row = RequestRecordRepository::get_by_request_id(&database, request_id)
+            .await
+            .expect("drop finalizer should persist terminal evidence");
+        assert_eq!(row.status, RequestRecordStatus::Cancelled);
+        assert_eq!(row.terminal_stage, ExecutionStage::Governance);
+        assert_eq!(row.visibility, ResponseVisibility::NotVisible);
+        assert_eq!(row.error_code.as_deref(), Some("client_cancelled_error"));
+        writer.close_and_drain().await;
     }
 }

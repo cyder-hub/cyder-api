@@ -1,41 +1,21 @@
-use std::{
-    collections::BTreeMap,
-    sync::atomic::{AtomicU64, Ordering},
-    sync::{Arc, Mutex, RwLock},
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
-use chrono::Utc;
 use reqwest::StatusCode;
-use tokio::{
-    sync::{mpsc, oneshot},
-    time::sleep,
-};
 
 use crate::{
     cost::{CostLedger, CostRatingContext, CostSnapshot, UsageNormalization, rate_cost},
-    database::{
-        request_log::{RequestLog, RequestLogRecord},
-        runtime::DatabaseRuntime,
-    },
     proxy::{
         ExecutionStage, ResponseVisibility,
-        request_context::{ClientRequestId, ProxyRequestContext, RequestId},
+        request_context::{ProxyRequestContext, RequestId},
         runtime::route_resolver::SourceSelectionReason,
-        runtime::transport::{
-            lifecycle::ProxyTerminationCoordinator,
-            timing::{TimingSnapshot, TransportTimingState},
-        },
+        runtime::transport::timing::TransportTimingState,
     },
-    schema::enum_def::{
-        DownstreamProtocol, ModelKind, RequestStatus, UpstreamProfileType, UpstreamProtocol,
-    },
+    schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol},
     service::{
         app_state::AppState,
-        cache::types::{
-            CacheApiKey, CacheCostCatalogVersion, CacheModel, CacheProvider, CacheUpstreamSource,
-        },
+        cache::types::{CacheApiKey, CacheCostCatalogVersion, CacheModel, CacheUpstreamSource},
         provider_http::normalize_provider_base_url,
+        request_evidence::{CostSummary, RequestEvidenceHandle, UsageSummary},
         runtime::ApiKeyCompletionDelta,
         transform::{
             TransformAction, TransformFailure, TransformOutcomeKind, TransformOutcomeSummary,
@@ -45,31 +25,32 @@ use crate::{
     utils::{ID_GENERATOR, usage::UsageInfo},
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RequestEvidenceStatus {
+    #[default]
+    Pending,
+    Success,
+    Error,
+    Cancelled,
+}
+
 #[derive(Debug, Clone)]
-pub struct RequestLogContext {
+pub(crate) struct RequestEvidenceContext {
+    pub(crate) evidence: RequestEvidenceHandle,
     pub id: i64,
     pub request_id: RequestId,
-    pub client_request_id: Option<ClientRequestId>,
     pub api_key_id: i64,
-    pub provider_id: i64,
-    pub provider_key: String,
-    pub provider_name: String,
-    pub model_id: i64,
     pub source_id: i64,
     pub source_selection_reason: Option<String>,
     pub source_profile_type: UpstreamProfileType,
     pub source_base_url: Option<String>,
     pub provider_api_key_id: Option<i64>,
-    pub requested_model_name: String,
     pub base_requested_model_name: String,
     pub resolved_patch_suffix: Option<String>,
-    pub model_name: String,
-    pub real_model_name: String,
     pub model_kind: crate::schema::enum_def::ModelKind,
     pub downstream_protocol: DownstreamProtocol,
     pub upstream_protocol: UpstreamProtocol,
     pub request_received_at: i64,
-    pub client_ip: Option<String>,
     pub completed_at: Option<i64>,
     pub request_url: Option<String>,
     pub llm_status: Option<StatusCode>,
@@ -79,58 +60,45 @@ pub struct RequestLogContext {
     pub usage_normalization: Option<UsageNormalization>,
     pub cost_catalog_id: Option<i64>,
     pub cost_catalog_version: Option<CacheCostCatalogVersion>,
-    pub overall_status: RequestStatus,
+    pub overall_status: RequestEvidenceStatus,
     pub final_error_code: Option<String>,
     pub final_error_message: Option<String>,
     pub final_error_stage: Option<ExecutionStage>,
     pub response_visibility: ResponseVisibility,
-    pub(crate) completion_coordinator: Option<ProxyTerminationCoordinator>,
+    pub(crate) terminal_error: Option<crate::proxy::ProxyError>,
 }
 
-impl RequestLogContext {
+impl RequestEvidenceContext {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         api_key: &CacheApiKey,
-        provider: &CacheProvider,
         model: &CacheModel,
         source: &CacheUpstreamSource,
         provider_api_key_id: Option<i64>,
         requested_model_name: &str,
         request_context: &ProxyRequestContext,
-        client_ip_addr: &Option<String>,
         downstream_protocol: DownstreamProtocol,
         upstream_protocol: UpstreamProtocol,
         selection_reason: SourceSelectionReason,
     ) -> Self {
-        let real_model_name = model
-            .real_model_name
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&model.model_name);
         Self {
+            evidence: request_context
+                .evidence()
+                .expect("authenticated request evidence should be attached"),
             id: ID_GENERATOR.generate_id(),
             request_id: request_context.request_id.clone(),
-            client_request_id: request_context.client_request_id.clone(),
             api_key_id: api_key.id,
-            provider_id: provider.id,
-            provider_key: provider.provider_key.clone(),
-            provider_name: provider.name.clone(),
-            model_id: model.id,
             source_id: source.id,
             source_selection_reason: Some(selection_reason.as_key().to_string()),
             source_profile_type: source.profile_type,
             source_base_url: None,
             provider_api_key_id,
-            requested_model_name: requested_model_name.to_string(),
             base_requested_model_name: requested_model_name.to_string(),
             resolved_patch_suffix: None,
-            model_name: model.model_name.clone(),
-            real_model_name: real_model_name.to_string(),
             model_kind: model.model_kind,
             downstream_protocol,
             upstream_protocol,
             request_received_at: request_context.received_at_ms,
-            client_ip: client_ip_addr.clone(),
             completed_at: None,
             request_url: None,
             llm_status: None,
@@ -140,17 +108,13 @@ impl RequestLogContext {
             usage_normalization: None,
             cost_catalog_id: model.cost_catalog_id,
             cost_catalog_version: None,
-            overall_status: RequestStatus::Pending,
+            overall_status: RequestEvidenceStatus::Pending,
             final_error_code: None,
             final_error_message: None,
             final_error_stage: None,
             response_visibility: request_context.response_visibility.current(),
-            completion_coordinator: None,
+            terminal_error: None,
         }
-    }
-
-    pub(crate) fn set_completion_coordinator(&mut self, coordinator: ProxyTerminationCoordinator) {
-        self.completion_coordinator = Some(coordinator);
     }
 
     pub(crate) fn attach_transport_timing(&mut self, timing: TransportTimingState) {
@@ -226,8 +190,8 @@ struct TransformLogIdentity<'a> {
     selection_reason: Option<&'a str>,
 }
 
-impl<'a> From<&'a RequestLogContext> for TransformLogIdentity<'a> {
-    fn from(context: &'a RequestLogContext) -> Self {
+impl<'a> From<&'a RequestEvidenceContext> for TransformLogIdentity<'a> {
+    fn from(context: &'a RequestEvidenceContext) -> Self {
         Self {
             request_id: context.request_id.as_str(),
             log_id: context.id,
@@ -423,7 +387,7 @@ fn transform_summary_event_fields(
 
 pub(in crate::proxy) fn log_transform_summary(
     stage: TransformLogStage,
-    context: &RequestLogContext,
+    context: &RequestEvidenceContext,
     summary: &TransformOutcomeSummary,
 ) {
     let fields = transform_summary_log_fields(stage, context.into(), summary);
@@ -438,7 +402,7 @@ pub(in crate::proxy) fn log_transform_summary(
 
 pub(in crate::proxy) fn log_transform_failure(
     stage: TransformLogStage,
-    context: &RequestLogContext,
+    context: &RequestEvidenceContext,
     failure: &TransformFailure,
 ) {
     let fields = transform_summary_log_fields(stage, context.into(), &failure.summary);
@@ -470,7 +434,7 @@ pub(in crate::proxy) fn log_transform_failure(
 }
 
 pub(in crate::proxy) fn log_upstream_usage_missing(
-    context: &RequestLogContext,
+    context: &RequestEvidenceContext,
     model: &str,
     status_code: StatusCode,
 ) {
@@ -489,7 +453,7 @@ pub(in crate::proxy) fn log_upstream_usage_missing(
 }
 
 pub(in crate::proxy) fn log_usage_normalization_warnings(
-    context: &RequestLogContext,
+    context: &RequestEvidenceContext,
     model: &str,
     status_code: StatusCode,
 ) {
@@ -526,7 +490,7 @@ fn safe_source_base_url_snapshot(base_url: &str) -> Option<String> {
     normalize_provider_base_url(base_url).ok()
 }
 
-fn total_tokens_for_context(context: &RequestLogContext) -> i64 {
+fn total_tokens_for_context(context: &RequestEvidenceContext) -> i64 {
     context
         .usage_normalization
         .as_ref()
@@ -540,8 +504,8 @@ fn total_tokens_for_context(context: &RequestLogContext) -> i64 {
         .unwrap_or_default()
 }
 
-pub(super) fn completion_delta_from_log_context(
-    context: &RequestLogContext,
+pub(super) fn completion_delta_from_evidence_context(
+    context: &RequestEvidenceContext,
 ) -> ApiKeyCompletionDelta {
     let cost = build_cost_outcome(context);
     ApiKeyCompletionDelta {
@@ -553,13 +517,13 @@ pub(super) fn completion_delta_from_log_context(
     }
 }
 
-pub(super) async fn record_request_completion_and_log(
+pub(super) async fn record_request_completion(
     app_state: &Arc<AppState>,
-    context: RequestLogContext,
+    context: RequestEvidenceContext,
 ) {
     if let Err(err) = app_state
         .api_key_governance
-        .record_api_key_completion(&completion_delta_from_log_context(&context))
+        .record_api_key_completion(&completion_delta_from_evidence_context(&context))
         .await
     {
         crate::error_event!(
@@ -570,367 +534,73 @@ pub(super) async fn record_request_completion_and_log(
             error = err,
         );
     }
-    app_state.infra.log_manager().log(context).await;
-}
-
-#[async_trait::async_trait]
-pub trait RequestLogPersistedSink: Send + Sync {
-    async fn on_request_log_persisted(&self, context: RequestLogPersistedContext);
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RequestLogPersistedContext {
-    pub request_log_id: i64,
-    pub request_id: String,
-    #[cfg(test)]
-    pub final_error_stage: Option<ExecutionStage>,
-    #[cfg(test)]
-    pub response_visibility: ResponseVisibility,
-}
-
-pub struct LogManager {
-    sender: Mutex<Option<mpsc::Sender<LogCommand>>>,
-    worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    drain_overdue_after: Duration,
-    metrics: LogManagerMetrics,
-    request_log_persisted_sink: Arc<RwLock<Option<Arc<dyn RequestLogPersistedSink>>>>,
-}
-
-const LOG_MANAGER_QUEUE_CAPACITY: usize = 100;
-const REQUEST_LOG_INSERT_ATTEMPTS: u64 = 3;
-
-enum LogCommand {
-    Record(RequestLogContext),
-    Flush(oneshot::Sender<()>),
-}
-
-#[derive(Debug, Clone)]
-pub struct LogManagerMetrics {
-    enqueued: Arc<AtomicU64>,
-    processed: Arc<AtomicU64>,
-    pending: Arc<AtomicU64>,
-    in_flight: Arc<AtomicU64>,
-    retries: Arc<AtomicU64>,
-    enqueue_failures: Arc<AtomicU64>,
-    db_failures: Arc<AtomicU64>,
-}
-
-impl LogManagerMetrics {
-    fn new() -> Self {
-        Self {
-            enqueued: Arc::new(AtomicU64::new(0)),
-            processed: Arc::new(AtomicU64::new(0)),
-            pending: Arc::new(AtomicU64::new(0)),
-            in_flight: Arc::new(AtomicU64::new(0)),
-            retries: Arc::new(AtomicU64::new(0)),
-            enqueue_failures: Arc::new(AtomicU64::new(0)),
-            db_failures: Arc::new(AtomicU64::new(0)),
-        }
-    }
-}
-
-fn decrement(counter: &AtomicU64) {
-    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        value.checked_sub(1)
-    });
-}
-
-impl LogManager {
-    pub fn new(database: Arc<DatabaseRuntime>) -> Self {
-        let (sender, mut receiver) = mpsc::channel::<LogCommand>(LOG_MANAGER_QUEUE_CAPACITY);
-        let metrics = LogManagerMetrics::new();
-        let worker_metrics = metrics.clone();
-        let sink = Arc::new(RwLock::new(None));
-        let worker_sink = Arc::clone(&sink);
-        let drain_overdue_after = database.operation_deadline();
-        let worker = tokio::spawn(async move {
-            while let Some(command) = receiver.recv().await {
-                match command {
-                    LogCommand::Record(context) => {
-                        decrement(&worker_metrics.pending);
-                        worker_metrics.in_flight.fetch_add(1, Ordering::Relaxed);
-                        process_log(&database, context, &worker_metrics, &worker_sink).await;
-                        decrement(&worker_metrics.in_flight);
-                        worker_metrics.processed.fetch_add(1, Ordering::Relaxed);
-                    }
-                    LogCommand::Flush(done) => {
-                        let _ = done.send(());
-                    }
-                }
-            }
-        });
-        Self {
-            sender: Mutex::new(Some(sender)),
-            worker: Mutex::new(Some(worker)),
-            drain_overdue_after,
-            metrics,
-            request_log_persisted_sink: sink,
-        }
-    }
-
-    pub fn set_request_log_persisted_sink(&self, sink: Arc<dyn RequestLogPersistedSink>) {
-        if let Ok(mut guard) = self.request_log_persisted_sink.write() {
-            *guard = Some(sink);
-        }
-    }
-
-    pub async fn log(&self, context: RequestLogContext) {
-        let request_id = context.request_id.clone();
-        let log_id = context.id;
-        self.metrics.enqueued.fetch_add(1, Ordering::Relaxed);
-        self.metrics.pending.fetch_add(1, Ordering::Relaxed);
-        let sender = self
-            .sender
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().cloned());
-        let send_result = match sender {
-            Some(sender) => sender.send(LogCommand::Record(context)).await,
-            None => Err(mpsc::error::SendError(LogCommand::Record(context))),
-        };
-        if send_result.is_err() {
-            decrement(&self.metrics.pending);
-            self.metrics
-                .enqueue_failures
-                .fetch_add(1, Ordering::Relaxed);
-            crate::error_event!(
-                "logging.request_log_enqueue_failed",
-                request_id = &request_id,
-                log_id = log_id,
-            );
-        }
-    }
-
-    pub async fn flush(&self) {
-        let (sender, receiver) = oneshot::channel();
-        let command_sender = self
-            .sender
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().cloned());
-        if let Some(command_sender) = command_sender
-            && command_sender.send(LogCommand::Flush(sender)).await.is_ok()
-        {
-            let _ = receiver.await;
-        }
-    }
-
-    pub async fn close_and_drain(&self) {
-        let sender = self.sender.lock().ok().and_then(|mut guard| guard.take());
-        drop(sender);
-        let worker = self.worker.lock().ok().and_then(|mut guard| guard.take());
-        let Some(mut worker) = worker else {
-            return;
-        };
-        let overdue = sleep(self.drain_overdue_after);
-        tokio::pin!(overdue);
-        let result = tokio::select! {
-            result = &mut worker => result,
-            () = &mut overdue => {
-                crate::warn_event!(
-                    "logging.request_log_drain_overdue",
-                    pending = self.metrics.pending.load(Ordering::Relaxed),
-                    in_flight = self.metrics.in_flight.load(Ordering::Relaxed),
-                    operation_deadline_ms = self.drain_overdue_after.as_millis(),
-                );
-                worker.await
-            }
-        };
-        if let Err(error) = result {
-            crate::error_event!(
-                "logging.request_log_worker_join_failed",
-                error = error.to_string(),
-            );
-        }
-    }
-}
-
-async fn process_log(
-    database: &DatabaseRuntime,
-    context: RequestLogContext,
-    metrics: &LogManagerMetrics,
-    sink: &Arc<RwLock<Option<Arc<dyn RequestLogPersistedSink>>>>,
-) {
-    let request_log = build_request_log(&context, Utc::now().timestamp_millis());
-    let mut inserted: Option<RequestLogRecord> = None;
-    for retry in 0..REQUEST_LOG_INSERT_ATTEMPTS {
-        match RequestLog::insert(database, &request_log).await {
-            Ok(row) => {
-                inserted = Some(row);
-                break;
-            }
-            Err(err) if retry + 1 < REQUEST_LOG_INSERT_ATTEMPTS => {
-                metrics.retries.fetch_add(1, Ordering::Relaxed);
-                crate::warn_event!(
-                    "logging.request_log_insert_retry",
-                    request_id = &context.request_id,
-                    log_id = context.id,
-                    retry = retry + 1,
-                    error = format!("{err:?}"),
-                );
-                sleep(Duration::from_millis(25 * (retry + 1))).await;
-            }
-            Err(err) => {
-                metrics.db_failures.fetch_add(1, Ordering::Relaxed);
-                crate::error_event!(
-                    "logging.request_log_insert_failed",
-                    request_id = &context.request_id,
-                    log_id = context.id,
-                    error = format!("{err:?}"),
-                );
-            }
-        }
-    }
-
-    if let Some(row) = inserted {
-        crate::debug_event!(
-            "logging.request_log_inserted",
-            request_id = &context.request_id,
-            log_id = row.id,
-        );
-        let persisted_sink = sink.read().ok().and_then(|guard| guard.clone());
-        if let Some(persisted_sink) = persisted_sink {
-            persisted_sink
-                .on_request_log_persisted(RequestLogPersistedContext {
-                    request_log_id: row.id,
-                    request_id: context.request_id.to_string(),
-                    #[cfg(test)]
-                    final_error_stage: context.final_error_stage,
-                    #[cfg(test)]
-                    response_visibility: context.response_visibility,
-                })
-                .await;
-        }
-    }
-}
-
-fn build_request_log(context: &RequestLogContext, now: i64) -> RequestLog {
-    let cost = build_cost_outcome(context);
-    let timing = context
-        .transport_timing
-        .as_ref()
-        .map(TransportTimingState::snapshot)
-        .unwrap_or_else(TimingSnapshot::default);
-    RequestLog {
-        id: context.id,
-        request_id: context.request_id.to_string(),
-        client_request_id: context.client_request_id.as_ref().map(ToString::to_string),
-        api_key_id: context.api_key_id,
-        requested_model_name: Some(context.requested_model_name.clone()),
-        base_requested_model_name: Some(context.base_requested_model_name.clone()),
-        resolved_patch_suffix: context.resolved_patch_suffix.clone(),
-        downstream_protocol: context.downstream_protocol,
-        overall_status: context.overall_status.clone(),
-        final_error_code: context.final_error_code.clone(),
-        final_error_message: context.final_error_message.clone(),
-        request_received_at: context.request_received_at,
-        upstream_request_sent_at: timing.upstream_request_sent_at,
-        upstream_response_headers_at: timing.response_headers_at,
-        upstream_first_body_chunk_at: timing.upstream_first_raw_body_at,
-        first_response_body_at: timing.first_response_body_at,
-        first_token_at: if context.is_stream {
-            timing.first_token_at
-        } else {
-            None
-        },
-        max_upstream_response_idle_ms: timing.max_upstream_response_idle_ms,
-        completed_at: context.completed_at.or(Some(now)),
-        is_stream: context.is_stream,
-        client_ip: context.client_ip.clone(),
-        provider_id: Some(context.provider_id),
-        provider_api_key_id: context.provider_api_key_id,
-        model_id: Some(context.model_id),
-        source_id: Some(context.source_id),
-        source_selection_reason: context.source_selection_reason.clone(),
-        provider_key_snapshot: Some(context.provider_key.clone()),
-        provider_name_snapshot: Some(context.provider_name.clone()),
-        model_name_snapshot: Some(context.model_name.clone()),
-        real_model_name_snapshot: Some(context.real_model_name.clone()),
-        model_kind_snapshot: Some(context.model_kind),
-        source_profile_type_snapshot: Some(context.source_profile_type),
-        source_base_url_snapshot: context.source_base_url.clone(),
-        upstream_protocol: Some(context.upstream_protocol),
-        upstream_http_status: context.llm_status.map(|status| i32::from(status.as_u16())),
-        estimated_cost_nanos: cost.estimated_cost_nanos,
-        estimated_cost_currency: cost.estimated_cost_currency,
-        cost_catalog_id: context.cost_catalog_id,
-        cost_catalog_version_id: cost.cost_catalog_version_id,
-        cost_snapshot_json: cost.cost_snapshot_json,
-        total_input_tokens: context
-            .usage_normalization
-            .as_ref()
-            .and_then(|usage| i32::try_from(usage.total_input_tokens).ok())
-            .or_else(|| context.usage.as_ref().map(|usage| usage.input_tokens)),
-        total_output_tokens: context
-            .usage_normalization
-            .as_ref()
-            .filter(|usage| usage.output_tokens_applicable)
-            .and_then(|usage| i32::try_from(usage.total_output_tokens).ok())
-            .or_else(|| context.usage.as_ref().map(|usage| usage.output_tokens)),
-        input_text_tokens: context
-            .usage_normalization
-            .as_ref()
-            .and_then(|usage| i32::try_from(usage.input_text_tokens).ok()),
-        output_text_tokens: context
-            .usage_normalization
-            .as_ref()
-            .filter(|usage| usage.output_tokens_applicable)
-            .and_then(|usage| i32::try_from(usage.output_text_tokens).ok()),
-        input_image_tokens: context
-            .usage_normalization
-            .as_ref()
-            .and_then(|usage| i32::try_from(usage.input_image_tokens).ok())
-            .or_else(|| context.usage.as_ref().map(|usage| usage.input_image_tokens)),
-        output_image_tokens: context
-            .usage_normalization
-            .as_ref()
-            .filter(|usage| usage.output_tokens_applicable)
-            .and_then(|usage| i32::try_from(usage.output_image_tokens).ok())
-            .or_else(|| {
-                context
-                    .usage
-                    .as_ref()
-                    .map(|usage| usage.output_image_tokens)
-            }),
-        cache_read_tokens: context
-            .usage_normalization
-            .as_ref()
-            .and_then(|usage| i32::try_from(usage.cache_read_tokens).ok())
-            .or_else(|| context.usage.as_ref().map(|usage| usage.cached_tokens)),
-        cache_write_tokens: context
-            .usage_normalization
-            .as_ref()
-            .and_then(|usage| i32::try_from(usage.cache_write_tokens).ok())
-            .or_else(|| context.usage.as_ref().map(|usage| usage.cache_write_tokens)),
-        reasoning_tokens: context
-            .usage_normalization
-            .as_ref()
-            .filter(|usage| usage.output_tokens_applicable)
-            .and_then(|usage| i32::try_from(usage.reasoning_tokens).ok())
-            .or_else(|| context.usage.as_ref().map(|usage| usage.reasoning_tokens)),
-        total_tokens: context
-            .usage_normalization
-            .as_ref()
-            .and_then(|usage| i32::try_from(usage.normalized_total_tokens()).ok())
-            .or_else(|| context.usage.as_ref().map(|usage| usage.total_tokens)),
-        created_at: context.request_received_at,
-        updated_at: now,
-    }
 }
 
 #[derive(Default)]
 struct CostOutcome {
     estimated_cost_nanos: Option<i64>,
     estimated_cost_currency: Option<String>,
-    cost_catalog_version_id: Option<i64>,
-    cost_snapshot_json: Option<String>,
+    snapshot: Option<CostSnapshot>,
 }
 
-fn build_cost_outcome(context: &RequestLogContext) -> CostOutcome {
+pub(super) fn request_evidence_summaries(
+    context: &RequestEvidenceContext,
+) -> (Option<UsageSummary>, Option<CostSummary>) {
+    if context.overall_status != RequestEvidenceStatus::Success {
+        return (None, None);
+    }
+
+    let usage_summary = context
+        .usage_normalization
+        .as_ref()
+        .and_then(usage_summary_from_normalization);
+    let cost_summary = build_cost_outcome(context)
+        .snapshot
+        .map(|snapshot| CostSummary {
+            estimated_cost_nanos: snapshot.total_cost_nanos,
+            estimated_cost_currency: snapshot.currency.clone(),
+            cost_catalog_id: snapshot.cost_catalog_id,
+            cost_catalog_version_id: snapshot.cost_catalog_version_id,
+            snapshot,
+        });
+    (usage_summary, cost_summary)
+}
+
+fn usage_summary_from_normalization(normalization: &UsageNormalization) -> Option<UsageSummary> {
+    let summary = UsageSummary {
+        total_input_tokens: normalization.total_input_tokens,
+        total_output_tokens: normalization.total_output_tokens,
+        input_text_tokens: normalization.input_text_tokens,
+        output_text_tokens: normalization.output_text_tokens,
+        input_image_tokens: normalization.input_image_tokens,
+        output_image_tokens: normalization.output_image_tokens,
+        cache_read_tokens: normalization.cache_read_tokens,
+        cache_write_tokens: normalization.cache_write_tokens,
+        reasoning_tokens: normalization.reasoning_tokens,
+        total_tokens: normalization.normalized_total_tokens(),
+    };
+    [
+        summary.total_input_tokens,
+        summary.total_output_tokens,
+        summary.input_text_tokens,
+        summary.output_text_tokens,
+        summary.input_image_tokens,
+        summary.output_image_tokens,
+        summary.cache_read_tokens,
+        summary.cache_write_tokens,
+        summary.reasoning_tokens,
+        summary.total_tokens,
+    ]
+    .into_iter()
+    .all(|value| value >= 0)
+    .then_some(summary)
+}
+
+fn build_cost_outcome(context: &RequestEvidenceContext) -> CostOutcome {
     let Some(version) = context.cost_catalog_version.as_ref() else {
         return CostOutcome::default();
     };
-    if context.overall_status != RequestStatus::Success {
+    if context.overall_status != RequestEvidenceStatus::Success {
         return CostOutcome::default();
     }
     let normalization = context.usage_normalization.as_ref();
@@ -974,171 +644,17 @@ fn build_cost_outcome(context: &RequestLogContext) -> CostOutcome {
     CostOutcome {
         estimated_cost_nanos: Some(snapshot.total_cost_nanos),
         estimated_cost_currency: Some(snapshot.currency.clone()),
-        cost_catalog_version_id: Some(snapshot.cost_catalog_version_id),
-        cost_snapshot_json: serde_json::to_string(&snapshot).ok(),
+        snapshot: Some(snapshot),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DatabaseIoConfig;
-    use crate::database::error::PersistenceError;
-    use crate::database::runtime::DatabaseWorkload;
-    use crate::database::test_support::TestDatabase;
     use crate::service::transform::{
         TransformDiagnosticCollector, TransformDiagnosticFact, TransformPhase, TransformReasonCode,
         TransformSafeSummary,
     };
-    use tokio::sync::Notify;
-
-    fn test_log_context(id: i64) -> RequestLogContext {
-        RequestLogContext {
-            id,
-            request_id: RequestId::new(),
-            client_request_id: None,
-            api_key_id: 1,
-            provider_id: 1,
-            provider_key: "provider".to_string(),
-            provider_name: "Provider".to_string(),
-            model_id: 1,
-            source_id: 1,
-            source_selection_reason: Some("protocol_match".to_string()),
-            source_profile_type: UpstreamProfileType::Openai,
-            source_base_url: Some("https://example.com/v1".to_string()),
-            provider_api_key_id: None,
-            requested_model_name: "test-model".to_string(),
-            base_requested_model_name: "test-model".to_string(),
-            resolved_patch_suffix: None,
-            model_name: "test-model".to_string(),
-            real_model_name: "test-model".to_string(),
-            model_kind: ModelKind::Chat,
-            downstream_protocol: DownstreamProtocol::Openai,
-            upstream_protocol: UpstreamProtocol::Openai,
-            request_received_at: 1_000,
-            client_ip: None,
-            completed_at: Some(1_100),
-            request_url: None,
-            llm_status: Some(StatusCode::OK),
-            is_stream: false,
-            transport_timing: None,
-            usage: None,
-            usage_normalization: None,
-            cost_catalog_id: None,
-            cost_catalog_version: None,
-            overall_status: RequestStatus::Success,
-            final_error_code: None,
-            final_error_message: None,
-            final_error_stage: None,
-            response_visibility: ResponseVisibility::NotVisible,
-            completion_coordinator: None,
-        }
-    }
-
-    #[test]
-    fn log_manager_queue_and_retry_product_contract_is_stable() {
-        assert_eq!(LOG_MANAGER_QUEUE_CAPACITY, 100);
-        assert_eq!(REQUEST_LOG_INSERT_ATTEMPTS, 3);
-    }
-
-    #[tokio::test]
-    async fn log_manager_close_waits_for_accepted_write_and_rejects_new_commands_after_drain() {
-        let database = TestDatabase::new_sqlite(
-            "log-manager-shutdown.sqlite",
-            1,
-            DatabaseIoConfig {
-                max_waiters: 1,
-                queue_wait_timeout_seconds: 1,
-                operation_deadline_seconds: 3,
-                sqlite_busy_timeout_seconds: 1,
-            },
-        )
-        .await;
-        let runtime = database.runtime();
-        let started = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let holder = {
-            let runtime = Arc::clone(&runtime);
-            let started = Arc::clone(&started);
-            let release = Arc::clone(&release);
-            tokio::spawn(async move {
-                runtime
-                    .run(DatabaseWorkload::Foreground, move |_connection| {
-                        Box::pin(async move {
-                            started.notify_one();
-                            release.notified().await;
-                            Ok::<(), PersistenceError>(())
-                        })
-                    })
-                    .await
-            })
-        };
-        started.notified().await;
-
-        let manager = Arc::new(LogManager::new(Arc::clone(&runtime)));
-        manager.log(test_log_context(1)).await;
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if manager.metrics.in_flight.load(Ordering::Acquire) == 1
-                    && runtime.snapshot().waiting == 1
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("accepted log command should wait on the occupied database");
-
-        let drain_manager = Arc::clone(&manager);
-        let mut drain = tokio::spawn(async move {
-            drain_manager.close_and_drain().await;
-        });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), &mut drain)
-                .await
-                .is_err(),
-            "drain must wait for the accepted write"
-        );
-        release.notify_one();
-        holder
-            .await
-            .expect("database holder should join")
-            .expect("database holder should complete");
-        drain.await.expect("log drain should join");
-
-        assert_eq!(manager.metrics.processed.load(Ordering::Acquire), 1);
-        assert_eq!(manager.metrics.pending.load(Ordering::Acquire), 0);
-        assert_eq!(manager.metrics.in_flight.load(Ordering::Acquire), 0);
-        assert_eq!(manager.metrics.db_failures.load(Ordering::Acquire), 1);
-        assert_eq!(manager.metrics.retries.load(Ordering::Acquire), 2);
-
-        manager.log(test_log_context(2)).await;
-        assert_eq!(manager.metrics.enqueue_failures.load(Ordering::Acquire), 1);
-        assert_eq!(manager.metrics.pending.load(Ordering::Acquire), 0);
-    }
-
-    #[tokio::test]
-    async fn log_manager_drains_accepted_command_when_database_is_unavailable() {
-        let database = TestDatabase::new_sqlite(
-            "log-manager-database-unavailable.sqlite",
-            1,
-            DatabaseIoConfig::default(),
-        )
-        .await;
-        let runtime = database.runtime();
-        let manager = LogManager::new(Arc::clone(&runtime));
-        runtime.close_and_drain().await;
-
-        manager.log(test_log_context(3)).await;
-        manager.close_and_drain().await;
-
-        assert_eq!(manager.metrics.processed.load(Ordering::Acquire), 1);
-        assert_eq!(manager.metrics.db_failures.load(Ordering::Acquire), 1);
-        assert_eq!(manager.metrics.retries.load(Ordering::Acquire), 2);
-        assert_eq!(manager.metrics.pending.load(Ordering::Acquire), 0);
-        assert_eq!(manager.metrics.in_flight.load(Ordering::Acquire), 0);
-    }
 
     #[test]
     fn source_base_url_snapshot_is_normalized_and_rejects_secret_bearing_urls() {

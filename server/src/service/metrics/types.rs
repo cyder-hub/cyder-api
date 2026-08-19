@@ -52,7 +52,7 @@ pub struct MetricsWorkerTickResult {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricsIngestOutcome {
-    pub request_log_id: i64,
+    pub request_record_id: i64,
     pub ingested: bool,
     pub skipped_existing: bool,
     pub request_rollup_deltas: usize,
@@ -102,7 +102,7 @@ pub struct MetricsRepairSummary {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricsIngestStatus {
-    pub ingested_request_log_count: i64,
+    pub ingested_request_record_count: i64,
     pub pending_reconciliation_count: Option<i64>,
     pub generated_at: i64,
 }

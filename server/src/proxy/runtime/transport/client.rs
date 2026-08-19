@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use chrono::Utc;
 use tokio::time::{Instant, sleep_until};
 
 use crate::{
@@ -169,6 +170,7 @@ pub(super) async fn read_complete_response_with_cancellation(
             .await);
     }
     let coordinator = cancellation.coordinator();
+    let timing = cancellation.timing();
     let read_future = read_complete_response_body_with_timeouts(
         response,
         limits,
@@ -176,7 +178,14 @@ pub(super) async fn read_complete_response_with_cancellation(
             first_byte: timeouts.first_byte(),
             response_idle: timeouts.response_idle(),
         }),
-        |_, _, _| {},
+        move |chunk, wait_started_at, received_at| {
+            timing.observe_upstream_raw_chunk(
+                chunk,
+                Utc::now().timestamp_millis(),
+                wait_started_at,
+                received_at,
+            );
+        },
     );
     tokio::pin!(read_future);
     let watchdog = coordinator.arm_total_watchdog(
@@ -243,6 +252,7 @@ pub(super) async fn capture_error_response_with_deadline(
     }
 
     let coordinator = cancellation.coordinator();
+    let timing = cancellation.timing();
     let read_future = capture_error_response_body_with_timeouts(
         response,
         limits,
@@ -251,6 +261,14 @@ pub(super) async fn capture_error_response_with_deadline(
             first_byte: timeouts.first_byte(),
             response_idle: timeouts.response_idle(),
         }),
+        move |chunk, wait_started_at, received_at| {
+            timing.observe_upstream_raw_chunk(
+                chunk,
+                Utc::now().timestamp_millis(),
+                wait_started_at,
+                received_at,
+            );
+        },
     );
     tokio::pin!(read_future);
     let watchdog = coordinator.arm_total_watchdog(

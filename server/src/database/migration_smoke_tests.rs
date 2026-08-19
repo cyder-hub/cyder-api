@@ -30,6 +30,7 @@ const R311_MODEL_SOURCE_SELECTION_VERSION: &str = "20260807090000";
 const R312_SOURCE_BOUND_REQUEST_PATCH_VARIANTS_VERSION: &str = "20260810090000";
 const R316_OPENAI_UPSTREAM_CONTRACT_VERSION: &str = "20260812090000";
 const R320_RETIRE_NATIVE_OLLAMA_VERSION: &str = "20260813120000";
+const R41_REQUEST_RECORD_CORE_VERSION: &str = "20260818090000";
 
 const LEGACY_SQLITE_API_KEY_SCHEMA: &str = r#"
 CREATE TABLE api_key (
@@ -250,6 +251,14 @@ fn migrate_sqlite_to_before_r39(
     let mut migrations = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending sqlite upgrade migrations should load");
+    let r41 = migrations
+        .pop()
+        .expect("R4.1 sqlite migration should exist");
+    assert_eq!(
+        r41.name().version().to_string(),
+        R41_REQUEST_RECORD_CORE_VERSION,
+        "R4.1 must be the final sqlite migration in this release"
+    );
     let r320 = migrations
         .pop()
         .expect("R3.20 sqlite migration should exist");
@@ -314,6 +323,14 @@ fn migrate_postgres_to_before_r39(connection: &mut PgConnection) -> Box<dyn Migr
     let mut migrations = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("pending postgres upgrade migrations should load");
+    let r41 = migrations
+        .pop()
+        .expect("R4.1 postgres migration should exist");
+    assert_eq!(
+        r41.name().version().to_string(),
+        R41_REQUEST_RECORD_CORE_VERSION,
+        "R4.1 must be the final postgres migration in this release"
+    );
     let r320 = migrations
         .pop()
         .expect("R3.20 postgres migration should exist");
@@ -380,6 +397,9 @@ fn migrate_sqlite_to_before_r316(
     let mut migrations = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending sqlite upgrade migrations should load");
+    let _r41 = migrations
+        .pop()
+        .expect("R4.1 sqlite migration should exist");
     let _r320 = migrations
         .pop()
         .expect("R3.20 sqlite migration should exist");
@@ -406,6 +426,9 @@ fn migrate_postgres_to_before_r316(connection: &mut PgConnection) -> Box<dyn Mig
     let mut migrations = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("pending postgres upgrade migrations should load");
+    let _r41 = migrations
+        .pop()
+        .expect("R4.1 postgres migration should exist");
     let _r320 = migrations
         .pop()
         .expect("R3.20 postgres migration should exist");
@@ -420,6 +443,54 @@ fn migrate_postgres_to_before_r316(connection: &mut PgConnection) -> Box<dyn Mig
         .run_migrations(&migrations)
         .expect("postgres migrations before R3.16 should run");
     r316
+}
+
+fn migrate_sqlite_to_before_r41(
+    connection: &mut diesel::SqliteConnection,
+) -> Box<dyn Migration<Sqlite>> {
+    connection
+        .run_pending_migrations(SQLITE_CLEAN_BASELINE_MIGRATIONS)
+        .expect("sqlite clean baseline should run");
+    record_sqlite_migration_versions(connection, SQLITE_ARCHIVED_UPGRADE_VERSIONS)
+        .expect("sqlite archived versions should be recorded");
+
+    let mut migrations = connection
+        .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
+        .expect("pending sqlite upgrade migrations should load");
+    let r41 = migrations
+        .pop()
+        .expect("R4.1 sqlite migration should exist");
+    assert_eq!(
+        r41.name().version().to_string(),
+        R41_REQUEST_RECORD_CORE_VERSION
+    );
+    connection
+        .run_migrations(&migrations)
+        .expect("sqlite migrations before R4.1 should run");
+    r41
+}
+
+fn migrate_postgres_to_before_r41(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
+    connection
+        .run_pending_migrations(POSTGRES_CLEAN_BASELINE_MIGRATIONS)
+        .expect("postgres clean baseline should run");
+    record_postgres_migration_versions(connection, POSTGRES_ARCHIVED_UPGRADE_VERSIONS)
+        .expect("postgres archived versions should be recorded");
+
+    let mut migrations = connection
+        .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
+        .expect("pending postgres upgrade migrations should load");
+    let r41 = migrations
+        .pop()
+        .expect("R4.1 postgres migration should exist");
+    assert_eq!(
+        r41.name().version().to_string(),
+        R41_REQUEST_RECORD_CORE_VERSION
+    );
+    connection
+        .run_migrations(&migrations)
+        .expect("postgres migrations before R4.1 should run");
+    r41
 }
 
 fn insert_legacy_sqlite_api_key(connection: &mut impl SimpleConnection, id: i64, hash_sql: &str) {
@@ -463,6 +534,153 @@ fn sqlite_table_column_count(
     .get_result::<CountRow>(connection)
     .expect("sqlite table column should be queryable")
     .count
+}
+
+fn assert_sqlite_request_record_schema(connection: &mut diesel::SqliteConnection) {
+    assert_eq!(
+        sqlite_table_column_count(connection, "request_log", "id"),
+        0,
+        "R4.1 must remove the old request_log table"
+    );
+    for column in [
+        "record_id",
+        "request_id",
+        "operation",
+        "status",
+        "terminal_stage",
+        "visibility",
+        "received_at",
+        "persisted_at",
+        "total_duration_ms",
+        "cost_snapshot_json",
+    ] {
+        assert_eq!(
+            sqlite_table_column_count(connection, "request_record", column),
+            1,
+            "SQLite RequestRecord must contain {column}"
+        );
+    }
+    assert_eq!(
+        sqlite_table_column_count(
+            connection,
+            "metric_ingested_request_record",
+            "request_record_id"
+        ),
+        1
+    );
+    assert_eq!(
+        sqlite_table_column_count(connection, "metric_ingested_request_log", "request_log_id"),
+        0,
+        "old metric marker must not survive R4.1"
+    );
+
+    let immutable_trigger = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM sqlite_master
+         WHERE type = 'trigger' AND name = 'request_record_reject_update'",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("SQLite immutable trigger should query")
+    .count;
+    assert_eq!(immutable_trigger, 1);
+
+    let expected_indexes = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM sqlite_master
+         WHERE type = 'index' AND tbl_name = 'request_record'
+           AND name IN (
+               'idx_request_record_received_keyset',
+               'idx_request_record_api_key_time',
+               'idx_request_record_provider_time',
+               'idx_request_record_model_time',
+               'idx_request_record_source_time',
+               'idx_request_record_provider_key_time',
+               'idx_request_record_status_time',
+               'idx_request_record_operation_time',
+               'idx_request_record_terminal_stage_time',
+               'idx_request_record_error_code_time'
+           )",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("SQLite RequestRecord indexes should query")
+    .count;
+    assert_eq!(expected_indexes, 10);
+    let request_record_indexes = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM sqlite_master
+         WHERE type = 'index' AND tbl_name = 'request_record'
+           AND name LIKE 'idx_request_record_%'",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("SQLite RequestRecord index inventory should query")
+    .count;
+    assert_eq!(
+        request_record_indexes, 10,
+        "SQLite must not add a compound index for every filter combination"
+    );
+}
+
+fn assert_postgres_request_record_schema(connection: &mut PgConnection) {
+    let old_tables = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM information_schema.tables
+         WHERE table_schema = current_schema()
+           AND table_name IN ('request_log', 'metric_ingested_request_log')",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("PostgreSQL retired request tables should query")
+    .count;
+    assert_eq!(old_tables, 0);
+
+    let required_columns = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'request_record'
+           AND column_name IN (
+               'record_id', 'request_id', 'operation', 'status', 'terminal_stage',
+               'visibility', 'received_at', 'persisted_at', 'total_duration_ms',
+               'cost_snapshot_json'
+           )",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("PostgreSQL RequestRecord columns should query")
+    .count;
+    assert_eq!(required_columns, 10);
+
+    let enum_types = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM pg_type
+         WHERE typname IN (
+             'request_operation_enum', 'request_record_status_enum',
+             'request_stream_mode_enum', 'execution_stage_enum',
+             'response_visibility_enum', 'timeout_phase_enum'
+         )",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("PostgreSQL RequestRecord enum types should query")
+    .count;
+    assert_eq!(enum_types, 6);
+
+    let immutable_trigger = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM pg_trigger t
+         JOIN pg_class c ON c.oid = t.tgrelid
+         WHERE c.relname = 'request_record'
+           AND t.tgname = 'request_record_reject_update'
+           AND NOT t.tgisinternal",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("PostgreSQL immutable trigger should query")
+    .count;
+    assert_eq!(immutable_trigger, 1);
+
+    let request_record_indexes = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM pg_indexes
+         WHERE schemaname = current_schema()
+           AND tablename = 'request_record'
+           AND indexname LIKE 'idx_request_record_%'",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("PostgreSQL RequestRecord index inventory should query")
+    .count;
+    assert_eq!(
+        request_record_indexes, 10,
+        "PostgreSQL must not add a compound index for every filter combination"
+    );
 }
 
 fn assert_sqlite_request_log_timing_schema(connection: &mut diesel::SqliteConnection) {
@@ -1067,7 +1285,10 @@ fn assert_postgres_r311_model_source_schema(connection: &mut PgConnection) {
     assert_eq!(indexes, 2);
 }
 
-fn assert_sqlite_r312_request_patch_schema(connection: &mut diesel::SqliteConnection) {
+fn assert_sqlite_r312_request_patch_schema(
+    connection: &mut diesel::SqliteConnection,
+    request_log_exists: bool,
+) {
     for table in [
         "request_patch_rule",
         "reasoning_config",
@@ -1117,7 +1338,8 @@ fn assert_sqlite_r312_request_patch_schema(connection: &mut diesel::SqliteConnec
     );
     assert_eq!(
         sqlite_table_column_count(connection, "request_log", "resolved_patch_suffix"),
-        1
+        i64::from(request_log_exists),
+        "SQLite request_log presence must match the migration boundary"
     );
     assert_eq!(
         sqlite_table_column_count(connection, "request_log", "resolved_reasoning_suffix"),
@@ -1160,7 +1382,10 @@ fn assert_sqlite_r312_request_patch_schema(connection: &mut diesel::SqliteConnec
     );
 }
 
-fn assert_postgres_r312_request_patch_schema(connection: &mut PgConnection) {
+fn assert_postgres_r312_request_patch_schema(
+    connection: &mut PgConnection,
+    request_log_exists: bool,
+) {
     for table in [
         "reasoning_config",
         "reasoning_config_preset",
@@ -1229,7 +1454,11 @@ fn assert_postgres_r312_request_patch_schema(connection: &mut PgConnection) {
     .get_result::<CountRow>(connection)
     .expect("PostgreSQL R3.12 request suffix should query")
     .count;
-    assert_eq!(request_suffix_columns, 1);
+    assert_eq!(
+        request_suffix_columns,
+        i64::from(request_log_exists),
+        "PostgreSQL request_log presence must match the migration boundary"
+    );
 
     let legacy_request_suffix_columns = diesel::sql_query(
         "SELECT COUNT(*) AS count
@@ -2339,9 +2568,8 @@ fn sqlite_clean_upgrade_chain_from_empty() {
     );
 
     run_sqlite_migrations(&mut connection).expect("sqlite clean + upgrade migrations should run");
-    assert_sqlite_request_log_timing_schema(&mut connection);
-    assert_sqlite_r312_request_patch_schema(&mut connection);
-    assert_sqlite_r320_retire_native_ollama_schema(&mut connection);
+    assert_sqlite_r312_request_patch_schema(&mut connection, false);
+    assert_sqlite_request_record_schema(&mut connection);
 
     let applied_versions = connection
         .applied_migrations()
@@ -2373,6 +2601,359 @@ fn sqlite_clean_upgrade_chain_from_empty() {
             .expect("sqlite pending migrations should remain queryable"),
         "sqlite second migration run should remain fully applied"
     );
+}
+
+#[test]
+fn r41_migrations_never_clear_api_key_governance_rollups() {
+    for (name, migration) in [
+        (
+            "SQLite up",
+            include_str!("../../migrations/sqlite/2026-08-18-090000_request_record_core/up.sql"),
+        ),
+        (
+            "SQLite down",
+            include_str!("../../migrations/sqlite/2026-08-18-090000_request_record_core/down.sql"),
+        ),
+        (
+            "PostgreSQL up",
+            include_str!("../../migrations/postgres/2026-08-18-090000_request_record_core/up.sql"),
+        ),
+        (
+            "PostgreSQL down",
+            include_str!(
+                "../../migrations/postgres/2026-08-18-090000_request_record_core/down.sql"
+            ),
+        ),
+    ] {
+        for table in ["api_key_rollup_daily", "api_key_rollup_monthly"] {
+            assert!(
+                !migration.lines().any(|line| {
+                    let statement = line.trim().to_ascii_uppercase();
+                    (statement.starts_with("DELETE FROM ")
+                        || statement.starts_with("TRUNCATE TABLE "))
+                        && statement.contains(&table.to_ascii_uppercase())
+                }),
+                "{name} must preserve {table} as an active governance baseline"
+            );
+        }
+    }
+}
+
+#[test]
+fn sqlite_r41_destructive_upgrade_preserves_configuration_governance_and_restores_empty_schema() {
+    let (_temp_dir, mut connection) = open_test_sqlite_connection("r41-request-record-core.sqlite");
+    let r41 = migrate_sqlite_to_before_r41(&mut connection);
+    let fingerprint = "a".repeat(64);
+    let hmac = "b".repeat(64);
+
+    connection
+        .batch_execute(&format!(
+            "INSERT INTO api_key (
+                id, api_key_hash, key_prefix, key_last4, name, default_action,
+                is_enabled, created_at, updated_at
+             ) VALUES (4101, 'r41-hash', 'cyde', 'last', 'R4.1 key', 'ALLOW', 1, 10, 10);
+             INSERT INTO provider (
+                id, provider_key, name, is_enabled, created_at, updated_at, provider_api_key_mode
+             ) VALUES (4102, 'r41-provider', 'R4.1 provider', 1, 10, 10, 'QUEUE');
+             INSERT INTO provider_api_key (
+                id, provider_id, key_prefix, key_last4, secret_ciphertext, secret_nonce,
+                secret_format_version, secret_key_fingerprint, secret_hmac,
+                is_enabled, created_at, updated_at
+             ) VALUES (
+                4103, 4102, 'sk-r', 'last', X'01', zeroblob(24), 1,
+                '{fingerprint}', '{hmac}', 1, 10, 10
+             );
+             INSERT INTO cost_catalogs (id, name, created_at, updated_at)
+             VALUES (4104, 'R4.1 catalog', 10, 10);
+             INSERT INTO cost_catalog_versions (
+                id, catalog_id, version, currency, effective_from, is_enabled,
+                created_at, updated_at, first_used_at, is_archived
+             ) VALUES (4105, 4104, 'v1', 'USD', 1, 1, 10, 10, 1234, 0);
+             INSERT INTO model (
+                id, provider_id, cost_catalog_id, model_name, real_model_name, model_kind,
+                source_selection_mode, is_enabled, created_at, updated_at
+             ) VALUES (
+                4106, 4102, 4104, 'r41-model', 'r41-upstream', 'CHAT',
+                'EXPLICIT', 1, 10, 10
+             );
+             INSERT INTO upstream_source (
+                id, provider_id, profile_type, base_url, use_proxy,
+                chat_completions_enabled, embeddings_enabled, rerank_enabled,
+                is_enabled, is_default, created_at, updated_at
+             ) VALUES (
+                4107, 4102, 'OPENAI', 'https://example.com/v1', 0,
+                1, 1, 0, 1, 1, 10, 10
+             );
+             INSERT INTO model_source_binding (model_id, source_id, is_default, created_at, updated_at)
+             VALUES (4106, 4107, 1, 10, 10);
+             INSERT INTO request_log (
+                id, request_id, api_key_id, requested_model_name,
+                downstream_protocol, overall_status, request_received_at, completed_at,
+                is_stream, provider_id, provider_api_key_id, model_id, source_id,
+                source_selection_reason, provider_key_snapshot, provider_name_snapshot,
+                model_name_snapshot, real_model_name_snapshot, model_kind_snapshot,
+                source_profile_type_snapshot, source_base_url_snapshot, upstream_protocol,
+                created_at, updated_at
+             ) VALUES (
+                4108, '2f1cc9e5-12f7-45eb-a020-71a0b742fef2', 4101, 'r41-model',
+                'OPENAI', 'SUCCESS', 10, 20, 0, 4102, 4103, 4106, 4107,
+                'protocol_match', 'sk-r***last', 'R4.1 provider', 'r41-model',
+                'r41-upstream', 'CHAT', 'OPENAI', 'https://example.com/v1', 'OPENAI',
+                10, 20
+             );
+             INSERT INTO metric_ingested_request_log (
+                request_log_id, request_received_at, completed_at, ingested_at
+             ) VALUES (4108, 10, 20, 21);
+             INSERT INTO metric_request_rollup_minute VALUES (
+                0, 'global', 'all', NULL, 1, 1, 0, 0,
+                1, 1, 1, 1, 10, 1, 2, 3, 0, 5, 10, 10
+             );
+             INSERT INTO metric_http_status_rollup_minute VALUES (
+                0, 'global', 'all', 200, 1, 10, 10
+             );
+             INSERT INTO metric_cost_rollup_minute VALUES (
+                0, 'global', 'all', 'USD', 100, 10, 10
+             );
+             INSERT INTO api_key_rollup_daily VALUES (
+                4101, 0, 'USD', 1, 2, 3, 0, 5, 100, 20, 10, 10
+             );
+             INSERT INTO api_key_rollup_monthly VALUES (
+                4101, 0, 'USD', 1, 2, 3, 0, 5, 100, 20, 10, 10
+             );"
+        ))
+        .expect("SQLite R4.1 boundary fixture should insert");
+
+    connection
+        .run_migration(r41.as_ref())
+        .expect("SQLite R4.1 migration should run");
+    assert_sqlite_request_record_schema(&mut connection);
+
+    for table in [
+        "metric_request_rollup_minute",
+        "metric_http_status_rollup_minute",
+        "metric_cost_rollup_minute",
+    ] {
+        let count = diesel::sql_query(format!("SELECT COUNT(*) AS count FROM {table}"))
+            .get_result::<CountRow>(&mut connection)
+            .expect("R4.1 cleared table should query")
+            .count;
+        assert_eq!(count, 0, "R4.1 must clear {table}");
+    }
+    for table in ["api_key_rollup_daily", "api_key_rollup_monthly"] {
+        let count = diesel::sql_query(format!("SELECT COUNT(*) AS count FROM {table}"))
+            .get_result::<CountRow>(&mut connection)
+            .expect("R4.1 preserved governance rollup should query")
+            .count;
+        assert_eq!(count, 1, "R4.1 must preserve {table}");
+    }
+
+    let preserved = diesel::sql_query(
+        "SELECT COUNT(*) AS count
+         FROM api_key ak
+         JOIN provider p ON p.id = 4102
+         JOIN provider_api_key pk ON pk.provider_id = p.id
+         JOIN model m ON m.provider_id = p.id
+         JOIN upstream_source s ON s.provider_id = p.id
+         JOIN model_source_binding b ON b.model_id = m.id AND b.source_id = s.id
+         JOIN cost_catalogs c ON c.id = 4104
+         JOIN cost_catalog_versions v ON v.catalog_id = c.id
+         WHERE ak.id = 4101 AND v.first_used_at = 1234",
+    )
+    .get_result::<CountRow>(&mut connection)
+    .expect("R4.1 preserved configuration should query")
+    .count;
+    assert_eq!(preserved, 1);
+
+    connection
+        .batch_execute(include_str!(
+            "../../migrations/sqlite/2026-08-18-090000_request_record_core/down.sql"
+        ))
+        .expect("SQLite R4.1 down migration should restore the empty old schema");
+    assert_eq!(
+        sqlite_table_column_count(&mut connection, "request_record", "record_id"),
+        0
+    );
+    assert_eq!(
+        sqlite_table_column_count(&mut connection, "request_log", "id"),
+        1
+    );
+    let restored_rows = diesel::sql_query("SELECT COUNT(*) AS count FROM request_log")
+        .get_result::<CountRow>(&mut connection)
+        .expect("restored empty Request Log should query")
+        .count;
+    assert_eq!(restored_rows, 0, "down must not claim to recover old rows");
+
+    connection
+        .batch_execute(include_str!(
+            "../../migrations/sqlite/2026-08-18-090000_request_record_core/up.sql"
+        ))
+        .expect("SQLite R4.1 up migration should run again after down");
+    assert_sqlite_request_record_schema(&mut connection);
+}
+
+#[test]
+#[ignore = "requires a dedicated PostgreSQL 17 database"]
+fn postgres_r41_destructive_upgrade_preserves_configuration_governance_and_restores_empty_schema() {
+    let database_url = env::var(POSTGRES_SMOKE_URL_ENV).unwrap_or_else(|_| {
+        panic!("{POSTGRES_SMOKE_URL_ENV} must point to the dedicated PostgreSQL smoke database")
+    });
+    let mut connection = PgConnection::establish(&database_url)
+        .expect("dedicated PostgreSQL smoke database should be reachable");
+    assert_eq!(
+        postgres_database_name(&mut connection),
+        POSTGRES_SMOKE_DATABASE
+    );
+    rebuild_postgres_public_schema(&mut connection);
+
+    let test_result = catch_unwind(AssertUnwindSafe(|| {
+        let r41 = migrate_postgres_to_before_r41(&mut connection);
+        let fingerprint = "a".repeat(64);
+        let hmac = "b".repeat(64);
+        connection
+            .batch_execute(&format!(
+                r#"
+                INSERT INTO api_key (
+                    id, api_key_hash, key_prefix, key_last4, name, default_action,
+                    is_enabled, created_at, updated_at
+                ) VALUES (4101, 'r41-hash', 'cyde', 'last', 'R4.1 key', 'ALLOW', TRUE, 10, 10);
+                INSERT INTO provider (
+                    id, provider_key, name, is_enabled, created_at, updated_at,
+                    provider_api_key_mode
+                ) VALUES (4102, 'r41-provider', 'R4.1 provider', TRUE, 10, 10, 'QUEUE');
+                INSERT INTO provider_api_key (
+                    id, provider_id, key_prefix, key_last4, secret_ciphertext, secret_nonce,
+                    secret_format_version, secret_key_fingerprint, secret_hmac,
+                    is_enabled, created_at, updated_at
+                ) VALUES (
+                    4103, 4102, 'sk-r', 'last', decode('01', 'hex'),
+                    decode('000000000000000000000000000000000000000000000000', 'hex'),
+                    1, '{fingerprint}', '{hmac}', TRUE, 10, 10
+                );
+                INSERT INTO cost_catalogs (id, name, created_at, updated_at)
+                VALUES (4104, 'R4.1 catalog', 10, 10);
+                INSERT INTO cost_catalog_versions (
+                    id, catalog_id, version, currency, effective_from, is_enabled,
+                    created_at, updated_at, first_used_at, is_archived
+                ) VALUES (4105, 4104, 'v1', 'USD', 1, TRUE, 10, 10, 1234, FALSE);
+                INSERT INTO model (
+                    id, provider_id, cost_catalog_id, model_name, real_model_name, model_kind,
+                    source_selection_mode, is_enabled, created_at, updated_at
+                ) VALUES (
+                    4106, 4102, 4104, 'r41-model', 'r41-upstream', 'CHAT',
+                    'EXPLICIT', TRUE, 10, 10
+                );
+                INSERT INTO upstream_source (
+                    id, provider_id, profile_type, base_url, use_proxy,
+                    chat_completions_enabled, embeddings_enabled, rerank_enabled,
+                    is_enabled, is_default, created_at, updated_at
+                ) VALUES (
+                    4107, 4102, 'OPENAI', 'https://example.com/v1', FALSE,
+                    TRUE, TRUE, FALSE, TRUE, TRUE, 10, 10
+                );
+                INSERT INTO model_source_binding (
+                    model_id, source_id, is_default, created_at, updated_at
+                ) VALUES (4106, 4107, TRUE, 10, 10);
+                INSERT INTO request_log (
+                    id, request_id, api_key_id, requested_model_name,
+                    downstream_protocol, overall_status, request_received_at, completed_at,
+                    is_stream, provider_id, provider_api_key_id, model_id, source_id,
+                    source_selection_reason, provider_key_snapshot, provider_name_snapshot,
+                    model_name_snapshot, real_model_name_snapshot, model_kind_snapshot,
+                    source_profile_type_snapshot, source_base_url_snapshot, upstream_protocol,
+                    created_at, updated_at
+                ) VALUES (
+                    4108, '2f1cc9e5-12f7-45eb-a020-71a0b742fef2', 4101, 'r41-model',
+                    'OPENAI', 'SUCCESS', 10, 20, FALSE, 4102, 4103, 4106, 4107,
+                    'protocol_match', 'sk-r***last', 'R4.1 provider', 'r41-model',
+                    'r41-upstream', 'CHAT', 'OPENAI', 'https://example.com/v1', 'OPENAI',
+                    10, 20
+                );
+                INSERT INTO metric_ingested_request_log (
+                    request_log_id, request_received_at, completed_at, ingested_at
+                ) VALUES (4108, 10, 20, 21);
+                INSERT INTO metric_request_rollup_minute VALUES (
+                    0, 'global', 'all', NULL, 1, 1, 0, 0,
+                    1, 1, 1, 1, 10, 1, 2, 3, 0, 5, 10, 10
+                );
+                INSERT INTO metric_http_status_rollup_minute VALUES (
+                    0, 'global', 'all', 200, 1, 10, 10
+                );
+                INSERT INTO metric_cost_rollup_minute VALUES (
+                    0, 'global', 'all', 'USD', 100, 10, 10
+                );
+                INSERT INTO api_key_rollup_daily VALUES (
+                    4101, 0, 'USD', 1, 2, 3, 0, 5, 100, 20, 10, 10
+                );
+                INSERT INTO api_key_rollup_monthly VALUES (
+                    4101, 0, 'USD', 1, 2, 3, 0, 5, 100, 20, 10, 10
+                );
+                "#
+            ))
+            .expect("PostgreSQL R4.1 boundary fixture should insert");
+
+        connection
+            .run_migration(r41.as_ref())
+            .expect("PostgreSQL R4.1 migration should run");
+        assert_postgres_request_record_schema(&mut connection);
+
+        for table in [
+            "metric_request_rollup_minute",
+            "metric_http_status_rollup_minute",
+            "metric_cost_rollup_minute",
+        ] {
+            let count = diesel::sql_query(format!("SELECT COUNT(*) AS count FROM {table}"))
+                .get_result::<CountRow>(&mut connection)
+                .expect("R4.1 cleared PostgreSQL table should query")
+                .count;
+            assert_eq!(count, 0, "R4.1 must clear {table}");
+        }
+        for table in ["api_key_rollup_daily", "api_key_rollup_monthly"] {
+            let count = diesel::sql_query(format!("SELECT COUNT(*) AS count FROM {table}"))
+                .get_result::<CountRow>(&mut connection)
+                .expect("R4.1 preserved PostgreSQL governance rollup should query")
+                .count;
+            assert_eq!(count, 1, "R4.1 must preserve {table}");
+        }
+
+        let preserved = diesel::sql_query(
+            "SELECT COUNT(*) AS count
+             FROM api_key ak
+             JOIN provider p ON p.id = 4102
+             JOIN provider_api_key pk ON pk.provider_id = p.id
+             JOIN model m ON m.provider_id = p.id
+             JOIN upstream_source s ON s.provider_id = p.id
+             JOIN model_source_binding b ON b.model_id = m.id AND b.source_id = s.id
+             JOIN cost_catalogs c ON c.id = 4104
+             JOIN cost_catalog_versions v ON v.catalog_id = c.id
+             WHERE ak.id = 4101 AND v.first_used_at = 1234",
+        )
+        .get_result::<CountRow>(&mut connection)
+        .expect("R4.1 preserved PostgreSQL configuration should query")
+        .count;
+        assert_eq!(preserved, 1);
+
+        connection
+            .batch_execute(include_str!(
+                "../../migrations/postgres/2026-08-18-090000_request_record_core/down.sql"
+            ))
+            .expect("PostgreSQL R4.1 down migration should restore the empty old schema");
+        let restored_rows = diesel::sql_query("SELECT COUNT(*) AS count FROM request_log")
+            .get_result::<CountRow>(&mut connection)
+            .expect("restored empty PostgreSQL Request Log should query")
+            .count;
+        assert_eq!(restored_rows, 0, "down must not claim to recover old rows");
+
+        connection
+            .batch_execute(include_str!(
+                "../../migrations/postgres/2026-08-18-090000_request_record_core/up.sql"
+            ))
+            .expect("PostgreSQL R4.1 up migration should run again after down");
+        assert_postgres_request_record_schema(&mut connection);
+    }));
+    rebuild_postgres_public_schema(&mut connection);
+    if let Err(payload) = test_result {
+        resume_unwind(payload);
+    }
 }
 
 #[test]
@@ -2570,6 +3151,9 @@ fn sqlite_r320_failed_cutover_rolls_back_sources_logs_and_schema() {
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending SQLite migrations should load");
+    let _r41 = pending
+        .pop()
+        .expect("R4.1 SQLite migration should be pending");
     let r320 = pending
         .pop()
         .expect("R3.20 SQLite migration should be pending");
@@ -2648,6 +3232,9 @@ fn sqlite_r320_destructive_upgrade_retires_ollama_and_preserves_mixed_business_d
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending SQLite migrations should load");
+    let _r41 = pending
+        .pop()
+        .expect("R4.1 SQLite migration should be pending");
     let r320 = pending
         .pop()
         .expect("R3.20 SQLite migration should be pending");
@@ -2887,6 +3474,9 @@ fn sqlite_r310_source_migration_preserves_rows_and_enforces_source_contract() {
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("pending sqlite migrations should load");
+    let _r41 = pending
+        .pop()
+        .expect("R4.1 sqlite migration should be pending");
     let _r320 = pending
         .pop()
         .expect("R3.20 sqlite migration should be pending");
@@ -2976,7 +3566,7 @@ fn sqlite_r310_source_migration_preserves_rows_and_enforces_source_contract() {
     connection
         .run_migration(r312.as_ref())
         .expect("R3.12 sqlite migration should run");
-    assert_sqlite_r312_request_patch_schema(&mut connection);
+    assert_sqlite_r312_request_patch_schema(&mut connection, true);
     let migrated_suffix = diesel::sql_query(
         "SELECT resolved_patch_suffix AS value
          FROM request_log WHERE id = 32",
@@ -3243,7 +3833,7 @@ fn sqlite_r39_destructive_upgrade_clears_execution_domain_and_preserves_governan
 fn sqlite_request_log_protocol_boundary_upgrade_clears_history_and_enforces_domains() {
     let (_temp_dir, mut connection) =
         open_test_sqlite_connection("request-log-protocol-upgrade.sqlite");
-    run_sqlite_migrations(&mut connection).expect("sqlite migrations should run");
+    let _r41 = migrate_sqlite_to_before_r41(&mut connection);
 
     connection
         .batch_execute(include_str!(
@@ -3360,7 +3950,7 @@ fn sqlite_request_log_protocol_boundary_upgrade_clears_history_and_enforces_doma
 fn sqlite_request_identity_upgrade_is_destructive_constrained_and_preserves_rollups() {
     let (_temp_dir, mut connection) =
         open_test_sqlite_connection("request-log-identity-upgrade.sqlite");
-    run_sqlite_migrations(&mut connection).expect("sqlite migrations should run");
+    let _r41 = migrate_sqlite_to_before_r41(&mut connection);
 
     connection
         .batch_execute(include_str!(
@@ -3517,6 +4107,9 @@ fn sqlite_request_log_timing_upgrade_preserves_body_timing_and_round_trips() {
     let mut migrations = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("sqlite upgrade migrations should load");
+    let _r41 = migrations
+        .pop()
+        .expect("R4.1 sqlite migration should exist");
     let _r320 = migrations
         .pop()
         .expect("R3.20 sqlite migration should exist");
@@ -4256,11 +4849,8 @@ fn postgres_clean_upgrade_chain_from_empty() {
 
         run_postgres_migrations(&mut connection)
             .expect("postgres clean + upgrade migrations should run");
-        assert_postgres_request_log_protocol_schema(&mut connection, false);
-        assert_postgres_request_identity_schema(&mut connection);
-        assert_postgres_request_log_timing_schema(&mut connection);
-        assert_postgres_r312_request_patch_schema(&mut connection);
-        assert_postgres_r320_retire_native_ollama_schema(&mut connection);
+        assert_postgres_r312_request_patch_schema(&mut connection, false);
+        assert_postgres_request_record_schema(&mut connection);
 
         let applied_versions = connection
             .applied_migrations()
@@ -4834,7 +5424,7 @@ fn postgres_r310_source_migration_preserves_rows_and_enforces_source_contract() 
         connection
             .run_migration(r312.as_ref())
             .expect("R3.12 postgres migration should run");
-        assert_postgres_r312_request_patch_schema(&mut connection);
+        assert_postgres_r312_request_patch_schema(&mut connection, true);
         let migrated_suffix = diesel::sql_query(
             "SELECT resolved_patch_suffix AS value
              FROM request_log WHERE id = 32",

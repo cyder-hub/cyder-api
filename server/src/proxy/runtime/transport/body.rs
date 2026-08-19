@@ -19,7 +19,7 @@ use super::lifecycle::{ProxyTerminationCause, ProxyTerminationCoordinator, Total
 use crate::{
     proxy::{
         ResponseVisibility, ResponseVisibilityTracker, cancellation::ProxyCancellationContext,
-        logging::RequestLogContext, runtime::log_writer::finalize_cancelled_log_context,
+        logging::RequestEvidenceContext, runtime::log_writer::finalize_cancelled_evidence_context,
     },
     service::{app_state::AppState, cache::types::CacheCostCatalogVersion},
 };
@@ -151,7 +151,7 @@ impl BodyCancellationFinalizer {
     fn new(
         app_state: Arc<AppState>,
         cancellation: ProxyCancellationContext,
-        context: Arc<TokioMutex<RequestLogContext>>,
+        context: Arc<TokioMutex<RequestEvidenceContext>>,
         url: String,
         status_code: StatusCode,
         cost_catalog_version: Option<CacheCostCatalogVersion>,
@@ -160,7 +160,7 @@ impl BodyCancellationFinalizer {
         let stop = CancellationToken::new();
         let task_stop = stop.clone();
         let task_app_state = Arc::clone(&app_state);
-        app_state.infra.spawn_background_task(async move {
+        app_state.infra.spawn_request_cleanup(async move {
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {
@@ -170,7 +170,7 @@ impl BodyCancellationFinalizer {
                             response_visibility.current(),
                         )
                         .await;
-                    finalize_cancelled_log_context(
+                    finalize_cancelled_evidence_context(
                         &task_app_state,
                         &context,
                         &url,
@@ -229,7 +229,7 @@ impl GuardedBodyStream {
         coordinator: ProxyTerminationCoordinator,
         receiver: mpsc::Receiver<BodyFrame>,
         worker: JoinHandle<()>,
-        log_context: Arc<TokioMutex<RequestLogContext>>,
+        evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
         url: String,
         status_code: axum::http::StatusCode,
         cost_catalog_version: Option<CacheCostCatalogVersion>,
@@ -240,7 +240,7 @@ impl GuardedBodyStream {
         let cancellation_finalizer = BodyCancellationFinalizer::new(
             app_state,
             cancellation.clone(),
-            log_context.clone(),
+            evidence_context.clone(),
             url,
             status_code,
             cost_catalog_version,
@@ -297,7 +297,7 @@ impl GuardedBodyStream {
             }
         }
         // Dropping a JoinHandle detaches the cleanup owner. Aborting it here
-        // can strand a claimed request log or API-key lease.
+        // can strand terminal evidence cleanup or the API-key lease owner.
         self.worker.take();
         Some(io::Error::new(kind, message))
     }
@@ -363,7 +363,8 @@ impl Drop for GuardedBodyStream {
         self.cancellation.cancel_now(self.drop_reason.clone());
         // Let the cancellation-aware worker observe the token, emit its final
         // transform summary, and drop its upstream response/lease owner. The
-        // request-log cancellation finalizer remains the exactly-once owner.
+        // cancellation finalizer remains the terminal cleanup owner; the
+        // RequestEvidenceHandle CAS guarantees a single submission.
         self.worker.take();
     }
 }

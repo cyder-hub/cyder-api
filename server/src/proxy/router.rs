@@ -17,15 +17,13 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::{
     ingress::client_identity::{ClientIdentityResolver, proxy_client_identity_middleware},
-    schema::enum_def::DownstreamProtocol,
+    schema::enum_def::{DownstreamProtocol, RequestOperation},
     service::app_state::{AppState, StateRouter, create_state_router},
 };
 
 use super::gemini::handle_gemini_request;
 use super::handlers::{list_models_handler, openai_utility_handler};
-use super::request_context::{
-    ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID, derive_request_operation_kind,
-};
+use super::request_context::{ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID};
 use super::unified::unified_proxy_handler;
 use super::{
     ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ResponseVisibility,
@@ -110,7 +108,10 @@ fn generation_route(downstream_protocol: DownstreamProtocol) -> MethodRouter<Arc
     )
 }
 
-fn openai_utility_route(downstream_path: &'static str) -> MethodRouter<Arc<AppState>> {
+fn openai_utility_route(
+    downstream_path: &'static str,
+    request_operation: RequestOperation,
+) -> MethodRouter<Arc<AppState>> {
     post(
         move |State(app_state),
               query: Result<Query<QueryParams>, QueryRejection>,
@@ -118,7 +119,14 @@ fn openai_utility_route(downstream_path: &'static str) -> MethodRouter<Arc<AppSt
             let adapter = protocol_adapter(&request, DownstreamProtocol::Openai);
             let result = match query {
                 Ok(Query(QueryParams(params))) => {
-                    openai_utility_handler(app_state, params, request, downstream_path).await
+                    openai_utility_handler(
+                        app_state,
+                        params,
+                        request,
+                        downstream_path,
+                        request_operation,
+                    )
+                    .await
                 }
                 Err(_) => Err(extractor_rejection_error("query")),
             };
@@ -156,13 +164,17 @@ fn add_generation_routes(
 
 fn add_openai_utility_routes(
     router: StateRouter,
-    paths: &[(&'static str, &'static str)],
+    paths: &[(&'static str, &'static str, RequestOperation)],
 ) -> StateRouter {
-    paths
-        .iter()
-        .fold(router, |router, (route_path, downstream_path)| {
-            router.route(route_path, openai_utility_route(downstream_path))
-        })
+    paths.iter().fold(
+        router,
+        |router, (route_path, downstream_path, operation)| {
+            router.route(
+                route_path,
+                openai_utility_route(downstream_path, *operation),
+            )
+        },
+    )
 }
 
 fn nest_router_variants(
@@ -209,7 +221,10 @@ fn create_openai_router() -> StateRouter {
     );
     let router = add_openai_utility_routes(
         router,
-        &[("/embeddings", "embeddings"), ("/rerank", "rerank")],
+        &[
+            ("/embeddings", "embeddings", RequestOperation::Embedding),
+            ("/rerank", "rerank", RequestOperation::Rerank),
+        ],
     )
     .route("/models", models_route(DownstreamProtocol::Openai));
 
@@ -326,7 +341,6 @@ async fn request_identity_middleware(mut request: Request<Body>, next: Next) -> 
         .map(|uri| &uri.0)
         .unwrap_or_else(|| request.uri());
     let request_path = request_uri.path().to_string();
-    let operation_kind = derive_request_operation_kind(&request_path);
     let query_param_count = request_uri
         .query()
         .map(|query| {
@@ -345,7 +359,6 @@ async fn request_identity_middleware(mut request: Request<Body>, next: Next) -> 
         crate::debug_event!(
             "proxy.request_received",
             request_path = &request_path,
-            operation_kind = &operation_kind,
             query_param_count = query_param_count,
             client_request_id = &request_context.client_request_id,
         );
@@ -423,9 +436,13 @@ mod tests {
     use crate::controller::handle_404;
     use crate::database::TestDatabase;
     use crate::database::api_key::{ApiKey, CreateApiKeyPayload};
-    use crate::database::request_log::{RequestLog, RequestLogQueryPayload};
+    use crate::database::request_record::{
+        RequestRecordListFilters, RequestRecordListQuery, RequestRecordRepository,
+    };
     use crate::ingress::client_identity::ClientIdentityResolver;
-    use crate::schema::enum_def::{Action, DownstreamProtocol};
+    use crate::schema::enum_def::{
+        Action, DownstreamProtocol, RequestOperation, RequestRecordStatus,
+    };
     use crate::service::admin::auth::LoginError;
     use crate::service::app_state::{create_state_router, create_test_app_state};
 
@@ -685,12 +702,12 @@ mod tests {
             .await;
             assert!(!body.to_string().contains("%FF"));
 
-            app_state.flush_proxy_logs().await;
+            app_state.flush_request_records().await;
             assert!(
-                RequestLog::list_full(&database, RequestLogQueryPayload::default())
+                RequestRecordRepository::list(&database, RequestRecordListQuery::default())
                     .await
-                    .expect("request logs should be queryable")
-                    .list
+                    .expect("request records should be queryable")
+                    .items
                     .is_empty(),
                 "extractor rejections must happen before request persistence"
             );
@@ -1026,14 +1043,14 @@ mod tests {
                 .await;
             }
 
-            app_state.flush_proxy_logs().await;
+            app_state.flush_request_records().await;
             assert!(
-                RequestLog::list_full(&database, RequestLogQueryPayload::default())
+                RequestRecordRepository::list(&database, RequestRecordListQuery::default())
                     .await
-                    .expect("request logs should be queryable")
-                    .list
+                    .expect("request records should be queryable")
+                    .items
                     .is_empty(),
-                "method and authentication rejection must happen before request logging"
+                "method and authentication rejection must happen before RequestRecord creation"
             );
         })
         .await;
@@ -1147,15 +1164,30 @@ mod tests {
                 .await;
             }
 
-            app_state.flush_proxy_logs().await;
-            assert!(
-                RequestLog::list_full(&database, RequestLogQueryPayload::default())
-                    .await
-                    .expect("request logs should be queryable")
-                    .list
-                    .is_empty(),
-                "route/auth/method rejections and local Models must not enter generation logging"
-            );
+            app_state.flush_request_records().await;
+            let records = RequestRecordRepository::list(
+                &database,
+                RequestRecordListQuery {
+                    filters: RequestRecordListFilters {
+                        operation: Some(RequestOperation::ModelsList),
+                        ..Default::default()
+                    },
+                    limit: Some(10),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("Anthropic Models List records should be queryable")
+            .items;
+            assert_eq!(records.len(), 2);
+            assert!(records.iter().all(|record| {
+                record.downstream_protocol == DownstreamProtocol::Anthropic
+                    && record.status == RequestRecordStatus::Success
+                    && record.provider_id.is_none()
+                    && record.model_id.is_none()
+                    && record.source_id.is_none()
+                    && record.provider_key_id.is_none()
+            }));
             assert_eq!(
                 app_state.secret_encryption.decrypt_call_count(),
                 0,
@@ -1331,15 +1363,30 @@ mod tests {
                 .await;
             }
 
-            app_state.flush_proxy_logs().await;
-            assert!(
-                RequestLog::list_full(&database, RequestLogQueryPayload::default())
-                    .await
-                    .expect("request logs should be queryable")
-                    .list
-                    .is_empty(),
-                "local Models and route/action/method/auth rejection must not create Proxy logs"
-            );
+            app_state.flush_request_records().await;
+            let records = RequestRecordRepository::list(
+                &database,
+                RequestRecordListQuery {
+                    filters: RequestRecordListFilters {
+                        operation: Some(RequestOperation::ModelsList),
+                        ..Default::default()
+                    },
+                    limit: Some(10),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("Gemini Models List records should be queryable")
+            .items;
+            assert_eq!(records.len(), 3);
+            assert!(records.iter().all(|record| {
+                record.downstream_protocol == DownstreamProtocol::Gemini
+                    && record.status == RequestRecordStatus::Success
+                    && record.provider_id.is_none()
+                    && record.model_id.is_none()
+                    && record.source_id.is_none()
+                    && record.provider_key_id.is_none()
+            }));
             assert_eq!(
                 app_state.secret_encryption.decrypt_call_count(),
                 0,
@@ -1405,14 +1452,14 @@ mod tests {
                 );
             }
 
-            app_state.flush_proxy_logs().await;
+            app_state.flush_request_records().await;
             assert!(
-                RequestLog::list_full(&database, RequestLogQueryPayload::default())
+                RequestRecordRepository::list(&database, RequestRecordListQuery::default())
                     .await
-                    .expect("request logs should be queryable")
-                    .list
+                    .expect("request records should be queryable")
+                    .items
                     .is_empty(),
-                "unknown Ollama paths must not enter proxy logging"
+                "unknown Ollama paths must not create RequestRecord"
             );
             assert_eq!(
                 app_state.secret_encryption.decrypt_call_count(),

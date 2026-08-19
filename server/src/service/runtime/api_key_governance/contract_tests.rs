@@ -127,12 +127,12 @@ async fn assert_concurrency_release_contract(store: Arc<dyn ApiKeyRuntimeStore>)
     assert!(admitted_after_release.is_some());
 }
 
-async fn assert_lease_expiry_contract(store: Arc<dyn ApiKeyRuntimeStore>) {
+async fn assert_lease_expiry_contract(store: Arc<dyn ApiKeyRuntimeStore>, expiry_wait: Duration) {
     let api_key = CacheApiKey {
         max_concurrent_requests: Some(1),
         ..cache_api_key(7)
     };
-    let now_ms = 1_744_000_000_000;
+    let now_ms = chrono::Utc::now().timestamp_millis();
     let baseline = empty_baseline(now_ms);
 
     let _lease = store
@@ -149,7 +149,7 @@ async fn assert_lease_expiry_contract(store: Arc<dyn ApiKeyRuntimeStore>) {
         1
     );
 
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    tokio::time::sleep(expiry_wait).await;
 
     let snapshot = store
         .snapshot(api_key.id)
@@ -448,9 +448,12 @@ async fn memory_store_enforces_concurrency_and_release_idempotency() {
 
 #[tokio::test]
 async fn memory_store_expired_request_lease_stops_counting_as_current_concurrency() {
-    assert_lease_expiry_contract(Arc::new(MemoryApiKeyRuntimeStore::with_request_lease_ttl(
-        Duration::from_millis(20),
-    )))
+    assert_lease_expiry_contract(
+        Arc::new(MemoryApiKeyRuntimeStore::with_request_lease_ttl(
+            Duration::from_millis(20),
+        )),
+        Duration::from_millis(80),
+    )
     .await;
 }
 
@@ -483,7 +486,11 @@ async fn redis_store_expired_request_lease_stops_counting_as_current_concurrency
     let Some(pool) = redis_pool_or_skip().await else {
         return;
     };
-    assert_lease_expiry_contract(Arc::new(redis_store(pool, Duration::from_millis(20)))).await;
+    assert_lease_expiry_contract(
+        Arc::new(redis_store(pool, Duration::from_millis(500))),
+        Duration::from_millis(600),
+    )
+    .await;
 }
 
 #[tokio::test]

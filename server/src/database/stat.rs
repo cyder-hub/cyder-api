@@ -5,7 +5,7 @@ use crate::db_object;
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use diesel::QueryableByName;
-use diesel::dsl::{count_star, sum};
+use diesel::dsl::count_star;
 use diesel::prelude::*;
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Double, Nullable, Text};
@@ -20,36 +20,6 @@ db_object! {
     }
 }
 
-#[derive(Queryable, QueryableByName, Debug)]
-pub struct RequestLogEntryForStats {
-    // from request_log
-    #[diesel(sql_type = BigInt)]
-    pub created_at: i64,
-    #[diesel(sql_type = BigInt)]
-    pub provider_id: i64,
-    #[diesel(sql_type = BigInt)]
-    pub model_id: i64,
-    #[diesel(sql_type = Nullable<diesel::sql_types::Integer>)]
-    pub total_input_tokens: Option<i32>,
-    #[diesel(sql_type = Nullable<diesel::sql_types::Integer>)]
-    pub total_output_tokens: Option<i32>,
-    #[diesel(sql_type = Nullable<diesel::sql_types::Integer>)]
-    pub reasoning_tokens: Option<i32>,
-    #[diesel(sql_type = Nullable<diesel::sql_types::Integer>)]
-    pub total_tokens: Option<i32>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    pub estimated_cost_nanos: Option<i64>,
-    #[diesel(sql_type = Nullable<Text>)]
-    pub estimated_cost_currency: Option<String>,
-    // from joined tables
-    #[diesel(sql_type = Nullable<Text>)]
-    pub provider_key: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
-    pub model_name: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
-    pub real_model_name: Option<String>,
-}
-
 #[derive(Serialize, Debug, Default)]
 pub struct SystemOverviewStats {
     pub providers_count: i64,
@@ -58,7 +28,7 @@ pub struct SystemOverviewStats {
 }
 
 #[derive(Serialize, Debug, Default)]
-pub struct TodayRequestLogStats {
+pub struct TodayRequestRecordStats {
     pub requests_count: i64,
     pub total_input_tokens: i64,
     pub total_output_tokens: i64,
@@ -119,6 +89,20 @@ struct CostByCurrencyRow {
     currency: String,
     #[diesel(sql_type = BigInt)]
     total_cost_nanos: i64,
+}
+
+#[derive(QueryableByName, Debug)]
+struct TodayRequestSummaryRow {
+    #[diesel(sql_type = BigInt)]
+    request_count: i64,
+    #[diesel(sql_type = BigInt)]
+    total_input_tokens: i64,
+    #[diesel(sql_type = BigInt)]
+    total_output_tokens: i64,
+    #[diesel(sql_type = BigInt)]
+    total_reasoning_tokens: i64,
+    #[diesel(sql_type = BigInt)]
+    total_tokens: i64,
 }
 
 #[derive(QueryableByName, Debug)]
@@ -464,33 +448,37 @@ pub async fn get_dashboard_overview_stats(
         .await
 }
 
-pub async fn get_today_request_log_stats(
+pub async fn get_today_request_record_stats(
     database: &DatabaseRuntime,
     timezone: Option<&str>,
-) -> DbResult<TodayRequestLogStats> {
+) -> DbResult<TodayRequestRecordStats> {
     let start_of_today = start_of_today_timestamp_ms(timezone)?;
     database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 match connection {
                     RuntimeConnection::Postgres(conn) => {
-                        use crate::database::_postgres_schema::*;
-                        let summary_query = request_log::table
-                            .filter(request_log::dsl::request_received_at.ge(start_of_today))
-                            .select((
-                                count_star(),
-                                sum(request_log::dsl::total_input_tokens),
-                                sum(request_log::dsl::total_output_tokens),
-                                sum(request_log::dsl::reasoning_tokens),
-                                sum(request_log::dsl::total_tokens),
-                            ));
-                        let row: (i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>) =
-                            diesel_async::RunQueryDsl::first(summary_query, &mut **conn).await?;
+                        let summary_query = sql_query(
+                            "SELECT
+                                CAST(COUNT(*) AS BIGINT) AS request_count,
+                                CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
+                                CAST(COALESCE(SUM(total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
+                                CAST(COALESCE(SUM(reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
+                                CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens
+                             FROM request_record
+                             WHERE received_at >= $1",
+                        )
+                        .bind::<BigInt, _>(start_of_today);
+                        let row = diesel_async::RunQueryDsl::get_result::<TodayRequestSummaryRow>(
+                            summary_query,
+                            &mut **conn,
+                        )
+                        .await?;
                         let cost_query = sql_query(
                             "SELECT estimated_cost_currency AS currency,
                                     CAST(SUM(estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
-                             FROM request_log
-                             WHERE request_received_at >= $1
+                             FROM request_record
+                             WHERE received_at >= $1
                                AND estimated_cost_nanos IS NOT NULL
                                AND estimated_cost_currency IS NOT NULL
                              GROUP BY estimated_cost_currency",
@@ -501,12 +489,12 @@ pub async fn get_today_request_log_stats(
                             &mut **conn,
                         )
                         .await?;
-                        Ok(TodayRequestLogStats {
-                            requests_count: row.0,
-                            total_input_tokens: row.1.unwrap_or(0),
-                            total_output_tokens: row.2.unwrap_or(0),
-                            total_reasoning_tokens: row.3.unwrap_or(0),
-                            total_tokens: row.4.unwrap_or(0),
+                        Ok(TodayRequestRecordStats {
+                            requests_count: row.request_count,
+                            total_input_tokens: row.total_input_tokens,
+                            total_output_tokens: row.total_output_tokens,
+                            total_reasoning_tokens: row.total_reasoning_tokens,
+                            total_tokens: row.total_tokens,
                             total_cost: costs
                                 .into_iter()
                                 .map(|row| (row.currency, row.total_cost_nanos))
@@ -514,23 +502,27 @@ pub async fn get_today_request_log_stats(
                         })
                     }
                     RuntimeConnection::Sqlite(conn) => {
-                        use crate::database::_sqlite_schema::*;
-                        let summary_query = request_log::table
-                            .filter(request_log::dsl::request_received_at.ge(start_of_today))
-                            .select((
-                                count_star(),
-                                sum(request_log::dsl::total_input_tokens),
-                                sum(request_log::dsl::total_output_tokens),
-                                sum(request_log::dsl::reasoning_tokens),
-                                sum(request_log::dsl::total_tokens),
-                            ));
-                        let row: (i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>) =
-                            diesel_async::RunQueryDsl::first(summary_query, &mut **conn).await?;
+                        let summary_query = sql_query(
+                            "SELECT
+                                CAST(COUNT(*) AS BIGINT) AS request_count,
+                                CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
+                                CAST(COALESCE(SUM(total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
+                                CAST(COALESCE(SUM(reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
+                                CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens
+                             FROM request_record
+                             WHERE received_at >= ?",
+                        )
+                        .bind::<BigInt, _>(start_of_today);
+                        let row = diesel_async::RunQueryDsl::get_result::<TodayRequestSummaryRow>(
+                            summary_query,
+                            &mut **conn,
+                        )
+                        .await?;
                         let cost_query = sql_query(
                             "SELECT estimated_cost_currency AS currency,
                                     CAST(SUM(estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
-                             FROM request_log
-                             WHERE request_received_at >= ?
+                             FROM request_record
+                             WHERE received_at >= ?
                                AND estimated_cost_nanos IS NOT NULL
                                AND estimated_cost_currency IS NOT NULL
                              GROUP BY estimated_cost_currency",
@@ -541,12 +533,12 @@ pub async fn get_today_request_log_stats(
                             &mut **conn,
                         )
                         .await?;
-                        Ok(TodayRequestLogStats {
-                            requests_count: row.0,
-                            total_input_tokens: row.1.unwrap_or(0),
-                            total_output_tokens: row.2.unwrap_or(0),
-                            total_reasoning_tokens: row.3.unwrap_or(0),
-                            total_tokens: row.4.unwrap_or(0),
+                        Ok(TodayRequestRecordStats {
+                            requests_count: row.request_count,
+                            total_input_tokens: row.total_input_tokens,
+                            total_output_tokens: row.total_output_tokens,
+                            total_reasoning_tokens: row.total_reasoning_tokens,
+                            total_tokens: row.total_tokens,
                             total_cost: costs
                                 .into_iter()
                                 .map(|row| (row.currency, row.total_cost_nanos))
@@ -565,7 +557,7 @@ pub async fn get_dashboard_today_stats(
 ) -> DbResult<DashboardTodayStats> {
     let start_of_today = start_of_today_timestamp_ms(timezone)?;
     let aggregate = load_dashboard_today_aggregate(database, start_of_today).await?;
-    let today = get_today_request_log_stats(database, timezone).await?;
+    let today = get_today_request_record_stats(database, timezone).await?;
     Ok(DashboardTodayStats {
         request_count: aggregate.request_count,
         success_count: aggregate.success_count,
@@ -601,58 +593,51 @@ async fn load_dashboard_today_aggregate(
                         let query = sql_query(
                             "SELECT
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(CASE WHEN CAST(overall_status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS BIGINT) AS success_count,
-                                CAST(COALESCE(SUM(CASE WHEN CAST(overall_status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS BIGINT) AS error_count,
+                                CAST(COALESCE(SUM(CASE WHEN CAST(status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS BIGINT) AS success_count,
+                                CAST(COALESCE(SUM(CASE WHEN CAST(status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS BIGINT) AS error_count,
                                 CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
                                 CAST(COALESCE(SUM(total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
                                 CAST(COALESCE(SUM(reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
                                 CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens,
                                 CAST(AVG(CASE
-                                    WHEN upstream_request_sent_at IS NOT NULL
-                                    AND first_response_body_at IS NOT NULL
-                                    AND first_response_body_at >= upstream_request_sent_at
-                                    THEN (first_response_body_at - upstream_request_sent_at)::DOUBLE PRECISION
+                                    WHEN upstream_request_sent_after_ms IS NOT NULL
+                                    AND first_response_body_after_ms IS NOT NULL
+                                    AND first_response_body_after_ms >= upstream_request_sent_after_ms
+                                    THEN (first_response_body_after_ms - upstream_request_sent_after_ms)::DOUBLE PRECISION
                                     ELSE NULL
                                 END) AS DOUBLE PRECISION) AS avg_time_to_first_response_body_ms,
                                 CAST(COUNT(CASE
-                                    WHEN upstream_request_sent_at IS NOT NULL
-                                    AND first_response_body_at IS NOT NULL
-                                    AND first_response_body_at >= upstream_request_sent_at
+                                    WHEN upstream_request_sent_after_ms IS NOT NULL
+                                    AND first_response_body_after_ms IS NOT NULL
+                                    AND first_response_body_after_ms >= upstream_request_sent_after_ms
                                     THEN 1 ELSE NULL
                                 END) AS BIGINT) AS time_to_first_response_body_sample_count,
                                 CAST(AVG(CASE
-                                    WHEN is_stream = TRUE
-                                    AND upstream_request_sent_at IS NOT NULL
-                                    AND first_token_at IS NOT NULL
-                                    AND first_token_at >= upstream_request_sent_at
-                                    THEN (first_token_at - upstream_request_sent_at)::DOUBLE PRECISION
+                                    WHEN CAST(stream_mode AS TEXT) = 'STREAMING'
+                                    AND upstream_request_sent_after_ms IS NOT NULL
+                                    AND first_token_after_ms IS NOT NULL
+                                    AND first_token_after_ms >= upstream_request_sent_after_ms
+                                    THEN (first_token_after_ms - upstream_request_sent_after_ms)::DOUBLE PRECISION
                                     ELSE NULL
                                 END) AS DOUBLE PRECISION) AS avg_ttft_ms,
                                 CAST(COUNT(CASE
-                                    WHEN is_stream = TRUE
-                                    AND upstream_request_sent_at IS NOT NULL
-                                    AND first_token_at IS NOT NULL
-                                    AND first_token_at >= upstream_request_sent_at
+                                    WHEN CAST(stream_mode AS TEXT) = 'STREAMING'
+                                    AND upstream_request_sent_after_ms IS NOT NULL
+                                    AND first_token_after_ms IS NOT NULL
+                                    AND first_token_after_ms >= upstream_request_sent_after_ms
                                     THEN 1 ELSE NULL
                                 END) AS BIGINT) AS ttft_sample_count,
                                 CAST(AVG(CASE
-                                    WHEN upstream_request_sent_at IS NOT NULL
-                                     AND completed_at IS NOT NULL
-                                     AND completed_at >= upstream_request_sent_at
-                                    THEN (completed_at - upstream_request_sent_at)::DOUBLE PRECISION
+                                    WHEN total_duration_ms >= 0
+                                    THEN total_duration_ms::DOUBLE PRECISION
                                     ELSE NULL
                                 END) AS DOUBLE PRECISION) AS avg_total_latency_ms,
-                                CAST(COUNT(CASE
-                                    WHEN upstream_request_sent_at IS NOT NULL
-                                    AND completed_at IS NOT NULL
-                                    AND completed_at >= upstream_request_sent_at
-                                    THEN 1 ELSE NULL
-                                END) AS BIGINT) AS total_latency_sample_count,
-                                CAST(COUNT(DISTINCT provider_id) AS BIGINT) AS active_provider_count,
-                                CAST(COUNT(DISTINCT model_id) AS BIGINT) AS active_model_count,
+                                CAST(COUNT(CASE WHEN total_duration_ms >= 0 THEN 1 ELSE NULL END) AS BIGINT) AS total_latency_sample_count,
+                                CAST(COUNT(DISTINCT CASE WHEN upstream_request_sent_after_ms IS NOT NULL THEN provider_id ELSE NULL END) AS BIGINT) AS active_provider_count,
+                                CAST(COUNT(DISTINCT CASE WHEN upstream_request_sent_after_ms IS NOT NULL THEN model_id ELSE NULL END) AS BIGINT) AS active_model_count,
                                 CAST(COUNT(DISTINCT api_key_id) AS BIGINT) AS active_api_key_count
-                             FROM request_log
-                             WHERE request_received_at >= $1",
+                             FROM request_record
+                             WHERE received_at >= $1",
                         )
                         .bind::<BigInt, _>(start_of_today);
                         diesel_async::RunQueryDsl::get_result::<DashboardTodayAggregateRow>(
@@ -665,58 +650,51 @@ async fn load_dashboard_today_aggregate(
                         let query = sql_query(
                             "SELECT
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(CASE WHEN CAST(overall_status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS BIGINT) AS success_count,
-                                CAST(COALESCE(SUM(CASE WHEN CAST(overall_status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS BIGINT) AS error_count,
+                                CAST(COALESCE(SUM(CASE WHEN CAST(status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS BIGINT) AS success_count,
+                                CAST(COALESCE(SUM(CASE WHEN CAST(status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS BIGINT) AS error_count,
                                 CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
                                 CAST(COALESCE(SUM(total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
                                 CAST(COALESCE(SUM(reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
                                 CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens,
                                 CAST(AVG(CASE
-                                    WHEN upstream_request_sent_at IS NOT NULL
-                                    AND first_response_body_at IS NOT NULL
-                                    AND first_response_body_at >= upstream_request_sent_at
-                                    THEN (first_response_body_at - upstream_request_sent_at)
+                                    WHEN upstream_request_sent_after_ms IS NOT NULL
+                                    AND first_response_body_after_ms IS NOT NULL
+                                    AND first_response_body_after_ms >= upstream_request_sent_after_ms
+                                    THEN (first_response_body_after_ms - upstream_request_sent_after_ms)
                                     ELSE NULL
                                 END) AS REAL) AS avg_time_to_first_response_body_ms,
                                 CAST(COUNT(CASE
-                                    WHEN upstream_request_sent_at IS NOT NULL
-                                    AND first_response_body_at IS NOT NULL
-                                    AND first_response_body_at >= upstream_request_sent_at
+                                    WHEN upstream_request_sent_after_ms IS NOT NULL
+                                    AND first_response_body_after_ms IS NOT NULL
+                                    AND first_response_body_after_ms >= upstream_request_sent_after_ms
                                     THEN 1 ELSE NULL
                                 END) AS BIGINT) AS time_to_first_response_body_sample_count,
                                 CAST(AVG(CASE
-                                    WHEN is_stream = 1
-                                    AND upstream_request_sent_at IS NOT NULL
-                                    AND first_token_at IS NOT NULL
-                                    AND first_token_at >= upstream_request_sent_at
-                                    THEN (first_token_at - upstream_request_sent_at)
+                                    WHEN stream_mode = 'STREAMING'
+                                    AND upstream_request_sent_after_ms IS NOT NULL
+                                    AND first_token_after_ms IS NOT NULL
+                                    AND first_token_after_ms >= upstream_request_sent_after_ms
+                                    THEN (first_token_after_ms - upstream_request_sent_after_ms)
                                     ELSE NULL
                                 END) AS REAL) AS avg_ttft_ms,
                                 CAST(COUNT(CASE
-                                    WHEN is_stream = 1
-                                    AND upstream_request_sent_at IS NOT NULL
-                                    AND first_token_at IS NOT NULL
-                                    AND first_token_at >= upstream_request_sent_at
+                                    WHEN stream_mode = 'STREAMING'
+                                    AND upstream_request_sent_after_ms IS NOT NULL
+                                    AND first_token_after_ms IS NOT NULL
+                                    AND first_token_after_ms >= upstream_request_sent_after_ms
                                     THEN 1 ELSE NULL
                                 END) AS BIGINT) AS ttft_sample_count,
                                 CAST(AVG(CASE
-                                    WHEN upstream_request_sent_at IS NOT NULL
-                                     AND completed_at IS NOT NULL
-                                     AND completed_at >= upstream_request_sent_at
-                                    THEN (completed_at - upstream_request_sent_at)
+                                    WHEN total_duration_ms >= 0
+                                    THEN total_duration_ms
                                     ELSE NULL
                                 END) AS REAL) AS avg_total_latency_ms,
-                                CAST(COUNT(CASE
-                                    WHEN upstream_request_sent_at IS NOT NULL
-                                    AND completed_at IS NOT NULL
-                                    AND completed_at >= upstream_request_sent_at
-                                    THEN 1 ELSE NULL
-                                END) AS BIGINT) AS total_latency_sample_count,
-                                CAST(COUNT(DISTINCT provider_id) AS BIGINT) AS active_provider_count,
-                                CAST(COUNT(DISTINCT model_id) AS BIGINT) AS active_model_count,
+                                CAST(COUNT(CASE WHEN total_duration_ms >= 0 THEN 1 ELSE NULL END) AS BIGINT) AS total_latency_sample_count,
+                                CAST(COUNT(DISTINCT CASE WHEN upstream_request_sent_after_ms IS NOT NULL THEN provider_id ELSE NULL END) AS BIGINT) AS active_provider_count,
+                                CAST(COUNT(DISTINCT CASE WHEN upstream_request_sent_after_ms IS NOT NULL THEN model_id ELSE NULL END) AS BIGINT) AS active_model_count,
                                 CAST(COUNT(DISTINCT api_key_id) AS BIGINT) AS active_api_key_count
-                             FROM request_log
-                             WHERE request_received_at >= ?",
+                             FROM request_record
+                             WHERE received_at >= ?",
                         )
                         .bind::<BigInt, _>(start_of_today);
                         diesel_async::RunQueryDsl::get_result::<DashboardTodayAggregateRow>(
@@ -767,28 +745,29 @@ async fn load_dashboard_top_models_runtime(
                 let (base_rows, cost_rows) = match connection {
                     RuntimeConnection::Postgres(conn) => {
                         let order = if order_by_cost {
-                            "COALESCE(SUM(rl.estimated_cost_nanos), 0) DESC, request_count DESC, rl.provider_id ASC, rl.model_id ASC"
+                            "COALESCE(SUM(rr.estimated_cost_nanos), 0) DESC, request_count DESC, rr.provider_id ASC, rr.model_id ASC"
                         } else {
-                            "request_count DESC, rl.provider_id ASC, rl.model_id ASC"
+                            "request_count DESC, rr.provider_id ASC, rr.model_id ASC"
                         };
                         let base_query = sql_query(format!(
                             "SELECT
-                                rl.provider_id AS provider_id,
-                                COALESCE(p.provider_key, rl.provider_key_snapshot) AS provider_key,
-                                rl.model_id AS model_id,
-                                COALESCE(m.model_name, rl.model_name_snapshot) AS model_name,
-                                COALESCE(m.real_model_name, rl.real_model_name_snapshot) AS real_model_name,
+                                rr.provider_id AS provider_id,
+                                COALESCE(p.provider_key, rr.provider_key) AS provider_key,
+                                rr.model_id AS model_id,
+                                COALESCE(m.model_name, rr.model_name) AS model_name,
+                                COALESCE(m.real_model_name, rr.real_model_name) AS real_model_name,
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(rl.total_tokens), 0) AS BIGINT) AS total_tokens
-                             FROM request_log rl
-                             LEFT JOIN provider p ON p.id = rl.provider_id
-                             LEFT JOIN model m ON m.id = rl.model_id
-                             WHERE rl.request_received_at >= $1
-                               AND rl.provider_id IS NOT NULL
-                               AND rl.model_id IS NOT NULL
-                             GROUP BY rl.provider_id, p.provider_key, rl.provider_key_snapshot,
-                                      rl.model_id, m.model_name, rl.model_name_snapshot,
-                                      m.real_model_name, rl.real_model_name_snapshot
+                                CAST(COALESCE(SUM(rr.total_tokens), 0) AS BIGINT) AS total_tokens
+                             FROM request_record rr
+                             LEFT JOIN provider p ON p.id = rr.provider_id
+                             LEFT JOIN model m ON m.id = rr.model_id
+                             WHERE rr.received_at >= $1
+                               AND rr.upstream_request_sent_after_ms IS NOT NULL
+                               AND rr.provider_id IS NOT NULL
+                               AND rr.model_id IS NOT NULL
+                             GROUP BY rr.provider_id, p.provider_key, rr.provider_key,
+                                      rr.model_id, m.model_name, rr.model_name,
+                                      m.real_model_name, rr.real_model_name
                              ORDER BY {order}
                              LIMIT $2"
                         ))
@@ -807,17 +786,18 @@ async fn load_dashboard_top_models_runtime(
                         })?;
                         let cost_query = sql_query(
                             "SELECT
-                                rl.provider_id AS provider_id,
-                                rl.model_id AS model_id,
-                                rl.estimated_cost_currency AS currency,
-                                CAST(SUM(rl.estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
-                             FROM request_log rl
-                             WHERE rl.request_received_at >= $1
-                               AND rl.provider_id IS NOT NULL
-                               AND rl.model_id IS NOT NULL
-                               AND rl.estimated_cost_nanos IS NOT NULL
-                               AND rl.estimated_cost_currency IS NOT NULL
-                             GROUP BY rl.provider_id, rl.model_id, rl.estimated_cost_currency",
+                                rr.provider_id AS provider_id,
+                                rr.model_id AS model_id,
+                                rr.estimated_cost_currency AS currency,
+                                CAST(SUM(rr.estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
+                             FROM request_record rr
+                             WHERE rr.received_at >= $1
+                               AND rr.upstream_request_sent_after_ms IS NOT NULL
+                               AND rr.provider_id IS NOT NULL
+                               AND rr.model_id IS NOT NULL
+                               AND rr.estimated_cost_nanos IS NOT NULL
+                               AND rr.estimated_cost_currency IS NOT NULL
+                             GROUP BY rr.provider_id, rr.model_id, rr.estimated_cost_currency",
                         )
                         .bind::<BigInt, _>(start_of_today);
                         let cost_rows =
@@ -836,28 +816,29 @@ async fn load_dashboard_top_models_runtime(
                     }
                     RuntimeConnection::Sqlite(conn) => {
                         let order = if order_by_cost {
-                            "COALESCE(SUM(rl.estimated_cost_nanos), 0) DESC, request_count DESC, rl.provider_id ASC, rl.model_id ASC"
+                            "COALESCE(SUM(rr.estimated_cost_nanos), 0) DESC, request_count DESC, rr.provider_id ASC, rr.model_id ASC"
                         } else {
-                            "request_count DESC, rl.provider_id ASC, rl.model_id ASC"
+                            "request_count DESC, rr.provider_id ASC, rr.model_id ASC"
                         };
                         let base_query = sql_query(format!(
                             "SELECT
-                                rl.provider_id AS provider_id,
-                                COALESCE(p.provider_key, rl.provider_key_snapshot) AS provider_key,
-                                rl.model_id AS model_id,
-                                COALESCE(m.model_name, rl.model_name_snapshot) AS model_name,
-                                COALESCE(m.real_model_name, rl.real_model_name_snapshot) AS real_model_name,
+                                rr.provider_id AS provider_id,
+                                COALESCE(p.provider_key, rr.provider_key) AS provider_key,
+                                rr.model_id AS model_id,
+                                COALESCE(m.model_name, rr.model_name) AS model_name,
+                                COALESCE(m.real_model_name, rr.real_model_name) AS real_model_name,
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(rl.total_tokens), 0) AS BIGINT) AS total_tokens
-                             FROM request_log rl
-                             LEFT JOIN provider p ON p.id = rl.provider_id
-                             LEFT JOIN model m ON m.id = rl.model_id
-                             WHERE rl.request_received_at >= ?
-                               AND rl.provider_id IS NOT NULL
-                               AND rl.model_id IS NOT NULL
-                             GROUP BY rl.provider_id, p.provider_key, rl.provider_key_snapshot,
-                                      rl.model_id, m.model_name, rl.model_name_snapshot,
-                                      m.real_model_name, rl.real_model_name_snapshot
+                                CAST(COALESCE(SUM(rr.total_tokens), 0) AS BIGINT) AS total_tokens
+                             FROM request_record rr
+                             LEFT JOIN provider p ON p.id = rr.provider_id
+                             LEFT JOIN model m ON m.id = rr.model_id
+                             WHERE rr.received_at >= ?
+                               AND rr.upstream_request_sent_after_ms IS NOT NULL
+                               AND rr.provider_id IS NOT NULL
+                               AND rr.model_id IS NOT NULL
+                             GROUP BY rr.provider_id, p.provider_key, rr.provider_key,
+                                      rr.model_id, m.model_name, rr.model_name,
+                                      m.real_model_name, rr.real_model_name
                              ORDER BY {order}
                              LIMIT ?"
                         ))
@@ -876,17 +857,18 @@ async fn load_dashboard_top_models_runtime(
                         })?;
                         let cost_query = sql_query(
                             "SELECT
-                                rl.provider_id AS provider_id,
-                                rl.model_id AS model_id,
-                                rl.estimated_cost_currency AS currency,
-                                CAST(SUM(rl.estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
-                             FROM request_log rl
-                             WHERE rl.request_received_at >= ?
-                               AND rl.provider_id IS NOT NULL
-                               AND rl.model_id IS NOT NULL
-                               AND rl.estimated_cost_nanos IS NOT NULL
-                               AND rl.estimated_cost_currency IS NOT NULL
-                             GROUP BY rl.provider_id, rl.model_id, rl.estimated_cost_currency",
+                                rr.provider_id AS provider_id,
+                                rr.model_id AS model_id,
+                                rr.estimated_cost_currency AS currency,
+                                CAST(SUM(rr.estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
+                             FROM request_record rr
+                             WHERE rr.received_at >= ?
+                               AND rr.upstream_request_sent_after_ms IS NOT NULL
+                               AND rr.provider_id IS NOT NULL
+                               AND rr.model_id IS NOT NULL
+                               AND rr.estimated_cost_nanos IS NOT NULL
+                               AND rr.estimated_cost_currency IS NOT NULL
+                             GROUP BY rr.provider_id, rr.model_id, rr.estimated_cost_currency",
                         )
                         .bind::<BigInt, _>(start_of_today);
                         let cost_rows =
@@ -968,6 +950,15 @@ pub async fn get_usage_stats_aggregates(
 ) -> DbResult<Vec<UsageStatsQueryItem>> {
     let interval = interval.to_string();
     let (group_select_sql, group_by_sql, group_id_sql) = usage_group_sql(group_by);
+    let execution_filter_sql = if group_by != UsageStatsGroupBy::ApiKey
+        || provider_id_filter.is_some()
+        || model_id_filter.is_some()
+        || provider_api_key_id_filter.is_some()
+    {
+        "AND rr.upstream_request_sent_after_ms IS NOT NULL"
+    } else {
+        ""
+    };
     let (base_rows, cost_rows) = database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
@@ -978,53 +969,52 @@ pub async fn get_usage_stats_aggregates(
                             "SELECT
                                 {bucket_sql} AS time_bucket,
                                 {group_select_sql},
-                                CAST(COALESCE(SUM(rl.total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
-                                CAST(COALESCE(SUM(rl.total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
-                                CAST(COALESCE(SUM(rl.reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
-                                CAST(COALESCE(SUM(rl.total_tokens), 0) AS BIGINT) AS total_tokens,
+                                CAST(COALESCE(SUM(rr.total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
+                                CAST(COALESCE(SUM(rr.total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
+                                CAST(COALESCE(SUM(rr.reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
+                                CAST(COALESCE(SUM(rr.total_tokens), 0) AS BIGINT) AS total_tokens,
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(SUM(CASE WHEN CAST(rl.overall_status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END) AS BIGINT) AS success_count,
-                                CAST(SUM(CASE WHEN CAST(rl.overall_status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END) AS BIGINT) AS error_count,
-                                CAST(SUM(CASE WHEN rl.first_response_body_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.first_response_body_at >= rl.upstream_request_sent_at
-                                             THEN (rl.first_response_body_at - rl.upstream_request_sent_at)::DOUBLE PRECISION
+                                CAST(SUM(CASE WHEN CAST(rr.status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END) AS BIGINT) AS success_count,
+                                CAST(SUM(CASE WHEN CAST(rr.status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END) AS BIGINT) AS error_count,
+                                CAST(SUM(CASE WHEN rr.first_response_body_after_ms IS NOT NULL
+                                                  AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.first_response_body_after_ms >= rr.upstream_request_sent_after_ms
+                                             THEN (rr.first_response_body_after_ms - rr.upstream_request_sent_after_ms)::DOUBLE PRECISION
                                              ELSE 0 END) AS DOUBLE PRECISION) AS time_to_first_response_body_sum_ms,
-                                CAST(SUM(CASE WHEN rl.first_response_body_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.first_response_body_at >= rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN rr.first_response_body_after_ms IS NOT NULL
+                                                  AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.first_response_body_after_ms >= rr.upstream_request_sent_after_ms
                                              THEN 1 ELSE 0 END) AS BIGINT) AS time_to_first_response_body_sample_count,
-                                CAST(SUM(CASE WHEN rl.is_stream = TRUE
-                                                  AND rl.first_token_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.first_token_at >= rl.upstream_request_sent_at
-                                             THEN (rl.first_token_at - rl.upstream_request_sent_at)::DOUBLE PRECISION
+                                CAST(SUM(CASE WHEN CAST(rr.stream_mode AS TEXT) = 'STREAMING'
+                                                  AND rr.first_token_after_ms IS NOT NULL
+                                                  AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.first_token_after_ms >= rr.upstream_request_sent_after_ms
+                                             THEN (rr.first_token_after_ms - rr.upstream_request_sent_after_ms)::DOUBLE PRECISION
                                              ELSE 0 END) AS DOUBLE PRECISION) AS ttft_sum_ms,
-                                CAST(SUM(CASE WHEN rl.is_stream = TRUE
-                                                  AND rl.first_token_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.first_token_at >= rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN CAST(rr.stream_mode AS TEXT) = 'STREAMING'
+                                                  AND rr.first_token_after_ms IS NOT NULL
+                                                  AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.first_token_after_ms >= rr.upstream_request_sent_after_ms
                                              THEN 1 ELSE 0 END) AS BIGINT) AS ttft_sample_count,
-                                CAST(SUM(CASE WHEN rl.completed_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.completed_at >= rl.upstream_request_sent_at
-                                             THEN (rl.completed_at - rl.upstream_request_sent_at)::DOUBLE PRECISION
+                                CAST(SUM(CASE WHEN rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.total_duration_ms >= rr.upstream_request_sent_after_ms
+                                             THEN (rr.total_duration_ms - rr.upstream_request_sent_after_ms)::DOUBLE PRECISION
                                              ELSE 0 END) AS DOUBLE PRECISION) AS total_latency_sum_ms,
-                                CAST(SUM(CASE WHEN rl.completed_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.completed_at >= rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.total_duration_ms >= rr.upstream_request_sent_after_ms
                                              THEN 1 ELSE 0 END) AS BIGINT) AS total_latency_sample_count
-                             FROM request_log rl
-                             LEFT JOIN provider p ON p.id = rl.provider_id
-                             LEFT JOIN model m ON m.id = rl.model_id
-                             LEFT JOIN api_key ak ON ak.id = rl.api_key_id
-                             WHERE rl.request_received_at >= $1
-                               AND rl.request_received_at < $2
+                             FROM request_record rr
+                             LEFT JOIN provider p ON p.id = rr.provider_id
+                             LEFT JOIN model m ON m.id = rr.model_id
+                             LEFT JOIN api_key ak ON ak.id = rr.api_key_id
+                             WHERE rr.received_at >= $1
+                               AND rr.received_at < $2
                                AND {group_id_sql} IS NOT NULL
-                               AND ($3 IS NULL OR rl.provider_id = $3)
-                               AND ($4 IS NULL OR rl.model_id = $4)
-                               AND ($5 IS NULL OR rl.api_key_id = $5)
-                               AND ($6 IS NULL OR rl.provider_api_key_id = $6)
+                               AND ($3 IS NULL OR rr.provider_id = $3)
+                               AND ($4 IS NULL OR rr.model_id = $4)
+                               AND ($5 IS NULL OR rr.api_key_id = $5)
+                               AND ($6 IS NULL OR rr.provider_key_id = $6)
+                               {execution_filter_sql}
                              GROUP BY 1, {group_by_sql}
                              ORDER BY 1 ASC"
                         ))
@@ -1049,22 +1039,23 @@ pub async fn get_usage_stats_aggregates(
                             "SELECT
                                 {bucket_sql} AS time_bucket,
                                 {group_id_sql} AS group_id,
-                                rl.estimated_cost_currency AS currency,
-                                CAST(COALESCE(SUM(rl.estimated_cost_nanos), 0) AS BIGINT) AS total_cost_nanos
-                             FROM request_log rl
-                             LEFT JOIN provider p ON p.id = rl.provider_id
-                             LEFT JOIN model m ON m.id = rl.model_id
-                             LEFT JOIN api_key ak ON ak.id = rl.api_key_id
-                             WHERE rl.request_received_at >= $1
-                               AND rl.request_received_at < $2
+                                rr.estimated_cost_currency AS currency,
+                                CAST(COALESCE(SUM(rr.estimated_cost_nanos), 0) AS BIGINT) AS total_cost_nanos
+                             FROM request_record rr
+                             LEFT JOIN provider p ON p.id = rr.provider_id
+                             LEFT JOIN model m ON m.id = rr.model_id
+                             LEFT JOIN api_key ak ON ak.id = rr.api_key_id
+                             WHERE rr.received_at >= $1
+                               AND rr.received_at < $2
                                AND {group_id_sql} IS NOT NULL
-                               AND ($3 IS NULL OR rl.provider_id = $3)
-                               AND ($4 IS NULL OR rl.model_id = $4)
-                               AND ($5 IS NULL OR rl.api_key_id = $5)
-                               AND ($6 IS NULL OR rl.provider_api_key_id = $6)
-                               AND rl.estimated_cost_nanos IS NOT NULL
-                               AND rl.estimated_cost_currency IS NOT NULL
-                             GROUP BY 1, {group_id_sql}, rl.estimated_cost_currency, {group_by_sql}
+                               AND ($3 IS NULL OR rr.provider_id = $3)
+                               AND ($4 IS NULL OR rr.model_id = $4)
+                               AND ($5 IS NULL OR rr.api_key_id = $5)
+                               AND ($6 IS NULL OR rr.provider_key_id = $6)
+                               {execution_filter_sql}
+                               AND rr.estimated_cost_nanos IS NOT NULL
+                               AND rr.estimated_cost_currency IS NOT NULL
+                             GROUP BY 1, {group_id_sql}, rr.estimated_cost_currency, {group_by_sql}
                              ORDER BY 1 ASC"
                         ))
                         .bind::<BigInt, _>(start_time_ms)
@@ -1092,53 +1083,52 @@ pub async fn get_usage_stats_aggregates(
                             "SELECT
                                 {bucket_sql} AS time_bucket,
                                 {group_select_sql},
-                                CAST(COALESCE(SUM(rl.total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
-                                CAST(COALESCE(SUM(rl.total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
-                                CAST(COALESCE(SUM(rl.reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
-                                CAST(COALESCE(SUM(rl.total_tokens), 0) AS BIGINT) AS total_tokens,
+                                CAST(COALESCE(SUM(rr.total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
+                                CAST(COALESCE(SUM(rr.total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
+                                CAST(COALESCE(SUM(rr.reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
+                                CAST(COALESCE(SUM(rr.total_tokens), 0) AS BIGINT) AS total_tokens,
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(SUM(CASE WHEN CAST(rl.overall_status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END) AS BIGINT) AS success_count,
-                                CAST(SUM(CASE WHEN CAST(rl.overall_status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END) AS BIGINT) AS error_count,
-                                CAST(SUM(CASE WHEN rl.first_response_body_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.first_response_body_at >= rl.upstream_request_sent_at
-                                             THEN rl.first_response_body_at - rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN CAST(rr.status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END) AS BIGINT) AS success_count,
+                                CAST(SUM(CASE WHEN CAST(rr.status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END) AS BIGINT) AS error_count,
+                                CAST(SUM(CASE WHEN rr.first_response_body_after_ms IS NOT NULL
+                                                  AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.first_response_body_after_ms >= rr.upstream_request_sent_after_ms
+                                             THEN rr.first_response_body_after_ms - rr.upstream_request_sent_after_ms
                                              ELSE 0 END) AS REAL) AS time_to_first_response_body_sum_ms,
-                                CAST(SUM(CASE WHEN rl.first_response_body_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.first_response_body_at >= rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN rr.first_response_body_after_ms IS NOT NULL
+                                                  AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.first_response_body_after_ms >= rr.upstream_request_sent_after_ms
                                              THEN 1 ELSE 0 END) AS BIGINT) AS time_to_first_response_body_sample_count,
-                                CAST(SUM(CASE WHEN rl.is_stream = 1
-                                                  AND rl.first_token_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.first_token_at >= rl.upstream_request_sent_at
-                                             THEN rl.first_token_at - rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN rr.stream_mode = 'STREAMING'
+                                                  AND rr.first_token_after_ms IS NOT NULL
+                                                  AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.first_token_after_ms >= rr.upstream_request_sent_after_ms
+                                             THEN rr.first_token_after_ms - rr.upstream_request_sent_after_ms
                                              ELSE 0 END) AS REAL) AS ttft_sum_ms,
-                                CAST(SUM(CASE WHEN rl.is_stream = 1
-                                                  AND rl.first_token_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.first_token_at >= rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN rr.stream_mode = 'STREAMING'
+                                                  AND rr.first_token_after_ms IS NOT NULL
+                                                  AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.first_token_after_ms >= rr.upstream_request_sent_after_ms
                                              THEN 1 ELSE 0 END) AS BIGINT) AS ttft_sample_count,
-                                CAST(SUM(CASE WHEN rl.completed_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.completed_at >= rl.upstream_request_sent_at
-                                             THEN rl.completed_at - rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.total_duration_ms >= rr.upstream_request_sent_after_ms
+                                             THEN rr.total_duration_ms - rr.upstream_request_sent_after_ms
                                              ELSE 0 END) AS REAL) AS total_latency_sum_ms,
-                                CAST(SUM(CASE WHEN rl.completed_at IS NOT NULL
-                                                  AND rl.upstream_request_sent_at IS NOT NULL
-                                                  AND rl.completed_at >= rl.upstream_request_sent_at
+                                CAST(SUM(CASE WHEN rr.upstream_request_sent_after_ms IS NOT NULL
+                                                  AND rr.total_duration_ms >= rr.upstream_request_sent_after_ms
                                              THEN 1 ELSE 0 END) AS BIGINT) AS total_latency_sample_count
-                             FROM request_log rl
-                             LEFT JOIN provider p ON p.id = rl.provider_id
-                             LEFT JOIN model m ON m.id = rl.model_id
-                             LEFT JOIN api_key ak ON ak.id = rl.api_key_id
-                             WHERE rl.request_received_at >= ?
-                               AND rl.request_received_at < ?
+                             FROM request_record rr
+                             LEFT JOIN provider p ON p.id = rr.provider_id
+                             LEFT JOIN model m ON m.id = rr.model_id
+                             LEFT JOIN api_key ak ON ak.id = rr.api_key_id
+                             WHERE rr.received_at >= ?
+                               AND rr.received_at < ?
                                AND {group_id_sql} IS NOT NULL
-                               AND (? IS NULL OR rl.provider_id = ?)
-                               AND (? IS NULL OR rl.model_id = ?)
-                               AND (? IS NULL OR rl.api_key_id = ?)
-                               AND (? IS NULL OR rl.provider_api_key_id = ?)
+                               AND (? IS NULL OR rr.provider_id = ?)
+                               AND (? IS NULL OR rr.model_id = ?)
+                               AND (? IS NULL OR rr.api_key_id = ?)
+                               AND (? IS NULL OR rr.provider_key_id = ?)
+                               {execution_filter_sql}
                              GROUP BY 1, {group_by_sql}
                              ORDER BY 1 ASC"
                         ))
@@ -1167,22 +1157,23 @@ pub async fn get_usage_stats_aggregates(
                             "SELECT
                                 {bucket_sql} AS time_bucket,
                                 {group_id_sql} AS group_id,
-                                rl.estimated_cost_currency AS currency,
-                                CAST(COALESCE(SUM(rl.estimated_cost_nanos), 0) AS BIGINT) AS total_cost_nanos
-                             FROM request_log rl
-                             LEFT JOIN provider p ON p.id = rl.provider_id
-                             LEFT JOIN model m ON m.id = rl.model_id
-                             LEFT JOIN api_key ak ON ak.id = rl.api_key_id
-                             WHERE rl.request_received_at >= ?
-                               AND rl.request_received_at < ?
+                                rr.estimated_cost_currency AS currency,
+                                CAST(COALESCE(SUM(rr.estimated_cost_nanos), 0) AS BIGINT) AS total_cost_nanos
+                             FROM request_record rr
+                             LEFT JOIN provider p ON p.id = rr.provider_id
+                             LEFT JOIN model m ON m.id = rr.model_id
+                             LEFT JOIN api_key ak ON ak.id = rr.api_key_id
+                             WHERE rr.received_at >= ?
+                               AND rr.received_at < ?
                                AND {group_id_sql} IS NOT NULL
-                               AND (? IS NULL OR rl.provider_id = ?)
-                               AND (? IS NULL OR rl.model_id = ?)
-                               AND (? IS NULL OR rl.api_key_id = ?)
-                               AND (? IS NULL OR rl.provider_api_key_id = ?)
-                               AND rl.estimated_cost_nanos IS NOT NULL
-                               AND rl.estimated_cost_currency IS NOT NULL
-                             GROUP BY 1, {group_id_sql}, rl.estimated_cost_currency, {group_by_sql}
+                               AND (? IS NULL OR rr.provider_id = ?)
+                               AND (? IS NULL OR rr.model_id = ?)
+                               AND (? IS NULL OR rr.api_key_id = ?)
+                               AND (? IS NULL OR rr.provider_key_id = ?)
+                               {execution_filter_sql}
+                               AND rr.estimated_cost_nanos IS NOT NULL
+                               AND rr.estimated_cost_currency IS NOT NULL
+                             GROUP BY 1, {group_id_sql}, rr.estimated_cost_currency, {group_by_sql}
                              ORDER BY 1 ASC"
                         ))
                         .bind::<BigInt, _>(start_time_ms)
@@ -1324,49 +1315,49 @@ fn calculate_success_rate(request_count: i64, success_count: i64) -> Option<f64>
 fn usage_group_sql(group_by: UsageStatsGroupBy) -> (&'static str, &'static str, &'static str) {
     match group_by {
         UsageStatsGroupBy::Provider => (
-            "rl.provider_id AS group_id,
-             rl.provider_id AS provider_id,
+            "rr.provider_id AS group_id,
+             rr.provider_id AS provider_id,
              CAST(NULL AS BIGINT) AS model_id,
              CAST(NULL AS BIGINT) AS api_key_id,
-             COALESCE(p.provider_key, rl.provider_key_snapshot) AS provider_key,
+             COALESCE(p.provider_key, rr.provider_key) AS provider_key,
              CAST(NULL AS TEXT) AS model_name,
              CAST(NULL AS TEXT) AS real_model_name,
              CAST(NULL AS TEXT) AS api_key_name,
-             COALESCE(p.provider_key, rl.provider_key_snapshot, '') AS group_label,
-             COALESCE(p.name, rl.provider_name_snapshot) AS group_detail",
-            "rl.provider_id, p.provider_key, rl.provider_key_snapshot, p.name, rl.provider_name_snapshot",
-            "rl.provider_id",
+             COALESCE(p.provider_key, rr.provider_key, '') AS group_label,
+             COALESCE(p.name, rr.provider_name) AS group_detail",
+            "rr.provider_id, p.provider_key, rr.provider_key, p.name, rr.provider_name",
+            "rr.provider_id",
         ),
         UsageStatsGroupBy::Model => (
-            "rl.model_id AS group_id,
-             rl.provider_id AS provider_id,
-             rl.model_id AS model_id,
+            "rr.model_id AS group_id,
+             rr.provider_id AS provider_id,
+             rr.model_id AS model_id,
              CAST(NULL AS BIGINT) AS api_key_id,
-             COALESCE(p.provider_key, rl.provider_key_snapshot) AS provider_key,
-             COALESCE(m.model_name, rl.model_name_snapshot) AS model_name,
-             COALESCE(m.real_model_name, rl.real_model_name_snapshot) AS real_model_name,
+             COALESCE(p.provider_key, rr.provider_key) AS provider_key,
+             COALESCE(m.model_name, rr.model_name) AS model_name,
+             COALESCE(m.real_model_name, rr.real_model_name) AS real_model_name,
              CAST(NULL AS TEXT) AS api_key_name,
-             COALESCE(p.provider_key, rl.provider_key_snapshot, '') || '/' || COALESCE(m.model_name, rl.model_name_snapshot, '') AS group_label,
-             COALESCE(m.real_model_name, rl.real_model_name_snapshot) AS group_detail",
-            "rl.model_id, rl.provider_id, p.provider_key, rl.provider_key_snapshot, m.model_name, rl.model_name_snapshot, m.real_model_name, rl.real_model_name_snapshot",
-            "rl.model_id",
+             COALESCE(p.provider_key, rr.provider_key, '') || '/' || COALESCE(m.model_name, rr.model_name, '') AS group_label,
+             COALESCE(m.real_model_name, rr.real_model_name) AS group_detail",
+            "rr.model_id, rr.provider_id, p.provider_key, rr.provider_key, m.model_name, rr.model_name, m.real_model_name, rr.real_model_name",
+            "rr.model_id",
         ),
         UsageStatsGroupBy::ApiKey => (
-            "rl.api_key_id AS group_id,
+            "rr.api_key_id AS group_id,
              CAST(NULL AS BIGINT) AS provider_id,
              CAST(NULL AS BIGINT) AS model_id,
-             rl.api_key_id AS api_key_id,
+             rr.api_key_id AS api_key_id,
              CAST(NULL AS TEXT) AS provider_key,
              CAST(NULL AS TEXT) AS model_name,
              CAST(NULL AS TEXT) AS real_model_name,
-             ak.name AS api_key_name,
-             COALESCE(ak.name, '') AS group_label,
+             COALESCE(ak.name, rr.api_key_name) AS api_key_name,
+             COALESCE(ak.name, rr.api_key_name, '') AS group_label,
              CASE
-                 WHEN ak.id IS NULL THEN NULL
+                 WHEN ak.id IS NULL THEN rr.api_key_prefix || '***' || rr.api_key_last4
                  ELSE ak.key_prefix || '***' || ak.key_last4
              END AS group_detail",
-            "rl.api_key_id, ak.id, ak.name, ak.key_prefix, ak.key_last4",
-            "rl.api_key_id",
+            "rr.api_key_id, rr.api_key_name, rr.api_key_prefix, rr.api_key_last4, ak.id, ak.name, ak.key_prefix, ak.key_last4",
+            "rr.api_key_id",
         ),
     }
 }
@@ -1374,19 +1365,19 @@ fn usage_group_sql(group_by: UsageStatsGroupBy) -> (&'static str, &'static str, 
 fn usage_bucket_sql_postgres(interval: &str) -> &'static str {
     match interval {
         "minute" => {
-            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('minute', TO_TIMESTAMP(rl.request_received_at / 1000.0)))) AS BIGINT) * 1000"
+            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('minute', TO_TIMESTAMP(rr.received_at / 1000.0)))) AS BIGINT) * 1000"
         }
         "hour" => {
-            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('hour', TO_TIMESTAMP(rl.request_received_at / 1000.0)))) AS BIGINT) * 1000"
+            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('hour', TO_TIMESTAMP(rr.received_at / 1000.0)))) AS BIGINT) * 1000"
         }
         "day" => {
-            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('day', TO_TIMESTAMP(rl.request_received_at / 1000.0)))) AS BIGINT) * 1000"
+            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('day', TO_TIMESTAMP(rr.received_at / 1000.0)))) AS BIGINT) * 1000"
         }
         "month" => {
-            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('month', TO_TIMESTAMP(rl.request_received_at / 1000.0)))) AS BIGINT) * 1000"
+            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('month', TO_TIMESTAMP(rr.received_at / 1000.0)))) AS BIGINT) * 1000"
         }
         _ => {
-            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('day', TO_TIMESTAMP(rl.request_received_at / 1000.0)))) AS BIGINT) * 1000"
+            "CAST(FLOOR(EXTRACT(EPOCH FROM DATE_TRUNC('day', TO_TIMESTAMP(rr.received_at / 1000.0)))) AS BIGINT) * 1000"
         }
     }
 }
@@ -1394,19 +1385,19 @@ fn usage_bucket_sql_postgres(interval: &str) -> &'static str {
 fn usage_bucket_sql_sqlite(interval: &str) -> &'static str {
     match interval {
         "minute" => {
-            "CAST(strftime('%s', strftime('%Y-%m-%d %H:%M:00', rl.request_received_at / 1000, 'unixepoch')) AS BIGINT) * 1000"
+            "CAST(strftime('%s', strftime('%Y-%m-%d %H:%M:00', rr.received_at / 1000, 'unixepoch')) AS BIGINT) * 1000"
         }
         "hour" => {
-            "CAST(strftime('%s', strftime('%Y-%m-%d %H:00:00', rl.request_received_at / 1000, 'unixepoch')) AS BIGINT) * 1000"
+            "CAST(strftime('%s', strftime('%Y-%m-%d %H:00:00', rr.received_at / 1000, 'unixepoch')) AS BIGINT) * 1000"
         }
         "day" => {
-            "CAST(strftime('%s', datetime(rl.request_received_at / 1000, 'unixepoch', 'start of day')) AS BIGINT) * 1000"
+            "CAST(strftime('%s', datetime(rr.received_at / 1000, 'unixepoch', 'start of day')) AS BIGINT) * 1000"
         }
         "month" => {
-            "CAST(strftime('%s', datetime(rl.request_received_at / 1000, 'unixepoch', 'start of month')) AS BIGINT) * 1000"
+            "CAST(strftime('%s', datetime(rr.received_at / 1000, 'unixepoch', 'start of month')) AS BIGINT) * 1000"
         }
         _ => {
-            "CAST(strftime('%s', datetime(rl.request_received_at / 1000, 'unixepoch', 'start of day')) AS BIGINT) * 1000"
+            "CAST(strftime('%s', datetime(rr.received_at / 1000, 'unixepoch', 'start of day')) AS BIGINT) * 1000"
         }
     }
 }
@@ -1418,7 +1409,11 @@ mod tests {
         get_dashboard_today_stats, get_dashboard_top_cost_models, get_dashboard_top_models,
         get_system_overview_stats, get_usage_stats_aggregates, start_of_day_timestamp_ms_at,
     };
-    use crate::database::TestDatabase;
+    use crate::database::{
+        TestDatabase,
+        provider_runtime::get_provider_runtime_aggregates_in_range,
+        request_record::{RequestRecordRepository, success_record_fixture},
+    };
     use chrono::TimeZone;
 
     #[test]
@@ -1571,59 +1566,86 @@ mod tests {
                 'CHAT', 'INHERIT_ALL', 1, NULL, 1, 1
             );
 
-            INSERT INTO request_log (
-                id, request_id, client_request_id, api_key_id, requested_model_name,
-                downstream_protocol, overall_status, final_error_code, final_error_message,
-                request_received_at,
-                upstream_request_sent_at, first_response_body_at, completed_at,
-                provider_id, provider_api_key_id, model_id, source_id,
-                provider_key_snapshot, provider_name_snapshot,
-                model_name_snapshot, real_model_name_snapshot,
-                model_kind_snapshot,
-                source_profile_type_snapshot, source_base_url_snapshot,
-                upstream_protocol,
+            INSERT INTO request_record (
+                record_id, request_id, client_request_id,
+                api_key_id, api_key_name, api_key_prefix, api_key_last4,
+                operation, downstream_protocol, stream_mode, downstream_method,
+                requested_model_name, base_requested_model_name,
+                provider_id, provider_key, provider_name,
+                model_id, model_name, real_model_name, model_kind,
+                source_id, source_profile_type, upstream_protocol, source_selection_reason,
+                provider_key_id, provider_key_prefix, provider_key_last4,
+                upstream_method, upstream_http_status,
+                status, terminal_stage, visibility,
+                error_code, error_http_status, error_summary,
+                error_summary_truncated, error_summary_original_bytes,
+                received_at, completed_at, total_duration_ms,
+                upstream_request_sent_after_ms, upstream_response_headers_after_ms,
+                upstream_first_body_chunk_after_ms, first_response_body_after_ms,
+                first_token_after_ms, max_upstream_response_idle_ms,
+                total_input_tokens, total_output_tokens,
+                input_text_tokens, output_text_tokens,
+                input_image_tokens, output_image_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
                 estimated_cost_nanos, estimated_cost_currency,
-                total_input_tokens, total_output_tokens, reasoning_tokens, total_tokens,
-                created_at, updated_at
+                cost_catalog_id, cost_catalog_version_id, cost_snapshot_json
             ) VALUES
             (
-                100, '018fa7d8-6a00-4c9a-8f7e-100000000000', 'stat-client', 1, 'gpt-test',
-                'OPENAI', 'SUCCESS', NULL, NULL,
-                1000,
-                1100, 1200, 1500,
-                10, 20, 30, 15,
-                'openai-main', 'OpenAI Main',
-                'gpt-test', 'gpt-test-real',
-                'CHAT', 'OPENAI', 'https://api.example.com/v1', 'OPENAI',
-                500, 'USD',
-                10, 20, 5, 35,
-                1000, 1500
+                100, '018fa7d8-6a00-4c9a-8f7e-100000000000', 'stat-client',
+                1, 'Ops key', 'ck-test', 'test',
+                'GENERATION', 'OPENAI', 'STREAMING', 'POST',
+                'gpt-test', 'gpt-test',
+                10, 'openai-main', 'OpenAI Main',
+                30, 'gpt-test', 'gpt-test-real', 'CHAT',
+                15, 'OPENAI', 'OPENAI', 'protocol_match',
+                20, 'sk-prov', 'ider',
+                'POST', 200,
+                'SUCCESS', 'downstream_send', 'headers_committed',
+                NULL, NULL, NULL, NULL, NULL,
+                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 3000,
+                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 2500,
+                500,
+                100, 150, 200, 200, 250, 50,
+                10, 20, 10, 20, 0, 0, 0, 0, 5, 35,
+                500, 'USD', 40, 41, 'cost-snapshot'
             ),
             (
-                101, '018fa7d8-6a00-4c9a-8f7e-101000000000', 'stat-client', 1, 'gpt-test',
-                'OPENAI', 'ERROR', 'upstream_service_error', 'failed',
-                2000,
-                2250, 2300, 2550,
-                10, 20, 30, 15,
-                'openai-main', 'OpenAI Main',
-                'gpt-test', 'gpt-test-real',
-                'CHAT', 'OPENAI', 'https://api.example.com/v1', 'OPENAI',
-                300, 'USD',
-                7, 13, 2, 22,
-                2000, 2550
+                101, '018fa7d8-6a00-4c9a-8f7e-101000000000', 'stat-client',
+                1, 'Ops key', 'ck-test', 'test',
+                'GENERATION', 'OPENAI', 'NON_STREAMING', 'POST',
+                'gpt-test', 'gpt-test',
+                10, 'openai-main', 'OpenAI Main',
+                30, 'gpt-test', 'gpt-test-real', 'CHAT',
+                15, 'OPENAI', 'OPENAI', 'protocol_match',
+                20, 'sk-prov', 'ider',
+                'POST', 503,
+                'ERROR', 'upstream_response', 'not_visible',
+                'upstream_service_error', 503, 'Upstream service failed.', 0, 24,
+                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 2000,
+                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1450,
+                550,
+                250, 275, 300, NULL, NULL, 25,
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                NULL, NULL, NULL, NULL, NULL
             ),
             (
-                102, '018fa7d8-6a00-4c9a-8f7e-102000000000', NULL, 1, 'gpt-empty',
-                'OPENAI', 'SUCCESS', NULL, NULL,
-                3000,
-                NULL, NULL, 3100,
+                102, '018fa7d8-6a00-4c9a-8f7e-102000000000', NULL,
+                1, 'Ops key', 'ck-test', 'test',
+                'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET',
+                NULL, NULL,
+                NULL, NULL, NULL,
                 NULL, NULL, NULL, NULL,
-                NULL, NULL,
-                NULL, NULL,
                 NULL, NULL, NULL, NULL,
+                NULL, NULL, NULL,
                 NULL, NULL,
-                1, 2, 0, 3,
-                3000, 3100
+                'SUCCESS', 'downstream_send', 'headers_committed',
+                NULL, NULL, NULL, NULL, NULL,
+                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1000,
+                CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 900,
+                100,
+                NULL, NULL, NULL, NULL, NULL, NULL,
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                NULL, NULL, NULL, NULL, NULL
             );";
 
     #[tokio::test]
@@ -1634,24 +1656,6 @@ mod tests {
             .execute_sqlite_batch(STAT_SEED_SQL)
             .await
             .expect("stat seed rows should insert");
-        context
-            .execute_sqlite_batch(format!(
-                "UPDATE request_log SET
-                    upstream_request_sent_at = upstream_request_sent_at +
-                        (({} - ((103 - id) * 1000)) - request_received_at),
-                    first_response_body_at = first_response_body_at +
-                        (({} - ((103 - id) * 1000)) - request_received_at),
-                    completed_at = completed_at +
-                        (({} - ((103 - id) * 1000)) - request_received_at),
-                    created_at = created_at +
-                        (({} - ((103 - id) * 1000)) - request_received_at),
-                    updated_at = updated_at +
-                        (({} - ((103 - id) * 1000)) - request_received_at),
-                    request_received_at = {} - ((103 - id) * 1000)",
-                now_ms, now_ms, now_ms, now_ms, now_ms, now_ms
-            ))
-            .await
-            .expect("request logs should move into today's window");
         let database = context.runtime();
 
         let system = get_system_overview_stats(&database)
@@ -1679,8 +1683,9 @@ mod tests {
         assert_eq!(today.request_count, 3);
         assert_eq!(today.success_count, 2);
         assert_eq!(today.error_count, 1);
-        assert_eq!(today.total_tokens, 60);
-        assert_eq!(today.total_cost.get("USD"), Some(&800));
+        assert_eq!(today.total_tokens, 35);
+        assert_eq!(today.total_cost.get("USD"), Some(&500));
+        assert_eq!(today.total_latency_sample_count, 3);
 
         let top_models = get_dashboard_top_models(&database, 10, None)
             .await
@@ -1689,13 +1694,13 @@ mod tests {
         assert_eq!(top_models[0].provider_id, 10);
         assert_eq!(top_models[0].model_id, 30);
         assert_eq!(top_models[0].request_count, 2);
-        assert_eq!(top_models[0].total_tokens, 57);
+        assert_eq!(top_models[0].total_tokens, 35);
 
         let top_cost_models = get_dashboard_top_cost_models(&database, 10, None)
             .await
             .expect("dashboard top cost models should load");
         assert_eq!(top_cost_models.len(), 1);
-        assert_eq!(top_cost_models[0].total_cost.get("USD"), Some(&800));
+        assert_eq!(top_cost_models[0].total_cost.get("USD"), Some(&500));
 
         let usage = get_usage_stats_aggregates(
             &database,
@@ -1715,7 +1720,85 @@ mod tests {
         assert_eq!(usage[0].request_count, 2);
         assert_eq!(usage[0].success_count, 1);
         assert_eq!(usage[0].error_count, 1);
-        assert_eq!(usage[0].total_tokens, 57);
-        assert_eq!(usage[0].total_cost.get("USD"), Some(&800));
+        assert_eq!(usage[0].total_tokens, 35);
+        assert_eq!(usage[0].total_cost.get("USD"), Some(&500));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated PostgreSQL 17 database"]
+    async fn postgres_request_record_fallback_queries_preserve_snapshot_and_timing_semantics() {
+        const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
+        const POSTGRES_SMOKE_DATABASE: &str = "cyder_r1_migration_smoke";
+        let database_url = std::env::var(POSTGRES_SMOKE_URL_ENV).unwrap_or_else(|_| {
+            panic!("{POSTGRES_SMOKE_URL_ENV} must point to the dedicated PostgreSQL smoke database")
+        });
+        TestDatabase::reset_dedicated_postgres17_schema(
+            &database_url,
+            POSTGRES_SMOKE_DATABASE,
+            "postgres",
+        );
+        let context = TestDatabase::new_postgres(&database_url).await;
+        let database = context.runtime();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        for (request_id, received_at) in [
+            ("d01cc9e5-12f7-45eb-a020-71a0b742f001", now_ms - 2),
+            ("d01cc9e5-12f7-45eb-a020-71a0b742f002", now_ms - 1),
+        ] {
+            RequestRecordRepository::insert(
+                &database,
+                &success_record_fixture(request_id, received_at),
+            )
+            .await
+            .expect("PostgreSQL RequestRecord should insert");
+        }
+
+        let today = get_dashboard_today_stats(&database, None)
+            .await
+            .expect("PostgreSQL dashboard fallback should load");
+        assert_eq!(today.request_count, 2);
+        assert_eq!(today.success_count, 2);
+        assert_eq!(today.avg_total_latency_ms, Some(50.0));
+        assert_eq!(today.active_provider_count, 1);
+
+        let top_models = get_dashboard_top_models(&database, 10, None)
+            .await
+            .expect("PostgreSQL top model fallback should load snapshots");
+        assert_eq!(top_models.len(), 1);
+        assert_eq!(top_models[0].provider_id, 201);
+        assert_eq!(top_models[0].model_id, 301);
+        assert_eq!(top_models[0].request_count, 2);
+
+        let usage = get_usage_stats_aggregates(
+            &database,
+            now_ms - 1_000,
+            now_ms + 1_000,
+            "day",
+            UsageStatsGroupBy::Provider,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("PostgreSQL usage fallback should load");
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].provider_id, Some(201));
+        assert_eq!(usage[0].request_count, 2);
+        assert_eq!(usage[0].avg_total_latency_ms, Some(40.0));
+
+        let runtime = get_provider_runtime_aggregates_in_range(
+            &database,
+            now_ms - 1_000,
+            now_ms + 1_000,
+            None,
+        )
+        .await
+        .expect("PostgreSQL Provider Runtime fallback should load");
+        assert_eq!(runtime.len(), 1);
+        assert_eq!(runtime[0].request_count, 2);
+        assert_eq!(runtime[0].avg_time_to_first_response_body_ms, Some(20.0));
+        assert_eq!(runtime[0].avg_total_latency_ms, Some(40.0));
+        assert_eq!(runtime[0].status_code_breakdown[0].status_code, 200);
+        assert_eq!(runtime[0].status_code_breakdown[0].count, 2);
     }
 }

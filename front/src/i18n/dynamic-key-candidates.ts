@@ -218,12 +218,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     },
     valueSource: "front/src/pages/cost/** validation message path mapping",
   },
-  {
-    id: "record-detail-tabs",
-    keyTemplates: ["{tab.labelKey}"],
-    values: [],
-    valueSource: "front/src/pages/record/composables/useRecordDetail.ts RECORD_DETAIL_TABS",
-  },
 ] as const satisfies readonly DynamicI18nKeySource[];
 
 export const DYNAMIC_I18N_FALLBACK_EXCEPTIONS =

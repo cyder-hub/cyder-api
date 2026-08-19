@@ -64,6 +64,6 @@ provider modules only emit typed policy facts into that active capture.
 Provider-specific code may build provider metadata, lifecycle state, and native
 payloads. Lossy conversion, capability downgrade, and fatal transform errors must
 flow through the typed transform result and diagnostics owners so replay,
-request logs, and stream snapshots keep a stable schema. Header-committed fatal
+RequestRecords, and stream snapshots keep a stable schema. Header-committed fatal
 errors are encoded only by `stream::error::encode_fatal_stream_error`; provider
 adapters must not route them back through the failing transform chain.

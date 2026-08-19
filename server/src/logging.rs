@@ -625,15 +625,15 @@ mod tests {
         .await;
 
         let late_event = crate::__event_message!(
-            "logging.request_log_inserted",
+            "logging.request_record_persisted",
             request_id = "gateway-request",
-            log_id = 42,
+            record_id = 42,
         )
         .to_string();
 
         assert_eq!(
             late_event,
-            "event=logging.request_log_inserted request_id=gateway-request log_id=42"
+            "event=logging.request_record_persisted request_id=gateway-request record_id=42"
         );
     }
 }

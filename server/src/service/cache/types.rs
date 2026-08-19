@@ -140,6 +140,8 @@ pub struct CacheModelsCatalog {
 pub struct CacheProviderKey {
     pub id: i64,
     pub provider_id: i64,
+    pub key_prefix: String,
+    pub key_last4: String,
     pub secret_ciphertext: Vec<u8>,
     pub secret_nonce: Vec<u8>,
     pub secret_format_version: i32,
@@ -476,6 +478,8 @@ impl From<crate::database::provider::ProviderApiKeySelection> for CacheProviderK
         Self {
             id: db.id,
             provider_id: db.provider_id,
+            key_prefix: db.key_prefix,
+            key_last4: db.key_last4,
             secret_ciphertext: db.secret_ciphertext,
             secret_nonce: db.secret_nonce,
             secret_format_version: db.secret_format_version,

@@ -9,7 +9,7 @@ use crate::{
     schema::enum_def::{UpstreamProfileType, UpstreamProtocol},
     service::{
         app_state::AppState,
-        cache::types::{CacheProvider, CacheUpstreamSource},
+        cache::types::{CacheProvider, CacheProviderKey, CacheUpstreamSource},
         runtime::GroupItemSelectionStrategy,
         secret_encryption::{SecretDomain, SensitiveSecret},
         upstream_profile::{UpstreamAuthProfile, upstream_runtime_profile},
@@ -53,6 +53,39 @@ impl std::error::Error for ProviderCredentialError {}
 pub struct ProviderCredential {
     key_id: i64,
     request_secret: SensitiveSecret,
+}
+
+/// Selected provider-key identity plus the already-resolved auxiliary client.
+///
+/// The masked identity is available before encrypted material is decoded,
+/// decrypted, converted to a Vertex token, or placed into an auth header.
+pub(crate) struct SelectedProviderCredential {
+    selected_key: Arc<CacheProviderKey>,
+    client: Arc<reqwest::Client>,
+}
+
+impl SelectedProviderCredential {
+    pub(crate) fn key_id(&self) -> i64 {
+        self.selected_key.id
+    }
+
+    pub(crate) fn key_prefix(&self) -> &str {
+        &self.selected_key.key_prefix
+    }
+
+    pub(crate) fn key_last4(&self) -> &str {
+        &self.selected_key.key_last4
+    }
+}
+
+impl fmt::Debug for SelectedProviderCredential {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "SelectedProviderCredential {{ key_id: {}, key_prefix: {:?}, key_last4: {:?}, secret_material: <redacted> }}",
+            self.selected_key.id, self.selected_key.key_prefix, self.selected_key.key_last4
+        )
+    }
 }
 
 impl ProviderCredential {
@@ -123,13 +156,12 @@ async fn auxiliary_client(
         .map_err(|_| ProviderCredentialError::ProxyRequiredButNotConfigured)
 }
 
-/// Selects one enabled encrypted key, decrypts it, and materializes the
-/// provider-specific request credential at the last possible boundary.
-pub async fn resolve_selected_provider_credential(
+/// Selects one enabled encrypted key without decoding or decrypting it.
+pub(crate) async fn select_provider_credential(
     provider: &CacheProvider,
     source: &CacheUpstreamSource,
     app_state: &Arc<AppState>,
-) -> Result<ProviderCredential, ProviderCredentialError> {
+) -> Result<SelectedProviderCredential, ProviderCredentialError> {
     let client = auxiliary_client(app_state, source.use_proxy).await?;
     let strategy = GroupItemSelectionStrategy::from(provider.provider_api_key_mode.clone());
     let selected_key = app_state
@@ -139,17 +171,33 @@ pub async fn resolve_selected_provider_credential(
         .map_err(|_| ProviderCredentialError::RuntimeStateUnavailable)?
         .ok_or(ProviderCredentialError::NoEnabledCredential)?;
 
-    let encrypted = selected_key
+    Ok(SelectedProviderCredential {
+        selected_key,
+        client,
+    })
+}
+
+/// Decodes and materializes a previously selected provider credential.
+pub(crate) async fn materialize_selected_provider_credential(
+    selected: SelectedProviderCredential,
+    source: &CacheUpstreamSource,
+    app_state: &Arc<AppState>,
+) -> Result<ProviderCredential, ProviderCredentialError> {
+    let encrypted = selected
+        .selected_key
         .encrypted_secret()
         .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
     let secret = app_state
         .secret_encryption
-        .decrypt_current(SecretDomain::ProviderApiKey(selected_key.id), &encrypted)
+        .decrypt_current(
+            SecretDomain::ProviderApiKey(selected.selected_key.id),
+            &encrypted,
+        )
         .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
     materialize_provider_credential(
-        client.as_ref(),
+        selected.client.as_ref(),
         &source.profile_type,
-        selected_key.id,
+        selected.selected_key.id,
         secret,
         &app_state.infra.proxy_request_config().non_stream_response,
         app_state.infra.auxiliary_total_timeout(),
@@ -158,7 +206,7 @@ pub async fn resolve_selected_provider_credential(
 }
 
 /// Resolves a saved key by identity. This is used by explicit manager checks;
-/// runtime selection continues to use `resolve_selected_provider_credential`.
+/// runtime selection continues to use the split select/materialize path above.
 pub async fn resolve_saved_provider_credential(
     provider: &ProviderAggregate,
     source: &CacheUpstreamSource,

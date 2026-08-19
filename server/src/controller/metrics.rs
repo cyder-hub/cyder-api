@@ -68,7 +68,7 @@ async fn preview_metrics_reconciliation(
     Json(payload): Json<MetricsReconciliationRequest>,
 ) -> Result<HttpResult<MetricsReconciliationPreviewResponse>, BaseError> {
     let params = reconciliation_params(payload, true)?;
-    let summary = app_state.metrics.reconcile_request_logs(params).await?;
+    let summary = app_state.metrics.reconcile_request_records(params).await?;
     Ok(HttpResult::new(MetricsReconciliationPreviewResponse {
         summary,
     }))
@@ -81,7 +81,7 @@ async fn run_metrics_reconciliation(
     let dry_run = payload.dry_run.unwrap_or(false);
     let params = reconciliation_params(payload, dry_run)?;
     Ok(HttpResult::new(
-        app_state.metrics.reconcile_request_logs(params).await?,
+        app_state.metrics.reconcile_request_records(params).await?,
     ))
 }
 
@@ -91,7 +91,7 @@ async fn repair_metrics_reconciliation(
 ) -> Result<HttpResult<MetricsRepairSummary>, BaseError> {
     let params = repair_params(payload)?;
     Ok(HttpResult::new(
-        app_state.metrics.repair_request_logs(params).await?,
+        app_state.metrics.repair_request_records(params).await?,
     ))
 }
 

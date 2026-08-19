@@ -98,7 +98,7 @@ impl MetricsService {
     ) -> Result<MetricsDashboardTodayStats, BaseError> {
         if !self.config().enabled {
             return self
-                .dashboard_today_request_log_fallback(timezone, "metrics_disabled")
+                .dashboard_today_request_record_fallback(timezone, "metrics_disabled")
                 .await;
         }
 
@@ -114,9 +114,9 @@ impl MetricsService {
         .await?;
 
         let Some(global) = global_aggregates.into_iter().next() else {
-            if self.config().request_log_query_fallback_enabled {
+            if self.config().request_record_query_fallback_enabled {
                 return self
-                    .dashboard_today_request_log_fallback(timezone, "rollup_empty")
+                    .dashboard_today_request_record_fallback(timezone, "rollup_empty")
                     .await;
             }
             return Ok(MetricsDashboardTodayStats::default());
@@ -180,19 +180,19 @@ impl MetricsService {
         })
     }
 
-    async fn dashboard_today_request_log_fallback(
+    async fn dashboard_today_request_record_fallback(
         &self,
         timezone: Option<&str>,
         reason: &'static str,
     ) -> Result<MetricsDashboardTodayStats, BaseError> {
-        if !self.config().request_log_query_fallback_enabled {
+        if !self.config().request_record_query_fallback_enabled {
             return Ok(MetricsDashboardTodayStats::default());
         }
 
         let fallback = get_dashboard_today_stats(self.database(), timezone).await?;
         if fallback.request_count > 0 {
             crate::warn_event!(
-                "metrics.dashboard_today_request_log_fallback",
+                "metrics.dashboard_today_request_record_fallback",
                 reason = reason,
                 request_count = fallback.request_count
             );

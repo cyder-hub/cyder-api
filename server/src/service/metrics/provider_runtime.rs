@@ -226,7 +226,7 @@ impl MetricsService {
     ) -> Result<Vec<ProviderRuntimeAggregate>, BaseError> {
         if !self.config().enabled {
             return self
-                .provider_runtime_request_log_fallback(
+                .provider_runtime_request_record_fallback(
                     start_time_ms,
                     end_time_ms,
                     provider_id_filter,
@@ -242,9 +242,9 @@ impl MetricsService {
             return Ok(rollup_aggregates);
         }
 
-        if self.config().request_log_query_fallback_enabled {
+        if self.config().request_record_query_fallback_enabled {
             return self
-                .provider_runtime_request_log_fallback(
+                .provider_runtime_request_record_fallback(
                     start_time_ms,
                     end_time_ms,
                     provider_id_filter,
@@ -408,14 +408,14 @@ impl MetricsService {
         Ok(result)
     }
 
-    async fn provider_runtime_request_log_fallback(
+    async fn provider_runtime_request_record_fallback(
         &self,
         start_time_ms: i64,
         end_time_ms: i64,
         provider_id_filter: Option<i64>,
         reason: &'static str,
     ) -> Result<Vec<ProviderRuntimeAggregate>, BaseError> {
-        if !self.config().request_log_query_fallback_enabled {
+        if !self.config().request_record_query_fallback_enabled {
             return Ok(Vec::new());
         }
 
@@ -431,7 +431,7 @@ impl MetricsService {
                 .map(|value| value.to_string())
                 .unwrap_or_else(|| "all".to_string());
             crate::warn_event!(
-                "metrics.provider_runtime_request_log_fallback",
+                "metrics.provider_runtime_request_record_fallback",
                 reason = reason,
                 start_time_ms = start_time_ms,
                 end_time_ms = end_time_ms,

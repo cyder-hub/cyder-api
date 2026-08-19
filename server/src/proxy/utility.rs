@@ -14,7 +14,9 @@ use super::{
     },
 };
 use crate::{
-    schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol},
+    schema::enum_def::{
+        DownstreamProtocol, ModelKind, RequestOperation, UpstreamProfileType, UpstreamProtocol,
+    },
     service::{
         app_state::AppState, cache::types::CacheApiKey, upstream_profile::UpstreamOperation,
     },
@@ -31,12 +33,12 @@ pub(in crate::proxy) enum UtilityResponseKind {
     Embeddings,
     Rerank,
     GeminiCountTokens,
-    Passthrough,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct UtilityOperation {
     pub name: String,
+    pub request_operation: RequestOperation,
     pub downstream_protocol: DownstreamProtocol,
     pub protocol: UtilityProtocol,
     pub downstream_path: String,
@@ -44,10 +46,13 @@ pub(crate) struct UtilityOperation {
 
 impl UtilityOperation {
     pub(crate) fn required_model_kind(&self) -> ModelKind {
-        match self.upstream_operation() {
-            Some(UpstreamOperation::Embeddings) => ModelKind::Embedding,
-            Some(UpstreamOperation::Rerank) => ModelKind::Rerank,
-            Some(UpstreamOperation::ChatCompletions) | None => ModelKind::Chat,
+        match self.request_operation {
+            RequestOperation::Embedding => ModelKind::Embedding,
+            RequestOperation::Rerank => ModelKind::Rerank,
+            RequestOperation::CountTokens => ModelKind::Chat,
+            RequestOperation::Generation | RequestOperation::ModelsList => {
+                unreachable!("registered utility operation must use a utility request operation")
+            }
         }
     }
 
@@ -55,21 +60,24 @@ impl UtilityOperation {
         if self.protocol != UtilityProtocol::OpenaiCompatible {
             return None;
         }
-        match self.downstream_path.as_str() {
-            "embeddings" => Some(UpstreamOperation::Embeddings),
-            "rerank" => Some(UpstreamOperation::Rerank),
-            _ => None,
+        match self.request_operation {
+            RequestOperation::Embedding => Some(UpstreamOperation::Embeddings),
+            RequestOperation::Rerank => Some(UpstreamOperation::Rerank),
+            RequestOperation::CountTokens => None,
+            RequestOperation::Generation | RequestOperation::ModelsList => {
+                unreachable!("registered utility operation must use a utility request operation")
+            }
         }
     }
 
     pub(in crate::proxy) fn response_kind(&self) -> UtilityResponseKind {
-        match (self.protocol, self.downstream_path.as_str()) {
-            (UtilityProtocol::OpenaiCompatible, "embeddings") => UtilityResponseKind::Embeddings,
-            (UtilityProtocol::OpenaiCompatible, "rerank") => UtilityResponseKind::Rerank,
-            (UtilityProtocol::GeminiCompatible, "countTokens") => {
-                UtilityResponseKind::GeminiCountTokens
+        match self.request_operation {
+            RequestOperation::Embedding => UtilityResponseKind::Embeddings,
+            RequestOperation::Rerank => UtilityResponseKind::Rerank,
+            RequestOperation::CountTokens => UtilityResponseKind::GeminiCountTokens,
+            RequestOperation::Generation | RequestOperation::ModelsList => {
+                unreachable!("registered utility operation must use a utility request operation")
             }
-            _ => UtilityResponseKind::Passthrough,
         }
     }
 }
@@ -80,7 +88,6 @@ pub(super) struct UtilityExecutionInput {
     pub operation: UtilityOperation,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
-    pub client_ip_addr: Option<String>,
     pub request_context: Arc<ProxyRequestContext>,
     pub parsed_request: ParsedProxyRequest,
 }
@@ -550,7 +557,6 @@ pub(super) async fn execute_utility_proxy(
         operation,
         execution_plan,
         original_headers,
-        client_ip_addr,
         request_context,
         parsed_request,
     } = input;
@@ -564,7 +570,6 @@ pub(super) async fn execute_utility_proxy(
             operation,
             execution_plan,
             original_headers,
-            client_ip_addr,
             request_context,
             data,
         },
@@ -584,13 +589,16 @@ mod tests {
     };
     use crate::{
         proxy::ProxyErrorCode,
-        schema::enum_def::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol},
+        schema::enum_def::{
+            DownstreamProtocol, RequestOperation, UpstreamProfileType, UpstreamProtocol,
+        },
     };
 
     #[test]
     fn validate_utility_target_enforces_openai_compatibility() {
         let operation = UtilityOperation {
             name: "embeddings".to_string(),
+            request_operation: RequestOperation::Embedding,
             downstream_protocol: DownstreamProtocol::Openai,
             protocol: UtilityProtocol::OpenaiCompatible,
             downstream_path: "embeddings".to_string(),
@@ -617,6 +625,7 @@ mod tests {
     fn validate_utility_target_enforces_gemini_compatibility() {
         let operation = UtilityOperation {
             name: "countTokens".to_string(),
+            request_operation: RequestOperation::CountTokens,
             downstream_protocol: DownstreamProtocol::Gemini,
             protocol: UtilityProtocol::GeminiCompatible,
             downstream_path: "countTokens".to_string(),

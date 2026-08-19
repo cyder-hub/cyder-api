@@ -31,16 +31,17 @@ use crate::{
         cancellation::ProxyCancellationContext,
         classify_transform_failure,
         logging::{
-            RequestLogContext, TransformLogStage, log_transform_failure, log_transform_summary,
+            RequestEvidenceContext, RequestEvidenceStatus, TransformLogStage,
+            log_transform_failure, log_transform_summary,
         },
         proxy_error_category,
         request_context::RequestId,
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
-            log_writer::{finalize_streaming_log_context, record_streaming_completion},
+            log_writer::{finalize_streaming_evidence_context, record_streaming_completion},
         },
     },
-    schema::enum_def::{DownstreamProtocol, RequestStatus, UpstreamProtocol},
+    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
         app_state::AppState,
         cache::types::CacheCostCatalogVersion,
@@ -90,8 +91,8 @@ fn validate_stream_chunk(
     })
 }
 
-pub(super) async fn sync_stream_usage_to_log_context(
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+pub(super) async fn sync_stream_usage_to_evidence_context(
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     transformer: &mut StreamTransformer,
 ) {
     let usage = transformer.cached_usage_info();
@@ -100,7 +101,7 @@ pub(super) async fn sync_stream_usage_to_log_context(
         return;
     }
 
-    let mut context = log_context.lock().await;
+    let mut context = evidence_context.lock().await;
     context.usage = usage;
     context.usage_normalization = usage_normalization;
 }
@@ -175,20 +176,20 @@ fn is_downstream_openai_done_event(
 
 async fn finalize_streaming_error(
     app_state: &Arc<AppState>,
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
     cost_catalog_version: Option<&CacheCostCatalogVersion>,
     proxy_error: &ProxyError,
 ) {
-    let mut context = log_context.lock().await;
-    finalize_streaming_log_context(
+    let mut context = evidence_context.lock().await;
+    finalize_streaming_evidence_context(
         &mut context,
         url,
         status_code,
         Utc::now().timestamp_millis(),
         cost_catalog_version,
-        RequestStatus::Error,
+        RequestEvidenceStatus::Error,
         Some(proxy_error),
     );
     crate::logging::log_proxy_error_event(
@@ -204,7 +205,7 @@ async fn finalize_streaming_error_and_release(
     app_state: &Arc<AppState>,
     cancellation: &ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
     cost_catalog_version: Option<&CacheCostCatalogVersion>,
@@ -214,7 +215,7 @@ async fn finalize_streaming_error_and_release(
     await_cleanup_with_total_watchdog(cancellation, coordinator, async {
         finalize_streaming_error(
             app_state,
-            log_context,
+            evidence_context,
             url,
             status_code,
             cost_catalog_version,
@@ -263,7 +264,7 @@ async fn finalize_guarded_stream_failure(
     cancellation: &ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
     sender: &mpsc::Sender<BodyFrame>,
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
     cost_catalog_version: Option<&CacheCostCatalogVersion>,
@@ -276,7 +277,7 @@ async fn finalize_guarded_stream_failure(
         cancellation,
         coordinator,
         sender,
-        log_context,
+        evidence_context,
         url,
         status_code,
         cost_catalog_version,
@@ -294,7 +295,7 @@ async fn finalize_guarded_transform_failure(
     cancellation: &ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
     sender: &mpsc::Sender<BodyFrame>,
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
     cost_catalog_version: Option<&CacheCostCatalogVersion>,
@@ -325,7 +326,7 @@ async fn finalize_guarded_transform_failure(
         cancellation,
         coordinator,
         sender,
-        log_context,
+        evidence_context,
         url,
         status_code,
         cost_catalog_version,
@@ -343,7 +344,7 @@ async fn finalize_guarded_stream_failure_delivery(
     cancellation: &ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
     sender: &mpsc::Sender<BodyFrame>,
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
     cost_catalog_version: Option<&CacheCostCatalogVersion>,
@@ -375,7 +376,7 @@ async fn finalize_guarded_stream_failure_delivery(
                 app_state,
                 cancellation,
                 coordinator,
-                log_context,
+                evidence_context,
                 url,
                 status_code,
                 cost_catalog_version,
@@ -403,7 +404,7 @@ async fn finalize_guarded_stream_failure_delivery(
                 app_state,
                 cancellation,
                 coordinator,
-                log_context,
+                evidence_context,
                 url,
                 status_code,
                 cost_catalog_version,
@@ -416,22 +417,22 @@ async fn finalize_guarded_stream_failure_delivery(
 }
 
 async fn log_stream_transform_summary_once(
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     transformer: &StreamTransformer,
 ) {
     let summary = transformer.diagnostics_snapshot();
-    let context = log_context.lock().await;
+    let context = evidence_context.lock().await;
     log_transform_summary(TransformLogStage::Stream, &context, &summary);
 }
 
 async fn log_stream_transform_failure_once(
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     transformer: &StreamTransformer,
     failure: &TransformFailure,
 ) {
     let mut aggregate_failure = failure.clone();
     aggregate_failure.summary = transformer.diagnostics_snapshot();
-    let context = log_context.lock().await;
+    let context = evidence_context.lock().await;
     log_transform_failure(TransformLogStage::Stream, &context, &aggregate_failure);
 }
 
@@ -439,7 +440,7 @@ async fn finalize_guarded_stream_success(
     app_state: &Arc<AppState>,
     cancellation: &ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
-    log_context: &Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     mut transformer: StreamTransformer,
     url: &str,
     status_code: StatusCode,
@@ -454,8 +455,8 @@ async fn finalize_guarded_stream_success(
         let usage_normalization = transformer.parse_usage_normalization();
         let transform_summary = transformer.diagnostics_snapshot();
         let context_snapshot = {
-            let mut context = log_context.lock().await;
-            finalize_streaming_log_context(
+            let mut context = evidence_context.lock().await;
+            finalize_streaming_evidence_context(
                 &mut context,
                 url,
                 status_code,
@@ -465,7 +466,7 @@ async fn finalize_guarded_stream_success(
                 } else {
                     None
                 },
-                RequestStatus::Success,
+                RequestEvidenceStatus::Success,
                 None,
             );
             context.usage = usage;
@@ -502,7 +503,7 @@ async fn run_guarded_stream_worker(
     app_state: Arc<AppState>,
     cancellation: ProxyCancellationContext,
     coordinator: ProxyTerminationCoordinator,
-    log_context: Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     model_str: String,
     response: reqwest::Response,
     url: String,
@@ -551,7 +552,7 @@ async fn run_guarded_stream_worker(
         let read_result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
-                log_stream_transform_summary_once(&log_context, &transformer).await;
+                log_stream_transform_summary_once(&evidence_context, &transformer).await;
                 return;
             },
             result = timeout_at(read_deadline, stream.next()) => match result {
@@ -594,7 +595,7 @@ async fn run_guarded_stream_worker(
                     format!("LLM stream exceeded the {phase:?} timeout"),
                 )),
                 None => {
-                    log_stream_transform_summary_once(&log_context, &transformer).await;
+                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
                     return;
                 }
             },
@@ -617,13 +618,13 @@ async fn run_guarded_stream_worker(
                             None,
                             failure.operator_message,
                         );
-                        log_stream_transform_summary_once(&log_context, &transformer).await;
+                        log_stream_transform_summary_once(&evidence_context, &transformer).await;
                         finalize_guarded_stream_failure(
                             &app_state,
                             &cancellation,
                             &coordinator,
                             &sender,
-                            &log_context,
+                            &evidence_context,
                             &url,
                             status_code,
                             cost_catalog_version.as_ref(),
@@ -650,13 +651,13 @@ async fn run_guarded_stream_worker(
             }
             Ok(None) => parser.finish(),
             Err(proxy_error) => {
-                log_stream_transform_summary_once(&log_context, &transformer).await;
+                log_stream_transform_summary_once(&evidence_context, &transformer).await;
                 finalize_guarded_stream_failure(
                     &app_state,
                     &cancellation,
                     &coordinator,
                     &sender,
-                    &log_context,
+                    &evidence_context,
                     &url,
                     status_code,
                     cost_catalog_version.as_ref(),
@@ -679,13 +680,13 @@ async fn run_guarded_stream_worker(
                         &response_visibility,
                         format!("SSE response parsing failed: {parse_error}"),
                     );
-                    log_stream_transform_summary_once(&log_context, &transformer).await;
+                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
                     finalize_guarded_stream_failure(
                         &app_state,
                         &cancellation,
                         &coordinator,
                         &sender,
-                        &log_context,
+                        &evidence_context,
                         &url,
                         status_code,
                         cost_catalog_version.as_ref(),
@@ -706,14 +707,18 @@ async fn run_guarded_stream_worker(
                             &failure,
                             response_visibility.current(),
                         );
-                        log_stream_transform_failure_once(&log_context, &transformer, &failure)
-                            .await;
+                        log_stream_transform_failure_once(
+                            &evidence_context,
+                            &transformer,
+                            &failure,
+                        )
+                        .await;
                         finalize_guarded_transform_failure(
                             &app_state,
                             &cancellation,
                             &coordinator,
                             &sender,
-                            &log_context,
+                            &evidence_context,
                             &url,
                             status_code,
                             cost_catalog_version.as_ref(),
@@ -727,14 +732,9 @@ async fn run_guarded_stream_worker(
                         return;
                     }
                 };
-                if transform_output.value.meaningful_output_observed {
-                    cancellation.timing().mark_first_token(
-                        Utc::now().timestamp_millis(),
-                        tokio::time::Instant::now(),
-                    );
-                }
+                let meaningful_output_observed = transform_output.value.meaningful_output_observed;
                 let transformed_events = transform_output.value.events;
-                sync_stream_usage_to_log_context(&log_context, &mut transformer).await;
+                sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer).await;
                 let source_termination = transformer.source_termination();
                 let terminal_event_index = source_termination
                     .is_some()
@@ -744,6 +744,7 @@ async fn run_guarded_stream_worker(
                     let downstream_openai_done =
                         is_downstream_openai_done_event(downstream_protocol, &transformed_event);
                     let transformed_chunk = transformed_event.to_bytes().freeze();
+                    let chunk_is_nonempty = !transformed_chunk.is_empty();
                     let delivery = if terminal_event_index == Some(event_index) {
                         send_terminal_body_event(
                             &sender,
@@ -760,7 +761,8 @@ async fn run_guarded_stream_worker(
                         let proxy_error = match delivery_error {
                             FrameDeliveryError::ClientCancelled
                             | FrameDeliveryError::DownstreamDropped => {
-                                log_stream_transform_summary_once(&log_context, &transformer).await;
+                                log_stream_transform_summary_once(&evidence_context, &transformer)
+                                    .await;
                                 cancellation.cancel_now(
                                     "downstream stopped consuming the guarded stream body",
                                 );
@@ -773,13 +775,13 @@ async fn run_guarded_stream_worker(
                                 format!("guarded stream body exceeded the {phase:?} timeout"),
                             ),
                         };
-                        log_stream_transform_summary_once(&log_context, &transformer).await;
+                        log_stream_transform_summary_once(&evidence_context, &transformer).await;
                         coordinator.try_terminate_error(&proxy_error);
                         finalize_streaming_error_and_release(
                             &app_state,
                             &cancellation,
                             &coordinator,
-                            &log_context,
+                            &evidence_context,
                             &url,
                             status_code,
                             cost_catalog_version.as_ref(),
@@ -789,12 +791,24 @@ async fn run_guarded_stream_worker(
                         .await;
                         return;
                     }
+                    if chunk_is_nonempty {
+                        let delivered_at = tokio::time::Instant::now();
+                        let delivered_wall_clock_ms = Utc::now().timestamp_millis();
+                        cancellation
+                            .timing()
+                            .mark_first_response_body(delivered_wall_clock_ms, delivered_at);
+                        if meaningful_output_observed {
+                            cancellation
+                                .timing()
+                                .mark_first_token(delivered_wall_clock_ms, delivered_at);
+                        }
+                    }
                     if downstream_openai_done {
                         finalize_guarded_stream_success(
                             &app_state,
                             &cancellation,
                             &coordinator,
-                            &log_context,
+                            &evidence_context,
                             transformer,
                             &url,
                             status_code,
@@ -812,7 +826,7 @@ async fn run_guarded_stream_worker(
                             &app_state,
                             &cancellation,
                             &coordinator,
-                            &log_context,
+                            &evidence_context,
                             transformer,
                             &url,
                             status_code,
@@ -829,13 +843,13 @@ async fn run_guarded_stream_worker(
                             &response_visibility,
                             "Upstream stream reported an application failure",
                         );
-                        log_stream_transform_summary_once(&log_context, &transformer).await;
+                        log_stream_transform_summary_once(&evidence_context, &transformer).await;
                         coordinator.try_terminate_error(&proxy_error);
                         finalize_streaming_error_and_release(
                             &app_state,
                             &cancellation,
                             &coordinator,
-                            &log_context,
+                            &evidence_context,
                             &url,
                             status_code,
                             cost_catalog_version.as_ref(),
@@ -861,18 +875,18 @@ async fn run_guarded_stream_worker(
     }
 
     if cancellation.is_cancelled() {
-        log_stream_transform_summary_once(&log_context, &transformer).await;
+        log_stream_transform_summary_once(&evidence_context, &transformer).await;
         return;
     }
     if let Err(failure) = transformer.validate_source_termination() {
         let proxy_error = transform_failure_to_proxy_error(&failure, response_visibility.current());
-        log_stream_transform_failure_once(&log_context, &transformer, &failure).await;
+        log_stream_transform_failure_once(&evidence_context, &transformer, &failure).await;
         finalize_guarded_transform_failure(
             &app_state,
             &cancellation,
             &coordinator,
             &sender,
-            &log_context,
+            &evidence_context,
             &url,
             status_code,
             cost_catalog_version.as_ref(),
@@ -890,13 +904,13 @@ async fn run_guarded_stream_worker(
         Err(failure) => {
             let proxy_error =
                 transform_failure_to_proxy_error(&failure, response_visibility.current());
-            log_stream_transform_failure_once(&log_context, &transformer, &failure).await;
+            log_stream_transform_failure_once(&evidence_context, &transformer, &failure).await;
             finalize_guarded_transform_failure(
                 &app_state,
                 &cancellation,
                 &coordinator,
                 &sender,
-                &log_context,
+                &evidence_context,
                 &url,
                 status_code,
                 cost_catalog_version.as_ref(),
@@ -924,7 +938,7 @@ async fn run_guarded_stream_worker(
         if let Err(delivery_error) = delivery {
             match delivery_error {
                 FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
-                    log_stream_transform_summary_once(&log_context, &transformer).await;
+                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
                     cancellation.cancel_now("downstream stopped consuming the guarded stream body");
                 }
                 FrameDeliveryError::Timeout { phase } => {
@@ -934,13 +948,13 @@ async fn run_guarded_stream_worker(
                         response_visibility.current(),
                         format!("guarded stream body exceeded the {phase:?} timeout"),
                     );
-                    log_stream_transform_summary_once(&log_context, &transformer).await;
+                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
                     coordinator.try_terminate_error(&proxy_error);
                     finalize_streaming_error_and_release(
                         &app_state,
                         &cancellation,
                         &coordinator,
-                        &log_context,
+                        &evidence_context,
                         &url,
                         status_code,
                         cost_catalog_version.as_ref(),
@@ -974,7 +988,7 @@ async fn run_guarded_stream_worker(
         if let Err(delivery_error) = delivery {
             match delivery_error {
                 FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
-                    log_stream_transform_summary_once(&log_context, &transformer).await;
+                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
                     cancellation.cancel_now("downstream stopped consuming the guarded stream body");
                 }
                 FrameDeliveryError::Timeout { phase } => {
@@ -984,13 +998,13 @@ async fn run_guarded_stream_worker(
                         response_visibility.current(),
                         format!("guarded stream body exceeded the {phase:?} timeout"),
                     );
-                    log_stream_transform_summary_once(&log_context, &transformer).await;
+                    log_stream_transform_summary_once(&evidence_context, &transformer).await;
                     coordinator.try_terminate_error(&proxy_error);
                     finalize_streaming_error_and_release(
                         &app_state,
                         &cancellation,
                         &coordinator,
-                        &log_context,
+                        &evidence_context,
                         &url,
                         status_code,
                         cost_catalog_version.as_ref(),
@@ -1007,7 +1021,7 @@ async fn run_guarded_stream_worker(
         &app_state,
         &cancellation,
         &coordinator,
-        &log_context,
+        &evidence_context,
         transformer,
         &url,
         status_code,
@@ -1022,7 +1036,7 @@ async fn run_guarded_stream_worker(
 pub(super) async fn handle_streaming_response_guarded(
     app_state: &Arc<AppState>,
     cancellation: ProxyCancellationContext,
-    log_context: Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     model_str: String,
     response: reqwest::Response,
     url: &str,
@@ -1037,7 +1051,7 @@ pub(super) async fn handle_streaming_response_guarded(
     let status_code = response.status();
     let response_headers = response.headers().clone();
     let (request_id, log_id) = {
-        let context = log_context.lock().await;
+        let context = evidence_context.lock().await;
         (context.request_id.clone(), context.id)
     };
     if let Err(proxy_error) = validate_sse_content_encoding(&response_headers, &response_visibility)
@@ -1049,14 +1063,14 @@ pub(super) async fn handle_streaming_response_guarded(
             Some(log_id),
             &proxy_error,
         );
-        let mut context = log_context.lock().await;
-        finalize_streaming_log_context(
+        let mut context = evidence_context.lock().await;
+        finalize_streaming_evidence_context(
             &mut context,
             url,
             status_code,
             Utc::now().timestamp_millis(),
             cost_catalog_version.as_ref(),
-            RequestStatus::Error,
+            RequestEvidenceStatus::Error,
             None,
         );
         drop(context);
@@ -1074,7 +1088,7 @@ pub(super) async fn handle_streaming_response_guarded(
             Arc::clone(app_state),
             cancellation.clone(),
             coordinator.clone(),
-            log_context.clone(),
+            evidence_context.clone(),
             model_str,
             response,
             url.to_string(),
@@ -1097,7 +1111,7 @@ pub(super) async fn handle_streaming_response_guarded(
         coordinator,
         receiver,
         worker,
-        log_context,
+        evidence_context,
         url.to_string(),
         status_code,
         cost_catalog_version,

@@ -540,7 +540,7 @@ fn validate_version_is_mutable(version: &CostCatalogVersion) -> Result<(), BaseE
     }
     if version.is_frozen() {
         return Err(BaseError::ParamInvalid(Some(format!(
-            "Cost catalog version {} has already been used by request logs and is read-only",
+            "Cost catalog version {} has already been used by RequestRecords and is read-only",
             version.id
         ))));
     }
@@ -620,7 +620,7 @@ fn validate_version_can_delete(version: &CostCatalogVersion) -> Result<(), BaseE
     }
     if version.is_frozen() {
         return Err(BaseError::ParamInvalid(Some(format!(
-            "Cost catalog version {} has already been used by request logs and cannot be deleted",
+            "Cost catalog version {} has already been used by RequestRecords and cannot be deleted",
             version.id
         ))));
     }

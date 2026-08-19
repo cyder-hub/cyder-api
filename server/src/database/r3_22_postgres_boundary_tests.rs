@@ -1,6 +1,6 @@
 use std::{env, sync::Arc, time::Duration};
 
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use diesel::{QueryableByName, sql_types::BigInt};
 use diesel_async::{AsyncConnection, RunQueryDsl, SimpleAsyncConnection};
 use tokio::sync::Notify;
@@ -10,22 +10,27 @@ use crate::{
     database::{
         TestDatabase,
         api_key::CreateApiKeyPayload,
-        metrics::count_ingested_request_log_markers,
+        metrics::count_ingested_request_record_markers,
         provider::{BootstrapProviderInput, Provider},
-        request_log::RequestLog,
+        request_record::RequestRecordRepository,
         runtime::{DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
         upstream_source::NewUpstreamSource,
     },
     proxy::{
         ApiKeyPosition, ProxyRequestContext, ResponseVisibility, admit_api_key_request,
-        check_system_api_key, logging::RequestLogContext,
+        check_system_api_key,
     },
     schema::enum_def::{
-        Action, DownstreamProtocol, ModelKind, ProviderApiKeyMode, RequestStatus,
-        UpstreamProfileType, UpstreamProtocol,
+        Action, DownstreamProtocol, ModelKind, ProviderApiKeyMode, RequestOperation,
+        RequestStreamMode, UpstreamProfileType, UpstreamProtocol,
     },
     service::{
         app_state::create_test_app_state,
+        request_evidence::{
+            ApiKeySnapshot, ModelSnapshot, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
+            RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSnapshot,
+            TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
+        },
         secret_encryption::{SecretDomain, SensitiveSecret, prepare_secrets_before_startup},
         source_selector::SourceSelectionReason,
     },
@@ -446,32 +451,85 @@ async fn r3_22_postgres_async_boundary() {
     let cached_source = &cached_provider.upstream_sources[0];
 
     let request_context = ProxyRequestContext::from_headers(&HeaderMap::new());
-    let mut log_context = RequestLogContext::new(
-        &authenticated.api_key,
-        &cached_provider,
-        &cached_model,
-        cached_source,
-        Some(provider.created_key.id),
-        "r3-22-model",
-        &request_context,
-        &None,
-        DownstreamProtocol::Openai,
-        UpstreamProtocol::Openai,
-        SourceSelectionReason::ProtocolMatch,
-    );
-    log_context.completed_at = Some(log_context.request_received_at + 10);
-    log_context.llm_status = Some(StatusCode::OK);
-    log_context.overall_status = RequestStatus::Success;
-    log_context.response_visibility = ResponseVisibility::NotVisible;
-    let request_log_id = log_context.id;
-    app_state.infra.log_manager().log(log_context).await;
-    app_state.flush_proxy_logs().await;
-    let persisted = RequestLog::get_by_id(&runtime, request_log_id)
-        .await
-        .expect("PostgreSQL Request Log should persist");
-    assert_eq!(persisted.id, request_log_id);
+    let request_record = RequestRecord::try_new(RequestRecordInput {
+        request_id: RequestRecordId::parse(request_context.request_id.to_string())
+            .expect("request id should be canonical"),
+        client_request_id: None,
+        api_key: ApiKeySnapshot {
+            id: authenticated.api_key.id,
+            name: authenticated.api_key.name.clone(),
+            key_prefix: authenticated.api_key.key_prefix.clone(),
+            key_last4: authenticated.api_key.key_last4.clone(),
+        },
+        client_ip: None,
+        operation: RequestOperation::Generation,
+        downstream_protocol: DownstreamProtocol::Openai,
+        stream_mode: RequestStreamMode::NonStreaming,
+        downstream_method: "POST".to_string(),
+        downstream_request_url: normalize_url("/ai/openai/v1/chat/completions"),
+        requested_model_name: Some("r3-22-model".to_string()),
+        base_requested_model_name: Some("r3-22-model".to_string()),
+        resolved_patch_suffix: None,
+        target: Some(TargetSnapshot {
+            provider: ProviderSnapshot {
+                id: cached_provider.id,
+                provider_key: cached_provider.provider_key.clone(),
+                name: cached_provider.name.clone(),
+            },
+            model: ModelSnapshot {
+                id: cached_model.id,
+                name: cached_model.model_name.clone(),
+                real_model_name: cached_model
+                    .real_model_name
+                    .clone()
+                    .unwrap_or_else(|| cached_model.model_name.clone()),
+                model_kind: cached_model.model_kind,
+            },
+            source: Some(SourceSnapshot {
+                id: cached_source.id,
+                profile_type: cached_source.profile_type,
+                base_url: normalize_url(&cached_source.base_url),
+                upstream_protocol: UpstreamProtocol::Openai,
+                selection_reason: SourceSelectionReason::ProtocolMatch,
+                provider_key: Some(ProviderKeySnapshot {
+                    id: provider.created_key.id,
+                    key_prefix: provider.created_key.key_prefix.clone(),
+                    key_last4: provider.created_key.key_last4.clone(),
+                }),
+            }),
+        }),
+        upstream: Some(UpstreamSnapshot {
+            method: Some("POST".to_string()),
+            request_url: normalize_url("https://example.test/v1/chat/completions"),
+            http_status: Some(200),
+        }),
+        outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
+        timing: RequestTiming::try_new(RequestTimingInput {
+            received_at: request_context.received_at_ms,
+            total_duration_ms: 10,
+            upstream_request_sent_after_ms: Some(1),
+            upstream_response_headers_after_ms: Some(2),
+            upstream_first_body_chunk_after_ms: Some(3),
+            first_response_body_after_ms: Some(4),
+            first_token_after_ms: None,
+            max_upstream_response_idle_ms: Some(1),
+        })
+        .expect("timing should be valid"),
+        usage_summary: None,
+        cost_summary: None,
+    })
+    .expect("PostgreSQL boundary RequestRecord should be valid");
+    assert!(app_state.infra.evidence_writer().submit(request_record));
+    app_state.flush_request_records().await;
+    let persisted =
+        RequestRecordRepository::get_by_request_id(&runtime, request_context.request_id.as_str())
+            .await
+            .expect("PostgreSQL RequestRecord should persist");
+    assert_eq!(persisted.request_id, request_context.request_id.as_str());
     assert_eq!(
-        count_ingested_request_log_markers(&runtime).await.unwrap(),
+        count_ingested_request_record_markers(&runtime)
+            .await
+            .unwrap(),
         1
     );
     assert_eq!(

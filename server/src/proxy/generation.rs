@@ -25,7 +25,6 @@ pub(super) struct GenerationExecutionInput {
     pub execution_plan: ExecutionPlan,
     pub is_stream: bool,
     pub original_headers: HeaderMap,
-    pub client_ip_addr: Option<String>,
     pub request_context: Arc<ProxyRequestContext>,
     pub parsed_request: ParsedProxyRequest,
 }
@@ -53,7 +52,6 @@ pub(super) async fn execute_generation_proxy(
         execution_plan,
         is_stream,
         original_headers,
-        client_ip_addr,
         request_context,
         parsed_request,
     } = input;
@@ -68,7 +66,6 @@ pub(super) async fn execute_generation_proxy(
             execution_plan,
             is_stream,
             original_headers,
-            client_ip_addr,
             request_context,
             data,
         },

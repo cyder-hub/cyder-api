@@ -482,13 +482,13 @@ impl MetricsService {
         timezone: Option<&str>,
         reason: &'static str,
     ) -> Result<Vec<DashboardTopModelItem>, BaseError> {
-        if !self.config().request_log_query_fallback_enabled {
+        if !self.config().request_record_query_fallback_enabled {
             return Ok(Vec::new());
         }
         let rows = get_dashboard_top_models(self.database(), limit, timezone).await?;
         if !rows.is_empty() {
             crate::warn_event!(
-                "metrics.dashboard_top_models_request_log_fallback",
+                "metrics.dashboard_top_models_request_record_fallback",
                 reason = reason,
                 row_count = rows.len()
             );
@@ -502,13 +502,13 @@ impl MetricsService {
         timezone: Option<&str>,
         reason: &'static str,
     ) -> Result<Vec<DashboardTopModelItem>, BaseError> {
-        if !self.config().request_log_query_fallback_enabled {
+        if !self.config().request_record_query_fallback_enabled {
             return Ok(Vec::new());
         }
         let rows = get_dashboard_top_cost_models(self.database(), limit, timezone).await?;
         if !rows.is_empty() {
             crate::warn_event!(
-                "metrics.dashboard_top_cost_models_request_log_fallback",
+                "metrics.dashboard_top_cost_models_request_record_fallback",
                 reason = reason,
                 row_count = rows.len()
             );
@@ -529,7 +529,7 @@ impl MetricsService {
         provider_api_key_id_filter: Option<i64>,
         reason: &'static str,
     ) -> Result<Vec<UsageStatsQueryItem>, BaseError> {
-        if !self.config().request_log_query_fallback_enabled {
+        if !self.config().request_record_query_fallback_enabled {
             return Ok(Vec::new());
         }
         let rows = get_usage_stats_aggregates(
@@ -546,7 +546,7 @@ impl MetricsService {
         .await?;
         if !rows.is_empty() {
             crate::warn_event!(
-                "metrics.usage_stats_request_log_fallback",
+                "metrics.usage_stats_request_record_fallback",
                 reason = reason,
                 row_count = rows.len()
             );

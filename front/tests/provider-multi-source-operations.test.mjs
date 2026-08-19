@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import { aggregateProviderRuntimeLevels } from "../src/pages/provider/composables/providerRuntimeAggregation.ts";
-import { useRecordList } from "../src/pages/record/composables/useRecordList.ts";
-import { parseRecordQueryState } from "../src/pages/record/composables/useRecordQuery.ts";
+import {
+  buildRecordListParams,
+  parseRecordRouteState,
+} from "../src/pages/record/composables/useRecordQuery.ts";
 
 const ROOT = new URL("../", import.meta.url);
 
@@ -55,16 +57,15 @@ test("provider checks use one dialog, enabled automatic candidates, and impact p
 test("Provider Key rows and Record Detail expose the same durable Provider Key ID", async () => {
   const [keys, detail] = await Promise.all([
     readSource("src/pages/provider-edit/components/ProviderApiKeyList.vue"),
-    readSource("src/pages/record/components/RecordDetailSheet.vue"),
+    readSource("src/pages/record/components/RecordOverviewDrawer.vue"),
   ]);
 
   assert.match(keys, /keyItem\.id/);
   assert.match(keys, /providerEditPage\.credentials\.keyId/);
   assert.match(keys, /font-mono/);
-  assert.match(detail, /record\.provider_api_key_id/);
+  assert.match(detail, /source\.provider_key\.id/);
   assert.match(detail, /providerKeyId/);
-  assert.match(detail, /id > 0/);
-  assert.match(detail, /providerKeyIdUnknown/);
+  assert.match(detail, /providerKeyMask/);
 });
 
 test("credential secrets are opaque text while dialog cleanup and reveal governance remain", async () => {
@@ -114,50 +115,9 @@ test("runtime provider badges aggregate the worst Source state instead of overwr
 });
 
 test("retired Source deep links remain selectable in the historical record filter", () => {
-  const parsed = parseRecordQueryState({ source_id: "999" });
-  assert.equal(parsed.filters.source_id, 999);
-
-  const filters = {
-    search: "",
-    provider_id: 0,
-    source_id: 999,
-    model_id: 0,
-    api_key_id: 0,
-    status: "ALL",
-    downstream_protocol: "ALL",
-    final_error_code: "",
-    latency_ms_min: "",
-    latency_ms_max: "",
-    total_tokens_min: "",
-    total_tokens_max: "",
-    estimated_cost_nanos_min: "",
-    estimated_cost_nanos_max: "",
-    start_time: "",
-    end_time: "",
-  };
-  const state = useRecordList({
-    filters,
-    currentPage: { value: 1 },
-    pageSize: { value: 20 },
-    buildListParams: () => ({}),
-    t: (key, params) =>
-      params?.id ? `${key}:${params.id}` : key,
-    providerStore: {
-      providers: [],
-      sources: [{ id: 101, provider_id: 1, profile_type: "OPENAI", deleted_at: null }],
-      fetchProviders: async () => undefined,
-      fetchProviderSources: async () => undefined,
-    },
-    apiKeyStore: { apiKeys: [], fetchApiKeys: async () => undefined },
-    modelStore: { modelOptions: [], fetchModels: async () => undefined },
-    api: { getRecordList: async () => ({ list: [], total: 0 }) },
-  });
-
-  assert.deepEqual(
-    state.sourceOptions.value.map((item) => item.value),
-    ["0", "101", "999"],
-  );
-  assert.match(state.sourceOptions.value[2].label, /999/);
+  const parsed = parseRecordRouteState({ source_id: "999" });
+  assert.equal(parsed.filters.source_id, "999");
+  assert.equal(buildRecordListParams(parsed.filters).source_id, 999);
 });
 
 test("Source rows expose a Source-bound Request Patch action", async () => {
@@ -177,53 +137,4 @@ test("Source mutations reconcile committed state after post-commit failures", as
   assert.match(sourceList, /getProviderRuntimeSnapshot/);
   assert.match(sourceList, /sourceRuntime\(source\.id\)/);
   assert.doesNotMatch(sourceList, /circuitUnavailable/);
-});
-
-test("Record Source options flatten the aggregate Source catalog", () => {
-  const filters = {
-    search: "",
-    provider_id: 0,
-    source_id: 0,
-    model_id: 0,
-    api_key_id: 0,
-    status: "ALL",
-    downstream_protocol: "ALL",
-    min_input_tokens: null,
-    max_input_tokens: null,
-    min_output_tokens: null,
-    max_output_tokens: null,
-    min_total_tokens: null,
-    max_total_tokens: null,
-    min_cost_nanos: null,
-    max_cost_nanos: null,
-    min_latency_ms: null,
-    max_latency_ms: null,
-  };
-  const state = useRecordList({
-    filters,
-    currentPage: { value: 1 },
-    pageSize: { value: 20 },
-    buildListParams: () => ({}),
-    t: (key) => key,
-    providerStore: {
-      providers: [
-        { id: 1, name: "Gateway A", default_source_id: 101, default_source_profile_type: "OPENAI" },
-      ],
-      sources: [
-        { id: 101, provider_id: 1, profile_type: "OPENAI", deleted_at: null },
-        { id: 102, provider_id: 1, profile_type: "GEMINI", deleted_at: null },
-      ],
-      fetchProviders: async () => undefined,
-      fetchProviderSources: async () => undefined,
-    },
-    apiKeyStore: { apiKeys: [], fetchApiKeys: async () => undefined },
-    modelStore: { modelOptions: [], fetchModels: async () => undefined },
-    api: { getRecordList: async () => ({ list: [], total: 0 }) },
-  });
-
-  assert.deepEqual(
-    state.sourceOptions.value.map((item) => item.value),
-    ["0", "101", "102"],
-  );
-  assert.match(state.sourceOptions.value[2].label, /GEMINI/);
 });

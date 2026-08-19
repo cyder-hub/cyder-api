@@ -299,78 +299,105 @@ diesel::table! {
 }
 
 diesel::table! {
+    use diesel::sql_types::BigInt;
+
+    metric_ingested_request_record (request_record_id) {
+        request_record_id -> BigInt,
+        received_at -> BigInt,
+        completed_at -> BigInt,
+        ingested_at -> BigInt,
+    }
+}
+
+diesel::table! {
     use crate::schema::enum_def::DownstreamProtocolMapping;
+    use crate::schema::enum_def::ExecutionStageMapping;
     use crate::schema::enum_def::ModelKindMapping;
-    use crate::schema::enum_def::RequestStatusMapping;
+    use crate::schema::enum_def::RequestOperationMapping;
+    use crate::schema::enum_def::RequestRecordStatusMapping;
+    use crate::schema::enum_def::RequestStreamModeMapping;
+    use crate::schema::enum_def::ResponseVisibilityMapping;
+    use crate::schema::enum_def::TimeoutPhaseMapping;
     use crate::schema::enum_def::UpstreamProfileTypeMapping;
     use crate::schema::enum_def::UpstreamProtocolMapping;
     use diesel::sql_types::{BigInt, Bool, Integer, Nullable, Text};
 
-    request_log (id) {
-        id -> BigInt,
+    request_record (record_id) {
+        record_id -> BigInt,
         request_id -> Text,
         client_request_id -> Nullable<Text>,
         api_key_id -> BigInt,
+        api_key_name -> Text,
+        api_key_prefix -> Text,
+        api_key_last4 -> Text,
+        client_ip -> Nullable<Text>,
+        operation -> RequestOperationMapping,
+        downstream_protocol -> DownstreamProtocolMapping,
+        stream_mode -> RequestStreamModeMapping,
+        downstream_method -> Text,
+        downstream_request_url -> Nullable<Text>,
+        downstream_request_url_truncated -> Nullable<Bool>,
+        downstream_request_url_original_bytes -> Nullable<BigInt>,
         requested_model_name -> Nullable<Text>,
         base_requested_model_name -> Nullable<Text>,
         resolved_patch_suffix -> Nullable<Text>,
-        request_received_at -> BigInt,
-        upstream_request_sent_at -> Nullable<BigInt>,
-        upstream_response_headers_at -> Nullable<BigInt>,
-        upstream_first_body_chunk_at -> Nullable<BigInt>,
-        first_response_body_at -> Nullable<BigInt>,
-        first_token_at -> Nullable<BigInt>,
-        max_upstream_response_idle_ms -> Nullable<BigInt>,
-        completed_at -> Nullable<BigInt>,
-        is_stream -> Bool,
-        client_ip -> Nullable<Text>,
         provider_id -> Nullable<BigInt>,
-        provider_api_key_id -> Nullable<BigInt>,
+        provider_key -> Nullable<Text>,
+        provider_name -> Nullable<Text>,
         model_id -> Nullable<BigInt>,
+        model_name -> Nullable<Text>,
+        real_model_name -> Nullable<Text>,
+        model_kind -> Nullable<ModelKindMapping>,
         source_id -> Nullable<BigInt>,
-        source_selection_reason -> Nullable<Text>,
-        provider_key_snapshot -> Nullable<Text>,
-        provider_name_snapshot -> Nullable<Text>,
-        model_name_snapshot -> Nullable<Text>,
-        real_model_name_snapshot -> Nullable<Text>,
-        model_kind_snapshot -> Nullable<ModelKindMapping>,
-        source_profile_type_snapshot -> Nullable<UpstreamProfileTypeMapping>,
-        source_base_url_snapshot -> Nullable<Text>,
+        source_profile_type -> Nullable<UpstreamProfileTypeMapping>,
+        source_base_url -> Nullable<Text>,
+        source_base_url_truncated -> Nullable<Bool>,
+        source_base_url_original_bytes -> Nullable<BigInt>,
         upstream_protocol -> Nullable<UpstreamProtocolMapping>,
+        source_selection_reason -> Nullable<Text>,
+        provider_key_id -> Nullable<BigInt>,
+        provider_key_prefix -> Nullable<Text>,
+        provider_key_last4 -> Nullable<Text>,
+        upstream_method -> Nullable<Text>,
+        upstream_request_url -> Nullable<Text>,
+        upstream_request_url_truncated -> Nullable<Bool>,
+        upstream_request_url_original_bytes -> Nullable<BigInt>,
         upstream_http_status -> Nullable<Integer>,
-        #[sql_name = "overall_status"]
-        status -> RequestStatusMapping,
-        final_error_code -> Nullable<Text>,
-        final_error_message -> Nullable<Text>,
+        status -> RequestRecordStatusMapping,
+        terminal_stage -> ExecutionStageMapping,
+        visibility -> ResponseVisibilityMapping,
+        error_code -> Nullable<Text>,
+        error_http_status -> Nullable<Integer>,
+        timeout_phase -> Nullable<TimeoutPhaseMapping>,
+        retry_after_seconds -> Nullable<BigInt>,
+        error_summary -> Nullable<Text>,
+        error_summary_truncated -> Nullable<Bool>,
+        error_summary_original_bytes -> Nullable<BigInt>,
+        received_at -> BigInt,
+        completed_at -> BigInt,
+        persisted_at -> BigInt,
+        total_duration_ms -> BigInt,
+        upstream_request_sent_after_ms -> Nullable<BigInt>,
+        upstream_response_headers_after_ms -> Nullable<BigInt>,
+        upstream_first_body_chunk_after_ms -> Nullable<BigInt>,
+        first_response_body_after_ms -> Nullable<BigInt>,
+        first_token_after_ms -> Nullable<BigInt>,
+        max_upstream_response_idle_ms -> Nullable<BigInt>,
+        total_input_tokens -> Nullable<BigInt>,
+        total_output_tokens -> Nullable<BigInt>,
+        input_text_tokens -> Nullable<BigInt>,
+        output_text_tokens -> Nullable<BigInt>,
+        input_image_tokens -> Nullable<BigInt>,
+        output_image_tokens -> Nullable<BigInt>,
+        cache_read_tokens -> Nullable<BigInt>,
+        cache_write_tokens -> Nullable<BigInt>,
+        reasoning_tokens -> Nullable<BigInt>,
+        total_tokens -> Nullable<BigInt>,
         estimated_cost_nanos -> Nullable<BigInt>,
         estimated_cost_currency -> Nullable<Text>,
         cost_catalog_id -> Nullable<BigInt>,
         cost_catalog_version_id -> Nullable<BigInt>,
         cost_snapshot_json -> Nullable<Text>,
-        created_at -> BigInt,
-        updated_at -> BigInt,
-        total_input_tokens -> Nullable<Integer>,
-        total_output_tokens -> Nullable<Integer>,
-        input_text_tokens -> Nullable<Integer>,
-        output_text_tokens -> Nullable<Integer>,
-        input_image_tokens -> Nullable<Integer>,
-        output_image_tokens -> Nullable<Integer>,
-        cache_read_tokens -> Nullable<Integer>,
-        cache_write_tokens -> Nullable<Integer>,
-        reasoning_tokens -> Nullable<Integer>,
-        total_tokens -> Nullable<Integer>,
-        downstream_protocol -> DownstreamProtocolMapping,
-    }
-}
-
-diesel::table! {
-    use diesel::sql_types::{BigInt, Nullable};
-
-    metric_ingested_request_log (request_log_id) {
-        request_log_id -> BigInt,
-        request_received_at -> BigInt,
-        completed_at -> Nullable<BigInt>,
-        ingested_at -> BigInt,
     }
 }
 
@@ -460,14 +487,8 @@ diesel::joinable!(model -> provider (provider_id));
 diesel::joinable!(model_source_binding -> model (model_id));
 diesel::joinable!(model_source_binding -> upstream_source (source_id));
 diesel::joinable!(manager_totp_recovery_code -> manager_credential (manager_id));
+diesel::joinable!(metric_ingested_request_record -> request_record (request_record_id));
 diesel::joinable!(provider_api_key -> provider (provider_id));
-diesel::joinable!(request_log -> api_key (api_key_id));
-diesel::joinable!(request_log -> cost_catalog_versions (cost_catalog_version_id));
-diesel::joinable!(request_log -> cost_catalogs (cost_catalog_id));
-diesel::joinable!(request_log -> model (model_id));
-diesel::joinable!(request_log -> provider (provider_id));
-diesel::joinable!(request_log -> provider_api_key (provider_api_key_id));
-diesel::joinable!(request_log -> upstream_source (source_id));
 diesel::joinable!(request_patch_rule -> request_patch_variant (variant_id));
 diesel::joinable!(request_patch_variant -> model (model_id));
 diesel::joinable!(request_patch_variant -> upstream_source (source_id));
@@ -486,14 +507,14 @@ diesel::allow_tables_to_appear_in_same_query!(
     manager_totp_recovery_code,
     metric_cost_rollup_minute,
     metric_http_status_rollup_minute,
-    metric_ingested_request_log,
+    metric_ingested_request_record,
     metric_request_rollup_minute,
     model,
     model_source_binding,
     provider,
     provider_api_key,
     request_patch_variant,
-    request_log,
+    request_record,
     request_patch_rule,
     upstream_source,
 );

@@ -87,6 +87,238 @@ impl UpstreamProtocol {
     pub const ALL: [Self; 4] = [Self::Openai, Self::Responses, Self::Anthropic, Self::Gemini];
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum)]
+#[db_enum(pg_type = "request_operation_enum")]
+#[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RequestOperation {
+    Generation,
+    Embedding,
+    Rerank,
+    CountTokens,
+    ModelsList,
+}
+
+impl RequestOperation {
+    pub const ALL: [Self; 5] = [
+        Self::Generation,
+        Self::Embedding,
+        Self::Rerank,
+        Self::CountTokens,
+        Self::ModelsList,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Generation => "GENERATION",
+            Self::Embedding => "EMBEDDING",
+            Self::Rerank => "RERANK",
+            Self::CountTokens => "COUNT_TOKENS",
+            Self::ModelsList => "MODELS_LIST",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum)]
+#[db_enum(pg_type = "request_record_status_enum")]
+#[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RequestRecordStatus {
+    Success,
+    Error,
+    Cancelled,
+}
+
+impl RequestRecordStatus {
+    pub const ALL: [Self; 3] = [Self::Success, Self::Error, Self::Cancelled];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "SUCCESS",
+            Self::Error => "ERROR",
+            Self::Cancelled => "CANCELLED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum)]
+#[db_enum(pg_type = "request_stream_mode_enum")]
+#[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RequestStreamMode {
+    Streaming,
+    NonStreaming,
+    Unknown,
+}
+
+impl RequestStreamMode {
+    pub const ALL: [Self; 3] = [Self::Streaming, Self::NonStreaming, Self::Unknown];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Streaming => "STREAMING",
+            Self::NonStreaming => "NON_STREAMING",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum)]
+#[db_enum(pg_type = "execution_stage_enum")]
+#[db_enum(value_style = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionStage {
+    Receive,
+    Authentication,
+    Parse,
+    Capability,
+    Patch,
+    Transform,
+    Materialize,
+    Governance,
+    Connect,
+    UpstreamResponse,
+    DownstreamSend,
+}
+
+impl ExecutionStage {
+    pub const ALL: [Self; 11] = [
+        Self::Receive,
+        Self::Authentication,
+        Self::Parse,
+        Self::Capability,
+        Self::Patch,
+        Self::Transform,
+        Self::Materialize,
+        Self::Governance,
+        Self::Connect,
+        Self::UpstreamResponse,
+        Self::DownstreamSend,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Receive => "receive",
+            Self::Authentication => "authentication",
+            Self::Parse => "parse",
+            Self::Capability => "capability",
+            Self::Patch => "patch",
+            Self::Transform => "transform",
+            Self::Materialize => "materialize",
+            Self::Governance => "governance",
+            Self::Connect => "connect",
+            Self::UpstreamResponse => "upstream_response",
+            Self::DownstreamSend => "downstream_send",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum)]
+#[db_enum(pg_type = "timeout_phase_enum")]
+#[db_enum(value_style = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum TimeoutPhase {
+    Connect,
+    RequestSend,
+    FirstByte,
+    ResponseIdle,
+    Total,
+}
+
+impl TimeoutPhase {
+    pub const ALL: [Self; 5] = [
+        Self::Connect,
+        Self::RequestSend,
+        Self::FirstByte,
+        Self::ResponseIdle,
+        Self::Total,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::RequestSend => "request_send",
+            Self::FirstByte => "first_byte",
+            Self::ResponseIdle => "response_idle",
+            Self::Total => "total",
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, DbEnum,
+)]
+#[repr(u8)]
+#[db_enum(pg_type = "response_visibility_enum")]
+#[db_enum(value_style = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseVisibility {
+    NotVisible = 0,
+    HeadersCommitted = 1,
+    BodyStarted = 2,
+    Unknown = 3,
+}
+
+impl ResponseVisibility {
+    pub const ALL: [Self; 4] = [
+        Self::NotVisible,
+        Self::HeadersCommitted,
+        Self::BodyStarted,
+        Self::Unknown,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotVisible => "not_visible",
+            Self::HeadersCommitted => "headers_committed",
+            Self::BodyStarted => "body_started",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub(crate) const fn from_u8(value: u8) -> Self {
+        match value {
+            0 => Self::NotVisible,
+            1 => Self::HeadersCommitted,
+            2 => Self::BodyStarted,
+            3 => Self::Unknown,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyErrorCode {
+    AuthenticationError,
+    ApiKeyDisabledError,
+    ApiKeyExpiredError,
+    InvalidRequestError,
+    PermissionError,
+    RequestBodyTooLargeError,
+    UnsupportedCapabilityError,
+    RequestPatchConflictError,
+    RateLimitError,
+    ConcurrencyLimitError,
+    QuotaExhaustedError,
+    BudgetExhaustedError,
+    ClientCancelledError,
+    ServerError,
+    ProtocolTransformError,
+    ProviderConfigurationError,
+    DownstreamSendError,
+    UpstreamInvalidRequestError,
+    UpstreamAuthenticationError,
+    UpstreamRateLimitError,
+    UpstreamPayloadTooLargeError,
+    UpstreamTimeoutError,
+    UpstreamServiceError,
+    UpstreamUnexpectedStatusError,
+    UpstreamConnectError,
+    UpstreamRequestError,
+    UpstreamResponseError,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, DbEnum, Default, Encode, Decode)]
 #[db_enum(pg_type = "provider_api_key_mode_enum")]
 #[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
@@ -165,19 +397,6 @@ pub enum RequestPatchOperation {
     #[default]
     Set,
     Remove,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, DbEnum, Default, Encode, Decode)]
-#[db_enum(pg_type = "request_status_enum")]
-#[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-/// Request-level aggregate status for `request_log`.
-pub enum RequestStatus {
-    #[default]
-    Pending,
-    Success,
-    Error,
-    Cancelled,
 }
 
 #[cfg(test)]

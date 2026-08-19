@@ -299,15 +299,26 @@ pub(crate) async fn capture_error_response_body(
     limits: &NonStreamResponseConfig,
     disclosure_limit: usize,
 ) -> Result<CapturedErrorBody, UpstreamResponseReadError> {
-    capture_error_response_body_with_timeouts(response, limits, disclosure_limit, None).await
+    capture_error_response_body_with_timeouts(
+        response,
+        limits,
+        disclosure_limit,
+        None,
+        |_, _, _| {},
+    )
+    .await
 }
 
-pub(crate) async fn capture_error_response_body_with_timeouts(
+pub(crate) async fn capture_error_response_body_with_timeouts<F>(
     response: Response,
     limits: &NonStreamResponseConfig,
     disclosure_limit: usize,
     read_timeouts: Option<ResponseBodyReadTimeouts>,
-) -> Result<CapturedErrorBody, UpstreamResponseReadError> {
+    mut observe_chunk: F,
+) -> Result<CapturedErrorBody, UpstreamResponseReadError>
+where
+    F: FnMut(&Bytes, Instant, Instant) + Send,
+{
     let encoding = parse_content_encoding(response.headers())?;
     match read_response_body(
         response,
@@ -316,7 +327,7 @@ pub(crate) async fn capture_error_response_body_with_timeouts(
         true,
         encoding,
         read_timeouts,
-        &mut |_, _, _| {},
+        &mut observe_chunk,
     )
     .await?
     {

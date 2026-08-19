@@ -6,16 +6,16 @@ import {
   buildRecordListQuery,
 } from "../src/services/query.ts";
 
-test("record list query supports paging and request-level filters", () => {
+test("record list query supports typed filters and opaque keyset paging", () => {
   assert.equal(
     buildRecordListQuery({
-      page: 2,
-      page_size: 25,
+      cursor: "opaque-cursor",
+      limit: 25,
+      operation: "GENERATION",
       estimated_cost_nanos_min: 1000,
-      search: "openai",
-      final_error_code: "",
+      error_code: "",
     }),
-    "page=2&page_size=25&estimated_cost_nanos_min=1000&search=openai",
+    "cursor=opaque-cursor&limit=25&operation=GENERATION&estimated_cost_nanos_min=1000",
   );
 });
 

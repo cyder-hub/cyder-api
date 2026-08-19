@@ -13,8 +13,8 @@ use crate::{
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{
-                RequestLogContextInput, finalize_request_failure_context, new_request_log_context,
-                record_completion,
+                RequestEvidenceContextInput, finalize_request_failure_context,
+                new_request_evidence_context, record_completion,
             },
             materializer::{
                 apply_gateway_request_identity, apply_provider_authentication,
@@ -32,8 +32,12 @@ use crate::{
     service::{
         app_state::AppState,
         cache::types::CacheApiKey,
-        provider_credential::{ProviderCredentialError, resolve_selected_provider_credential},
+        provider_credential::{
+            ProviderCredentialError, materialize_selected_provider_credential,
+            select_provider_credential,
+        },
         provider_http::normalize_provider_base_url,
+        request_evidence::{ProviderKeySnapshot, normalize_url},
         upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
     },
 };
@@ -65,14 +69,13 @@ pub(in crate::proxy) struct RequestExecutionInput {
     pub api_key: Arc<CacheApiKey>,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
-    pub client_ip_addr: Option<String>,
     pub request_context: Arc<ProxyRequestContext>,
     pub kind: RequestExecutionKind,
 }
 
 async fn fail_before_send(
     app_state: &Arc<AppState>,
-    mut context: crate::proxy::logging::RequestLogContext,
+    mut context: crate::proxy::logging::RequestEvidenceContext,
     error: ProxyError,
 ) -> Result<Response<Body>, ProxyError> {
     finalize_request_failure_context(&mut context, &error);
@@ -167,10 +170,10 @@ pub(in crate::proxy) async fn execute_request(
         api_key,
         execution_plan,
         original_headers,
-        client_ip_addr,
         request_context,
         mut kind,
     } = input;
+    cancellation.set_stage(ExecutionStage::Governance);
     let mut target = execution_plan.target.clone();
     let downstream_protocol = match &kind {
         RequestExecutionKind::Generation {
@@ -185,13 +188,12 @@ pub(in crate::proxy) async fn execute_request(
             target.downstream_protocol
         }
     };
-    let mut log_context = new_request_log_context(RequestLogContextInput {
+    let mut evidence_context = new_request_evidence_context(RequestEvidenceContextInput {
         api_key: &api_key,
         target: &target,
         requested_model_name: &execution_plan.requested_name,
         base_requested_model_name: &execution_plan.base_requested_name,
         resolved_patch_suffix: execution_plan.resolved_patch_suffix.as_deref(),
-        client_ip_addr: &client_ip_addr,
         request_context: &request_context,
         downstream_protocol,
         selection_reason: target.selection_reason,
@@ -200,14 +202,15 @@ pub(in crate::proxy) async fn execute_request(
     if let Err(error) =
         check_access_control(&api_key, &target.provider, &target.model, &app_state).await
     {
-        return fail_before_send(&app_state, log_context, error).await;
+        return fail_before_send(&app_state, evidence_context, error).await;
     }
 
+    cancellation.set_stage(ExecutionStage::Capability);
     let required_model_kind = kind.required_model_kind();
     if target.model.model_kind != required_model_kind {
         return fail_before_send(
             &app_state,
-            log_context,
+            evidence_context,
             model_kind_proxy_error(target.model.model_kind, required_model_kind),
         )
         .await;
@@ -215,7 +218,7 @@ pub(in crate::proxy) async fn execute_request(
 
     if let RequestExecutionKind::Utility { operation, .. } = &kind {
         if operation.response_kind() == UtilityResponseKind::GeminiCountTokens {
-            log_context.cost_catalog_id = None;
+            evidence_context.cost_catalog_id = None;
         }
         if execution_plan.resolved_patch_suffix.is_some() {
             let message = format!(
@@ -224,7 +227,7 @@ pub(in crate::proxy) async fn execute_request(
             );
             return fail_before_send(
                 &app_state,
-                log_context,
+                evidence_context,
                 ProxyError::gateway(
                     ProxyErrorCode::UnsupportedCapabilityError,
                     ExecutionStage::Capability,
@@ -240,10 +243,11 @@ pub(in crate::proxy) async fn execute_request(
             target.upstream_protocol,
             target.upstream_source.profile_type,
         ) {
-            return fail_before_send(&app_state, log_context, error).await;
+            return fail_before_send(&app_state, evidence_context, error).await;
         }
     }
 
+    cancellation.set_stage(ExecutionStage::Materialize);
     let mut normalized_source = (*target.upstream_source).clone();
     normalized_source.base_url = match normalize_provider_base_url(&target.upstream_source.base_url)
     {
@@ -251,7 +255,7 @@ pub(in crate::proxy) async fn execute_request(
         Err(error) => {
             return fail_before_send(
                 &app_state,
-                log_context,
+                evidence_context,
                 ProxyError::gateway(
                     ProxyErrorCode::ProviderConfigurationError,
                     ExecutionStage::Materialize,
@@ -266,7 +270,7 @@ pub(in crate::proxy) async fn execute_request(
         }
     };
     target.upstream_source = Arc::new(normalized_source);
-    log_context.set_source_base_url_snapshot(&target.upstream_source.base_url);
+    evidence_context.set_source_base_url_snapshot(&target.upstream_source.base_url);
 
     let operation_url =
         if let Some(operation) = request_source_operation(&kind, target.upstream_protocol) {
@@ -284,7 +288,7 @@ pub(in crate::proxy) async fn execute_request(
                 Err(error) => {
                     return fail_before_send(
                         &app_state,
-                        log_context,
+                        evidence_context,
                         source_operation_proxy_error(operation, error),
                     )
                     .await;
@@ -300,6 +304,7 @@ pub(in crate::proxy) async fn execute_request(
         data,
     } = &mut kind
     {
+        cancellation.set_stage(ExecutionStage::Transform);
         match preflight_generation_request(
             &target,
             std::mem::take(data),
@@ -309,7 +314,7 @@ pub(in crate::proxy) async fn execute_request(
             Ok(transformed) => {
                 log_transform_summary(
                     TransformLogStage::Request,
-                    &log_context,
+                    &evidence_context,
                     &transformed.summary,
                 );
                 *data = transformed.value;
@@ -317,14 +322,15 @@ pub(in crate::proxy) async fn execute_request(
             Err(failure) => {
                 log_transform_failure(
                     TransformLogStage::Request,
-                    &log_context,
+                    &evidence_context,
                     &failure.transform_failure,
                 );
-                return fail_before_send(&app_state, log_context, failure.proxy_error).await;
+                return fail_before_send(&app_state, evidence_context, failure.proxy_error).await;
             }
         }
     }
 
+    cancellation.set_stage(ExecutionStage::Patch);
     let request_patches = if matches!(&kind, RequestExecutionKind::Generation { .. }) {
         let request_patch_trace = resolve_runtime_request_patch_trace(
             &target.upstream_source,
@@ -357,7 +363,7 @@ pub(in crate::proxy) async fn execute_request(
         if let Some(error) = request_patch_trace
             .execution_error(&target.provider.provider_key, &target.model.model_name)
         {
-            return fail_before_send(&app_state, log_context, error).await;
+            return fail_before_send(&app_state, evidence_context, error).await;
         }
         request_patch_trace.applied_rules
     } else {
@@ -368,6 +374,7 @@ pub(in crate::proxy) async fn execute_request(
         Vec::new()
     };
 
+    cancellation.set_stage(ExecutionStage::Materialize);
     let skip_cost_catalog = matches!(
         &kind,
         RequestExecutionKind::Utility { operation, .. }
@@ -388,7 +395,7 @@ pub(in crate::proxy) async fn execute_request(
         .await
         {
             Ok(request) => request,
-            Err(error) => return fail_before_send(&app_state, log_context, error).await,
+            Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
         },
         RequestExecutionKind::Utility { operation, data } => match materialize_utility_request(
             &target,
@@ -400,9 +407,24 @@ pub(in crate::proxy) async fn execute_request(
         .await
         {
             Ok(request) => request,
-            Err(error) => return fail_before_send(&app_state, log_context, error).await,
+            Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
         },
     };
+    let upstream_request_url = normalize_url(&materialized.final_url);
+    if upstream_request_url.is_none() {
+        crate::warn_event!(
+            "persistence.request_record_normalization_rejected",
+            field_kind = "upstream_request",
+            reason = "invalid_or_unsafe",
+        );
+    }
+    let upstream_request_recorded = evidence_context
+        .evidence
+        .record_upstream_request(Some("POST".to_string()), upstream_request_url);
+    debug_assert!(
+        upstream_request_recorded,
+        "materialized upstream request facts must be recorded exactly once"
+    );
 
     if let Err(error) = app_state
         .infra
@@ -411,7 +433,7 @@ pub(in crate::proxy) async fn execute_request(
     {
         return fail_before_send(
             &app_state,
-            log_context,
+            evidence_context,
             ProxyError::gateway(
                 ProxyErrorCode::ProviderConfigurationError,
                 ExecutionStage::Materialize,
@@ -423,6 +445,7 @@ pub(in crate::proxy) async fn execute_request(
         .await;
     }
 
+    cancellation.set_stage(ExecutionStage::Governance);
     let cost_catalog_version = if skip_cost_catalog {
         None
     } else {
@@ -430,7 +453,7 @@ pub(in crate::proxy) async fn execute_request(
     };
     let request_lease = match admit_api_key_request(&app_state, &api_key).await {
         Ok(lease) => lease,
-        Err(error) => return fail_before_send(&app_state, log_context, error).await,
+        Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
     };
     let mut request_lease = ApiKeyRequestLeaseFinalizer::new(
         &app_state,
@@ -438,8 +461,36 @@ pub(in crate::proxy) async fn execute_request(
         request_context.request_id.clone(),
     );
 
-    let provider_credential = match resolve_selected_provider_credential(
-        &target.provider,
+    let selected_provider_credential =
+        match select_provider_credential(&target.provider, &target.upstream_source, &app_state)
+            .await
+        {
+            Ok(credential) => credential,
+            Err(error) => {
+                request_lease.release().await;
+                return fail_before_send(
+                    &app_state,
+                    evidence_context,
+                    provider_credential_proxy_error(error),
+                )
+                .await;
+            }
+        };
+    let selected_provider_key_id = selected_provider_credential.key_id();
+    let provider_key_recorded =
+        evidence_context
+            .evidence
+            .record_provider_key(ProviderKeySnapshot {
+                id: selected_provider_key_id,
+                key_prefix: selected_provider_credential.key_prefix().to_string(),
+                key_last4: selected_provider_credential.key_last4().to_string(),
+            });
+    debug_assert!(
+        provider_key_recorded,
+        "selected provider key identity must be recorded exactly once"
+    );
+    let provider_credential = match materialize_selected_provider_credential(
+        selected_provider_credential,
         &target.upstream_source,
         &app_state,
     )
@@ -450,13 +501,13 @@ pub(in crate::proxy) async fn execute_request(
             request_lease.release().await;
             return fail_before_send(
                 &app_state,
-                log_context,
+                evidence_context,
                 provider_credential_proxy_error(error),
             )
             .await;
         }
     };
-    log_context.provider_api_key_id = Some(provider_credential.key_id());
+    evidence_context.provider_api_key_id = Some(selected_provider_key_id);
     if let Err(error) = apply_provider_authentication(
         &mut materialized.final_headers,
         &target.upstream_source,
@@ -464,16 +515,16 @@ pub(in crate::proxy) async fn execute_request(
         &provider_credential,
     ) {
         request_lease.release().await;
-        return fail_before_send(&app_state, log_context, error).await;
+        return fail_before_send(&app_state, evidence_context, error).await;
     }
     apply_gateway_request_identity(&mut materialized.final_headers, &request_context);
 
-    log_context.request_url = Some(materialized.final_url.clone());
+    evidence_context.request_url = Some(materialized.final_url.clone());
 
     match send_materialized_request(
         Arc::clone(&app_state),
         cancellation,
-        log_context,
+        evidence_context,
         materialized.final_url,
         materialized.final_body,
         materialized.final_headers,
@@ -487,14 +538,14 @@ pub(in crate::proxy) async fn execute_request(
     .await
     {
         Ok(outcome) => {
-            if !outcome.log_context.is_stream {
-                record_completion(&app_state, outcome.log_context).await;
+            if !outcome.evidence_context.is_stream {
+                record_completion(&app_state, outcome.evidence_context).await;
             }
             Ok(outcome.response)
         }
         Err(mut failure) => {
-            finalize_request_failure_context(&mut failure.log_context, &failure.error);
-            record_completion(&app_state, failure.log_context).await;
+            finalize_request_failure_context(&mut failure.evidence_context, &failure.error);
+            record_completion(&app_state, failure.evidence_context).await;
             Err(failure.error)
         }
     }

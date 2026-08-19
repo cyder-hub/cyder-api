@@ -29,8 +29,8 @@ pub mod model;
 pub mod model_source_binding;
 pub mod provider;
 pub mod provider_runtime;
-pub mod request_log;
 pub mod request_patch;
+pub mod request_record;
 pub mod runtime;
 pub mod startup;
 pub mod stat;
@@ -39,7 +39,6 @@ pub mod test_support;
 #[cfg(test)]
 pub(crate) use test_support::TestDatabase;
 pub mod upstream_source;
-//pub mod record; // Assuming this will be replaced or removed if request_log supersedes it
 
 #[cfg(test)]
 mod migration_smoke_tests;

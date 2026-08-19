@@ -6,14 +6,14 @@ use crate::{
     controller::BaseError,
     database::{
         metrics::{
-            count_ingested_request_log_markers, count_uningested_request_logs_in_range,
+            count_ingested_request_record_markers, count_uningested_request_records_in_range,
             delete_metrics_data_in_range, ingest_metric_rollups,
-            list_request_log_ids_in_range_after, list_uningested_request_log_ids,
+            list_request_record_ids_in_range_after, list_uningested_request_record_ids,
         },
-        request_log::RequestLog,
+        request_record::{RequestRecordRepository, RequestRecordRow},
         runtime::DatabaseRuntime,
     },
-    proxy::logging::{RequestLogPersistedContext, RequestLogPersistedSink},
+    service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
 };
 
 use super::{
@@ -75,7 +75,7 @@ impl MetricsService {
         }
 
         match self
-            .reconcile_request_logs(MetricsReconciliationParams {
+            .reconcile_request_records(MetricsReconciliationParams {
                 start_time,
                 end_time,
                 limit: self.config.reconciliation_batch_size.max(1),
@@ -106,19 +106,20 @@ impl MetricsService {
     pub async fn ingest_status(&self) -> Result<MetricsIngestStatus, BaseError> {
         let generated_at = Utc::now().timestamp_millis();
         Ok(MetricsIngestStatus {
-            ingested_request_log_count: count_ingested_request_log_markers(&self.database).await?,
+            ingested_request_record_count: count_ingested_request_record_markers(&self.database)
+                .await?,
             pending_reconciliation_count: None,
             generated_at,
         })
     }
 
-    pub async fn record_request_log(
+    pub async fn record_request_record(
         &self,
-        request_log: &RequestLog,
+        request_record: &RequestRecordRow,
     ) -> Result<MetricsIngestOutcome, BaseError> {
         if !self.config.enabled {
             return Ok(MetricsIngestOutcome {
-                request_log_id: request_log.id,
+                request_record_id: request_record.internal_record_id(),
                 ingested: false,
                 skipped_existing: false,
                 ..Default::default()
@@ -126,13 +127,13 @@ impl MetricsService {
         }
 
         let now_ms = Utc::now().timestamp_millis();
-        let marker = crate::database::metrics::MetricIngestedRequestLog {
-            request_log_id: request_log.id,
-            request_received_at: request_log.request_received_at,
-            completed_at: request_log.completed_at,
+        let marker = crate::database::metrics::MetricIngestedRequestRecord {
+            request_record_id: request_record.internal_record_id(),
+            received_at: request_record.received_at,
+            completed_at: request_record.completed_at,
             ingested_at: now_ms,
         };
-        let deltas = build_rollup_deltas(request_log, self.config.rollup_bucket_seconds, now_ms);
+        let deltas = build_rollup_deltas(request_record, self.config.rollup_bucket_seconds, now_ms);
         if !ingest_metric_rollups(
             &self.database,
             &marker,
@@ -143,7 +144,7 @@ impl MetricsService {
         .await?
         {
             return Ok(MetricsIngestOutcome {
-                request_log_id: request_log.id,
+                request_record_id: request_record.internal_record_id(),
                 ingested: false,
                 skipped_existing: true,
                 ..Default::default()
@@ -151,7 +152,7 @@ impl MetricsService {
         }
 
         Ok(MetricsIngestOutcome {
-            request_log_id: request_log.id,
+            request_record_id: request_record.internal_record_id(),
             ingested: true,
             skipped_existing: false,
             request_rollup_deltas: deltas.request_rollups.len(),
@@ -160,16 +161,19 @@ impl MetricsService {
         })
     }
 
-    pub async fn ingest_request_log_id(
+    pub async fn ingest_request_record_id(
         &self,
-        request_log_id: i64,
+        request_record_id: i64,
     ) -> Result<MetricsIngestOutcome, BaseError> {
-        let request_log =
-            RequestLog::get_by_id_for_metrics_runtime(&self.database, request_log_id).await?;
-        self.record_request_log(&request_log).await
+        let request_record = RequestRecordRepository::get_by_record_id_for_metrics(
+            &self.database,
+            request_record_id,
+        )
+        .await?;
+        self.record_request_record(&request_record).await
     }
 
-    pub async fn reconcile_request_logs(
+    pub async fn reconcile_request_records(
         &self,
         params: MetricsReconciliationParams,
     ) -> Result<MetricsReconciliationSummary, BaseError> {
@@ -185,7 +189,7 @@ impl MetricsService {
             ))));
         }
 
-        let rows = list_uningested_request_log_ids(
+        let rows = list_uningested_request_record_ids(
             &self.database,
             params.start_time,
             params.end_time,
@@ -194,8 +198,8 @@ impl MetricsService {
         .await?;
         let mut summary = MetricsReconciliationSummary {
             scanned: rows.len(),
-            oldest_uningested: rows.first().map(|row| row.request_received_at),
-            newest_uningested: rows.last().map(|row| row.request_received_at),
+            oldest_uningested: rows.first().map(|row| row.received_at),
+            newest_uningested: rows.last().map(|row| row.received_at),
             ..Default::default()
         };
 
@@ -205,7 +209,7 @@ impl MetricsService {
         }
 
         for row in rows {
-            match self.ingest_request_log_id(row.id).await {
+            match self.ingest_request_record_id(row.record_id).await {
                 Ok(outcome) if outcome.ingested => summary.ingested += 1,
                 Ok(_) => summary.skipped += 1,
                 Err(err) => {
@@ -218,7 +222,7 @@ impl MetricsService {
         Ok(summary)
     }
 
-    pub async fn repair_request_logs(
+    pub async fn repair_request_records(
         &self,
         params: MetricsRepairParams,
     ) -> Result<MetricsRepairSummary, BaseError> {
@@ -239,7 +243,7 @@ impl MetricsService {
 
         if params.dry_run {
             let reconciliation = self
-                .reingest_request_logs_in_range(bucket_start, bucket_end, params.limit, true)
+                .reingest_request_records_in_range(bucket_start, bucket_end, params.limit, true)
                 .await?;
             return Ok(MetricsRepairSummary {
                 requested_start_time: params.start_time,
@@ -260,7 +264,7 @@ impl MetricsService {
         )
         .await?;
         let reconciliation = self
-            .reingest_request_logs_in_range(bucket_start, bucket_end, params.limit, false)
+            .reingest_request_records_in_range(bucket_start, bucket_end, params.limit, false)
             .await?;
 
         Ok(MetricsRepairSummary {
@@ -281,10 +285,10 @@ impl MetricsService {
         start_time: i64,
         end_time: i64,
     ) -> Result<i64, BaseError> {
-        count_uningested_request_logs_in_range(&self.database, start_time, end_time).await
+        count_uningested_request_records_in_range(&self.database, start_time, end_time).await
     }
 
-    async fn reingest_request_logs_in_range(
+    async fn reingest_request_records_in_range(
         &self,
         start_time: i64,
         end_time: i64,
@@ -296,7 +300,7 @@ impl MetricsService {
         let mut cursor_id = i64::MIN;
 
         loop {
-            let rows = list_request_log_ids_in_range_after(
+            let rows = list_request_record_ids_in_range_after(
                 &self.database,
                 start_time,
                 end_time,
@@ -312,15 +316,15 @@ impl MetricsService {
 
             summary.scanned += batch_len;
             if summary.oldest_uningested.is_none() {
-                summary.oldest_uningested = rows.first().map(|row| row.request_received_at);
+                summary.oldest_uningested = rows.first().map(|row| row.received_at);
             }
-            summary.newest_uningested = rows.last().map(|row| row.request_received_at);
+            summary.newest_uningested = rows.last().map(|row| row.received_at);
 
             if dry_run {
                 summary.skipped += batch_len;
             } else {
                 for row in &rows {
-                    match self.ingest_request_log_id(row.id).await {
+                    match self.ingest_request_record_id(row.record_id).await {
                         Ok(outcome) if outcome.ingested => summary.ingested += 1,
                         Ok(_) => summary.skipped += 1,
                         Err(err) => {
@@ -334,8 +338,8 @@ impl MetricsService {
             let Some(last) = rows.last() else {
                 break;
             };
-            cursor_received_at = last.request_received_at;
-            cursor_id = last.id;
+            cursor_received_at = last.received_at;
+            cursor_id = last.record_id;
 
             if batch_len < limit {
                 break;
@@ -358,14 +362,17 @@ fn align_bucket_end(timestamp_ms: i64, bucket_seconds: u64) -> i64 {
 }
 
 #[async_trait::async_trait]
-impl RequestLogPersistedSink for MetricsService {
-    async fn on_request_log_persisted(&self, context: RequestLogPersistedContext) {
-        match self.ingest_request_log_id(context.request_log_id).await {
+impl RequestRecordPersistedSink for MetricsService {
+    async fn on_request_record_persisted(&self, context: RequestRecordPersistedContext) {
+        match self
+            .ingest_request_record_id(context.request_record_id)
+            .await
+        {
             Ok(outcome) => {
                 crate::debug_event!(
-                    "metrics.request_log_ingest_completed",
+                    "metrics.request_record_ingest_completed",
                     request_id = &context.request_id,
-                    request_log_id = context.request_log_id,
+                    request_record_id = context.request_record_id,
                     ingested = outcome.ingested,
                     skipped_existing = outcome.skipped_existing,
                     request_rollup_deltas = outcome.request_rollup_deltas,
@@ -375,9 +382,9 @@ impl RequestLogPersistedSink for MetricsService {
             }
             Err(err) => {
                 crate::warn_event!(
-                    "metrics.request_log_ingest_failed",
+                    "metrics.request_record_ingest_failed",
                     request_id = &context.request_id,
-                    request_log_id = context.request_log_id,
+                    request_record_id = context.request_record_id,
                     error = format!("{err:?}")
                 );
             }

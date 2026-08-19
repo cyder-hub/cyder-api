@@ -15,19 +15,19 @@ use crate::{
         cancellation::ProxyCancellationContext,
         classify_transform_failure, classify_upstream_status_captured,
         logging::{
-            RequestLogContext, TransformLogStage, log_transform_failure, log_transform_summary,
-            log_upstream_usage_missing, log_usage_normalization_warnings,
+            RequestEvidenceContext, RequestEvidenceStatus, TransformLogStage,
+            log_transform_failure, log_transform_summary, log_upstream_usage_missing,
+            log_usage_normalization_warnings,
         },
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
-            log_writer::{apply_final_error_fact, finalize_non_streaming_log_context},
+            log_writer::{apply_final_error_fact, finalize_non_streaming_evidence_context},
         },
         util::{
             json_top_level_field_count_from_bytes, parse_utility_usage_normalization, sha256_hex,
         },
         utility::{UtilityResponseKind, observe_gemini_count_tokens_response},
     },
-    schema::enum_def::RequestStatus,
     service::transform::{
         ResponseApplicationOutcome, TransformAction, TransformDiagnosticCollector,
         TransformDiagnosticFact, TransformOutcomeKind, TransformPhase, TransformReasonCode,
@@ -39,7 +39,7 @@ use tokio::sync::Mutex as TokioMutex;
 
 pub(super) async fn handle_non_streaming_response(
     cancellation: &ProxyCancellationContext,
-    log_context: Arc<TokioMutex<RequestLogContext>>,
+    evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     model_str: String,
     response: reqwest::Response,
     url: &str,
@@ -54,7 +54,7 @@ pub(super) async fn handle_non_streaming_response(
     let status_code = response.status();
     let response_headers = response.headers().clone();
     let (request_id, log_id) = {
-        let context = log_context.lock().await;
+        let context = evidence_context.lock().await;
         (context.request_id.clone(), context.id)
     };
     let content_encoding = parse_content_encoding(&response_headers)
@@ -97,21 +97,21 @@ pub(super) async fn handle_non_streaming_response(
             cancellation.try_terminate_error(&proxy_error);
             let completed_at = Utc::now().timestamp_millis();
 
-            let mut context = log_context.lock().await;
+            let mut context = evidence_context.lock().await;
             context.request_url = Some(url.to_string());
             context.llm_status = Some(status_code);
             context.completed_at = Some(completed_at);
             context.cost_catalog_version = cost_catalog_version.cloned();
             context.overall_status = if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
-                RequestStatus::Cancelled
+                RequestEvidenceStatus::Cancelled
             } else {
-                RequestStatus::Error
+                RequestEvidenceStatus::Error
             };
             api_key_request_lease.release().await;
 
             return Err(ProxyRequestFailure {
                 error: proxy_error,
-                log_context: context.clone(),
+                evidence_context: context.clone(),
             });
         }
     };
@@ -207,18 +207,18 @@ pub(super) async fn handle_non_streaming_response(
                 let proxy_error =
                     classify_transform_failure(&failure, response_visibility.current());
                 cancellation.try_terminate_error(&proxy_error);
-                let mut context = log_context.lock().await;
+                let mut context = evidence_context.lock().await;
                 context.request_url = Some(url.to_string());
                 context.llm_status = Some(status_code);
                 context.completed_at = Some(completed_at);
                 context.cost_catalog_version = cost_catalog_version.cloned();
-                context.overall_status = RequestStatus::Error;
+                context.overall_status = RequestEvidenceStatus::Error;
                 apply_final_error_fact(&mut context, &proxy_error);
                 log_transform_failure(TransformLogStage::Response, &context, &failure);
                 api_key_request_lease.release().await;
                 return Err(ProxyRequestFailure {
                     error: proxy_error,
-                    log_context: context.clone(),
+                    evidence_context: context.clone(),
                 });
             }
         };
@@ -243,22 +243,22 @@ pub(super) async fn handle_non_streaming_response(
             transform_summary = collector.into_summary();
         }
 
-        let mut context = log_context.lock().await;
+        let mut context = evidence_context.lock().await;
         let overall_status = match application_outcome {
             ResponseApplicationOutcome::Success | ResponseApplicationOutcome::SuccessUnbillable => {
-                RequestStatus::Success
+                RequestEvidenceStatus::Success
             }
             ResponseApplicationOutcome::Failed | ResponseApplicationOutcome::Indeterminate => {
-                RequestStatus::Error
+                RequestEvidenceStatus::Error
             }
         };
-        let (logged_usage, logged_usage_normalization) = if overall_status == RequestStatus::Success
-        {
-            (parsed_usage_info, parsed_usage_normalization)
-        } else {
-            (None, None)
-        };
-        finalize_non_streaming_log_context(
+        let (logged_usage, logged_usage_normalization) =
+            if overall_status == RequestEvidenceStatus::Success {
+                (parsed_usage_info, parsed_usage_normalization)
+            } else {
+                (None, None)
+            };
+        finalize_non_streaming_evidence_context(
             &mut context,
             url,
             status_code,
@@ -328,21 +328,24 @@ pub(super) async fn handle_non_streaming_response(
                     None,
                     format!("Failed to build non-streaming downstream response: {error}"),
                 );
-                context.overall_status = RequestStatus::Error;
+                context.overall_status = RequestEvidenceStatus::Error;
                 apply_final_error_fact(&mut context, &proxy_error);
                 cancellation.try_terminate_error(&proxy_error);
                 api_key_request_lease.release().await;
                 return Err(ProxyRequestFailure {
                     error: proxy_error,
-                    log_context: context.clone(),
+                    evidence_context: context.clone(),
                 });
             }
         };
+        cancellation
+            .timing()
+            .mark_first_response_body(Utc::now().timestamp_millis(), tokio::time::Instant::now());
         response_visibility.advance_to(ResponseVisibility::HeadersCommitted);
         api_key_request_lease.release().await;
         Ok(ProxyRequestOutcome {
             response,
-            log_context: context.clone(),
+            evidence_context: context.clone(),
         })
     } else {
         let NonStreamResponseBody::Captured(captured_body) = body else {
@@ -351,7 +354,7 @@ pub(super) async fn handle_non_streaming_response(
         let disclosure_truncated = captured_body.truncated;
         let hard_limit = captured_body.hard_limit_reached.map(|limit| limit.as_str());
         let decompressed_body = captured_body.captured;
-        let mut context = log_context.lock().await;
+        let mut context = evidence_context.lock().await;
         crate::error_event!(
             "proxy.upstream_error_body",
             request_id = &context.request_id,
@@ -368,13 +371,13 @@ pub(super) async fn handle_non_streaming_response(
             content_type = response_content_type(&response_headers),
         );
 
-        finalize_non_streaming_log_context(
+        finalize_non_streaming_evidence_context(
             &mut context,
             url,
             status_code,
             completed_at,
             cost_catalog_version,
-            RequestStatus::Error,
+            RequestEvidenceStatus::Error,
             None,
             None,
         );
@@ -390,7 +393,7 @@ pub(super) async fn handle_non_streaming_response(
         api_key_request_lease.release().await;
         Err(ProxyRequestFailure {
             error: proxy_error,
-            log_context: context.clone(),
+            evidence_context: context.clone(),
         })
     }
 }

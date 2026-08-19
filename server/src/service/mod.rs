@@ -8,6 +8,7 @@ pub mod metrics;
 pub mod provider_credential;
 pub(crate) mod provider_http;
 pub mod redis;
+pub(crate) mod request_evidence;
 pub mod request_patch;
 pub mod runtime;
 pub mod secret_encryption;

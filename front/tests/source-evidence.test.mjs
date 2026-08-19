@@ -9,7 +9,7 @@ import {
 import {
   DEFAULT_RECORD_FILTERS,
   buildRecordListParams,
-  parseRecordQueryState,
+  parseRecordRouteState,
 } from "../src/pages/record/composables/useRecordQuery.ts";
 
 const ROOT = new URL("../", import.meta.url);
@@ -50,17 +50,10 @@ test("Source base URL display strips credentials, query, and fragment", () => {
 });
 
 test("Record Source filter round-trips to the source_id API query", () => {
-  const parsed = parseRecordQueryState(
-    { source_id: "42" },
-    10,
-    { hasSourceId: (id) => id === 42 },
-  );
-  assert.equal(parsed.filters.source_id, 42);
-  assert.equal(buildRecordListParams(1, 10, parsed.filters).source_id, 42);
-  assert.equal(
-    buildRecordListParams(1, 10, DEFAULT_RECORD_FILTERS).source_id,
-    undefined,
-  );
+  const parsed = parseRecordRouteState({ source_id: "42" });
+  assert.equal(parsed.filters.source_id, "42");
+  assert.equal(buildRecordListParams(parsed.filters).source_id, 42);
+  assert.equal(buildRecordListParams(DEFAULT_RECORD_FILTERS).source_id, undefined);
 });
 
 test("Record and Runtime views render Source-first evidence without legacy Runtime fields", async () => {
@@ -69,29 +62,29 @@ test("Record and Runtime views render Source-first evidence without legacy Runti
       readSource("src/services/types/records.ts"),
       readSource("src/services/types/providerRuntime.ts"),
       readSource("src/pages/record/components/RecordTable.vue"),
-      readSource("src/pages/record/components/RecordDetailSheet.vue"),
+      readSource("src/pages/record/components/RecordOverviewDrawer.vue"),
       readSource("src/pages/provider-runtime/ProviderRuntimePage.vue"),
       readSource("src/pages/provider-runtime/components/ProviderRuntimeCards.vue"),
       readSource("src/pages/provider-runtime/components/ProviderRuntimeTable.vue"),
     ]);
 
+  assert.match(recordTypes, /interface SourceSnapshotSummary/);
+  assert.match(recordTypes, /profile_type:/);
   for (const field of ["source_id", "source_profile_type"]) {
-    assert.match(recordTypes, new RegExp(`${field}:`));
     assert.match(runtimeTypes, new RegExp(`${field}:`));
   }
   assert.doesNotMatch(recordTypes, /source_key:/);
   assert.doesNotMatch(runtimeTypes, /source_key:/);
-  assert.match(recordTypes, /source_base_url:/);
-  assert.match(recordTypes, /source_selection_reason:\s*string\s*\|\s*null/);
+  assert.match(recordTypes, /base_url:\s*UrlMetadata\s*\|\s*null/);
+  assert.match(recordTypes, /selection_reason:\s*string/);
   assert.match(runtimeTypes, /source_base_url:/);
   assert.doesNotMatch(runtimeTypes, /provider_type:/);
   assert.doesNotMatch(runtimeTypes, /\n\s*use_proxy:/);
 
-  assert.match(recordTable, /record\.sourceDisplay/);
-  assert.match(recordDetail, /formatSafeSourceBaseUrl\(record\.source_base_url/);
-  assert.match(recordDetail, /record\.source_selection_reason/);
-  assert.match(recordDetail, /transformLabel/);
-  assert.match(recordDetail, /transformRequired/);
+  assert.match(recordTable, /record\.target\?\.source/);
+  assert.match(recordDetail, /source\?\.base_url/);
+  assert.match(recordDetail, /source\?\.selection_reason/);
+  assert.match(recordDetail, /source\?\.upstream_protocol/);
   assert.match(runtimePage, /source_id: String\(item\.source_id\)/);
   assert.match(runtimeCards, /providerRuntimePage\.source\.title/);
   assert.match(runtimeTable, /providerRuntimePage\.table\.runtime/);

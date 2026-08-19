@@ -150,7 +150,7 @@ Client responses use generic messages. Structured logs may contain the surface, 
 - `chain_too_long`
 - `conflicting_forwarded_chains`
 
-Never log or persist raw `Forwarded`, XFF, `X-Real-IP`, Authorization/API-key values, or the complete proxy chain. Manager authentication uses the normalized IP only for the existing login-source limiter. Proxy request logs store the same normalized IP in the existing `request_log.client_ip`; there is no new schema or session/JWT binding.
+Never log or persist raw `Forwarded`, XFF, `X-Real-IP`, Authorization/API-key values, or the complete proxy chain. Manager authentication uses the normalized IP only for the existing login-source limiter. After downstream API-key authentication, RequestRecord stores only the normalized client IP snapshot; there is no session/JWT binding.
 
 ## Reverse-proxy deployment
 

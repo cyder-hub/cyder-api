@@ -1037,7 +1037,7 @@ fn default_metrics_provider_runtime_default_window_seconds() -> u64 {
     3_600
 }
 
-fn default_metrics_request_log_query_fallback_enabled() -> bool {
+fn default_metrics_request_record_query_fallback_enabled() -> bool {
     true
 }
 
@@ -1065,8 +1065,8 @@ pub struct MetricsConfig {
     pub reconciliation_batch_size: usize,
     #[serde(default = "default_metrics_provider_runtime_default_window_seconds")]
     pub provider_runtime_default_window_seconds: u64,
-    #[serde(default = "default_metrics_request_log_query_fallback_enabled")]
-    pub request_log_query_fallback_enabled: bool,
+    #[serde(default = "default_metrics_request_record_query_fallback_enabled")]
+    pub request_record_query_fallback_enabled: bool,
     #[serde(default = "default_metrics_reconciliation_worker_interval_seconds")]
     pub reconciliation_worker_interval_seconds: u64,
     #[serde(default = "default_metrics_reconciliation_worker_recent_window_seconds")]
@@ -1084,8 +1084,8 @@ impl Default for MetricsConfig {
             reconciliation_batch_size: default_metrics_reconciliation_batch_size(),
             provider_runtime_default_window_seconds:
                 default_metrics_provider_runtime_default_window_seconds(),
-            request_log_query_fallback_enabled: default_metrics_request_log_query_fallback_enabled(
-            ),
+            request_record_query_fallback_enabled:
+                default_metrics_request_record_query_fallback_enabled(),
             reconciliation_worker_interval_seconds:
                 default_metrics_reconciliation_worker_interval_seconds(),
             reconciliation_worker_recent_window_seconds:
@@ -1383,4 +1383,27 @@ pub(crate) fn programmatic_default_config_for_paths(paths: &paths::ConfigPaths) 
 
 pub(crate) fn finalize_loaded_config(final_config: FinalConfig) -> FinalConfig {
     final_config
+}
+
+#[cfg(test)]
+mod metrics_config_tests {
+    use super::MetricsConfig;
+
+    #[test]
+    fn request_record_query_fallback_field_has_no_legacy_alias() {
+        let current: MetricsConfig =
+            serde_yaml::from_str("request_record_query_fallback_enabled: false\n")
+                .expect("current metrics fallback field should deserialize");
+        assert!(!current.request_record_query_fallback_enabled);
+
+        let legacy: MetricsConfig =
+            serde_yaml::from_str("request_log_query_fallback_enabled: false\n")
+                .expect("unknown development fields should be ignored");
+        assert!(legacy.request_record_query_fallback_enabled);
+
+        let generated = serde_yaml::to_string(&MetricsConfig::default())
+            .expect("default metrics config should serialize");
+        assert!(generated.contains("request_record_query_fallback_enabled:"));
+        assert!(!generated.contains("request_log_query_fallback_enabled:"));
+    }
 }

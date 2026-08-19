@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{
-    create_proxy_router,
+    ExecutionStage, ResponseVisibility, create_proxy_router,
     direct_execution_regression::{
         DirectExecutionFixture, DownstreamAuth, RouterFixture, TestUpstream, fixtures,
         render_value, run_case,
@@ -20,12 +20,9 @@ use super::{
 use crate::{
     config::ClientIdentityConfig,
     controller::handle_404,
-    database::{
-        api_key::UpdateApiKeyMetadataPayload,
-        request_log::{RequestLog, RequestLogQueryPayload},
-    },
+    database::api_key::UpdateApiKeyMetadataPayload,
     ingress::client_identity::ClientIdentityResolver,
-    schema::enum_def::{DownstreamProtocol, RequestStatus},
+    schema::enum_def::{DownstreamProtocol, RequestRecordStatus},
     service::{
         app_state::{AppState, create_state_router},
         runtime::{
@@ -313,7 +310,8 @@ async fn send_generation(
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 32_401))));
     }
-    dispatch(Arc::clone(&router.app_state), request).await
+    let response = dispatch(Arc::clone(&router.app_state), request).await;
+    router.remember_canonical_request_id(response).await
 }
 
 #[test]
@@ -347,16 +345,16 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
                 1,
                 "provider error must issue exactly one upstream request"
             );
-            let logs = router.request_logs().await;
+            let records = router.request_records().await;
             assert_eq!(
-                logs.len(),
+                records.len(),
                 1,
                 "provider error must persist one request record"
             );
-            assert_eq!(logs[0].request_id, request_id);
-            assert_eq!(logs[0].overall_status, RequestStatus::Error);
+            assert_eq!(records[0].request_id, request_id);
+            assert_eq!(records[0].status, RequestRecordStatus::Error);
             assert_eq!(
-                logs[0].final_error_code.as_deref(),
+                records[0].error_code.as_deref(),
                 Some("upstream_rate_limit_error")
             );
             upstream.shutdown().await;
@@ -463,7 +461,11 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
                 "pre-send rejections must not decrypt provider credentials"
             );
             assert!(upstream.requests().await.is_empty());
-            assert!(router.request_logs().await.is_empty());
+            let records = router.request_records().await;
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].status, RequestRecordStatus::Error);
+            assert_eq!(records[0].terminal_stage, ExecutionStage::Capability);
+            assert_eq!(records[0].visibility, ResponseVisibility::NotVisible);
             upstream.shutdown().await;
         });
     }
@@ -519,6 +521,7 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
                     .expect("test authorization should be valid"),
             );
             let response = dispatch(Arc::clone(&gemini_target.app_state), request).await;
+            let response = gemini_target.remember_canonical_request_id(response).await;
             let scenario = openai_contract
                 .utility_rejections
                 .get(operation)
@@ -543,6 +546,7 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
             ),
         );
         let response = dispatch(Arc::clone(&openai_target.app_state), request).await;
+        let response = openai_target.remember_canonical_request_id(response).await;
         assert_golden_response(
             response,
             &gemini_contract,
@@ -580,23 +584,16 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
                 .is_none()
         );
 
-        gemini_target.app_state.flush_proxy_logs().await;
-        openai_target.app_state.flush_proxy_logs().await;
-        let utility_logs = RequestLog::list_full(
-            &openai_target.app_state.database,
-            RequestLogQueryPayload::default(),
-        )
-        .await
-        .expect("request logs should be queryable")
-        .list;
+        let mut utility_records = gemini_target.request_records().await;
+        utility_records.extend(openai_target.request_records().await);
         assert_eq!(
-            utility_logs.len(),
+            utility_records.len(),
             3,
             "the three authenticated utility rejections keep their existing records; Ollama adds none"
         );
-        assert!(utility_logs.iter().all(|log| {
-            log.overall_status == RequestStatus::Error
-                && log.final_error_code.as_deref() == Some("unsupported_capability_error")
+        assert!(utility_records.iter().all(|record| {
+            record.status == RequestRecordStatus::Error
+                && record.error_code.as_deref() == Some("unsupported_capability_error")
         }));
         assert!(upstream.requests().await.is_empty());
         upstream.shutdown().await;
@@ -674,19 +671,20 @@ fn retry_after_uses_exact_producer_facts() {
                 1,
                 "rate rejection must not issue a second upstream request"
             );
-            let logs = router.request_logs().await;
+            let records = router.request_records().await;
             assert_eq!(
-                logs.len(),
+                records.len(),
                 2,
                 "the admitted request and authenticated governance rejection keep their records"
             );
             assert!(
-                logs.iter()
-                    .any(|log| log.overall_status == RequestStatus::Success)
+                records
+                    .iter()
+                    .any(|record| record.status == RequestRecordStatus::Success)
             );
-            assert!(logs.iter().any(|log| {
-                log.overall_status == RequestStatus::Error
-                    && log.final_error_code.as_deref() == Some("rate_limit_error")
+            assert!(records.iter().any(|record| {
+                record.status == RequestRecordStatus::Error
+                    && record.error_code.as_deref() == Some("rate_limit_error")
             }));
             upstream.shutdown().await;
         });

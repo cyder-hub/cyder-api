@@ -69,7 +69,6 @@ impl TotalWatchdog {
 #[derive(Debug, Default)]
 struct CoordinatorState {
     terminal: Option<ProxyTerminationCause>,
-    request_log_claimed: bool,
     lease_release_claimed: bool,
     total_watchdog: Option<TotalWatchdog>,
 }
@@ -111,15 +110,6 @@ impl ProxyTerminationCoordinator {
         self.try_terminate(cause)
     }
 
-    pub(crate) fn claim_request_log(&self) -> bool {
-        let mut state = self.lock();
-        if state.request_log_claimed {
-            return false;
-        }
-        state.request_log_claimed = true;
-        true
-    }
-
     pub(crate) fn claim_lease_release(&self) -> bool {
         let mut state = self.lock();
         if state.lease_release_claimed {
@@ -155,7 +145,7 @@ impl ProxyTerminationCoordinator {
 
 /// Keep terminal cleanup alive when the total watchdog fires. The cleanup
 /// owner must observe the deadline and commit its terminal cause, but it must
-/// not be aborted: request-log and lease finalizers are one-shot operations.
+/// not be aborted: RequestRecord and lease finalizers are one-shot operations.
 pub(crate) async fn await_cleanup_with_total_watchdog<F>(
     cancellation: &crate::proxy::cancellation::ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
@@ -258,8 +248,6 @@ mod tests {
         }));
         assert_eq!(coordinator.terminal(), Some(ProxyTerminationCause::Success));
 
-        assert!(coordinator.claim_request_log());
-        assert!(!coordinator.claim_request_log());
         assert!(coordinator.claim_lease_release());
         assert!(!coordinator.claim_lease_release());
     }

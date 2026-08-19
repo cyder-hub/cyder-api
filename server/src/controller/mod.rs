@@ -12,8 +12,8 @@ use metrics::create_metrics_router;
 use model::create_model_controller_router;
 use provider::create_provider_router;
 use provider_runtime::create_provider_runtime_router;
-use request_log::create_record_router;
 use request_patch::create_request_patch_router;
+use request_record::create_request_record_router;
 use stat::routes as create_stat_router;
 use std::{
     path::{Path, PathBuf},
@@ -30,8 +30,8 @@ mod api_key;
 mod model;
 mod provider;
 mod provider_runtime;
-mod request_log;
 mod request_patch;
+mod request_record;
 mod stat;
 mod system;
 
@@ -63,7 +63,7 @@ fn create_manager_router_with_public_dir(
     let api_router = create_state_router().nest(
         "/api",
         create_state_router()
-            .merge(create_record_router())
+            .merge(create_request_record_router())
             .merge(create_provider_router())
             .merge(create_provider_runtime_router())
             .merge(create_api_key_management_router())
@@ -659,6 +659,57 @@ mod tests {
                 let response = send(
                     &app_state,
                     request(method, uri, Some(&tokens.access_token), Body::empty()),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn manager_router_registers_request_record_api_and_removes_legacy_log_routes() {
+        let database =
+            TestDatabase::new_sqlite_default("manager-request-record-routes.sqlite").await;
+        (async {
+            let app_state = create_test_app_state(database.clone()).await;
+            let tokens = app_state
+                .admin
+                .auth
+                .bootstrap("manager request record route password")
+                .await
+                .expect("manager bootstrap should succeed");
+            let request_id = "7f1cc9e5-12f7-45eb-a020-71a0b742fef7";
+            crate::database::request_record::RequestRecordRepository::insert(
+                &app_state.database,
+                &crate::database::request_record::success_record_fixture(
+                    request_id,
+                    1_700_000_000_700,
+                ),
+            )
+            .await
+            .expect("manager route fixture should insert");
+
+            for uri in [
+                "/manager/api/request-records",
+                &format!("/manager/api/request-records/{request_id}"),
+            ] {
+                let response = send(
+                    &app_state,
+                    request(Method::GET, uri, Some(&tokens.access_token), Body::empty()),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_no_store(&response);
+            }
+
+            for uri in [
+                "/manager/api/request_log/list",
+                "/manager/api/request_log/1",
+            ] {
+                let response = send(
+                    &app_state,
+                    request(Method::GET, uri, Some(&tokens.access_token), Body::empty()),
                 )
                 .await;
                 assert_eq!(response.status(), StatusCode::NOT_FOUND);

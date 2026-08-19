@@ -1,352 +1,335 @@
-import { reactive, ref } from "vue";
-import type { LocationQuery, Router, RouteLocationNormalizedLoaded } from "vue-router";
-import type { RecordListParams } from "../../../services/types";
+import type { LocationQuery, LocationQueryRaw } from "vue-router";
+import type {
+  DownstreamProtocol,
+  ExecutionStage,
+  RequestOperation,
+  RequestRecordListParams,
+  RequestRecordStatus,
+  RequestStreamMode,
+  ResponseVisibility,
+  UpstreamProtocol,
+} from "@/services/types";
 import type { RecordFilters } from "../types";
-import {
-  RECORD_DETAIL_TABS,
-  type RecordDetailTab,
-} from "./useRecordDetail.ts";
 
-export const DEFAULT_RECORD_PAGE = 1;
-export const FALLBACK_RECORD_PAGE_SIZE = 10;
+export const DEFAULT_RECORD_LIMIT = 50;
 
 export const DEFAULT_RECORD_FILTERS: RecordFilters = {
-  api_key_id: 0,
-  provider_id: 0,
-  source_id: 0,
-  model_id: 0,
+  request_id: "",
+  client_request_id: "",
+  api_key_id: "",
+  provider_id: "",
+  model_id: "",
+  source_id: "",
+  provider_key_id: "",
+  operation: "ALL",
   status: "ALL",
+  stream_mode: "ALL",
   downstream_protocol: "ALL",
-  final_error_code: "",
-  latency_ms_min: "",
-  latency_ms_max: "",
+  upstream_protocol: "ALL",
+  terminal_stage: "ALL",
+  visibility: "ALL",
+  error_code: "ALL",
+  received_at_from: "",
+  received_at_to: "",
+  total_duration_ms_min: "",
+  total_duration_ms_max: "",
   total_tokens_min: "",
   total_tokens_max: "",
   estimated_cost_nanos_min: "",
   estimated_cost_nanos_max: "",
-  start_time: "",
-  end_time: "",
-  search: "",
 };
 
-export const VALID_RECORD_STATUSES = new Set([
-  "ALL",
-  "SUCCESS",
-  "PENDING",
-  "ERROR",
-  "CANCELLED",
-]);
+export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
+  "api_key_id",
+  "model_id",
+  "source_id",
+  "provider_key_id",
+  "stream_mode",
+  "upstream_protocol",
+  "terminal_stage",
+  "visibility",
+  "error_code",
+  "received_at_from",
+  "received_at_to",
+  "total_duration_ms_min",
+  "total_duration_ms_max",
+  "total_tokens_min",
+  "total_tokens_max",
+  "estimated_cost_nanos_min",
+  "estimated_cost_nanos_max",
+];
 
-export const VALID_DOWNSTREAM_PROTOCOLS = new Set([
-  "ALL",
+const OPERATIONS = new Set<RequestOperation>([
+  "GENERATION",
+  "EMBEDDING",
+  "RERANK",
+  "COUNT_TOKENS",
+  "MODELS_LIST",
+]);
+const STATUSES = new Set<RequestRecordStatus>(["SUCCESS", "ERROR", "CANCELLED"]);
+const STREAM_MODES = new Set<RequestStreamMode>([
+  "STREAMING",
+  "NON_STREAMING",
+  "UNKNOWN",
+]);
+const PROTOCOLS = new Set<DownstreamProtocol>([
   "OPENAI",
   "RESPONSES",
   "ANTHROPIC",
   "GEMINI",
 ]);
+const STAGES = new Set<ExecutionStage>([
+  "receive",
+  "authentication",
+  "parse",
+  "capability",
+  "patch",
+  "transform",
+  "materialize",
+  "governance",
+  "connect",
+  "upstream_response",
+  "downstream_send",
+]);
+const VISIBILITIES = new Set<ResponseVisibility>([
+  "not_visible",
+  "headers_committed",
+  "body_started",
+  "unknown",
+]);
+const ERROR_CODES = new Set([
+  "authentication_error",
+  "api_key_disabled_error",
+  "api_key_expired_error",
+  "invalid_request_error",
+  "permission_error",
+  "request_body_too_large_error",
+  "unsupported_capability_error",
+  "request_patch_conflict_error",
+  "rate_limit_error",
+  "concurrency_limit_error",
+  "quota_exhausted_error",
+  "budget_exhausted_error",
+  "client_cancelled_error",
+  "server_error",
+  "protocol_transform_error",
+  "provider_configuration_error",
+  "downstream_send_error",
+  "upstream_invalid_request_error",
+  "upstream_authentication_error",
+  "upstream_rate_limit_error",
+  "upstream_payload_too_large_error",
+  "upstream_timeout_error",
+  "upstream_service_error",
+  "upstream_unexpected_status_error",
+  "upstream_connect_error",
+  "upstream_request_error",
+  "upstream_response_error",
+]);
 
-export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
-  "downstream_protocol",
-  "final_error_code",
-  "latency_ms_min",
-  "latency_ms_max",
-  "total_tokens_min",
-  "total_tokens_max",
-  "estimated_cost_nanos_min",
-  "estimated_cost_nanos_max",
-  "start_time",
-  "end_time",
-];
-
-const validDetailTabs = new Set(RECORD_DETAIL_TABS.map((tab) => tab.value));
-
-export type RecordQueryEntityValidators = {
-  hasProviderId?: (id: number) => boolean;
-  hasSourceId?: (id: number) => boolean;
-  hasApiKeyId?: (id: number) => boolean;
-  hasModelId?: (id: number) => boolean;
+const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
+  request_id: "filter_request_id",
+  client_request_id: "client_request_id",
+  api_key_id: "api_key_id",
+  provider_id: "provider_id",
+  model_id: "model_id",
+  source_id: "source_id",
+  provider_key_id: "provider_key_id",
+  operation: "operation",
+  status: "status",
+  stream_mode: "stream_mode",
+  downstream_protocol: "downstream_protocol",
+  upstream_protocol: "upstream_protocol",
+  terminal_stage: "terminal_stage",
+  visibility: "visibility",
+  error_code: "error_code",
+  received_at_from: "received_at_from",
+  received_at_to: "received_at_to",
+  total_duration_ms_min: "total_duration_ms_min",
+  total_duration_ms_max: "total_duration_ms_max",
+  total_tokens_min: "total_tokens_min",
+  total_tokens_max: "total_tokens_max",
+  estimated_cost_nanos_min: "estimated_cost_nanos_min",
+  estimated_cost_nanos_max: "estimated_cost_nanos_max",
 };
+
+export const RECORD_LIST_ROUTE_KEYS = [
+  ...Object.values(ROUTE_FILTER_KEYS),
+  "cursor",
+  "limit",
+] as const;
 
 export const getSingleRecordQueryValue = (value: LocationQuery[string]) => {
-  if (Array.isArray(value)) return value[0];
-  return value;
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === "string" ? raw : "";
 };
 
-export const parsePositiveIntRecordQuery = (
-  value: LocationQuery[string],
-  fallback: number,
-) => {
-  const raw = getSingleRecordQueryValue(value);
-  if (raw == null || raw === "") return fallback;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+const enumValue = <T extends string>(raw: string, allowed: Set<T>): T | "ALL" =>
+  allowed.has(raw as T) ? (raw as T) : "ALL";
+
+const positiveIntegerString = (raw: string) => {
+  if (!raw) return "";
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? String(value) : "";
 };
 
-export const parseNullablePositiveIntRecordQuery = (
-  value: LocationQuery[string],
-) => {
-  const parsed = parsePositiveIntRecordQuery(value, 0);
-  return parsed > 0 ? parsed : null;
+const nonNegativeNumberString = (raw: string) => {
+  if (!raw) return "";
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? raw : "";
 };
 
-export const parseStringRecordQuery = (
-  value: LocationQuery[string],
-  fallback = "",
-) => {
-  const raw = getSingleRecordQueryValue(value);
-  return typeof raw === "string" ? raw : fallback;
-};
+export interface ParsedRecordRouteState {
+  filters: RecordFilters;
+  cursor: string;
+  limit: number;
+  selectedRequestId: string;
+  recordTab: "overview";
+  invalidRecordTab: boolean;
+}
 
-export const parseRecordStatusQuery = (value: LocationQuery[string]) => {
-  const raw = getSingleRecordQueryValue(value);
-  return raw && VALID_RECORD_STATUSES.has(raw) ? raw : DEFAULT_RECORD_FILTERS.status;
-};
-
-export const parseDownstreamProtocolQuery = (value: LocationQuery[string]) => {
-  const raw = getSingleRecordQueryValue(value);
-  return raw && VALID_DOWNSTREAM_PROTOCOLS.has(raw)
-    ? (raw as RecordFilters["downstream_protocol"])
-    : DEFAULT_RECORD_FILTERS.downstream_protocol;
-};
-
-export const parseRecordDetailTabQuery = (
-  value: LocationQuery[string],
-): RecordDetailTab => {
-  const raw = getSingleRecordQueryValue(value);
-  return raw && validDetailTabs.has(raw as RecordDetailTab)
-    ? (raw as RecordDetailTab)
-    : "overview";
-};
-
-export const getStoredRecordPageSize = (
-  storage: Pick<Storage, "getItem"> | null | undefined = globalThis.localStorage,
-) =>
-  Number(storage?.getItem("pageSize")) || FALLBACK_RECORD_PAGE_SIZE;
-
-const acceptsEntityId = (
-  id: number,
-  validate: ((id: number) => boolean) | undefined,
-) => id > 0 && (validate ? validate(id) : true);
-
-export const parseRecordQueryState = (
-  query: LocationQuery,
-  fallbackPageSize = FALLBACK_RECORD_PAGE_SIZE,
-  validators: RecordQueryEntityValidators = {},
-) => {
-  const providerId = parsePositiveIntRecordQuery(
-    query.provider_id,
-    DEFAULT_RECORD_FILTERS.provider_id,
-  );
-  const apiKeyId = parsePositiveIntRecordQuery(
-    query.api_key_id,
-    DEFAULT_RECORD_FILTERS.api_key_id,
-  );
-  const sourceId = parsePositiveIntRecordQuery(
-    query.source_id,
-    DEFAULT_RECORD_FILTERS.source_id,
-  );
-  const modelId = parsePositiveIntRecordQuery(
-    query.model_id,
-    DEFAULT_RECORD_FILTERS.model_id,
-  );
-
-  const filters: RecordFilters = {
-    api_key_id: acceptsEntityId(apiKeyId, validators.hasApiKeyId) ? apiKeyId : 0,
-    provider_id: acceptsEntityId(providerId, validators.hasProviderId)
-      ? providerId
-      : 0,
-    source_id: acceptsEntityId(sourceId, validators.hasSourceId) ? sourceId : 0,
-    model_id: acceptsEntityId(modelId, validators.hasModelId) ? modelId : 0,
-    status: parseRecordStatusQuery(query.status),
-    downstream_protocol: parseDownstreamProtocolQuery(query.downstream_protocol),
-    final_error_code: parseStringRecordQuery(query.final_error_code),
-    latency_ms_min: parseStringRecordQuery(query.latency_ms_min),
-    latency_ms_max: parseStringRecordQuery(query.latency_ms_max),
-    total_tokens_min: parseStringRecordQuery(query.total_tokens_min),
-    total_tokens_max: parseStringRecordQuery(query.total_tokens_max),
-    estimated_cost_nanos_min: parseStringRecordQuery(
-      query.estimated_cost_nanos_min,
-    ),
-    estimated_cost_nanos_max: parseStringRecordQuery(
-      query.estimated_cost_nanos_max,
-    ),
-    start_time: parseStringRecordQuery(query.start_time),
-    end_time: parseStringRecordQuery(query.end_time),
-    search: parseStringRecordQuery(query.search),
-  };
+export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteState => {
+  const text = (key: keyof RecordFilters) =>
+    getSingleRecordQueryValue(query[ROUTE_FILTER_KEYS[key]]);
+  const rawLimit = Number(getSingleRecordQueryValue(query.limit));
+  const rawTab = getSingleRecordQueryValue(query.record_tab);
 
   return {
-    page: parsePositiveIntRecordQuery(query.page, DEFAULT_RECORD_PAGE),
-    pageSize: parsePositiveIntRecordQuery(query.page_size, fallbackPageSize),
-    filters,
-    recordId: parseNullablePositiveIntRecordQuery(query.record_id),
-    tab: parseRecordDetailTabQuery(query.tab),
-    hasAdvancedFilters: RECORD_ADVANCED_FILTER_KEYS.some(
-      (key) => filters[key] !== DEFAULT_RECORD_FILTERS[key],
-    ),
+    filters: {
+      request_id: text("request_id").trim(),
+      client_request_id: text("client_request_id").trim(),
+      api_key_id: positiveIntegerString(text("api_key_id")),
+      provider_id: positiveIntegerString(text("provider_id")),
+      model_id: positiveIntegerString(text("model_id")),
+      source_id: positiveIntegerString(text("source_id")),
+      provider_key_id: positiveIntegerString(text("provider_key_id")),
+      operation: enumValue(text("operation"), OPERATIONS),
+      status: enumValue(text("status"), STATUSES),
+      stream_mode: enumValue(text("stream_mode"), STREAM_MODES),
+      downstream_protocol: enumValue(text("downstream_protocol"), PROTOCOLS),
+      upstream_protocol: enumValue(
+        text("upstream_protocol"),
+        PROTOCOLS as Set<UpstreamProtocol>,
+      ),
+      terminal_stage: enumValue(text("terminal_stage"), STAGES),
+      visibility: enumValue(text("visibility"), VISIBILITIES),
+      error_code: ERROR_CODES.has(text("error_code")) ? text("error_code") : "ALL",
+      received_at_from: text("received_at_from"),
+      received_at_to: text("received_at_to"),
+      total_duration_ms_min: nonNegativeNumberString(text("total_duration_ms_min")),
+      total_duration_ms_max: nonNegativeNumberString(text("total_duration_ms_max")),
+      total_tokens_min: nonNegativeNumberString(text("total_tokens_min")),
+      total_tokens_max: nonNegativeNumberString(text("total_tokens_max")),
+      estimated_cost_nanos_min: nonNegativeNumberString(
+        text("estimated_cost_nanos_min"),
+      ),
+      estimated_cost_nanos_max: nonNegativeNumberString(
+        text("estimated_cost_nanos_max"),
+      ),
+    },
+    cursor: getSingleRecordQueryValue(query.cursor),
+    limit:
+      Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 200
+        ? rawLimit
+        : DEFAULT_RECORD_LIMIT,
+    selectedRequestId: getSingleRecordQueryValue(query.request_id).trim(),
+    recordTab: "overview",
+    invalidRecordTab: rawTab !== "" && rawTab !== "overview",
   };
 };
 
-export const buildRecordQueryFromState = (state: {
-  page: number;
-  pageSize: number;
-  filters: RecordFilters;
-  recordId?: number | null;
-  tab?: RecordDetailTab;
-}) => {
-  const query: Record<string, string> = {};
-
-  if (state.page !== DEFAULT_RECORD_PAGE) query.page = String(state.page);
-  if (state.pageSize !== FALLBACK_RECORD_PAGE_SIZE) {
-    query.page_size = String(state.pageSize);
-  }
-
-  (Object.keys(DEFAULT_RECORD_FILTERS) as Array<keyof RecordFilters>).forEach(
-    (key) => {
-      const value = state.filters[key];
-      if (value !== DEFAULT_RECORD_FILTERS[key]) {
-        query[key] = String(value);
-      }
-    },
-  );
-
-  if (state.recordId != null) {
-    query.record_id = String(state.recordId);
-    if (state.tab && state.tab !== "overview") {
-      query.tab = state.tab;
-    }
-  }
-
-  return query;
+const numericParam = (value: string) => {
+  const parsed = Number(value);
+  return value !== "" && Number.isFinite(parsed) ? parsed : undefined;
 };
 
-export const isSameRecordQuery = (
-  currentQuery: LocationQuery,
-  nextQuery: Record<string, string>,
-) => {
-  const currentEntries = Object.entries(currentQuery)
-    .map(([key, value]) => [key, getSingleRecordQueryValue(value) ?? ""])
-    .filter(([, value]) => value !== "")
-    .sort(([left], [right]) => left.localeCompare(right));
-  const nextEntries = Object.entries(nextQuery).sort(([left], [right]) =>
-    left.localeCompare(right),
-  );
-
-  if (currentEntries.length !== nextEntries.length) return false;
-  return currentEntries.every(([key, value], index) => {
-    const [nextKey, nextValue] = nextEntries[index];
-    return key === nextKey && value === nextValue;
-  });
-};
-
-const numberRecordParam = (value: string) => {
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
-};
-
-const timestampRecordParam = (value: string) => {
+const timestampParam = (value: string) => {
   if (!value) return undefined;
+  const numeric = Number(value);
+  if (Number.isFinite(numeric) && numeric >= 0) return numeric;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 };
 
+const selected = <T extends string>(value: T | "ALL") =>
+  value === "ALL" ? undefined : value;
+
 export const buildRecordListParams = (
-  page: number,
-  pageSize: number,
   filters: RecordFilters,
-): RecordListParams => ({
-  page,
-  page_size: pageSize,
-  api_key_id: filters.api_key_id || undefined,
-  provider_id: filters.provider_id || undefined,
-  source_id: filters.source_id || undefined,
-  model_id: filters.model_id || undefined,
-  status: filters.status === "ALL" ? undefined : filters.status,
-  downstream_protocol:
-    filters.downstream_protocol === "ALL" ? undefined : filters.downstream_protocol,
-  final_error_code: filters.final_error_code.trim() || undefined,
-  latency_ms_min: numberRecordParam(filters.latency_ms_min),
-  latency_ms_max: numberRecordParam(filters.latency_ms_max),
-  total_tokens_min: numberRecordParam(filters.total_tokens_min),
-  total_tokens_max: numberRecordParam(filters.total_tokens_max),
-  estimated_cost_nanos_min: numberRecordParam(filters.estimated_cost_nanos_min),
-  estimated_cost_nanos_max: numberRecordParam(filters.estimated_cost_nanos_max),
-  start_time: timestampRecordParam(filters.start_time),
-  end_time: timestampRecordParam(filters.end_time),
-  search: filters.search || undefined,
+  cursor = "",
+  limit = DEFAULT_RECORD_LIMIT,
+): RequestRecordListParams => ({
+  request_id: filters.request_id || undefined,
+  client_request_id: filters.client_request_id || undefined,
+  api_key_id: numericParam(filters.api_key_id),
+  provider_id: numericParam(filters.provider_id),
+  model_id: numericParam(filters.model_id),
+  source_id: numericParam(filters.source_id),
+  provider_key_id: numericParam(filters.provider_key_id),
+  operation: selected(filters.operation),
+  status: selected(filters.status),
+  stream_mode: selected(filters.stream_mode),
+  downstream_protocol: selected(filters.downstream_protocol),
+  upstream_protocol: selected(filters.upstream_protocol),
+  terminal_stage: selected(filters.terminal_stage),
+  visibility: selected(filters.visibility),
+  error_code: filters.error_code === "ALL" ? undefined : filters.error_code,
+  received_at_from: timestampParam(filters.received_at_from),
+  received_at_to: timestampParam(filters.received_at_to),
+  total_duration_ms_min: numericParam(filters.total_duration_ms_min),
+  total_duration_ms_max: numericParam(filters.total_duration_ms_max),
+  total_tokens_min: numericParam(filters.total_tokens_min),
+  total_tokens_max: numericParam(filters.total_tokens_max),
+  estimated_cost_nanos_min: numericParam(filters.estimated_cost_nanos_min),
+  estimated_cost_nanos_max: numericParam(filters.estimated_cost_nanos_max),
+  cursor: cursor || undefined,
+  limit,
 });
 
-export function useRecordQuery(options: {
-  route: RouteLocationNormalizedLoaded;
-  router: Router;
-  validators?: RecordQueryEntityValidators;
-}) {
-  const pageSizeStorage = globalThis.localStorage;
-  const currentPage = ref(DEFAULT_RECORD_PAGE);
-  const pageSize = ref(getStoredRecordPageSize(pageSizeStorage));
-  const searchInput = ref("");
-  const filters = reactive<RecordFilters>({ ...DEFAULT_RECORD_FILTERS });
-  const isAdvancedFilterOpen = ref(false);
-  const selectedRecordId = ref<number | null>(null);
-  const selectedTab = ref<RecordDetailTab>("overview");
+export const recordFilterSignature = (
+  filters: RecordFilters,
+  initialCursor = "",
+  limit = DEFAULT_RECORD_LIMIT,
+) => JSON.stringify(buildRecordListParams(filters, initialCursor, limit));
 
-  const applyQueryToState = (query: LocationQuery) => {
-    const parsed = parseRecordQueryState(
-      query,
-      getStoredRecordPageSize(pageSizeStorage),
-      options.validators ?? {},
-    );
-    currentPage.value = parsed.page;
-    pageSize.value = parsed.pageSize;
-    pageSizeStorage?.setItem("pageSize", String(pageSize.value));
-    Object.assign(filters, parsed.filters);
-    searchInput.value = filters.search;
-    selectedRecordId.value = parsed.recordId;
-    selectedTab.value = parsed.tab;
-    if (parsed.hasAdvancedFilters) {
-      isAdvancedFilterOpen.value = true;
-    }
-  };
+export const mergeRecordFiltersIntoQuery = (
+  current: LocationQuery,
+  filters: RecordFilters,
+  cursor = "",
+  limit = DEFAULT_RECORD_LIMIT,
+): LocationQueryRaw => {
+  const query: LocationQueryRaw = { ...current };
+  for (const key of RECORD_LIST_ROUTE_KEYS) delete query[key];
+  for (const [filterKey, routeKey] of Object.entries(ROUTE_FILTER_KEYS) as Array<
+    [keyof RecordFilters, string]
+  >) {
+    const value = filters[filterKey];
+    if (value !== "" && value !== "ALL") query[routeKey] = value;
+  }
+  if (cursor) query.cursor = cursor;
+  if (limit !== DEFAULT_RECORD_LIMIT) query.limit = String(limit);
+  return query;
+};
 
-  const buildQueryFromState = () =>
-    buildRecordQueryFromState({
-      page: currentPage.value,
-      pageSize: pageSize.value,
-      filters,
-      recordId: selectedRecordId.value,
-      tab: selectedTab.value,
-    });
+export const buildOpenRecordLocation = (
+  current: LocationQuery,
+  requestId: string,
+  currentHistoryState: Record<string, unknown> = {},
+) => ({
+  query: {
+    ...current,
+    request_id: requestId,
+    record_tab: "overview",
+  },
+  state: {
+    ...currentHistoryState,
+    requestRecordDrawerFromList: true,
+  },
+});
 
-  const syncRouteWithState = async () => {
-    const nextQuery = buildQueryFromState();
-    if (isSameRecordQuery(options.route.query, nextQuery)) {
-      return false;
-    }
-    await options.router.replace({ query: nextQuery });
-    return true;
-  };
-
-  const params = () => buildRecordListParams(currentPage.value, pageSize.value, filters);
-
-  const clearDetailSelection = () => {
-    selectedRecordId.value = null;
-    selectedTab.value = "overview";
-  };
-
-  return {
-    currentPage,
-    pageSize,
-    searchInput,
-    filters,
-    isAdvancedFilterOpen,
-    selectedRecordId,
-    selectedTab,
-    applyQueryToState,
-    buildQueryFromState,
-    syncRouteWithState,
-    buildListParams: params,
-    clearDetailSelection,
-  };
-}
+export const buildClosedRecordQuery = (current: LocationQuery): LocationQueryRaw => {
+  const query: LocationQueryRaw = { ...current };
+  delete query.request_id;
+  delete query.record_tab;
+  return query;
+};

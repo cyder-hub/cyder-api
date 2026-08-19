@@ -19,35 +19,39 @@ test("record timing preserves zero durations and rejects reversed stages", () =>
   assert.equal(formatMilliseconds(null), emptyValue);
 });
 
-test("record detail exposes distinct transport stages and semantic TTFT labels", async () => {
+test("Overview Drawer uses offset timing fields and stage-aware missing values", async () => {
   const source = await readFile(
-    new URL("src/pages/record/components/RecordDetailSheet.vue", ROOT),
+    new URL("src/pages/record/components/RecordOverviewDrawer.vue", ROOT),
     "utf8",
   );
-
-  assert.match(source, /upstream_response_headers_at/);
-  assert.match(source, /upstream_first_body_chunk_at/);
-  assert.match(source, /first_response_body_at/);
-  assert.match(source, /first_token_at/);
-  assert.match(source, /max_upstream_response_idle_ms/);
-  assert.match(source, /timeline\.notApplicable/);
-  assert.match(source, /timeline\.notObserved/);
-  assert.doesNotMatch(source, /summary\.firstByte/);
+  for (const field of [
+    "upstream_request_sent_after_ms",
+    "upstream_response_headers_after_ms",
+    "upstream_first_body_chunk_after_ms",
+    "first_response_body_after_ms",
+    "first_token_after_ms",
+    "max_upstream_response_idle_ms",
+  ]) {
+    assert.match(source, new RegExp(field));
+  }
+  assert.match(source, /missingReason/);
+  assert.match(source, /notFormedAtStage/);
+  assert.doesNotMatch(source, /timeline|firstByte/i);
 });
 
-test("record timing labels are localized and do not use the retired first-byte metric", async () => {
-  const [english, chinese] = await Promise.all([
-    readFile(new URL("src/i18n/locales/en/messages.json", ROOT), "utf8").then(JSON.parse),
-    readFile(new URL("src/i18n/locales/zh/messages.json", ROOT), "utf8").then(JSON.parse),
-  ]);
-
-  for (const messages of [english, chinese]) {
-    assert.ok(messages.recordPage.detailDialog.summary.timeToFirstResponseBody);
-    assert.ok(messages.recordPage.detailDialog.summary.ttft);
-    assert.ok(messages.recordPage.detailDialog.summary.maxResponseIdle);
-    assert.ok(messages.recordPage.detailDialog.timeline.notApplicable);
-    assert.ok(messages.recordPage.detailDialog.timeline.notObserved);
-    assert.ok(messages.recordPage.table.firstResponseBody);
-    assert.ok(messages.recordPage.table.ttft);
+test("timing and null-state labels stay aligned in both locales", async () => {
+  const locales = await Promise.all(
+    ["en", "zh"].map((locale) =>
+      readFile(new URL(`src/i18n/locales/${locale}/messages.json`, ROOT), "utf8").then(
+        JSON.parse,
+      ),
+    ),
+  );
+  for (const messages of locales) {
+    assert.ok(messages.recordPage.detail.fields.firstResponseBody);
+    assert.ok(messages.recordPage.detail.fields.firstToken);
+    assert.ok(messages.recordPage.detail.fields.maxIdle);
+    assert.ok(messages.recordPage.value.notFormedAtStage);
+    assert.ok(messages.recordPage.value.notObserved);
   }
 });

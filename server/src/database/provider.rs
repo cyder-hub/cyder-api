@@ -113,6 +113,8 @@ pub(crate) struct StoredProviderApiKey {
 pub(crate) struct ProviderApiKeySelection {
     pub id: i64,
     pub provider_id: i64,
+    pub key_prefix: String,
+    pub key_last4: String,
     pub secret_ciphertext: Vec<u8>,
     pub secret_nonce: Vec<u8>,
     pub secret_format_version: i32,
@@ -125,6 +127,8 @@ impl std::fmt::Debug for ProviderApiKeySelection {
             .debug_struct("ProviderApiKeySelection")
             .field("id", &self.id)
             .field("provider_id", &self.provider_id)
+            .field("key_prefix", &self.key_prefix)
+            .field("key_last4", &self.key_last4)
             .field("secret_material", &"<redacted>")
             .finish()
     }
@@ -207,6 +211,8 @@ type ProviderApiKeySummaryTuple = (i64, i64, Option<String>, String, String, boo
 type ProviderApiKeySelectionTuple = (
     i64,
     i64,
+    String,
+    String,
     Option<Vec<u8>>,
     Option<Vec<u8>>,
     Option<i32>,
@@ -989,22 +995,24 @@ fn provider_api_key_selection_from_row(
     Ok(ProviderApiKeySelection {
         id: row.0,
         provider_id: row.1,
-        secret_ciphertext: row.2.ok_or_else(|| {
+        key_prefix: row.2,
+        key_last4: row.3,
+        secret_ciphertext: row.4.ok_or_else(|| {
             BaseError::DatabaseFatal(Some(
                 "Provider API key secret contract is incomplete".to_string(),
             ))
         })?,
-        secret_nonce: row.3.ok_or_else(|| {
+        secret_nonce: row.5.ok_or_else(|| {
             BaseError::DatabaseFatal(Some(
                 "Provider API key secret contract is incomplete".to_string(),
             ))
         })?,
-        secret_format_version: row.4.ok_or_else(|| {
+        secret_format_version: row.6.ok_or_else(|| {
             BaseError::DatabaseFatal(Some(
                 "Provider API key secret contract is incomplete".to_string(),
             ))
         })?,
-        secret_key_fingerprint: row.5.ok_or_else(|| {
+        secret_key_fingerprint: row.7.ok_or_else(|| {
             BaseError::DatabaseFatal(Some(
                 "Provider API key secret contract is incomplete".to_string(),
             ))
@@ -1437,6 +1445,46 @@ impl ProviderApiKeyRepository {
             })
             .await
     }
+
+    #[cfg(test)]
+    pub(crate) async fn corrupt_secret_ciphertext_for_test(
+        database: &DatabaseRuntime,
+        provider_id_value: i64,
+        key_id: i64,
+    ) -> DbResult<()> {
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let query = diesel::update(provider_api_key::table.filter(
+                            provider_api_key::dsl::id
+                                .eq(key_id)
+                                .and(provider_api_key::dsl::provider_id.eq(provider_id_value)),
+                        ))
+                        .set(
+                            provider_api_key::dsl::secret_ciphertext
+                                .eq(Some(vec![0_u8])),
+                        );
+                        let updated = diesel_async::RunQueryDsl::execute(query, &mut **conn)
+                            .await
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to corrupt provider API key test ciphertext: {error}"
+                                )))
+                            })?;
+                        if updated == 1 {
+                            Ok(())
+                        } else {
+                            Err(BaseError::NotFound(Some(format!(
+                                "Provider API key {key_id} not found for provider {provider_id_value}"
+                            ))))
+                        }
+                    })
+                })
+            })
+            .await
+    }
+
     pub(crate) async fn list_selections_by_provider_id(
         database: &DatabaseRuntime,
         provider_id_value: i64,
@@ -1459,6 +1507,8 @@ impl ProviderApiKeyRepository {
                             .select((
                                 provider_api_key::dsl::id,
                                 provider_api_key::dsl::provider_id,
+                                provider_api_key::dsl::key_prefix,
+                                provider_api_key::dsl::key_last4,
                                 provider_api_key::dsl::secret_ciphertext,
                                 provider_api_key::dsl::secret_nonce,
                                 provider_api_key::dsl::secret_format_version,
@@ -1503,6 +1553,8 @@ impl ProviderApiKeyRepository {
                             .select((
                                 provider_api_key::dsl::id,
                                 provider_api_key::dsl::provider_id,
+                                provider_api_key::dsl::key_prefix,
+                                provider_api_key::dsl::key_last4,
                                 provider_api_key::dsl::secret_ciphertext,
                                 provider_api_key::dsl::secret_nonce,
                                 provider_api_key::dsl::secret_format_version,

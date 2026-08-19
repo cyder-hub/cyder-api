@@ -43,7 +43,7 @@
   "real_model_name": "Real Model Name",
   "reasoning": "Reasoning",
   "request": "Request",
-  "request_log": "Request Log",
+  "request_record": "Request Record",
   "request_patch": "Request Patch",
   "response": "Response",
   "responses_api": "Responses API",

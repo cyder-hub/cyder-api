@@ -1,19 +1,24 @@
 import { request } from "./http";
 import { buildRecordListQuery } from "./query";
 import type {
-  PaginatedResponse,
-  RecordDetail,
-  RecordListItem,
-  RecordListParams,
+  RequestRecordDetail,
+  RequestRecordListPage,
+  RequestRecordListParams,
 } from "./types";
 
-export function getRecordList(
-  params: RecordListParams,
-): Promise<PaginatedResponse<RecordListItem>> {
-  const qs = buildRecordListQuery(params);
-  return request.get(`/ai/manager/api/request_log/list${qs ? `?${qs}` : ""}`);
+export function getRequestRecordList(
+  params: RequestRecordListParams,
+): Promise<RequestRecordListPage> {
+  const query = buildRecordListQuery(params);
+  return request.get(
+    `/ai/manager/api/request-records${query ? `?${query}` : ""}`,
+  );
 }
 
-export function getRecordDetail(id: number | string): Promise<RecordDetail> {
-  return request.get(`/ai/manager/api/request_log/${id}`);
+export function getRequestRecordDetail(
+  requestId: string,
+): Promise<RequestRecordDetail> {
+  return request.get(
+    `/ai/manager/api/request-records/${encodeURIComponent(requestId)}`,
+  );
 }

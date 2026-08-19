@@ -37,7 +37,6 @@ use super::{
     ExecutionStage, ResponseVisibility,
     cancellation::ProxyCancellationContext,
     create_proxy_router,
-    logging::{RequestLogPersistedContext, RequestLogPersistedSink},
     request_context::{X_CLIENT_REQUEST_ID, X_REQUEST_ID},
 };
 use crate::{
@@ -52,22 +51,24 @@ use crate::{
         },
         model::{Model, UpdateModelData},
         model_source_binding::{ModelSourceBindingInput, ModelSourceConfig, replace_for_model},
-        provider::Provider,
-        request_log::{RequestLog, RequestLogQueryPayload, RequestLogRecord},
+        provider::{Provider, ProviderApiKeyRepository, UpdateProviderApiKeyMetadata},
         request_patch::{
             RequestPatchRuleInput, RequestPatchVariantInput, RequestPatchVariantRepository,
         },
+        request_record::{RequestRecordRepository, RequestRecordRow},
         upstream_source::{NewUpstreamSource, UpdateUpstreamSourceData, UpstreamSource},
     },
     ingress::client_identity::ClientIdentityResolver,
     schema::enum_def::{
-        Action, DownstreamProtocol, ModelKind, ProviderApiKeyMode, RequestPatchOperation,
-        RequestPatchPlacement, RequestStatus, UpstreamProfileType, UpstreamProtocol,
+        Action, DownstreamProtocol, ModelKind, ProviderApiKeyMode, RequestOperation,
+        RequestPatchOperation, RequestPatchPlacement, RequestRecordStatus, RequestStreamMode,
+        UpstreamProfileType, UpstreamProtocol,
     },
     service::{
         admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
         app_state::{AppState, create_test_app_state},
         infra::AppInfra,
+        request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
         transform::{StreamTransformer, TransformOutcomeKind, TransformSemanticUnit},
         upstream_profile::upstream_runtime_profile,
         vertex::{cache_vertex_token_for_test, vertex_token_is_cached_for_test},
@@ -179,7 +180,7 @@ struct CancellationGolden {
     #[serde(default)]
     upstream_query: Option<String>,
     first_upstream_event: GoldenEvent,
-    expected_status: RequestStatus,
+    expected_status: RequestRecordStatus,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -936,7 +937,7 @@ fn validate_fixture(name: &str, fixture: &DirectExecutionFixture) {
     );
     assert_eq!(
         fixture.cancellation.expected_status,
-        RequestStatus::Cancelled
+        RequestRecordStatus::Cancelled
     );
 }
 
@@ -1306,20 +1307,39 @@ pub(super) struct RouterFixture {
     provider_key: String,
     provider_name: String,
     source_id: i64,
-    provider_api_key_id: i64,
+    provider_key_id: i64,
     model_id: i64,
     model_name: String,
+    canonical_request_ids: AsyncMutex<Vec<String>>,
 }
 
 #[derive(Default)]
 struct RecordingPersistedSink {
-    contexts: AsyncMutex<Vec<RequestLogPersistedContext>>,
+    contexts: AsyncMutex<Vec<RequestRecordPersistedContext>>,
+    persisted: Notify,
 }
 
 #[async_trait::async_trait]
-impl RequestLogPersistedSink for RecordingPersistedSink {
-    async fn on_request_log_persisted(&self, context: RequestLogPersistedContext) {
+impl RequestRecordPersistedSink for RecordingPersistedSink {
+    async fn on_request_record_persisted(&self, context: RequestRecordPersistedContext) {
         self.contexts.lock().await.push(context);
+        self.persisted.notify_waiters();
+    }
+}
+
+impl RecordingPersistedSink {
+    async fn wait_for_count(&self, expected: usize) {
+        timeout(WAIT_TIMEOUT, async {
+            loop {
+                let notified = self.persisted.notified();
+                if self.contexts.lock().await.len() >= expected {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("persisted RequestRecord sink should reach the expected count");
     }
 }
 
@@ -1507,10 +1527,29 @@ impl RouterFixture {
             provider_key,
             provider_name,
             source_id: bootstrapped.provider.upstream_sources[0].id,
-            provider_api_key_id: bootstrapped.created_key.id,
+            provider_key_id: bootstrapped.created_key.id,
             model_id: bootstrapped.created_model.id,
             model_name: bootstrapped.created_model.model_name,
+            canonical_request_ids: AsyncMutex::new(Vec::new()),
         }
+    }
+
+    pub(super) async fn remember_canonical_request_id(
+        &self,
+        response: Response<Body>,
+    ) -> Response<Body> {
+        if let Some(request_id) = response
+            .headers()
+            .get(&X_REQUEST_ID)
+            .and_then(|value| value.to_str().ok())
+        {
+            uuid::Uuid::parse_str(request_id).expect("canonical request id should be a UUID");
+            self.canonical_request_ids
+                .lock()
+                .await
+                .push(request_id.to_string());
+        }
+        response
     }
 
     pub(super) fn requested_model(&self) -> String {
@@ -1669,7 +1708,7 @@ impl RouterFixture {
             .provider
             .replace_provider_api_key(
                 self.provider_id,
-                self.provider_api_key_id,
+                self.provider_key_id,
                 ReplaceProviderApiKeyInput {
                     api_key: r#"{"client_email":"svc@example.com","token_uri":"https://oauth2.googleapis.com/token","private_key_id":"fixture-key","private_key":"not-used-with-cached-token"}"#
                         .to_string(),
@@ -1677,7 +1716,7 @@ impl RouterFixture {
             )
             .await
             .expect("Vertex service account fixture should replace provider credential");
-        cache_vertex_token_for_test(self.provider_api_key_id, access_token);
+        cache_vertex_token_for_test(self.provider_key_id, access_token);
     }
 
     async fn update_source_operation(&self, update: UpdateUpstreamSourceData) {
@@ -1784,11 +1823,11 @@ impl RouterFixture {
 
     fn install_recording_persisted_sink(&self) -> Arc<RecordingPersistedSink> {
         let sink = Arc::new(RecordingPersistedSink::default());
-        let persisted_sink: Arc<dyn RequestLogPersistedSink> = sink.clone();
+        let persisted_sink: Arc<dyn RequestRecordPersistedSink> = sink.clone();
         self.app_state
             .infra
-            .log_manager()
-            .set_request_log_persisted_sink(persisted_sink);
+            .evidence_writer()
+            .set_persisted_sink(persisted_sink);
         sink
     }
 
@@ -1882,11 +1921,12 @@ impl RouterFixture {
         if let Some(cancellation) = cancellation {
             request.extensions_mut().insert(cancellation);
         }
-        create_proxy_router(resolver)
+        let response = create_proxy_router(resolver)
             .with_state(Arc::clone(&self.app_state))
             .oneshot(request)
             .await
-            .expect("proxy router should respond")
+            .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
     }
 
     async fn send_raw_post(
@@ -1934,13 +1974,14 @@ impl RouterFixture {
                 [127, 0, 0, 1],
                 3001,
             ))));
-        create_proxy_router(Arc::new(ClientIdentityResolver::new(
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
             &ClientIdentityConfig::default(),
         )))
         .with_state(Arc::clone(&self.app_state))
         .oneshot(request)
         .await
-        .expect("proxy router should respond")
+        .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
     }
 
     async fn send_raw_post_with_cancellation(
@@ -1973,13 +2014,14 @@ impl RouterFixture {
                 3004,
             ))));
         request.extensions_mut().insert(cancellation);
-        create_proxy_router(Arc::new(ClientIdentityResolver::new(
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
             &ClientIdentityConfig::default(),
         )))
         .with_state(Arc::clone(&self.app_state))
         .oneshot(request)
         .await
-        .expect("proxy router should respond")
+        .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
     }
 
     async fn send_models(&self, path: &str, auth: DownstreamAuth) -> Response<Body> {
@@ -2007,13 +2049,14 @@ impl RouterFixture {
                 [127, 0, 0, 1],
                 3003,
             ))));
-        create_proxy_router(Arc::new(ClientIdentityResolver::new(
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
             &ClientIdentityConfig::default(),
         )))
         .with_state(Arc::clone(&self.app_state))
         .oneshot(request)
         .await
-        .expect("proxy models router should respond")
+        .expect("proxy models router should respond");
+        self.remember_canonical_request_id(response).await
     }
 
     async fn send_malformed_generation_body(
@@ -2049,100 +2092,80 @@ impl RouterFixture {
                 [127, 0, 0, 1],
                 3002,
             ))));
-        create_proxy_router(Arc::new(ClientIdentityResolver::new(
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
             &ClientIdentityConfig::default(),
         )))
         .with_state(Arc::clone(&self.app_state))
         .oneshot(request)
         .await
-        .expect("proxy router should respond")
+        .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
     }
 
-    async fn wait_for_log(&self, expected: RequestStatus) -> RequestLogRecord {
-        self.wait_for_log_for_source(self.source_id, expected).await
+    async fn wait_for_record(&self, expected: RequestRecordStatus) -> RequestRecordRow {
+        self.wait_for_record_for_source(self.source_id, expected)
+            .await
     }
 
-    async fn wait_for_log_for_source(
+    async fn wait_for_record_for_source(
         &self,
         source_id: i64,
-        expected: RequestStatus,
-    ) -> RequestLogRecord {
+        expected: RequestRecordStatus,
+    ) -> RequestRecordRow {
+        let request_id = self
+            .canonical_request_ids
+            .lock()
+            .await
+            .last()
+            .cloned()
+            .expect("proxy response should have a canonical request id");
         let deadline = Instant::now() + WAIT_TIMEOUT;
         loop {
-            self.app_state.flush_proxy_logs().await;
-            let logs = RequestLog::list(
-                &self.app_state.database,
-                RequestLogQueryPayload {
-                    provider_id: Some(self.provider_id),
-                    model_id: Some(self.model_id),
-                    source_id: Some(source_id),
-                    page: Some(1),
-                    page_size: Some(10),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("request logs should be queryable")
-            .list;
-            if let Some(log_id) = logs
-                .into_iter()
-                .find(|log| log.overall_status == expected)
-                .map(|log| log.id)
-            {
-                let log = RequestLog::get_by_id(&self.app_state.database, log_id)
+            self.app_state.flush_request_records().await;
+            if let Ok(record) =
+                RequestRecordRepository::get_by_request_id(&self.app_state.database, &request_id)
                     .await
-                    .expect("request log detail should be queryable");
-                assert_eq!(log.source_id, Some(source_id));
-                assert!(log.source_profile_type_snapshot.is_some());
-                if expected == RequestStatus::Success {
-                    assert!(log.source_base_url_snapshot.is_some());
+            {
+                assert_eq!(record.status, expected);
+                assert_eq!(record.source_id, Some(source_id));
+                assert!(record.source_profile_type.is_some());
+                if expected == RequestRecordStatus::Success {
+                    assert!(record.source_base_url.is_some());
                 }
-                if let Some(endpoint) = log.source_base_url_snapshot.as_deref() {
+                if let Some(endpoint) = record.source_base_url.as_deref() {
                     assert!(!endpoint.contains('@'));
                     assert!(!endpoint.contains('?'));
                     assert!(!endpoint.contains('#'));
                 }
                 assert!(matches!(
-                    log.source_selection_reason.as_deref(),
+                    record.source_selection_reason.as_deref(),
                     Some(
                         "protocol_match" | "provider_default_transform" | "model_default_transform"
                     )
                 ));
-                return log;
+                return record;
             }
             assert!(
                 Instant::now() < deadline,
-                "request log should reach {expected:?} before deadline"
+                "RequestRecord {request_id} should reach {expected:?} before deadline"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
-    pub(super) async fn request_logs(&self) -> Vec<RequestLogRecord> {
-        self.app_state.flush_proxy_logs().await;
-        let logs = RequestLog::list(
-            &self.app_state.database,
-            RequestLogQueryPayload {
-                provider_id: Some(self.provider_id),
-                model_id: Some(self.model_id),
-                source_id: Some(self.source_id),
-                page: Some(1),
-                page_size: Some(10),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("request logs should be queryable")
-        .list;
-        let mut details = Vec::with_capacity(logs.len());
-        for log in logs {
-            details.push(
-                RequestLog::get_by_id(&self.app_state.database, log.id)
+    pub(super) async fn request_records(&self) -> Vec<RequestRecordRow> {
+        self.app_state.flush_request_records().await;
+        let request_ids = self.canonical_request_ids.lock().await.clone();
+        let mut records = Vec::with_capacity(request_ids.len());
+        for request_id in request_ids {
+            if let Ok(record) =
+                RequestRecordRepository::get_by_request_id(&self.app_state.database, &request_id)
                     .await
-                    .expect("request log detail should be queryable"),
-            );
+            {
+                records.push(record);
+            }
         }
-        details
+        records
     }
 
     async fn wait_for_api_key_lease_release(&self) {
@@ -2171,7 +2194,7 @@ impl RouterFixture {
             .provider
             .replace_provider_api_key(
                 self.provider_id,
-                self.provider_api_key_id,
+                self.provider_key_id,
                 ReplaceProviderApiKeyInput {
                     api_key: secret.to_string(),
                 },
@@ -2183,6 +2206,26 @@ impl RouterFixture {
             .invalidate_provider(self.provider_id, Some(&self.provider_key))
             .await
             .expect("recipe Provider credential replacement should invalidate catalog");
+    }
+
+    async fn corrupt_provider_secret_ciphertext(&self) {
+        ProviderApiKeyRepository::corrupt_secret_ciphertext_for_test(
+            &self.app_state.database,
+            self.provider_id,
+            self.provider_key_id,
+        )
+        .await
+        .expect("provider credential ciphertext should be corrupted for the test");
+        self.app_state
+            .catalog
+            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .await
+            .expect("corrupted provider credential should invalidate catalog");
+        self.app_state
+            .catalog
+            .invalidate_provider_api_keys(self.provider_id)
+            .await
+            .expect("corrupted provider credential should refresh the key snapshot");
     }
 
     async fn assert_no_api_key_usage_charge(&self, case_name: &str) {
@@ -2476,12 +2519,7 @@ fn assert_upstream(
 }
 
 fn assert_downstream_request_identity(response: &Response<Body>) -> String {
-    let request_id = response
-        .headers()
-        .get(&X_REQUEST_ID)
-        .and_then(|value| value.to_str().ok())
-        .expect("proxy response should include canonical request id");
-    uuid::Uuid::parse_str(request_id).expect("canonical request id should be a UUID");
+    let request_id = canonical_request_id(response);
     assert_ne!(request_id, "downstream-forged-request-id");
     assert_ne!(request_id, "upstream-forged-request-id");
     assert_eq!(
@@ -2492,30 +2530,41 @@ fn assert_downstream_request_identity(response: &Response<Body>) -> String {
         Some(DIRECT_CLIENT_REQUEST_ID),
         "proxy response should echo only the validated downstream client id"
     );
+    request_id
+}
+
+fn canonical_request_id(response: &Response<Body>) -> String {
+    let request_id = response
+        .headers()
+        .get(&X_REQUEST_ID)
+        .and_then(|value| value.to_str().ok())
+        .expect("proxy response should include canonical request id");
+    uuid::Uuid::parse_str(request_id).expect("canonical request id should be a UUID");
     request_id.to_string()
 }
 
-fn assert_log_common(
+fn assert_request_record_common(
     router: &RouterFixture,
     fixture: &DirectExecutionFixture,
-    log: &RequestLogRecord,
+    record: &RequestRecordRow,
 ) {
     let upstream_protocol = upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
-    uuid::Uuid::parse_str(&log.request_id).expect("persisted request id should be a UUID");
+    uuid::Uuid::parse_str(&record.request_id).expect("persisted request id should be a UUID");
     assert_eq!(
-        log.client_request_id.as_deref(),
+        record.client_request_id.as_deref(),
         Some(DIRECT_CLIENT_REQUEST_ID),
         "validated client request id should persist"
     );
-    assert_eq!(log.downstream_protocol, fixture.protocol);
-    assert_eq!(log.upstream_protocol, Some(upstream_protocol));
-    assert_eq!(log.provider_id, Some(router.provider_id));
-    assert_eq!(log.provider_api_key_id, Some(router.provider_api_key_id));
-    assert_eq!(log.model_id, Some(router.model_id));
-    assert_eq!(log.model_kind_snapshot, Some(ModelKind::Chat));
-    assert_eq!(log.source_id, Some(router.source_id));
+    assert_eq!(record.operation, RequestOperation::Generation);
+    assert_eq!(record.downstream_protocol, fixture.protocol);
+    assert_eq!(record.upstream_protocol, Some(upstream_protocol));
+    assert_eq!(record.provider_id, Some(router.provider_id));
+    assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+    assert_eq!(record.model_id, Some(router.model_id));
+    assert_eq!(record.model_kind, Some(ModelKind::Chat));
+    assert_eq!(record.source_id, Some(router.source_id));
     assert_eq!(
-        log.source_profile_type_snapshot,
+        record.source_profile_type,
         Some(fixture.profile_type.clone())
     );
     let expected_selection_reason = match (fixture.protocol, upstream_protocol) {
@@ -2526,76 +2575,69 @@ fn assert_log_common(
         _ => "provider_default_transform",
     };
     assert_eq!(
-        log.source_selection_reason.as_deref(),
+        record.source_selection_reason.as_deref(),
         Some(expected_selection_reason)
     );
     assert_eq!(
-        log.provider_key_snapshot.as_deref(),
+        record.provider_key.as_deref(),
         Some(router.provider_key.as_str())
     );
     assert_eq!(
-        log.provider_name_snapshot.as_deref(),
+        record.provider_name.as_deref(),
         Some(router.provider_name.as_str())
     );
     assert_eq!(
-        log.model_name_snapshot.as_deref(),
+        record.model_name.as_deref(),
         Some(router.model_name.as_str())
     );
-    assert_eq!(
-        log.real_model_name_snapshot.as_deref(),
-        Some(UPSTREAM_MODEL)
-    );
-    assert_eq!(log.client_ip.as_deref(), Some("127.0.0.1"));
+    assert_eq!(record.real_model_name.as_deref(), Some(UPSTREAM_MODEL));
+    assert_eq!(record.client_ip.as_deref(), Some("127.0.0.1"));
 }
 
-fn assert_log_timing_order(log: &RequestLogRecord) {
-    let sent = log
-        .upstream_request_sent_at
+fn assert_request_record_timing_order(record: &RequestRecordRow) {
+    let sent = record
+        .upstream_request_sent_after_ms
         .expect("upstream request timing should be persisted");
-    let headers = log
-        .upstream_response_headers_at
+    let headers = record
+        .upstream_response_headers_after_ms
         .expect("upstream response headers timing should be persisted");
     assert!(headers >= sent);
-    if let Some(raw) = log.upstream_first_body_chunk_at {
+    if let Some(raw) = record.upstream_first_body_chunk_after_ms {
         assert!(raw >= headers);
     }
-    if let Some(first_response_body) = log.first_response_body_at {
+    if let Some(first_response_body) = record.first_response_body_after_ms {
         assert!(first_response_body >= sent);
-        if let Some(raw) = log.upstream_first_body_chunk_at {
+        if let Some(raw) = record.upstream_first_body_chunk_after_ms {
             assert!(first_response_body >= raw);
         }
     }
-    if let Some(first_token) = log.first_token_at {
-        assert!(log.is_stream);
-        let raw = log
-            .upstream_first_body_chunk_at
+    if let Some(first_token) = record.first_token_after_ms {
+        assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
+        let raw = record
+            .upstream_first_body_chunk_after_ms
             .expect("TTFT requires an upstream raw body timestamp");
         assert!(first_token >= raw);
     }
-    if let Some(max_idle) = log.max_upstream_response_idle_ms {
+    if let Some(max_idle) = record.max_upstream_response_idle_ms {
         assert!(max_idle >= 0);
     }
-    let completed = log
-        .completed_at
-        .expect("completed timing should be persisted");
-    assert!(completed >= sent);
     for stage in [
-        log.upstream_response_headers_at,
-        log.upstream_first_body_chunk_at,
-        log.first_response_body_at,
-        log.first_token_at,
+        record.upstream_response_headers_after_ms,
+        record.upstream_first_body_chunk_after_ms,
+        record.first_response_body_after_ms,
+        record.first_token_after_ms,
     ]
     .into_iter()
     .flatten()
     {
-        assert!(completed >= stage);
+        assert!(record.total_duration_ms >= stage);
     }
 }
 
-fn assert_usage(log: &RequestLogRecord, usage: &UsageGolden) {
-    assert_eq!(log.total_input_tokens, Some(usage.input));
-    assert_eq!(log.total_output_tokens, Some(usage.output));
-    assert_eq!(log.total_tokens, Some(usage.total));
+fn assert_request_record_usage(record: &RequestRecordRow, usage: &UsageGolden) {
+    assert_eq!(record.total_input_tokens, Some(i64::from(usage.input)));
+    assert_eq!(record.total_output_tokens, Some(i64::from(usage.output)));
+    assert_eq!(record.total_tokens, Some(i64::from(usage.total)));
 }
 
 fn downstream_error_code(body: &Value, protocol: DownstreamProtocol) -> Option<&str> {
@@ -3164,6 +3206,7 @@ fn r3_19_gemini_query_auth_and_patch_boundary_is_enforced_end_to_end() {
         .oneshot(request)
         .await
         .expect("proxy router response");
+        let response = router.remember_canonical_request_id(response).await;
 
         assert_eq!(response.status(), StatusCode::OK);
         axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -3198,7 +3241,7 @@ fn r3_19_gemini_query_auth_and_patch_boundary_is_enforced_end_to_end() {
                 .sum::<usize>(),
             1
         );
-        router.wait_for_log(RequestStatus::Success).await;
+        router.wait_for_record(RequestRecordStatus::Success).await;
         upstream.shutdown().await;
     });
 }
@@ -3263,16 +3306,12 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
                 "credential decryption precedes Vertex OAuth, so zero decrypt also proves zero OAuth"
             );
             assert!(upstream.requests().await.is_empty());
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("provider_configuration_error")
             );
-            assert!(
-                !log.final_error_message
-                    .unwrap_or_default()
-                    .contains(SENTINEL)
-            );
+            assert!(!log.error_summary.unwrap_or_default().contains(SENTINEL));
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -3348,19 +3387,15 @@ fn r3_19_gemini_post_patch_target_validation_precedes_credentials_and_network() 
             assert!(upstream.requests().await.is_empty());
             assert!(
                 profile_type != UpstreamProfileType::Vertex
-                    || !vertex_token_is_cached_for_test(router.provider_api_key_id),
+                    || !vertex_token_is_cached_for_test(router.provider_key_id),
                 "{case_name}: Vertex OAuth must not begin"
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("provider_configuration_error")
             );
-            assert!(
-                !log.final_error_message
-                    .unwrap_or_default()
-                    .contains(SENTINEL)
-            );
+            assert!(!log.error_summary.unwrap_or_default().contains(SENTINEL));
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -3530,21 +3565,18 @@ fn r3_19_four_downstreams_materialize_native_gemini_nonstream_and_stream_once() 
 
                 let deadline = Instant::now() + WAIT_TIMEOUT;
                 let log = loop {
-                    if let Some(log) = router.request_logs().await.into_iter().next() {
+                    if let Some(log) = router.request_records().await.into_iter().next() {
                         break log;
                     }
                     assert!(
                         Instant::now() < deadline,
-                        "{name} stream={is_stream}: request log should persist"
+                        "{name} stream={is_stream}: RequestRecord should persist"
                     );
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 };
-                assert_log_common(&router, &fixture, &log);
+                assert_request_record_common(&router, &fixture, &log);
                 assert_eq!(log.source_id, Some(router.source_id));
-                assert_eq!(
-                    log.source_profile_type_snapshot,
-                    Some(UpstreamProfileType::Gemini)
-                );
+                assert_eq!(log.source_profile_type, Some(UpstreamProfileType::Gemini));
                 upstream.shutdown().await;
             });
         }
@@ -3661,7 +3693,7 @@ fn r3_19_three_cross_wire_requests_capture_ordered_roles_and_generation_controls
                 .expect("captured Gemini request should be JSON");
             assert_eq!(captured, expected_upstream, "{case_name}");
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 1);
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -3717,9 +3749,9 @@ fn r3_19_unrepresentable_gemini_request_controls_are_precredential_zero_call() {
             assert!(!String::from_utf8_lossy(&body).contains("private-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert!(matches!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
             assert_eq!(log.total_tokens, None);
@@ -3769,7 +3801,7 @@ fn r3_19_four_tool_cells_capture_native_gemini_requests_once() {
                 render_value(&advanced.expected_upstream, &router.requested_model()),
                 "{case_name}"
             );
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -3856,9 +3888,9 @@ fn r3_19_invalid_tools_and_unsigned_history_are_precredential_zero_call() {
             assert!(!String::from_utf8_lossy(&body).contains("private-tool-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert!(matches!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
             assert_eq!(log.total_tokens, None);
@@ -3908,7 +3940,7 @@ fn r3_19_four_reasoning_cells_capture_native_gemini_requests_once() {
                 render_value(&advanced.expected_upstream, &router.requested_model()),
                 "{case_name}"
             );
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -3977,9 +4009,9 @@ fn r3_19_invalid_reasoning_controls_are_precredential_zero_call() {
             assert!(!String::from_utf8_lossy(&body).contains("private-reasoning-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert!(matches!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
             assert_eq!(log.total_tokens, None);
@@ -4027,7 +4059,7 @@ fn r3_19_valid_reasoning_model_capability_error_is_one_upstream_call() {
                 .await
                 .expect("provider capability error should read");
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.upstream_http_status, Some(400));
             assert_eq!(log.total_tokens, None);
             assert_eq!(log.estimated_cost_nanos, None);
@@ -4120,7 +4152,7 @@ fn r3_19_four_multimodal_cells_capture_only_native_gemini_inline_data_once() {
                 }
                 assert!(!body.to_string().contains("fileData"));
             }
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4194,9 +4226,9 @@ fn r3_19_invalid_multimodal_inputs_are_precredential_zero_call() {
             assert!(!String::from_utf8_lossy(&body).contains("gemini-media-private-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains("gemini-media-private-marker")
@@ -4286,7 +4318,7 @@ fn r3_19_four_structured_output_cells_capture_native_gemini_requests_once() {
                 assert!(config.get("responseSchema").is_none());
                 assert!(config.get("responseFormat").is_none());
             }
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4364,9 +4396,9 @@ fn r3_19_invalid_structured_outputs_are_precredential_zero_call() {
                 upstream.requests().await.is_empty(),
                 "{protocol:?}/{case_name}"
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains("private-structured-marker")
@@ -4456,7 +4488,7 @@ fn r3_19_structured_output_combines_with_tools_reasoning_media_and_stream_once()
                         parts.iter().any(|part| part.get("inlineData").is_some())
                     })
             );
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -4581,13 +4613,13 @@ fn assert_gemini_advanced_cell(
             1,
             "{test_name}: one credential resolution"
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.request_id, request_id, "{test_name}");
-        assert_log_common(&router, &fixture, &log);
-        assert_usage(&log, &fixture.usage);
-        assert!(log.final_error_code.is_none(), "{test_name}");
+        assert_request_record_common(&router, &fixture, &log);
+        assert_request_record_usage(&log, &fixture.usage);
+        assert!(log.error_code.is_none(), "{test_name}");
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1, "{test_name}");
+        assert_eq!(router.request_records().await.len(), 1, "{test_name}");
         assert_eq!(captured.len(), 1, "{test_name}: no retry/probe/upload");
         upstream.shutdown().await;
     });
@@ -4906,15 +4938,15 @@ fn r3_19_gemini_tool_and_reasoning_streams_preserve_ids_signatures_and_native_de
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Success).await;
-            assert_log_common(&router, &fixture, &log);
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_request_record_common(&router, &fixture, &log);
             assert_eq!(log.total_input_tokens, Some(4));
             assert_eq!(log.total_output_tokens, Some(3));
             assert_eq!(log.total_tokens, Some(7));
             assert_eq!(log.reasoning_tokens, Some(2));
-            assert!(log.final_error_code.is_none());
+            assert!(log.error_code.is_none());
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(captured.len(), 1);
             upstream.shutdown().await;
         },
@@ -4947,9 +4979,9 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_po
                 | GeminiFixtureTerminal::Safety
                 | GeminiFixtureTerminal::PromptBlock
         ) {
-            RequestStatus::Success
+            RequestRecordStatus::Success
         } else {
-            RequestStatus::Error
+            RequestRecordStatus::Error
         };
         let case_name = format!("r3-19-gemini-same-wire-{:?}", terminal_case.terminal);
         let runtime_name = case_name.clone();
@@ -4974,8 +5006,8 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_po
                 .expect("same-wire Gemini terminal response should read");
             assert_eq!(response_body.as_ref(), raw.as_slice(), "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(expected_status.clone()).await;
-            if expected_status == RequestStatus::Success {
+            let log = router.wait_for_record(expected_status.clone()).await;
+            if expected_status == RequestRecordStatus::Success {
                 assert_eq!(log.total_tokens, Some(18), "{case_name}");
                 assert!(log.estimated_cost_nanos.is_some(), "{case_name}");
             } else {
@@ -4985,13 +5017,13 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_po
                 assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
                 assert_eq!(log.cost_snapshot_json, None, "{case_name}");
                 assert_eq!(
-                    log.final_error_code.as_deref(),
+                    log.error_code.as_deref(),
                     Some("upstream_response_error"),
                     "{case_name}"
                 );
             }
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -5019,14 +5051,11 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_po
             .expect("malformed same-wire Gemini response should read");
         assert_eq!(response_body.as_ref(), raw.as_slice());
         assert_eq!(upstream.requests().await.len(), 1);
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.total_tokens, None);
         assert_eq!(log.estimated_cost_nanos, None);
         assert_eq!(log.cost_snapshot_json, None);
-        assert_eq!(
-            log.final_error_code.as_deref(),
-            Some("upstream_response_error")
-        );
+        assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -5101,7 +5130,7 @@ fn r3_19_gemini_cross_wire_terminal_mappings_are_committed_once() {
                 );
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -5191,15 +5220,15 @@ fn r3_19_gemini_cross_wire_failed_and_unconfirmed_terminals_are_preheader_502_wi
                     "{case_name}"
                 );
                 assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-                let log = router.wait_for_log(RequestStatus::Error).await;
+                let log = router.wait_for_record(RequestRecordStatus::Error).await;
                 assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
                 assert_eq!(
-                    log.final_error_code.as_deref(),
+                    log.error_code.as_deref(),
                     Some("upstream_response_error"),
                     "{case_name}"
                 );
                 assert!(
-                    !log.final_error_message
+                    !log.error_summary
                         .as_deref()
                         .unwrap_or_default()
                         .contains(PRIVATE_MARKER),
@@ -5211,7 +5240,7 @@ fn r3_19_gemini_cross_wire_failed_and_unconfirmed_terminals_are_preheader_502_wi
                 assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
                 assert_eq!(log.cost_snapshot_json, None, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
-                assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+                assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
             });
         }
@@ -5260,7 +5289,7 @@ fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_cost_once() {
                 .await
                 .expect("Gemini usage response should complete");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_input_tokens, Some(12), "{case_name}");
             assert_eq!(log.total_output_tokens, Some(9), "{case_name}");
             assert_eq!(log.total_tokens, Some(21), "{case_name}");
@@ -5324,7 +5353,7 @@ fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_cost_once() {
                 "{case_name}"
             );
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -5389,11 +5418,11 @@ fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_never_billed()
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let expected_status = if protocol == DownstreamProtocol::Gemini {
-                RequestStatus::Success
+                RequestRecordStatus::Success
             } else {
-                RequestStatus::Error
+                RequestRecordStatus::Error
             };
-            let log = router.wait_for_log(expected_status).await;
+            let log = router.wait_for_record(expected_status).await;
             assert_eq!(log.total_input_tokens, None, "{case_name}");
             assert_eq!(log.total_output_tokens, None, "{case_name}");
             assert_eq!(log.total_tokens, None, "{case_name}");
@@ -5401,7 +5430,7 @@ fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_never_billed()
             assert_eq!(log.cost_catalog_version_id, None, "{case_name}");
             assert_eq!(log.cost_snapshot_json, None, "{case_name}");
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_MARKER),
@@ -5442,7 +5471,7 @@ fn r3_19_gemini_success_without_usage_charges_only_one_invocation() {
                 .await
                 .expect("missing usage response should read");
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_tokens, None);
             assert_eq!(log.estimated_cost_nanos, Some(100));
             assert_eq!(log.cost_catalog_id, Some(catalog_id));
@@ -5503,7 +5532,7 @@ fn r3_19_gemini_reported_total_mismatch_is_preserved_warned_and_costed_from_comp
         let body: Value = serde_json::from_slice(&body).expect("OpenAI response JSON");
         assert_eq!(body.pointer("/usage/total_tokens"), Some(&json!(999)));
         assert_eq!(upstream.requests().await.len(), 1);
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.total_input_tokens, Some(12));
         assert_eq!(log.total_output_tokens, Some(9));
         assert_eq!(log.total_tokens, Some(21));
@@ -5577,7 +5606,7 @@ fn r3_19_gemini_same_wire_stream_usage_regression_is_raw_and_unbillable() {
             assert!(body.contains(PRIVATE_MARKER));
             assert!(!body.contains("[DONE]"));
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_input_tokens, None);
             assert_eq!(log.total_output_tokens, None);
             assert_eq!(log.total_tokens, None);
@@ -5695,14 +5724,14 @@ fn r3_19_gemini_stream_state_machine_completes_four_targets_once_after_chunk_spl
                 }
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.request_id, request_id, "{case_name}");
             assert_eq!(log.total_input_tokens, Some(3), "{case_name}");
             assert_eq!(log.total_output_tokens, Some(2), "{case_name}");
             assert_eq!(log.total_tokens, Some(5), "{case_name}");
-            assert!(log.final_error_code.is_none(), "{case_name}");
+            assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -5791,13 +5820,13 @@ fn r3_19_gemini_stream_prompt_block_completes_four_targets_with_one_safety_termi
                 }
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_input_tokens, Some(3), "{case_name}");
             assert_eq!(log.total_output_tokens, Some(0), "{case_name}");
             assert_eq!(log.total_tokens, Some(3), "{case_name}");
-            assert!(log.final_error_code.is_none(), "{case_name}");
+            assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -5927,10 +5956,10 @@ fn r3_19_gemini_cross_wire_illegal_stream_sequences_emit_one_fatal_without_succe
                 "{case_name}: illegal sequence must not commit a success terminal"
             );
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_MARKER),
@@ -5938,7 +5967,7 @@ fn r3_19_gemini_cross_wire_illegal_stream_sequences_emit_one_fatal_without_succe
             );
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -5993,13 +6022,13 @@ fn r3_19_gemini_same_wire_unknown_stream_is_raw_then_fails_once_without_cost() {
                 &request_id,
             );
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_stream_failure_has_no_usage_or_cost(
                 &log,
                 "r3-19-gemini-same-wire-unknown-stream",
             );
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_MARKER)
@@ -6008,7 +6037,7 @@ fn r3_19_gemini_same_wire_unknown_stream_is_raw_then_fails_once_without_cost() {
             router
                 .assert_no_api_key_usage_charge("same-wire unknown Gemini stream")
                 .await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
         },
     );
@@ -6063,10 +6092,10 @@ fn r3_19_gemini_stream_application_failures_are_raw_same_wire_and_safe_cross_wir
                 assert_payload_free_transform_bytes(&body, PRIVATE_MARKER);
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_MARKER),
@@ -6074,7 +6103,7 @@ fn r3_19_gemini_stream_application_failures_are_raw_same_wire_and_safe_cross_wir
             );
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -6174,7 +6203,7 @@ fn assert_gemini_non_stream_usage(protocol: DownstreamProtocol, body: &Value, ca
 }
 
 fn assert_gemini_usage_cost(
-    log: &RequestLogRecord,
+    log: &RequestRecordRow,
     catalog_id: i64,
     catalog_version_id: i64,
     case_name: &str,
@@ -6358,16 +6387,20 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
             1,
             "{case_name}: one credential resolution"
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.request_id, request_id, "{case_name}");
-        assert_log_common(&router, &non_stream_fixture, &log);
-        assert_log_timing_order(&log);
-        assert!(!log.is_stream, "{case_name}");
+        assert_request_record_common(&router, &non_stream_fixture, &log);
+        assert_request_record_timing_order(&log);
+        assert_eq!(
+            log.stream_mode,
+            RequestStreamMode::NonStreaming,
+            "{case_name}"
+        );
         assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
-        assert!(log.final_error_code.is_none(), "{case_name}");
+        assert!(log.error_code.is_none(), "{case_name}");
         assert_gemini_usage_cost(&log, catalog_id, catalog_version_id, &case_name);
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+        assert_eq!(router.request_records().await.len(), 1, "{case_name}");
         assert_eq!(persisted_sink.contexts.lock().await.len(), 1, "{case_name}");
         assert_eq!(captured.len(), 1, "{case_name}: no retry");
         upstream.shutdown().await;
@@ -6436,16 +6469,16 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
             1,
             "{case_name}: one credential resolution"
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.request_id, request_id, "{case_name}");
-        assert_log_common(&router, &stream_fixture, &log);
-        assert_log_timing_order(&log);
-        assert!(log.is_stream, "{case_name}");
+        assert_request_record_common(&router, &stream_fixture, &log);
+        assert_request_record_timing_order(&log);
+        assert_eq!(log.stream_mode, RequestStreamMode::Streaming, "{case_name}");
         assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
-        assert!(log.final_error_code.is_none(), "{case_name}");
+        assert!(log.error_code.is_none(), "{case_name}");
         assert_gemini_usage_cost(&log, catalog_id, catalog_version_id, &case_name);
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+        assert_eq!(router.request_records().await.len(), 1, "{case_name}");
         assert_eq!(persisted_sink.contexts.lock().await.len(), 1, "{case_name}");
         assert_eq!(captured.len(), 1, "{case_name}: no retry");
         upstream.shutdown().await;
@@ -6511,20 +6544,20 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
             1,
             "{case_name}: one credential resolution"
         );
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.request_id, request_id, "{case_name}");
-        assert_log_common(&router, &error_fixture, &log);
-        assert_log_timing_order(&log);
+        assert_request_record_common(&router, &error_fixture, &log);
+        assert_request_record_timing_order(&log);
         assert_eq!(log.upstream_http_status, Some(429), "{case_name}");
         assert_eq!(
-            log.final_error_code.as_deref(),
+            log.error_code.as_deref(),
             Some("upstream_rate_limit_error"),
             "{case_name}"
         );
         assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
         router.wait_for_api_key_lease_release().await;
         router.assert_no_api_key_usage_charge(&case_name).await;
-        assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+        assert_eq!(router.request_records().await.len(), 1, "{case_name}");
         assert_eq!(persisted_sink.contexts.lock().await.len(), 1, "{case_name}");
         assert_eq!(captured.len(), 1, "{case_name}: no retry");
         upstream.shutdown().await;
@@ -6586,20 +6619,20 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
             1,
             "{case_name}: one credential resolution"
         );
-        let log = router.wait_for_log(RequestStatus::Cancelled).await;
+        let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
         assert_eq!(log.request_id, request_id, "{case_name}");
-        assert_log_common(&router, &cancellation_fixture, &log);
-        assert_log_timing_order(&log);
+        assert_request_record_common(&router, &cancellation_fixture, &log);
+        assert_request_record_timing_order(&log);
         assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
         assert_eq!(
-            log.final_error_code.as_deref(),
+            log.error_code.as_deref(),
             Some("client_cancelled_error"),
             "{case_name}"
         );
         assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
         router.wait_for_api_key_lease_release().await;
         router.assert_no_api_key_usage_charge(&case_name).await;
-        assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+        assert_eq!(router.request_records().await.len(), 1, "{case_name}");
         assert_eq!(captured.len(), 1, "{case_name}: no retry");
         assert_single_persisted_terminal_fact(
             &persisted_sink,
@@ -6716,13 +6749,12 @@ fn r3_19_gemini_repeated_http_errors_do_not_gate_the_next_request() {
 
                 let deadline = Instant::now() + WAIT_TIMEOUT;
                 loop {
-                    let logs = router.request_logs().await;
+                    let logs = router.request_records().await;
                     if logs.len() == attempt + 1 {
                         assert!(logs.iter().all(|log| {
-                            log.overall_status == RequestStatus::Error
+                            log.status == RequestRecordStatus::Error
                                 && log.upstream_http_status == Some(429)
-                                && log.final_error_code.as_deref()
-                                    == Some("upstream_rate_limit_error")
+                                && log.error_code.as_deref() == Some("upstream_rate_limit_error")
                                 && log.total_tokens.is_none()
                                 && log.estimated_cost_nanos.is_none()
                         }));
@@ -6794,19 +6826,19 @@ fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once_without_co
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.request_id, request_id, "{case_name}");
-            assert_log_common(&router, &non_stream_fixture, &log);
+            assert_request_record_common(&router, &non_stream_fixture, &log);
             assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{case_name}"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(captured.len(), 1, "{case_name}: no retry");
             upstream.shutdown().await;
         });
@@ -6875,19 +6907,19 @@ fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once_without_co
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.request_id, request_id, "{case_name}");
-            assert_log_common(&router, &fixture, &log);
+            assert_request_record_common(&router, &fixture, &log);
             assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{case_name}"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(captured.len(), 1, "{case_name}: no retry");
             assert_single_persisted_terminal_fact(
                 &persisted_sink,
@@ -7107,7 +7139,7 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                             "{case_name}"
                         );
                         assert!(!request.headers.contains_key("x-goog-api-key"));
-                        assert!(vertex_token_is_cached_for_test(router.provider_api_key_id));
+                        assert!(vertex_token_is_cached_for_test(router.provider_key_id));
                     }
                     _ => unreachable!(),
                 }
@@ -7147,14 +7179,14 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                     1,
                     "{case_name}: one credential resolution"
                 );
-                let log = router.wait_for_log(RequestStatus::Success).await;
+                let log = router.wait_for_record(RequestRecordStatus::Success).await;
                 assert_eq!(log.request_id, request_id, "{case_name}");
-                assert_log_common(&router, &fixture, &log);
-                assert_eq!(log.source_profile_type_snapshot, Some(profile_type));
+                assert_request_record_common(&router, &fixture, &log);
+                assert_eq!(log.source_profile_type, Some(profile_type));
                 assert_gemini_usage_cost(&log, catalog_id, catalog_version_id, &case_name);
-                assert!(log.final_error_code.is_none(), "{case_name}");
+                assert!(log.error_code.is_none(), "{case_name}");
                 router.wait_for_api_key_lease_release().await;
-                assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+                assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
             });
         }
@@ -7235,17 +7267,17 @@ fn r3_19_gemini_and_vertex_unsafe_collection_query_is_precredential_zero_call() 
             assert!(upstream.requests().await.is_empty(), "{case_name}");
             assert!(
                 profile_type != UpstreamProfileType::Vertex
-                    || !vertex_token_is_cached_for_test(router.provider_api_key_id),
+                    || !vertex_token_is_cached_for_test(router.provider_key_id),
                 "{case_name}: zero Vertex OAuth"
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("provider_configuration_error"),
                 "{case_name}"
             );
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(SENTINEL),
@@ -7381,14 +7413,11 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
                 &router.requested_model(),
                 &request_id,
             );
-            assert!(vertex_token_is_cached_for_test(router.provider_api_key_id));
+            assert!(vertex_token_is_cached_for_test(router.provider_key_id));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 1);
-            let log = router.wait_for_log(RequestStatus::Success).await;
-            assert_log_common(&router, &fixture, &log);
-            assert_eq!(
-                log.source_profile_type_snapshot,
-                Some(UpstreamProfileType::Vertex)
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_request_record_common(&router, &fixture, &log);
+            assert_eq!(log.source_profile_type, Some(UpstreamProfileType::Vertex));
             assert_eq!(log.total_input_tokens, Some(3), "{case_name}");
             assert_eq!(log.total_output_tokens, Some(0), "{case_name}");
             assert_eq!(log.total_tokens, Some(3), "{case_name}");
@@ -7399,9 +7428,9 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
                 Some(catalog_version_id),
                 "{case_name}"
             );
-            assert!(log.final_error_code.is_none(), "{case_name}");
+            assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(captured.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
@@ -7599,7 +7628,7 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_
                     );
                     assert!(!captured[0].headers.contains_key("x-goog-api-key"));
                     assert!(
-                        vertex_token_is_cached_for_test(router.provider_api_key_id),
+                        vertex_token_is_cached_for_test(router.provider_key_id),
                         "{case_name}: cached OAuth token remains the only token source"
                     );
                 } else {
@@ -7619,13 +7648,9 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_
                     "{case_name}: one Provider credential resolution"
                 );
 
-                let log = router.wait_for_log(RequestStatus::Success).await;
+                let log = router.wait_for_record(RequestRecordStatus::Success).await;
                 assert_eq!(log.source_id, Some(router.source_id), "{case_name}");
-                assert_eq!(
-                    log.source_profile_type_snapshot,
-                    Some(profile_type),
-                    "{case_name}"
-                );
+                assert_eq!(log.source_profile_type, Some(profile_type), "{case_name}");
                 assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
                 assert_eq!(log.total_input_tokens, None, "{case_name}");
                 assert_eq!(log.total_output_tokens, None, "{case_name}");
@@ -7636,7 +7661,7 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_
                 assert_eq!(log.cost_snapshot_json, None, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 router.assert_no_api_key_usage_charge(&case_name).await;
-                assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+                assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
             });
         }
@@ -7698,11 +7723,8 @@ fn r3_19_count_tokens_invalid_shapes_and_incompatible_source_are_precredential_z
             assert!(!String::from_utf8_lossy(&body).contains("private"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("invalid_request_error")
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
             assert_eq!(log.cost_catalog_id, None);
             assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
@@ -7742,9 +7764,9 @@ fn r3_19_count_tokens_invalid_shapes_and_incompatible_source_are_precredential_z
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("unsupported_capability_error")
             );
             assert_eq!(log.cost_catalog_id, None);
@@ -7795,7 +7817,7 @@ fn r3_19_count_tokens_malformed_2xx_is_raw_observation_degraded_without_usage_or
                 .expect("malformed CountTokens response should read");
             assert_eq!(body.as_ref(), upstream_response.as_slice());
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_tokens, None);
             assert_eq!(log.cost_catalog_id, None);
             assert_eq!(log.cost_catalog_version_id, None);
@@ -7847,7 +7869,7 @@ fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_re
             .await
             .expect("CountTokens HTTP error should read");
         assert_eq!(upstream.requests().await.len(), 1);
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.upstream_http_status, Some(429));
         assert_eq!(log.cost_catalog_id, None);
         assert_eq!(log.estimated_cost_nanos, None);
@@ -7912,11 +7934,8 @@ fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_re
                 .expect("CountTokens cancellation response should read");
             dropped.wait().await;
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_log(RequestStatus::Cancelled).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("client_cancelled_error")
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+            assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
             assert_eq!(log.upstream_http_status, Some(200));
             assert_eq!(log.cost_catalog_id, None);
             assert_eq!(log.estimated_cost_nanos, None);
@@ -7924,7 +7943,7 @@ fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_re
             router
                 .assert_no_api_key_usage_charge("CountTokens cancellation")
                 .await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
         },
     );
@@ -8248,8 +8267,8 @@ fn anthropic_target_materializes_native_requests_for_all_public_downstreams_and_
                     1,
                     "{case_name}: one request resolves one Provider Key"
                 );
-                let log = router.wait_for_log(RequestStatus::Error).await;
-                assert_log_common(&router, &fixture, &log);
+                let log = router.wait_for_record(RequestRecordStatus::Error).await;
+                assert_request_record_common(&router, &fixture, &log);
                 assert_eq!(log.upstream_http_status, Some(429), "{case_name}");
                 assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
@@ -8397,13 +8416,10 @@ fn assert_anthropic_base_request_cell(fixture_name: &'static str) {
                 "{case_name}: exactly one Provider Key resolution"
             );
 
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_log_common(&router, &fixture, &log);
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_request_record_common(&router, &fixture, &log);
             assert_eq!(log.upstream_http_status, Some(429), "{case_name}");
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("upstream_rate_limit_error")
-            );
+            assert_eq!(log.error_code.as_deref(), Some("upstream_rate_limit_error"));
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -8684,9 +8700,9 @@ fn assert_anthropic_portable_tools_cell(test_name: &'static str, protocol: Downs
             }
         }
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_log_common(&router, &fixture, &log);
-        assert!(!log.is_stream);
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_request_record_common(&router, &fixture, &log);
+        assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
         assert_eq!(
             (
@@ -8697,7 +8713,7 @@ fn assert_anthropic_portable_tools_cell(test_name: &'static str, protocol: Downs
             (Some(11), Some(7), Some(18))
         );
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -8904,9 +8920,9 @@ fn assert_anthropic_multimodal_cell(test_name: &'static str, protocol: Downstrea
             }
         }
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_log_common(&router, &fixture, &log);
-        assert!(!log.is_stream);
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_request_record_common(&router, &fixture, &log);
+        assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
         assert_eq!(
             (
@@ -8917,7 +8933,7 @@ fn assert_anthropic_multimodal_cell(test_name: &'static str, protocol: Downstrea
             (Some(11), Some(7), Some(18))
         );
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -9005,19 +9021,19 @@ fn unportable_multimodal_inputs_to_anthropic_are_zero_call() {
             assert!(!String::from_utf8_lossy(&body).contains("private-media-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert!(
                 matches!(
-                    log.final_error_code.as_deref(),
+                    log.error_code.as_deref(),
                     Some("invalid_request_error" | "unsupported_capability_error")
                 ),
                 "{case_name}: {:?}",
-                log.final_error_code
+                log.error_code
             );
             assert_eq!(log.total_tokens, None);
             assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
         });
     }
@@ -9122,9 +9138,9 @@ fn assert_anthropic_portable_tools_stream_cell(
         assert_eq!(target["stream"], true);
         assert_eq!(target["tools"].as_array().map(Vec::len), Some(2));
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_log_common(&router, &fixture, &log);
-        assert!(log.is_stream);
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_request_record_common(&router, &fixture, &log);
+        assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
         assert_eq!(log.upstream_http_status, Some(200));
         assert_eq!(
             (
@@ -9135,7 +9151,7 @@ fn assert_anthropic_portable_tools_stream_cell(
             (Some(11), Some(7), Some(18))
         );
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -9265,12 +9281,12 @@ fn anthropic_tool_invalid_references_and_forced_nonportable_are_zero_call() {
                 "{case_name}: reject before Provider Key resolution"
             );
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert!(log.final_error_code.is_some(), "{case_name}");
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert!(log.error_code.is_some(), "{case_name}");
             assert_eq!(log.total_tokens, None, "{case_name}");
             assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -9399,10 +9415,10 @@ fn assert_anthropic_reasoning_cell(test_name: &'static str, protocol: Downstream
             serde_json::from_slice(&captured[0].body).expect("reasoning Anthropic target body");
         assert_reasoning_target(protocol, &target, false, test_name);
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert!(!format!("{log:?}").contains("direct-signature-secret"));
-        assert_log_common(&router, &fixture, &log);
-        assert!(!log.is_stream);
+        assert_request_record_common(&router, &fixture, &log);
+        assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
         assert_eq!(
             (
@@ -9413,7 +9429,7 @@ fn assert_anthropic_reasoning_cell(test_name: &'static str, protocol: Downstream
             (Some(11), Some(7), Some(18))
         );
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -9582,10 +9598,10 @@ fn assert_anthropic_reasoning_stream_cell(test_name: &'static str, protocol: Dow
             .expect("reasoning stream Anthropic target body");
         assert_reasoning_target(protocol, &target, true, test_name);
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert!(!format!("{log:?}").contains("direct-stream-signature-secret"));
-        assert_log_common(&router, &fixture, &log);
-        assert!(log.is_stream);
+        assert_request_record_common(&router, &fixture, &log);
+        assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
         assert_eq!(log.upstream_http_status, Some(200));
         assert_eq!(
             (
@@ -9596,7 +9612,7 @@ fn assert_anthropic_reasoning_stream_cell(test_name: &'static str, protocol: Dow
             (Some(11), Some(7), Some(18))
         );
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -9659,15 +9675,12 @@ fn gemini_positive_thinking_budget_to_anthropic_is_zero_call() {
             assert!(downstream_error_code(&body, DownstreamProtocol::Gemini).is_some());
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("invalid_request_error")
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
             assert_eq!(log.total_tokens, None);
             assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
         },
     );
@@ -9814,9 +9827,9 @@ fn assert_anthropic_structured_output_cell(test_name: &'static str, protocol: Do
         assert!(format.get("description").is_none());
         assert!(format.get("strict").is_none());
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_log_common(&router, &fixture, &log);
-        assert!(!log.is_stream);
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_request_record_common(&router, &fixture, &log);
+        assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
         assert_eq!(
             (
@@ -9827,7 +9840,7 @@ fn assert_anthropic_structured_output_cell(test_name: &'static str, protocol: Do
             (Some(11), Some(7), Some(18))
         );
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -9899,11 +9912,11 @@ fn openai_to_anthropic_structured_tools_thinking_stream_is_verified() {
             assert_eq!(target["output_config"]["effort"], "low");
             assert_eq!(target["output_config"]["format"]["type"], "json_schema");
             assert!(captured[0].headers.get("anthropic-beta").is_none());
-            let log = router.wait_for_log(RequestStatus::Success).await;
-            assert!(log.is_stream);
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
             assert_eq!(log.total_tokens, Some(18));
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
         },
     );
@@ -9977,11 +9990,11 @@ fn invalid_structured_outputs_to_anthropic_are_zero_call() {
             assert!(!String::from_utf8_lossy(&body).contains("private-schema-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.total_tokens, None);
             assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
         });
     }
@@ -10057,13 +10070,13 @@ fn cross_wire_unknown_anthropic_target_field_is_zero_call() {
             assert!(!body.to_string().contains("payload-secret-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("provider_configuration_error")
             );
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .unwrap_or_default()
                     .contains("payload-secret-marker")
             );
@@ -10120,12 +10133,12 @@ fn assert_anthropic_non_stream_base_cell(test_name: &'static str, protocol: Down
             &router.requested_model(),
             &request_id,
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_log_common(&router, &fixture, &log);
-        assert_log_timing_order(&log);
-        assert!(!log.is_stream);
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_request_record_common(&router, &fixture, &log);
+        assert_request_record_timing_order(&log);
+        assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_usage(&log, &fixture.usage);
+        assert_request_record_usage(&log, &fixture.usage);
         assert_eq!(log.input_text_tokens, Some(11));
         assert_eq!(log.cache_read_tokens, Some(3));
         assert_eq!(log.cache_write_tokens, Some(2));
@@ -10146,7 +10159,7 @@ fn assert_anthropic_non_stream_base_cell(test_name: &'static str, protocol: Down
             ]
         );
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -10195,10 +10208,10 @@ fn assert_anthropic_stream_cache_usage_cell(test_name: &'static str, protocol: D
             &router.requested_model(),
             &request_id,
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_log_common(&router, &fixture, &log);
-        assert!(log.is_stream);
-        assert_usage(&log, &fixture.usage);
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_request_record_common(&router, &fixture, &log);
+        assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
+        assert_request_record_usage(&log, &fixture.usage);
         assert_eq!(log.input_text_tokens, Some(11));
         assert_eq!(log.cache_read_tokens, Some(3));
         assert_eq!(log.cache_write_tokens, Some(2));
@@ -10215,7 +10228,7 @@ fn assert_anthropic_stream_cache_usage_cell(test_name: &'static str, protocol: D
                 .contains(&MeterKey::LlmCacheWriteTokens.to_string())
         );
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -10248,7 +10261,7 @@ anthropic_base_cell_test!(
     DownstreamProtocol::Gemini
 );
 
-fn assert_stream_failure_has_no_usage_or_cost(log: &RequestLogRecord, case_name: &str) {
+fn assert_stream_failure_has_no_usage_or_cost(log: &RequestRecordRow, case_name: &str) {
     assert_eq!(log.total_input_tokens, None, "{case_name}");
     assert_eq!(log.total_output_tokens, None, "{case_name}");
     assert_eq!(log.total_tokens, None, "{case_name}");
@@ -10308,13 +10321,13 @@ fn anthropic_stream_message_stop_closes_hanging_upstream_for_all_downstreams() {
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Success).await;
-            assert_log_common(&router, &fixture, &log);
-            assert_usage(&log, &fixture.usage);
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_request_record_common(&router, &fixture, &log);
+            assert_request_record_usage(&log, &fixture.usage);
             assert_eq!(log.estimated_cost_nanos, Some(128), "{case_name}");
-            assert!(log.final_error_code.is_none(), "{case_name}");
+            assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(captured.len(), 1, "{case_name}: no retry");
             upstream.shutdown().await;
         });
@@ -10364,17 +10377,17 @@ fn anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire() 
                 );
             }
 
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_log_common(&router, &fixture, &log);
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_request_record_common(&router, &fixture, &log);
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{case_name}"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             assert_eq!(persisted_sink.contexts.lock().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -10435,17 +10448,17 @@ fn anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage() {
                 "{case_name}: exactly one target error terminal"
             );
 
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_log_common(&router, &fixture, &log);
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_request_record_common(&router, &fixture, &log);
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{case_name}"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
@@ -10498,18 +10511,18 @@ fn anthropic_stream_client_cancellation_logs_cancelled_and_releases_once_for_all
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Cancelled).await;
-            assert_log_common(&router, &fixture, &log);
-            assert_eq!(log.overall_status, RequestStatus::Cancelled, "{case_name}");
+            let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+            assert_request_record_common(&router, &fixture, &log);
+            assert_eq!(log.status, RequestRecordStatus::Cancelled, "{case_name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(captured.len(), 1, "{case_name}: no retry");
             assert_single_persisted_terminal_fact(
                 &persisted_sink,
@@ -10587,18 +10600,18 @@ fn anthropic_target_precommit_client_cancellation_returns_499_and_releases_once(
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Cancelled).await;
-            assert_log_common(&router, &fixture, &log);
-            assert_eq!(log.overall_status, RequestStatus::Cancelled, "{case_name}");
+            let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+            assert_request_record_common(&router, &fixture, &log);
+            assert_eq!(log.status, RequestRecordStatus::Cancelled, "{case_name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(captured.len(), 1, "{case_name}: no retry");
             upstream.shutdown().await;
         });
@@ -10646,8 +10659,8 @@ fn anthropic_same_wire_non_stream_preserves_unknown_response_bytes() {
                 .await
                 .expect("same-wire extension response should read");
             assert_eq!(body.as_ref(), original.as_slice());
-            let log = router.wait_for_log(RequestStatus::Success).await;
-            assert_log_common(&router, &fixture, &log);
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_request_record_common(&router, &fixture, &log);
             assert_eq!(log.upstream_http_status, Some(200));
             assert_eq!(log.total_input_tokens, Some(16));
             assert_eq!(log.total_output_tokens, Some(7));
@@ -10657,7 +10670,7 @@ fn anthropic_same_wire_non_stream_preserves_unknown_response_bytes() {
             assert_eq!(log.cache_write_tokens, Some(2));
             assert_eq!(log.estimated_cost_nanos, Some(128));
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
             upstream.shutdown().await;
         },
@@ -10707,13 +10720,10 @@ fn anthropic_unknown_non_stream_terminal_fails_closed_cross_wire_without_cost() 
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("upstream_response_error")
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_REASON)
@@ -10722,7 +10732,7 @@ fn anthropic_unknown_non_stream_terminal_fails_closed_cross_wire_without_cost() 
             assert_eq!(log.estimated_cost_nanos, None);
             assert_eq!(log.cost_snapshot_json, None);
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
             upstream.shutdown().await;
         },
@@ -10772,7 +10782,7 @@ fn anthropic_final_validation_rejects_before_credentials_and_network() {
         ),
     ];
 
-    for (case, request, expected_path) in cases {
+    for (case, request, _expected_path) in cases {
         let fixture = fixture.clone();
         run_case(case, move |context| async move {
             let upstream = TestUpstream::spawn_json(
@@ -10808,13 +10818,10 @@ fn anthropic_final_validation_rejects_before_credentials_and_network() {
                 "{case}: final validation must precede credentials"
             );
             assert!(upstream.requests().await.is_empty(), "{case}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("invalid_request_error")
-            );
-            let error = log.final_error_message.unwrap_or_default();
-            assert!(error.contains(expected_path), "{case}: {error}");
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
+            let error = log.error_summary.unwrap_or_default();
+            assert_eq!(Some(error.as_str()), downstream_error_message(&body));
             assert!(!error.contains("private-payload-marker"), "{case}");
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -10823,7 +10830,7 @@ fn anthropic_final_validation_rejects_before_credentials_and_network() {
 }
 
 #[test]
-fn malformed_request_is_rejected_before_request_record_or_upstream_call() {
+fn authenticated_malformed_request_persists_one_parse_error_record() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -10835,11 +10842,17 @@ fn malformed_request_is_rejected_before_request_record_or_upstream_call() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let mut malformed_fixture = fixture.clone();
+        malformed_fixture
+            .downstream_path
+            .push_str("?token=parse-secret&view=full");
 
-        let response = router.send_malformed_generation_body(&fixture).await;
+        let response = router
+            .send_malformed_generation_body(&malformed_fixture)
+            .await;
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_downstream_request_identity(&response);
+        let request_id = assert_downstream_request_identity(&response);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("parse error response body should read");
@@ -10849,7 +10862,99 @@ fn malformed_request_is_rejected_before_request_record_or_upstream_call() {
             downstream_error_code(&body, fixture.protocol),
             Some("invalid_request_error")
         );
-        assert!(router.request_logs().await.is_empty());
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("authenticated parse failure should persist a RequestRecord");
+        assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(record.terminal_stage, ExecutionStage::Parse);
+        assert_eq!(record.visibility, ResponseVisibility::NotVisible);
+        assert_eq!(record.operation, RequestOperation::Generation);
+        assert_eq!(record.stream_mode, RequestStreamMode::Unknown);
+        let downstream_url = record
+            .downstream_request_url
+            .as_deref()
+            .expect("malformed authenticated request URL should persist safely");
+        assert!(!downstream_url.contains("parse-secret"));
+        assert!(downstream_url.contains("token=%5BREDACTED%5D"));
+        assert!(downstream_url.contains("view=full"));
+        assert_eq!(record.error_code.as_deref(), Some("invalid_request_error"));
+        assert_eq!(record.error_http_status, Some(400));
+        assert!(record.timeout_phase.is_none());
+        assert!(record.retry_after_seconds.is_none());
+        let error_summary = record
+            .error_summary
+            .as_deref()
+            .expect("parse error should persist a client-safe summary");
+        assert!(!error_summary.contains("{not-json"));
+        assert!(!error_summary.chars().any(char::is_control));
+        assert_eq!(record.error_summary_truncated, Some(false));
+        assert_eq!(
+            record.error_summary_original_bytes,
+            Some(error_summary.len() as i64)
+        );
+        assert!(record.provider_id.is_none());
+        assert!(record.upstream_request_url.is_none());
+        assert!(record.upstream_request_sent_after_ms.is_none());
+        assert!(record.upstream_response_headers_after_ms.is_none());
+        assert!(record.upstream_first_body_chunk_after_ms.is_none());
+        assert!(record.first_response_body_after_ms.is_none());
+        assert!(record.first_token_after_ms.is_none());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
+        assert!(upstream.requests().await.is_empty());
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn authentication_failure_does_not_create_request_record() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let uri = fixture
+            .downstream_path
+            .replace("$REQUESTED_MODEL", &router.requested_model());
+
+        let response = router
+            .send_raw_method(
+                Method::POST,
+                uri,
+                Some(render_value(
+                    &fixture.request.downstream,
+                    &router.requested_model(),
+                )),
+                None,
+            )
+            .await;
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let request_id = response
+            .headers()
+            .get(&X_REQUEST_ID)
+            .and_then(|value| value.to_str().ok())
+            .expect("authentication error should include the canonical request id")
+            .to_string();
+        uuid::Uuid::parse_str(&request_id).expect("canonical request id should be a UUID");
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("authentication error response should read");
+        router.app_state.flush_request_records().await;
+        assert!(
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id,)
+                .await
+                .is_err(),
+            "authentication failures are outside the RequestRecord boundary"
+        );
         assert!(upstream.requests().await.is_empty());
         upstream.shutdown().await;
     });
@@ -10897,11 +11002,8 @@ fn cross_protocol_shape_failure_is_rejected_before_credential_or_upstream_use() 
             "request transform must precede provider credential decryption"
         );
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_log(RequestStatus::Error).await;
-        assert_eq!(
-            log.final_error_code.as_deref(),
-            Some("invalid_request_error")
-        );
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
         assert_single_persisted_terminal_fact(
             &persisted_sink,
             ExecutionStage::Parse,
@@ -10999,13 +11101,10 @@ fn responses_stateful_controls_are_rejected_before_credential_or_upstream_use() 
             );
             assert!(upstream.requests().await.is_empty(), "{case}");
             let log = router
-                .wait_for_log_for_source(source_id, RequestStatus::Error)
+                .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
                 .await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("invalid_request_error")
-            );
-            let log_error = log.final_error_message.unwrap_or_default();
+            assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
+            let log_error = log.error_summary.unwrap_or_default();
             for marker in [
                 "prompt-private-marker",
                 "response-state-private-marker",
@@ -11101,8 +11200,8 @@ fn responses_target_materializes_native_requests_for_all_public_downstreams_and_
                     1,
                     "{case_name}: one request resolves one Provider Key"
                 );
-                let log = router.wait_for_log(RequestStatus::Error).await;
-                assert_log_common(&router, &fixture, &log);
+                let log = router.wait_for_record(RequestRecordStatus::Error).await;
+                assert_request_record_common(&router, &fixture, &log);
                 assert_eq!(log.upstream_http_status, Some(429), "{case_name}");
                 assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
@@ -11157,13 +11256,13 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
             &router.requested_model(),
             &request_id,
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.request_id, request_id);
-        assert_log_common(&router, &non_stream_fixture, &log);
-        assert_log_timing_order(&log);
-        assert!(!log.is_stream);
+        assert_request_record_common(&router, &non_stream_fixture, &log);
+        assert_request_record_timing_order(&log);
+        assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_usage(&log, &non_stream_fixture.usage);
+        assert_request_record_usage(&log, &non_stream_fixture.usage);
         assert_eq!(log.cache_read_tokens, Some(3));
         assert_eq!(log.reasoning_tokens, Some(2));
         assert_eq!(log.cost_catalog_id, Some(catalog_id));
@@ -11171,7 +11270,7 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
         assert_eq!(log.estimated_cost_nanos, Some(122));
         assert!(log.cost_snapshot_json.is_some());
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -11254,14 +11353,14 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
             &router.requested_model(),
             &request_id,
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.request_id, request_id);
-        assert_log_common(&router, &stream_fixture, &log);
-        assert_log_timing_order(&log);
-        assert!(log.is_stream);
-        assert!(log.first_token_at.is_some());
+        assert_request_record_common(&router, &stream_fixture, &log);
+        assert_request_record_timing_order(&log);
+        assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
+        assert!(log.first_token_after_ms.is_some());
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_usage(&log, &stream_fixture.usage);
+        assert_request_record_usage(&log, &stream_fixture.usage);
         assert_eq!(log.cache_read_tokens, Some(3));
         assert_eq!(log.reasoning_tokens, Some(2));
         assert_eq!(log.cost_catalog_id, Some(catalog_id));
@@ -11269,7 +11368,7 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
         assert_eq!(log.estimated_cost_nanos, Some(122));
         assert!(log.cost_snapshot_json.is_some());
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -11336,10 +11435,10 @@ fn responses_unversioned_create_alias_executes_the_same_native_contract() {
             &router.requested_model(),
             &request_id,
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_log_common(&router, &fixture, &log);
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_request_record_common(&router, &fixture, &log);
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -11400,10 +11499,10 @@ fn responses_public_routes_enforce_methods_before_authentication_without_side_ef
                 );
             }
 
-            router.app_state.flush_proxy_logs().await;
+            router.app_state.flush_request_records().await;
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
-            assert!(router.request_logs().await.is_empty());
+            assert!(router.request_records().await.is_empty());
             upstream.shutdown().await;
         },
     );
@@ -11480,10 +11579,10 @@ fn responses_stateful_resource_paths_are_unregistered_and_have_zero_side_effects
                 }
             }
 
-            router.app_state.flush_proxy_logs().await;
+            router.app_state.flush_request_records().await;
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
-            assert!(router.request_logs().await.is_empty());
+            assert!(router.request_records().await.is_empty());
             upstream.shutdown().await;
         },
     );
@@ -11536,7 +11635,7 @@ fn responses_non_stream_completed_usage_and_missing_usage_drive_success_costs() 
                 .expect("Responses body should read");
             assert_eq!(downstream_body.as_ref(), raw_body.as_slice(), "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.cost_catalog_id, Some(catalog_id));
             assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
             let snapshot: CostSnapshot = serde_json::from_str(
@@ -11597,14 +11696,14 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
                 body
             },
             StatusCode::OK,
-            RequestStatus::Success,
+            RequestRecordStatus::Success,
             Some(122),
         ),
         (
             "responses-non-stream-failed",
             target.error.failed_response,
             StatusCode::OK,
-            RequestStatus::Error,
+            RequestRecordStatus::Error,
             None,
         ),
         (
@@ -11615,7 +11714,7 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
                 body
             },
             StatusCode::BAD_GATEWAY,
-            RequestStatus::Error,
+            RequestRecordStatus::Error,
             None,
         ),
     ] {
@@ -11647,9 +11746,9 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
                 assert!(!String::from_utf8_lossy(&downstream_body).contains("terminal-marker"));
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(expected_log_status.clone()).await;
+            let log = router.wait_for_record(expected_log_status.clone()).await;
             assert_eq!(log.estimated_cost_nanos, expected_cost, "{case_name}");
-            if expected_log_status == RequestStatus::Success {
+            if expected_log_status == RequestRecordStatus::Success {
                 assert_eq!(log.total_tokens, Some(18));
                 assert!(log.cost_snapshot_json.is_some());
             } else {
@@ -11657,10 +11756,7 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
                 assert_eq!(log.total_output_tokens, None);
                 assert_eq!(log.total_tokens, None);
                 assert!(log.cost_snapshot_json.is_none());
-                assert_eq!(
-                    log.final_error_code.as_deref(),
-                    Some("upstream_response_error")
-                );
+                assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
             }
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -11788,7 +11884,7 @@ fn responses_stream_completed_and_incomplete_close_upstream_and_bill_once_for_al
                 );
                 dropped.wait().await;
 
-                let log = router.wait_for_log(RequestStatus::Success).await;
+                let log = router.wait_for_record(RequestRecordStatus::Success).await;
                 assert_eq!(log.total_input_tokens, Some(11), "{case_name}");
                 assert_eq!(log.total_output_tokens, Some(7), "{case_name}");
                 assert_eq!(log.total_tokens, Some(18), "{case_name}");
@@ -11803,7 +11899,7 @@ fn responses_stream_completed_and_incomplete_close_upstream_and_bill_once_for_al
                 assert_eq!(log.estimated_cost_nanos, Some(122), "{case_name}");
                 assert!(log.cost_snapshot_json.is_some(), "{case_name}");
                 router.wait_for_api_key_lease_release().await;
-                assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+                assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
             });
@@ -11922,9 +12018,9 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_without_cost_for_a
                 }
                 dropped.wait().await;
 
-                let log = router.wait_for_log(RequestStatus::Error).await;
+                let log = router.wait_for_record(RequestRecordStatus::Error).await;
                 assert_eq!(
-                    log.final_error_code.as_deref(),
+                    log.error_code.as_deref(),
                     Some("upstream_response_error"),
                     "{case_name}"
                 );
@@ -11935,7 +12031,7 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_without_cost_for_a
                 assert!(log.cost_snapshot_json.is_none(), "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 router.assert_no_api_key_usage_charge(&case_name).await;
-                assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+                assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
             });
@@ -11990,9 +12086,9 @@ fn responses_stream_eof_without_terminal_fails_closed_for_all_downstreams() {
                 .last()
                 .expect("EOF failure terminal event");
             assert_native_fatal_stream_event(fixture.protocol, terminal, &request_id);
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{case_name}"
             );
@@ -12003,7 +12099,7 @@ fn responses_stream_eof_without_terminal_fails_closed_for_all_downstreams() {
             assert!(log.cost_snapshot_json.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
@@ -12064,9 +12160,9 @@ fn responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams
             }
             drop(body);
             dropped.wait().await;
-            let log = router.wait_for_log(RequestStatus::Cancelled).await;
+            let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
@@ -12077,7 +12173,7 @@ fn responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams
             assert!(log.cost_snapshot_json.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
@@ -12156,15 +12252,15 @@ fn responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_down
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.upstream_http_status, Some(429), "{case_name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_rate_limit_error"),
                 "{case_name}"
             );
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(&marker),
@@ -12173,7 +12269,7 @@ fn responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_down
             assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
             assert_eq!(log.cost_snapshot_json, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -12242,10 +12338,10 @@ fn responses_target_success_body_limits_fail_without_cost_for_all_downstreams() 
                     &router.requested_model(),
                     &request_id,
                 );
-                let log = router.wait_for_log(RequestStatus::Error).await;
+                let log = router.wait_for_record(RequestRecordStatus::Error).await;
                 assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
                 assert_eq!(
-                    log.final_error_code.as_deref(),
+                    log.error_code.as_deref(),
                     Some("upstream_response_error"),
                     "{case_name}"
                 );
@@ -12255,7 +12351,7 @@ fn responses_target_success_body_limits_fail_without_cost_for_all_downstreams() 
                 assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
                 assert_eq!(log.cost_snapshot_json, None, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
-                assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+                assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
             });
         }
@@ -12314,14 +12410,14 @@ fn responses_unknown_incomplete_reason_fails_closed_cross_wire_without_cost() {
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{case_name}"
             );
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_REASON),
@@ -12331,7 +12427,7 @@ fn responses_unknown_incomplete_reason_fails_closed_cross_wire_without_cost() {
             assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
             assert_eq!(log.cost_snapshot_json, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -12402,10 +12498,10 @@ fn responses_target_precommit_client_cancellation_returns_499_and_releases_once(
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Cancelled).await;
-            assert_eq!(log.overall_status, RequestStatus::Cancelled, "{case_name}");
+            let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+            assert_eq!(log.status, RequestRecordStatus::Cancelled, "{case_name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
@@ -12419,7 +12515,7 @@ fn responses_target_precommit_client_cancellation_returns_499_and_releases_once(
             assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
             assert_eq!(log.cost_snapshot_json, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -12464,14 +12560,14 @@ fn responses_same_wire_non_stream_preserves_unknown_output_bytes_and_observes_us
                 .await
                 .expect("same-wire extension response should read");
             assert_eq!(body.as_ref(), original.as_slice());
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_input_tokens, Some(11));
             assert_eq!(log.total_output_tokens, Some(7));
             assert_eq!(log.total_tokens, Some(18));
             assert_eq!(log.estimated_cost_nanos, Some(122));
             assert!(log.cost_snapshot_json.is_some());
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
             upstream.shutdown().await;
         },
@@ -12541,7 +12637,7 @@ fn responses_same_wire_sse_preserves_event_name_data_and_order_while_replacing_u
             .expect("same-wire SSE body should remain readable");
             assert_eq!(parse_downstream_sse_events(&body), expected);
             dropped.wait().await;
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_input_tokens, Some(11));
             assert_eq!(log.total_output_tokens, Some(7));
             assert_eq!(log.total_tokens, Some(18));
@@ -12550,7 +12646,7 @@ fn responses_same_wire_sse_preserves_event_name_data_and_order_while_replacing_u
             assert_eq!(log.estimated_cost_nanos, Some(122));
             assert!(log.cost_snapshot_json.is_some());
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1);
+            assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
             upstream.shutdown().await;
         },
@@ -12619,9 +12715,9 @@ fn responses_target_revalidates_patched_body_before_credentials() {
         );
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(
-            log.final_error_code.as_deref(),
+            log.error_code.as_deref(),
             Some("provider_configuration_error")
         );
         router.wait_for_api_key_lease_release().await;
@@ -12667,7 +12763,7 @@ fn responses_target_credential_request_never_follows_redirects() {
             Some("Bearer provider-baseline-secret")
         );
         assert!(redirect_target.requests().await.is_empty());
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.upstream_http_status, Some(307));
         assert_eq!(upstream.requests().await.len(), 1);
         router.wait_for_api_key_lease_release().await;
@@ -12731,13 +12827,13 @@ fn responses_target_invalid_base_url_fails_before_credentials_and_network() {
         assert!(!body.to_string().contains("base-url-private-marker"));
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(
-            log.final_error_code.as_deref(),
+            log.error_code.as_deref(),
             Some("provider_configuration_error")
         );
         assert!(
-            !log.final_error_message
+            !log.error_summary
                 .unwrap_or_default()
                 .contains("base-url-private-marker")
         );
@@ -12793,7 +12889,7 @@ fn responses_target_falls_back_to_model_name_when_real_model_name_is_absent() {
         assert_eq!(body["model"], router.model_name);
         assert_eq!(body["store"], false);
         assert_eq!(captured[0].path, "/v1/responses");
-        router.wait_for_log(RequestStatus::Error).await;
+        router.wait_for_record(RequestRecordStatus::Error).await;
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -12832,7 +12928,7 @@ fn registered_request_conflicts_are_rejected_before_credential_or_upstream_use()
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
             router
-                .wait_for_log_for_source(source_id, RequestStatus::Error)
+                .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
                 .await;
             upstream.shutdown().await;
         });
@@ -12869,7 +12965,7 @@ fn malformed_responses_reasoning_is_rejected_before_credential_or_upstream_use()
         assert!(!String::from_utf8_lossy(&body).contains(PRIVATE_MARKER));
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        router.wait_for_log(RequestStatus::Error).await;
+        router.wait_for_record(RequestRecordStatus::Error).await;
         upstream.shutdown().await;
     });
 }
@@ -12941,7 +13037,7 @@ fn gemini_openai_profile_rejects_unknown_and_conflicting_chat_fields_before_cred
             );
             assert!(upstream.requests().await.is_empty(), "{case}");
             router
-                .wait_for_log_for_source(source_id, RequestStatus::Error)
+                .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
                 .await;
             upstream.shutdown().await;
         });
@@ -13030,9 +13126,13 @@ fn model_resolution_preserves_parse_and_capability_error_codes() {
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
 
-        for (requested_model, expected_code) in [
-            ("gpt-4o", "invalid_request_error"),
-            ("missing-provider/gpt-4o", "unsupported_capability_error"),
+        for (requested_model, expected_code, expected_stage) in [
+            ("gpt-4o", "invalid_request_error", ExecutionStage::Parse),
+            (
+                "missing-provider/gpt-4o",
+                "unsupported_capability_error",
+                ExecutionStage::Capability,
+            ),
         ] {
             let mut request_body = fixture.request.downstream.clone();
             request_body
@@ -13042,6 +13142,7 @@ fn model_resolution_preserves_parse_and_capability_error_codes() {
 
             let response = router.send(&fixture, false, &request_body).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let request_id = assert_downstream_request_identity(&response);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("model resolution response body should read");
@@ -13052,9 +13153,26 @@ fn model_resolution_preserves_parse_and_capability_error_codes() {
                 Some(expected_code),
                 "{requested_model}"
             );
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("authenticated model resolution failure should persist RequestRecord");
+            assert_eq!(record.error_code.as_deref(), Some(expected_code));
+            assert_eq!(record.terminal_stage, expected_stage);
+            assert_eq!(
+                record.requested_model_name.as_deref(),
+                Some(requested_model)
+            );
+            assert!(record.provider_id.is_none());
+            assert!(record.model_id.is_none());
+            assert!(record.source_id.is_none());
+            assert!(record.provider_key_id.is_none());
+            assert!(record.upstream_request_url.is_none());
+            assert!(record.total_tokens.is_none());
+            assert!(record.estimated_cost_nanos.is_none());
         }
 
-        assert!(router.request_logs().await.is_empty());
         assert!(upstream.requests().await.is_empty());
         upstream.shutdown().await;
     });
@@ -13118,8 +13236,8 @@ fn same_wire_non_stream_observation_failure_preserves_upstream_bytes() {
             .await
             .expect("same-wire response body should read");
         assert_eq!(body.as_ref(), original.as_slice());
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert!(log.final_error_code.is_none());
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert!(log.error_code.is_none());
         assert_eq!(log.upstream_http_status, Some(200));
         assert_eq!(upstream.requests().await.len(), 1);
         router.wait_for_api_key_lease_release().await;
@@ -13151,6 +13269,7 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
 
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         assert_no_public_transform_diagnostics(&response);
+        let request_id = assert_downstream_request_identity(&response);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("cross-wire transform error response should read");
@@ -13165,12 +13284,29 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
             downstream_error_code(&body, fixture.protocol),
             Some("upstream_response_error")
         );
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("cross-wire transform failure should persist RequestRecord");
         assert_eq!(
-            log.final_error_code.as_deref(),
+            record.error_code.as_deref(),
             Some("upstream_response_error")
         );
-        assert_eq!(log.upstream_http_status, Some(200));
+        assert_eq!(record.terminal_stage, ExecutionStage::UpstreamResponse);
+        assert_eq!(record.visibility, ResponseVisibility::NotVisible);
+        assert_eq!(record.upstream_http_status, Some(200));
+        assert!(
+            record
+                .error_summary
+                .as_deref()
+                .is_some_and(|summary| !summary.contains(marker))
+        );
+        assert!(record.upstream_request_sent_after_ms.is_some());
+        assert!(record.upstream_response_headers_after_ms.is_some());
+        assert!(record.upstream_first_body_chunk_after_ms.is_some());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
         assert_eq!(upstream.requests().await.len(), 1, "no retry or fallback");
         assert_single_persisted_terminal_fact(
             &persisted_sink,
@@ -13243,20 +13379,20 @@ fn retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata(
             !String::from_utf8_lossy(&captured[0].body).contains(PRIVATE_MARKER),
             "the audited metadata field must be dropped before upstream send"
         );
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(
             log.source_selection_reason.as_deref(),
             Some("provider_default_transform")
         );
-        assert!(log.final_error_code.is_none());
+        assert!(log.error_code.is_none());
         {
             let contexts = persisted_sink.contexts.lock().await;
             assert_eq!(contexts.len(), 1);
-            assert_eq!(contexts[0].request_log_id, log.id);
+            assert_eq!(contexts[0].request_record_id, log.record_id());
             assert!(contexts[0].final_error_stage.is_none());
             assert_eq!(
                 contexts[0].response_visibility,
-                ResponseVisibility::NotVisible
+                ResponseVisibility::HeadersCommitted
             );
         }
         router.wait_for_api_key_lease_release().await;
@@ -13318,12 +13454,28 @@ fn acl_rejection_precedes_model_kind_and_invalid_provider_base_url_preflight() {
             .await;
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("ACL rejection response should be readable");
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_log(RequestStatus::Error).await;
-        assert_eq!(log.final_error_code.as_deref(), Some("permission_error"));
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("ACL rejection should persist one RequestRecord");
+        assert_eq!(record.error_code.as_deref(), Some("permission_error"));
+        assert_eq!(record.terminal_stage, ExecutionStage::Governance);
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(record.model_id, Some(router.model_id));
+        assert_eq!(record.source_id, Some(router.source_id));
+        assert!(record.source_base_url.is_none());
+        assert!(record.provider_key_id.is_none());
+        assert!(record.upstream_request_url.is_none());
         assert!(
-            log.final_error_message
+            record
+                .error_summary
                 .as_deref()
                 .is_some_and(|message| message.contains("Access denied"))
         );
@@ -13406,10 +13558,10 @@ fn acl_rejection_precedes_masked_request_patch_suffix_validation() {
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_log(RequestStatus::Error).await;
-        assert_eq!(log.final_error_code.as_deref(), Some("permission_error"));
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(log.error_code.as_deref(), Some("permission_error"));
         assert!(
-            log.final_error_message
+            log.error_summary
                 .as_deref()
                 .is_some_and(|message| message.contains("Access denied"))
         );
@@ -13480,10 +13632,10 @@ fn acl_rejection_precedes_missing_proxy_preflight() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_log(RequestStatus::Error).await;
-        assert_eq!(log.final_error_code.as_deref(), Some("permission_error"));
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(log.error_code.as_deref(), Some("permission_error"));
         assert!(
-            log.final_error_message
+            log.error_summary
                 .as_deref()
                 .is_some_and(|message| message.contains("Access denied"))
         );
@@ -13627,8 +13779,10 @@ fn invalid_final_profile_patch_is_rejected_before_credential_for_all_downstreams
             let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("final Profile rejection response should read");
+            let response_body: Value = serde_json::from_slice(&response_body)
+                .expect("final Profile rejection should use the protocol error envelope");
             assert!(
-                !String::from_utf8_lossy(&response_body).contains(INVALID_PATCH_VALUE),
+                !response_body.to_string().contains(INVALID_PATCH_VALUE),
                 "{name}: rejected Patch values must not leak downstream"
             );
             assert_eq!(
@@ -13637,13 +13791,24 @@ fn invalid_final_profile_patch_is_rejected_before_credential_for_all_downstreams
                 "{name}: final Profile validation must precede credential decryption"
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            let final_message = log
-                .final_error_message
-                .as_deref()
-                .expect("operator log should preserve the safe validation path");
-            assert!(final_message.contains(target), "{name}: {final_message}");
-            assert!(!final_message.contains(INVALID_PATCH_VALUE), "{name}");
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(
+                log.error_summary.as_deref(),
+                downstream_error_message(&response_body)
+            );
+            assert!(
+                !log.error_summary
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(target)
+            );
+            assert!(
+                !log.error_summary
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(INVALID_PATCH_VALUE),
+                "{name}"
+            );
             upstream.shutdown().await;
         });
     }
@@ -13727,7 +13892,7 @@ fn utility_execution_does_not_resolve_or_apply_request_patch() {
 }
 
 #[test]
-fn request_patch_query_value_reaches_upstream_but_not_request_log() {
+fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -13754,7 +13919,7 @@ fn request_patch_query_value_reaches_upstream_but_not_request_log() {
                     expose_in_models: false,
                     rules: vec![RequestPatchRuleInput {
                         placement: RequestPatchPlacement::Query,
-                        target: "diagnostic".to_string(),
+                        target: "token".to_string(),
                         operation: RequestPatchOperation::Set,
                         value_json: Some(Some(json!(PATCH_QUERY_SECRET))),
                         description: Some("transient query regression".to_string()),
@@ -13776,6 +13941,7 @@ fn request_patch_query_value_reaches_upstream_but_not_request_log() {
             )
             .await;
         assert_eq!(response.status(), StatusCode::OK);
+        let request_id = canonical_request_id(&response);
         let _ = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("successful response body");
@@ -13797,31 +13963,26 @@ fn request_patch_query_value_reaches_upstream_but_not_request_log() {
             "provider credential must remain platform-owned"
         );
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        router.app_state.flush_proxy_logs().await;
-        let persisted_log = RequestLog::get_by_id(&router.app_state.database, log.id)
-            .await
-            .expect("flushed request log exists");
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("flushed RequestRecord should exist");
+        assert_eq!(record.resolved_patch_suffix.as_deref(), Some("tool-use-v2"));
         assert_eq!(
-            persisted_log.resolved_patch_suffix.as_deref(),
-            Some("tool-use-v2")
-        );
-        assert_eq!(
-            persisted_log.base_requested_model_name.as_deref(),
+            record.base_requested_model_name.as_deref(),
             Some(router.requested_model().as_str())
         );
-        let persisted = serde_json::to_string(&log).expect("request log should serialize");
-        for secret in [
-            PATCH_QUERY_SECRET,
-            PROVIDER_SECRET,
-            router.downstream_key.as_str(),
-        ] {
-            assert!(
-                !persisted.contains(secret),
-                "transient URL/query and credentials must not enter Request Log: {secret}"
-            );
-        }
-        assert_eq!(router.request_logs().await.len(), 1);
+        let upstream_url = record
+            .upstream_request_url
+            .as_deref()
+            .expect("materialized upstream URL should persist");
+        assert!(!upstream_url.contains(PATCH_QUERY_SECRET));
+        assert!(upstream_url.contains("token=%5BREDACTED%5D"));
+        assert!(!upstream_url.contains(PROVIDER_SECRET));
+        assert!(!upstream_url.contains(&router.downstream_key));
+        assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
+        assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
         upstream.shutdown().await;
     });
 }
@@ -13884,23 +14045,28 @@ fn direct_execution_regression_non_stream_request_response_usage_and_log_golden(
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("non-stream golden should persist one RequestRecord");
             assert_eq!(
-                log.request_id, request_id,
+                record.request_id, request_id,
                 "{name}: response and persisted canonical request id"
             );
-            assert_log_common(&router, &fixture, &log);
-            assert_log_timing_order(&log);
-            assert!(log.first_token_at.is_none());
-            assert_eq!(log.upstream_http_status, Some(200));
-            assert_usage(&log, &fixture.usage);
+            assert_eq!(record.status, RequestRecordStatus::Success);
+            assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
+            assert_request_record_common(&router, &fixture, &record);
+            assert_request_record_timing_order(&record);
+            assert_eq!(record.upstream_http_status, Some(200));
+            assert_request_record_usage(&record, &fixture.usage);
             upstream.shutdown().await;
         });
     }
 }
 
 #[test]
-fn persisted_log_sink_receives_the_canonical_request_id() {
+fn persisted_record_sink_receives_the_canonical_request_id() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -13912,13 +14078,15 @@ fn persisted_log_sink_receives_the_canonical_request_id() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let (cost_catalog_id, cost_catalog_version_id) =
+            router.attach_cost_catalog(Some(37), Some(2)).await;
         let sink = Arc::new(RecordingPersistedSink::default());
-        let persisted_sink: Arc<dyn RequestLogPersistedSink> = sink.clone();
+        let persisted_sink: Arc<dyn RequestRecordPersistedSink> = sink.clone();
         router
             .app_state
             .infra
-            .log_manager()
-            .set_request_log_persisted_sink(persisted_sink);
+            .evidence_writer()
+            .set_persisted_sink(persisted_sink);
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -13928,18 +14096,1289 @@ fn persisted_log_sink_receives_the_canonical_request_id() {
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("successful response body should be consumed before persistence assertion");
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("RequestRecord should be queryable by its canonical request id");
+        assert_eq!(
+            record.requested_model_name.as_deref(),
+            Some(router.requested_model().as_str())
+        );
+        assert_eq!(
+            record.base_requested_model_name,
+            record.requested_model_name
+        );
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(
+            record.provider_key.as_deref(),
+            Some(router.provider_key.as_str())
+        );
+        assert_eq!(
+            record.provider_name.as_deref(),
+            Some(router.provider_name.as_str())
+        );
+        assert_eq!(record.model_id, Some(router.model_id));
+        assert_eq!(
+            record.model_name.as_deref(),
+            Some(router.model_name.as_str())
+        );
+        assert_eq!(record.real_model_name.as_deref(), Some(UPSTREAM_MODEL));
+        assert_eq!(record.model_kind, Some(ModelKind::Chat));
+        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(record.source_profile_type, Some(fixture.profile_type));
+        assert_eq!(
+            record.source_selection_reason.as_deref(),
+            Some("protocol_match")
+        );
+        assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+        assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
+        assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
+        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
+        assert_eq!(record.upstream_http_status, Some(200));
+        assert!(
+            record
+                .upstream_request_url
+                .as_deref()
+                .is_some_and(|url| url.ends_with("/v1/chat/completions"))
+        );
+        assert!(
+            record
+                .source_base_url
+                .as_deref()
+                .is_some_and(|url| url.ends_with("/v1"))
+        );
+        assert_eq!(
+            record.total_input_tokens,
+            Some(i64::from(fixture.usage.input))
+        );
+        assert_eq!(
+            record.total_output_tokens,
+            Some(i64::from(fixture.usage.output))
+        );
+        assert_eq!(record.total_tokens, Some(i64::from(fixture.usage.total)));
+        assert_eq!(record.estimated_cost_nanos, Some(59));
+        assert_eq!(record.estimated_cost_currency.as_deref(), Some("USD"));
+        assert_eq!(record.cost_catalog_id, Some(cost_catalog_id));
+        assert_eq!(
+            record.cost_catalog_version_id,
+            Some(cost_catalog_version_id)
+        );
+        let cost_snapshot: CostSnapshot = serde_json::from_str(
+            record
+                .cost_snapshot_json
+                .as_deref()
+                .expect("successful priced request should persist a cost snapshot"),
+        )
+        .expect("persisted cost snapshot should parse");
+        assert_eq!(cost_snapshot.total_cost_nanos, 59);
+        assert_eq!(cost_snapshot.cost_catalog_id, cost_catalog_id);
+        assert_eq!(
+            cost_snapshot.cost_catalog_version_id,
+            cost_catalog_version_id
+        );
+        let sent = record
+            .upstream_request_sent_after_ms
+            .expect("successful request should record upstream send timing");
+        let headers = record
+            .upstream_response_headers_after_ms
+            .expect("successful request should record upstream response headers timing");
+        let upstream_body = record
+            .upstream_first_body_chunk_after_ms
+            .expect("successful request should record first upstream body timing");
+        let downstream_body = record
+            .first_response_body_after_ms
+            .expect("successful request should record first downstream body timing");
+        assert!(sent <= headers);
+        assert!(headers <= upstream_body);
+        assert!(sent <= downstream_body);
+        assert!(upstream_body <= record.total_duration_ms);
+        assert!(downstream_body <= record.total_duration_ms);
+        assert!(record.first_token_after_ms.is_none());
+        assert!(record.error_code.is_none());
+
+        Provider::delete(&router.app_state.database, router.provider_id)
+            .await
+            .expect("provider fixture should delete after RequestRecord persistence");
+        let after_provider_delete =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("RequestRecord snapshots must survive provider configuration deletion");
+        assert_eq!(after_provider_delete.provider_key, record.provider_key);
+        assert_eq!(after_provider_delete.provider_name, record.provider_name);
+        assert_eq!(after_provider_delete.model_name, record.model_name);
+        assert_eq!(
+            after_provider_delete.source_base_url,
+            record.source_base_url
+        );
+        assert_eq!(
+            after_provider_delete.provider_key_prefix,
+            record.provider_key_prefix
+        );
+        assert_eq!(
+            after_provider_delete.provider_key_last4,
+            record.provider_key_last4
+        );
         let contexts = sink.contexts.lock().await;
 
         assert_eq!(
             contexts.as_slice(),
-            &[RequestLogPersistedContext {
-                request_log_id: log.id,
+            &[RequestRecordPersistedContext {
+                request_record_id: record.internal_record_id(),
                 request_id,
                 final_error_stage: None,
-                response_visibility: ResponseVisibility::NotVisible,
+                response_visibility: ResponseVisibility::HeadersCommitted,
             }]
         );
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_freezes_provider_key_identity_before_auth_header_materialization_failure() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router.replace_provider_secret("valid\ninvalid").await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("provider auth materialization failure should be readable");
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("provider auth materialization failure should persist one RequestRecord");
+
+        assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(record.terminal_stage, ExecutionStage::Materialize);
+        assert_eq!(
+            record.error_code.as_deref(),
+            Some("provider_configuration_error")
+        );
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(record.model_id, Some(router.model_id));
+        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+        assert_eq!(record.provider_key_prefix.as_deref(), Some("vali"));
+        assert_eq!(record.provider_key_last4.as_deref(), Some("alid"));
+        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
+        assert!(record.upstream_request_url.is_some());
+        assert!(record.upstream_http_status.is_none());
+        assert!(record.upstream_request_sent_after_ms.is_none());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
+        assert!(upstream.requests().await.is_empty());
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_freezes_provider_key_identity_before_secret_decryption_failure() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router.corrupt_provider_secret_ciphertext().await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("provider decryption failure should be readable");
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("provider decryption failure should persist one RequestRecord");
+
+        assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(record.terminal_stage, ExecutionStage::Governance);
+        assert_eq!(
+            record.error_code.as_deref(),
+            Some("provider_configuration_error")
+        );
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(record.model_id, Some(router.model_id));
+        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+        assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
+        assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
+        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
+        assert!(record.upstream_request_url.is_some());
+        assert!(record.upstream_http_status.is_none());
+        assert!(record.upstream_request_sent_after_ms.is_none());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
+        assert!(upstream.requests().await.is_empty());
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upstream_send() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        ProviderApiKeyRepository::update_metadata(
+            &router.app_state.database,
+            router.provider_id,
+            router.provider_key_id,
+            &UpdateProviderApiKeyMetadata {
+                description: Some("disabled for RequestRecord matrix".to_string()),
+                is_enabled: false,
+            },
+        )
+        .await
+        .expect("provider key should be disabled");
+        router
+            .app_state
+            .catalog
+            .invalidate_provider_api_keys(router.provider_id)
+            .await
+            .expect("provider key snapshot should refresh");
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("provider key selection failure response should be readable");
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("provider key selection failure should persist one RequestRecord");
+
+        assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(record.terminal_stage, ExecutionStage::Governance);
+        assert_eq!(record.visibility, ResponseVisibility::NotVisible);
+        assert_eq!(
+            record.error_code.as_deref(),
+            Some("provider_configuration_error")
+        );
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(record.model_id, Some(router.model_id));
+        assert_eq!(record.source_id, Some(router.source_id));
+        assert!(record.provider_key_id.is_none());
+        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
+        assert!(record.upstream_request_url.is_some());
+        assert!(record.upstream_request_sent_after_ms.is_none());
+        assert!(record.upstream_http_status.is_none());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
+        assert!(upstream.requests().await.is_empty());
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_connect_failure_keeps_preformed_facts_and_nulls_later_facts() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let base_url = upstream.base_url.clone();
+        let router = RouterFixture::new(context, &fixture, &base_url).await;
+        upstream.shutdown().await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("connect failure response should be readable");
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("connect failure should persist one RequestRecord");
+
+        assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(record.terminal_stage, ExecutionStage::Connect);
+        assert_eq!(record.visibility, ResponseVisibility::NotVisible);
+        assert!(record.provider_id.is_some());
+        assert!(record.model_id.is_some());
+        assert!(record.source_id.is_some());
+        assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+        assert_eq!(record.upstream_method.as_deref(), Some("POST"));
+        assert!(record.upstream_request_url.is_some());
+        assert!(record.upstream_request_sent_after_ms.is_some());
+        assert!(record.upstream_response_headers_after_ms.is_none());
+        assert!(record.upstream_first_body_chunk_after_ms.is_none());
+        assert!(record.first_response_body_after_ms.is_none());
+        assert!(record.first_token_after_ms.is_none());
+        assert!(record.upstream_http_status.is_none());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
+    });
+}
+
+#[test]
+fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Raw {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            content_type: Some("application/json".to_string()),
+            content_encoding: None,
+            body: br#"{"error":{"message":"raw-provider-secret"}}"#.to_vec(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, false, &fixture.error.downstream_request)
+            .await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let request_id = assert_downstream_request_identity(&response);
+        let downstream_body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("upstream status error response should be readable");
+        assert!(!downstream_body.is_empty());
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("upstream status error should persist one RequestRecord");
+
+        assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(record.terminal_stage, ExecutionStage::UpstreamResponse);
+        assert_eq!(record.upstream_http_status, Some(429));
+        assert_eq!(record.error_http_status, Some(429));
+        assert!(
+            record
+                .error_summary
+                .as_deref()
+                .is_some_and(|summary| !summary.contains("raw-provider-secret"))
+        );
+        assert!(record.upstream_request_sent_after_ms.is_some());
+        assert!(record.upstream_response_headers_after_ms.is_some());
+        assert!(record.upstream_first_body_chunk_after_ms.is_some());
+        assert!(record.first_response_body_after_ms.is_none());
+        assert!(record.first_token_after_ms.is_none());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell() {
+    let target_fixtures = [
+        ("openai", openai_target_fixtures()),
+        ("responses", responses_target_fixtures()),
+        ("anthropic", anthropic_target_fixtures()),
+        ("gemini", gemini_target_fixtures()),
+    ];
+
+    for (upstream_name, fixtures) in target_fixtures {
+        for (downstream_name, fixture) in fixtures {
+            let cell_name = format!("{downstream_name}-to-{upstream_name}-request-record");
+            let assertion_name = cell_name.clone();
+            run_case(&cell_name, move |context| async move {
+                let cell_name = assertion_name;
+                let upstream = TestUpstream::spawn(ScriptedReply::Json {
+                    status: StatusCode::OK,
+                    body: fixture.non_stream.upstream_response.clone(),
+                })
+                .await;
+                let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+                let sink = router.install_recording_persisted_sink();
+
+                let response = router
+                    .send(&fixture, false, &fixture.request.downstream)
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK, "{cell_name}");
+                let request_id = assert_downstream_request_identity(&response);
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("matrix response should be readable");
+                sink.wait_for_count(1).await;
+                router.app_state.flush_request_records().await;
+                let record = RequestRecordRepository::get_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("matrix cell should persist one RequestRecord");
+
+                let upstream_protocol =
+                    upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+                let expected_selection_reason = match (fixture.protocol, upstream_protocol) {
+                    (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
+                    | (DownstreamProtocol::Responses, UpstreamProtocol::Responses)
+                    | (DownstreamProtocol::Anthropic, UpstreamProtocol::Anthropic)
+                    | (DownstreamProtocol::Gemini, UpstreamProtocol::Gemini) => "protocol_match",
+                    _ => "provider_default_transform",
+                };
+
+                assert_eq!(
+                    record.operation,
+                    RequestOperation::Generation,
+                    "{cell_name}"
+                );
+                assert_eq!(record.downstream_protocol, fixture.protocol, "{cell_name}");
+                assert_eq!(
+                    record.stream_mode,
+                    RequestStreamMode::NonStreaming,
+                    "{cell_name}"
+                );
+                assert_eq!(record.status, RequestRecordStatus::Success, "{cell_name}");
+                assert_eq!(
+                    record.terminal_stage,
+                    ExecutionStage::DownstreamSend,
+                    "{cell_name}"
+                );
+                assert_eq!(
+                    record.visibility,
+                    ResponseVisibility::HeadersCommitted,
+                    "{cell_name}"
+                );
+                assert_eq!(
+                    record.requested_model_name.as_deref(),
+                    Some(router.requested_model().as_str()),
+                    "{cell_name}"
+                );
+                assert_eq!(record.provider_id, Some(router.provider_id), "{cell_name}");
+                assert_eq!(record.model_id, Some(router.model_id), "{cell_name}");
+                assert_eq!(record.source_id, Some(router.source_id), "{cell_name}");
+                assert_eq!(
+                    record.source_profile_type.as_ref(),
+                    Some(&fixture.profile_type),
+                    "{cell_name}"
+                );
+                assert_eq!(
+                    record.upstream_protocol,
+                    Some(upstream_protocol),
+                    "{cell_name}"
+                );
+                assert_eq!(
+                    record.source_selection_reason.as_deref(),
+                    Some(expected_selection_reason),
+                    "{cell_name}"
+                );
+                assert_eq!(
+                    record.provider_key_id,
+                    Some(router.provider_key_id),
+                    "{cell_name}"
+                );
+                assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
+                assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
+                assert_eq!(record.upstream_method.as_deref(), Some("POST"));
+                assert!(record.upstream_request_url.is_some(), "{cell_name}");
+                assert_eq!(record.upstream_http_status, Some(200), "{cell_name}");
+                assert_eq!(upstream.requests().await.len(), 1, "{cell_name}");
+                assert_eq!(sink.contexts.lock().await.len(), 1, "{cell_name}");
+                upstream.shutdown().await;
+            });
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a destructive dedicated PostgreSQL 17 database"]
+fn postgres_proxy_persists_request_record_by_canonical_id() {
+    const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
+    const POSTGRES_SMOKE_DATABASE: &str = "cyder_r1_migration_smoke";
+    let database_url = std::env::var(POSTGRES_SMOKE_URL_ENV).unwrap_or_else(|_| {
+        panic!("{POSTGRES_SMOKE_URL_ENV} must point to the dedicated PostgreSQL smoke database")
+    });
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &database_url,
+        POSTGRES_SMOKE_DATABASE,
+        "postgres",
+    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("PostgreSQL proxy integration runtime should build");
+    runtime.block_on(async move {
+        let fixture = fixtures()
+            .into_iter()
+            .find(|(name, _)| *name == "openai")
+            .map(|(_, fixture)| fixture)
+            .expect("OpenAI fixture");
+        let context = TestDatabase::new_postgres(&database_url).await;
+        let upstream =
+            TestUpstream::spawn_json(StatusCode::OK, fixture.non_stream.upstream_response.clone())
+                .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = canonical_request_id(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("PostgreSQL proxy response should drain");
+        router.app_state.flush_request_records().await;
+
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("PostgreSQL proxy request should persist by canonical request ID");
+        assert_request_record_common(&router, &fixture, &record);
+        assert_eq!(record.status, RequestRecordStatus::Success);
+        assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+        assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
+        assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_generation_routes_persist_typed_metadata_for_every_protocol_and_alias() {
+    for (name, fixture) in fixtures() {
+        run_case(name, move |context| async move {
+            let upstream = TestUpstream::spawn(ScriptedReply::Json {
+                status: StatusCode::OK,
+                body: fixture.non_stream.upstream_response.clone(),
+            })
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            let sink = router.install_recording_persisted_sink();
+            let paths = match fixture.protocol {
+                DownstreamProtocol::Openai => vec![
+                    "/openai/chat/completions".to_string(),
+                    "/openai/v1/chat/completions".to_string(),
+                ],
+                DownstreamProtocol::Responses => vec![
+                    "/responses/responses".to_string(),
+                    "/responses/v1/responses".to_string(),
+                ],
+                DownstreamProtocol::Anthropic => vec![
+                    "/anthropic/messages".to_string(),
+                    "/anthropic/v1/messages".to_string(),
+                ],
+                DownstreamProtocol::Gemini => vec![
+                    "/gemini/models/$REQUESTED_MODEL:generateContent".to_string(),
+                    "/gemini/v1/models/$REQUESTED_MODEL:generateContent".to_string(),
+                    "/gemini/v1beta/models/$REQUESTED_MODEL:generateContent".to_string(),
+                ],
+            };
+
+            for path in &paths {
+                let mut route_fixture = fixture.clone();
+                route_fixture.downstream_path = path.clone();
+                let response = router
+                    .send(&route_fixture, false, &route_fixture.request.downstream)
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK, "{name}: {path}");
+                let request_id = assert_downstream_request_identity(&response);
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("generation alias response should be readable");
+                router.app_state.flush_request_records().await;
+                let record = RequestRecordRepository::get_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("generation alias should persist one RequestRecord");
+                assert_eq!(record.operation, RequestOperation::Generation, "{path}");
+                assert_eq!(record.downstream_protocol, fixture.protocol, "{path}");
+                assert_eq!(
+                    record.stream_mode,
+                    RequestStreamMode::NonStreaming,
+                    "{path}"
+                );
+                assert_eq!(record.status, RequestRecordStatus::Success, "{path}");
+            }
+
+            sink.wait_for_count(paths.len()).await;
+            assert_eq!(sink.contexts.lock().await.len(), paths.len());
+            assert_eq!(upstream.requests().await.len(), paths.len());
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
+fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_alias() {
+    let fixture = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .map(|(_, fixture)| fixture)
+        .expect("openai fixture");
+    run_case("task-5-embedding-aliases", {
+        let fixture = fixture.clone();
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                json!({
+                    "object": "list",
+                    "data": [],
+                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                }),
+            )
+            .await;
+            let router = RouterFixture::new_with_model_kind(
+                context,
+                &fixture,
+                &upstream.base_url,
+                ModelKind::Embedding,
+            )
+            .await;
+            router
+                .update_source_operation(UpdateUpstreamSourceData {
+                    embeddings_enabled: Some(true),
+                    updated_at: chrono::Utc::now().timestamp_millis(),
+                    ..UpdateUpstreamSourceData::test_defaults()
+                })
+                .await;
+            for path in ["/openai/embeddings", "/openai/v1/embeddings"] {
+                let response = router
+                    .send_raw_post(
+                        path.to_string(),
+                        json!({"model": router.requested_model(), "input": "hello"}),
+                        DownstreamAuth::Bearer,
+                    )
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                let request_id = canonical_request_id(&response);
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("embedding alias response should be readable");
+                router.app_state.flush_request_records().await;
+                let record = RequestRecordRepository::get_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("embedding alias should persist one RequestRecord");
+                assert_eq!(record.operation, RequestOperation::Embedding, "{path}");
+                assert_eq!(record.downstream_protocol, DownstreamProtocol::Openai);
+                assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
+                assert_eq!(record.status, RequestRecordStatus::Success);
+                assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+                assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
+                assert_eq!(record.provider_id, Some(router.provider_id));
+                assert_eq!(record.model_id, Some(router.model_id));
+                assert_eq!(record.source_id, Some(router.source_id));
+                assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+                assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Openai));
+                assert_eq!(record.upstream_http_status, Some(200));
+            }
+            assert_eq!(upstream.requests().await.len(), 2);
+            upstream.shutdown().await;
+        }
+    });
+
+    run_case("task-5-rerank-aliases", {
+        let fixture = fixture.clone();
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                json!({"results": [{"index": 0, "score": 0.9}]}),
+            )
+            .await;
+            let router = RouterFixture::new_with_model_kind(
+                context,
+                &fixture,
+                &upstream.base_url,
+                ModelKind::Rerank,
+            )
+            .await;
+            router
+                .replace_default_openai_profile_in_place(
+                    &upstream.base_url,
+                    UpstreamProfileType::OpenaiCompatible,
+                )
+                .await;
+            router
+                .update_source_operation(UpdateUpstreamSourceData {
+                    rerank_enabled: Some(true),
+                    updated_at: chrono::Utc::now().timestamp_millis(),
+                    ..UpdateUpstreamSourceData::test_defaults()
+                })
+                .await;
+            for path in ["/openai/rerank", "/openai/v1/rerank"] {
+                let response = router
+                    .send_raw_post(
+                        path.to_string(),
+                        json!({
+                            "model": router.requested_model(),
+                            "query": "hello",
+                            "documents": ["world"]
+                        }),
+                        DownstreamAuth::Bearer,
+                    )
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK, "{path}");
+                let request_id = canonical_request_id(&response);
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("rerank alias response should be readable");
+                router.app_state.flush_request_records().await;
+                let record = RequestRecordRepository::get_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("rerank alias should persist one RequestRecord");
+                assert_eq!(record.operation, RequestOperation::Rerank, "{path}");
+                assert_eq!(record.downstream_protocol, DownstreamProtocol::Openai);
+                assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
+                assert_eq!(record.status, RequestRecordStatus::Success);
+                assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+                assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
+                assert_eq!(record.provider_id, Some(router.provider_id));
+                assert_eq!(record.model_id, Some(router.model_id));
+                assert_eq!(record.source_id, Some(router.source_id));
+                assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+                assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Openai));
+                assert_eq!(record.upstream_http_status, Some(200));
+            }
+            assert_eq!(upstream.requests().await.len(), 2);
+            upstream.shutdown().await;
+        }
+    });
+
+    let gemini_fixture = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "gemini")
+        .map(|(_, fixture)| fixture)
+        .expect("gemini fixture");
+    run_case("task-5-count-tokens-aliases", move |context| async move {
+        let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"totalTokens": 1})).await;
+        let router = RouterFixture::new(context, &gemini_fixture, &upstream.base_url).await;
+        for version in [None, Some("v1"), Some("v1beta")] {
+            let prefix = version.map_or_else(|| "/gemini".to_string(), |v| format!("/gemini/{v}"));
+            let path = format!(
+                "{prefix}/models/{}:countTokens?key={}",
+                router.requested_model(),
+                router.downstream_key
+            );
+            let response = router
+                .send_raw_post(
+                    path.clone(),
+                    json!({"contents": [{"parts": [{"text": "hello"}]}]}),
+                    DownstreamAuth::Bearer,
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let request_id = canonical_request_id(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("CountTokens alias response should be readable");
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("CountTokens alias should persist one RequestRecord");
+            assert_eq!(record.operation, RequestOperation::CountTokens, "{path}");
+            assert_eq!(record.downstream_protocol, DownstreamProtocol::Gemini);
+            assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
+            assert_eq!(record.status, RequestRecordStatus::Success);
+            assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+            assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
+            assert_eq!(record.provider_id, Some(router.provider_id));
+            assert_eq!(record.model_id, Some(router.model_id));
+            assert_eq!(record.source_id, Some(router.source_id));
+            assert_eq!(record.provider_key_id, Some(router.provider_key_id));
+            assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Gemini));
+            assert_eq!(record.upstream_http_status, Some(200));
+        }
+        assert_eq!(upstream.requests().await.len(), 3);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_models_list_routes_persist_one_targetless_success_for_every_alias() {
+    let fixture = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .map(|(_, fixture)| fixture)
+        .expect("openai fixture");
+    run_case("task-5-models-list-aliases", move |context| async move {
+        let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"unexpected": true})).await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let sink = router.install_recording_persisted_sink();
+        let routes = [
+            (
+                "/openai/models",
+                DownstreamAuth::Bearer,
+                DownstreamProtocol::Openai,
+            ),
+            (
+                "/openai/v1/models",
+                DownstreamAuth::Bearer,
+                DownstreamProtocol::Openai,
+            ),
+            (
+                "/responses/models",
+                DownstreamAuth::Bearer,
+                DownstreamProtocol::Responses,
+            ),
+            (
+                "/responses/v1/models",
+                DownstreamAuth::Bearer,
+                DownstreamProtocol::Responses,
+            ),
+            (
+                "/anthropic/models",
+                DownstreamAuth::XApiKey,
+                DownstreamProtocol::Anthropic,
+            ),
+            (
+                "/anthropic/v1/models",
+                DownstreamAuth::XApiKey,
+                DownstreamProtocol::Anthropic,
+            ),
+            (
+                "/gemini/models",
+                DownstreamAuth::GeminiQuery,
+                DownstreamProtocol::Gemini,
+            ),
+            (
+                "/gemini/v1/models",
+                DownstreamAuth::GeminiQuery,
+                DownstreamProtocol::Gemini,
+            ),
+            (
+                "/gemini/v1beta/models",
+                DownstreamAuth::GeminiQuery,
+                DownstreamProtocol::Gemini,
+            ),
+        ];
+
+        for (path, auth, protocol) in routes {
+            let response = router.send_models(path, auth).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let request_id = canonical_request_id(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("Models List response should be readable");
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("Models List should persist exactly one RequestRecord");
+            assert_eq!(record.operation, RequestOperation::ModelsList, "{path}");
+            assert_eq!(record.downstream_protocol, protocol, "{path}");
+            assert_eq!(
+                record.stream_mode,
+                RequestStreamMode::NonStreaming,
+                "{path}"
+            );
+            assert_eq!(record.status, RequestRecordStatus::Success, "{path}");
+            assert_eq!(
+                record.terminal_stage,
+                ExecutionStage::DownstreamSend,
+                "{path}"
+            );
+            assert_eq!(
+                record.visibility,
+                ResponseVisibility::HeadersCommitted,
+                "{path}"
+            );
+            assert!(record.requested_model_name.is_none(), "{path}");
+            assert!(record.base_requested_model_name.is_none(), "{path}");
+            assert!(record.resolved_patch_suffix.is_none(), "{path}");
+            assert!(record.provider_id.is_none(), "{path}");
+            assert!(record.provider_key.is_none(), "{path}");
+            assert!(record.provider_name.is_none(), "{path}");
+            assert!(record.model_id.is_none(), "{path}");
+            assert!(record.model_name.is_none(), "{path}");
+            assert!(record.real_model_name.is_none(), "{path}");
+            assert!(record.model_kind.is_none(), "{path}");
+            assert!(record.source_id.is_none(), "{path}");
+            assert!(record.source_profile_type.is_none(), "{path}");
+            assert!(record.source_base_url.is_none(), "{path}");
+            assert!(record.upstream_protocol.is_none(), "{path}");
+            assert!(record.source_selection_reason.is_none(), "{path}");
+            assert!(record.provider_key_id.is_none(), "{path}");
+            assert!(record.upstream_method.is_none(), "{path}");
+            assert!(record.upstream_request_url.is_none(), "{path}");
+            assert!(record.upstream_http_status.is_none(), "{path}");
+            assert!(record.total_tokens.is_none(), "{path}");
+            assert!(record.estimated_cost_nanos.is_none(), "{path}");
+        }
+
+        sink.wait_for_count(routes.len()).await;
+        assert_eq!(sink.contexts.lock().await.len(), routes.len());
+        assert!(upstream.requests().await.is_empty());
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn unknown_extractor_and_invalid_gemini_action_paths_do_not_create_request_records() {
+    let fixture = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .map(|(_, fixture)| fixture)
+        .expect("openai fixture");
+    run_case("task-5-no-record-boundary", move |context| async move {
+        let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"unexpected": true})).await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let cases = [
+            (
+                Method::GET,
+                "/openai/v1/not-a-route".to_string(),
+                None,
+                Some(DownstreamAuth::Bearer),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                Method::GET,
+                "/openai/v1/models?invalid=%00".to_string(),
+                None,
+                Some(DownstreamAuth::Bearer),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                Method::POST,
+                format!(
+                    "/gemini/v1beta/models/{}:unsupported?key={}",
+                    router.requested_model(),
+                    router.downstream_key
+                ),
+                Some(json!({})),
+                Some(DownstreamAuth::Bearer),
+                StatusCode::BAD_REQUEST,
+            ),
+        ];
+
+        for (method, path, body, auth, expected_status) in cases {
+            let response = router.send_raw_method(method, path, body, auth).await;
+            assert_eq!(response.status(), expected_status);
+            let request_id = canonical_request_id(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("boundary rejection response should be readable");
+            router.app_state.flush_request_records().await;
+            assert!(
+                RequestRecordRepository::get_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .is_err(),
+                "pre-authentication route and extractor failures must not persist RequestRecord"
+            );
+        }
+        assert!(upstream.requests().await.is_empty());
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_stream_eof_finishes_success_once() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: GoldenEvent {
+                event: None,
+                data: Value::String("[DONE]".to_string()),
+            },
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let sink = router.install_recording_persisted_sink();
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("[DONE] should finish the stream cleanly");
+        assert_eq!(body, Bytes::from_static(b"data: [DONE]\n\n"));
+        dropped.wait().await;
+        sink.wait_for_count(1).await;
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("stream EOF should persist one RequestRecord");
+        assert_eq!(record.status, RequestRecordStatus::Success);
+        assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+        assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
+        assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
+        assert_eq!(sink.contexts.lock().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_stream_interruption_finishes_error_once() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::InterruptedSse {
+            first_event: fixture.cancellation.first_upstream_event.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let sink = router.install_recording_persisted_sink();
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let mut body = response.into_body().into_data_stream();
+        while let Some(frame) = timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("interrupted stream should terminate")
+        {
+            if frame.is_err() {
+                break;
+            }
+        }
+        sink.wait_for_count(1).await;
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("stream interruption should persist one RequestRecord");
+        assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(record.terminal_stage, ExecutionStage::UpstreamResponse);
+        assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
+        assert_eq!(
+            record.error_code.as_deref(),
+            Some("upstream_response_error")
+        );
+        assert_eq!(sink.contexts.lock().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_body_drop_finishes_cancelled_once() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: fixture.cancellation.first_upstream_event.clone(),
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let sink = router.install_recording_persisted_sink();
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let mut body = response.into_body().into_data_stream();
+        let first = timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("first stream frame deadline")
+            .expect("first stream frame")
+            .expect("first stream frame should be readable");
+        assert!(!first.is_empty());
+        drop(body);
+        dropped.wait().await;
+        sink.wait_for_count(1).await;
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("body drop should persist one RequestRecord");
+        assert_eq!(record.status, RequestRecordStatus::Cancelled);
+        assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+        assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
+        assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
+        assert_eq!(sink.contexts.lock().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_explicit_stream_cancellation_finishes_once() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: fixture.cancellation.first_upstream_event.clone(),
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let sink = router.install_recording_persisted_sink();
+        let cancellation = ProxyCancellationContext::new();
+
+        let response = router
+            .send_with_cancellation(
+                &fixture,
+                true,
+                &fixture.cancellation.downstream_request,
+                cancellation.clone(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let mut body = response.into_body().into_data_stream();
+        let first = timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("first stream frame deadline")
+            .expect("first stream frame")
+            .expect("first stream frame should be readable");
+        assert!(!first.is_empty());
+        cancellation.cancel_now("task 4 explicit cancellation");
+        let terminal = timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("cancelled stream should terminate");
+        assert!(terminal.is_none() || terminal.is_some_and(|frame| frame.is_err()));
+        dropped.wait().await;
+        sink.wait_for_count(1).await;
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("explicit cancellation should persist one RequestRecord");
+        assert_eq!(record.status, RequestRecordStatus::Cancelled);
+        assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+        assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
+        assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
+        assert_eq!(sink.contexts.lock().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_writer_rejection_does_not_change_non_stream_http_result() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .app_state
+            .infra
+            .close_and_drain_request_records()
+            .await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("writer rejection must not change the successful response body");
+        assert!(!body.is_empty());
+        assert!(
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id,)
+                .await
+                .is_err()
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_record_writer_rejection_does_not_change_sse_result() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: GoldenEvent {
+                event: None,
+                data: Value::String("[DONE]".to_string()),
+            },
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .app_state
+            .infra
+            .close_and_drain_request_records()
+            .await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("writer rejection must not change the successful SSE body");
+        assert_eq!(body, Bytes::from_static(b"data: [DONE]\n\n"));
+        dropped.wait().await;
+        assert!(
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id,)
+                .await
+                .is_err()
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -14050,7 +15489,7 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
                 1,
                 "{name}: first selection must call once"
             );
-            let first_log = router.wait_for_log(RequestStatus::Success).await;
+            let first_log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(first_log.source_id, Some(router.source_id));
             let expected_first_reason = match fixture.protocol {
                 DownstreamProtocol::Openai | DownstreamProtocol::Gemini => "protocol_match",
@@ -14128,18 +15567,18 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
                 _ => unreachable!(),
             }
             let second_log = router
-                .wait_for_log_for_source(alternate_source.id, RequestStatus::Success)
+                .wait_for_record_for_source(alternate_source.id, RequestRecordStatus::Success)
                 .await;
             assert_eq!(second_log.source_id, Some(alternate_source.id));
             assert_eq!(
-                second_log.source_profile_type_snapshot,
+                second_log.source_profile_type,
                 Some(alternate_profile),
-                "{name}: request log must retain the selected Source profile"
+                "{name}: RequestRecord must retain the selected Source profile"
             );
             assert_eq!(
                 second_log.source_selection_reason.as_deref(),
                 Some("provider_default_transform"),
-                "{name}: request log must persist the provider default selection reason"
+                "{name}: RequestRecord must persist the provider default selection reason"
             );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -14172,7 +15611,7 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
             );
             assert!(router.provider_name.starts_with("Zen Provider"));
             assert_eq!(router.model_name, "zen-chat");
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             let expected_reason = match fixture.protocol {
                 DownstreamProtocol::Openai | DownstreamProtocol::Gemini => "protocol_match",
                 DownstreamProtocol::Responses | DownstreamProtocol::Anthropic => {
@@ -14215,7 +15654,7 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
             .await
             .expect("exact Source response should be consumed");
         assert_eq!(upstream.requests().await.len(), 1);
-        router.wait_for_log(RequestStatus::Success).await;
+        router.wait_for_record(RequestRecordStatus::Success).await;
         router.wait_for_api_key_lease_release().await;
 
         let mutation_time = chrono::Utc::now().timestamp_millis();
@@ -14352,6 +15791,7 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
 
         let assert_configuration_failure = |response: Response<Body>| async {
             assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let request_id = canonical_request_id(&response);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("configuration failure body should be readable");
@@ -14361,6 +15801,7 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
                 downstream_error_code(&body, fixture.protocol),
                 Some("provider_configuration_error")
             );
+            request_id
         };
 
         replace_for_model(
@@ -14379,12 +15820,16 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .invalidate_provider(router.provider_id, Some(&router.provider_key))
             .await
             .expect("singleton explicit Source should invalidate the cache");
-        assert_configuration_failure(
+        let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
                 .await,
         )
         .await;
+        router.app_state.flush_request_records().await;
+        RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+            .await
+            .expect("singleton explicit Source failure should persist by canonical request ID");
 
         replace_for_model(
             &router.app_state.database,
@@ -14399,12 +15844,16 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .invalidate_provider(router.provider_id, Some(&router.provider_key))
             .await
             .expect("explicit empty Source Config should invalidate the cache");
-        assert_configuration_failure(
+        let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
                 .await,
         )
         .await;
+        router.app_state.flush_request_records().await;
+        RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+            .await
+            .expect("empty explicit Source failure should persist by canonical request ID");
 
         replace_for_model(
             &router.app_state.database,
@@ -14437,12 +15886,16 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .invalidate_provider(router.provider_id, Some(&router.provider_key))
             .await
             .expect("disabled model default should invalidate the cache");
-        assert_configuration_failure(
+        let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
                 .await,
         )
         .await;
+        router.app_state.flush_request_records().await;
+        RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+            .await
+            .expect("disabled explicit Source failure should persist by canonical request ID");
 
         UpstreamSource::delete(
             &router.app_state.database,
@@ -14457,12 +15910,16 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .invalidate_provider(router.provider_id, Some(&router.provider_key))
             .await
             .expect("deleted model default should invalidate the cache");
-        assert_configuration_failure(
+        let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
                 .await,
         )
         .await;
+        router.app_state.flush_request_records().await;
+        RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+            .await
+            .expect("deleted explicit Source failure should persist by canonical request ID");
 
         assert!(
             upstream.requests().await.is_empty(),
@@ -14530,7 +15987,7 @@ fn direct_execution_model_default_selection_reason_is_persisted_after_flush() {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].path, "/v1/responses");
         let log = router
-            .wait_for_log_for_source(model_default_source.id, RequestStatus::Success)
+            .wait_for_record_for_source(model_default_source.id, RequestRecordStatus::Success)
             .await;
         assert_eq!(
             log.source_selection_reason.as_deref(),
@@ -14632,15 +16089,15 @@ fn ollama_openai_compatible_recipe_targets_v1_chat_with_placeholder_bearer() {
             Some("Bearer ollama-local")
         );
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.upstream_protocol, Some(UpstreamProtocol::Openai));
         assert_eq!(
-            log.source_profile_type_snapshot,
+            log.source_profile_type,
             Some(UpstreamProfileType::OpenaiCompatible)
         );
-        assert_eq!(log.model_kind_snapshot, Some(ModelKind::Chat));
-        assert_usage(&log, &fixture.usage);
-        let serialized_log = serde_json::to_string(&log).expect("request log should serialize");
+        assert_eq!(log.model_kind, Some(ModelKind::Chat));
+        assert_request_record_usage(&log, &fixture.usage);
+        let serialized_log = serde_json::to_string(&log).expect("RequestRecord should serialize");
         assert!(!serialized_log.contains("ollama-local"));
         assert!(!serialized_log.contains("ollama-openai-compatible"));
         router.wait_for_api_key_lease_release().await;
@@ -14708,14 +16165,14 @@ fn ollama_openai_compatible_recipe_streams_v1_chat_once() {
                 .expect("OpenAI-compatible stream request should be JSON");
             assert_eq!(upstream_body["stream"], true);
 
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.upstream_protocol, Some(UpstreamProtocol::Openai));
             assert_eq!(
-                log.source_profile_type_snapshot,
+                log.source_profile_type,
                 Some(UpstreamProfileType::OpenaiCompatible)
             );
-            assert!(log.is_stream);
-            assert_usage(&log, &fixture.usage);
+            assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
+            assert_request_record_usage(&log, &fixture.usage);
             let serialized_log = serde_json::to_string(&log).expect("stream log should serialize");
             assert!(!serialized_log.contains("ollama-local"));
             router.wait_for_api_key_lease_release().await;
@@ -14799,15 +16256,15 @@ fn ollama_openai_compatible_recipe_targets_v1_embeddings_once() {
             assert_eq!(upstream_body["input"], request["input"]);
             assert_eq!(upstream_body["encoding_format"], "float");
 
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.upstream_protocol, Some(UpstreamProtocol::Openai));
             assert_eq!(
-                log.source_profile_type_snapshot,
+                log.source_profile_type,
                 Some(UpstreamProfileType::OpenaiCompatible)
             );
-            assert_eq!(log.model_kind_snapshot, Some(ModelKind::Embedding));
+            assert_eq!(log.model_kind, Some(ModelKind::Embedding));
             assert_eq!(log.total_input_tokens, Some(6));
-            assert_eq!(log.total_output_tokens, None);
+            assert_eq!(log.total_output_tokens, Some(0));
             assert_eq!(log.total_tokens, Some(6));
             let serialized_log =
                 serde_json::to_string(&log).expect("embedding log should serialize");
@@ -14917,11 +16374,11 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
                 }
             }
 
-            let log = router.wait_for_log(RequestStatus::Success).await;
-            assert_eq!(log.model_kind_snapshot, Some(ModelKind::Embedding));
-            assert_eq!(log.source_profile_type_snapshot, Some(profile_type));
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_eq!(log.model_kind, Some(ModelKind::Embedding));
+            assert_eq!(log.source_profile_type, Some(profile_type));
             assert_eq!(log.total_input_tokens, Some(6));
-            assert_eq!(log.total_output_tokens, None);
+            assert_eq!(log.total_output_tokens, Some(0));
             assert_eq!(log.total_tokens, Some(6));
             assert_eq!(log.estimated_cost_nanos, Some(112));
             assert_eq!(log.cost_catalog_id, Some(catalog_id));
@@ -14986,19 +16443,25 @@ fn embeddings_without_usage_bill_only_the_successful_invocation_without_estimati
             .await;
 
         assert_eq!(response.status(), StatusCode::OK);
+        let request_id = canonical_request_id(&response);
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("embedding response should be readable");
         assert_eq!(upstream.requests().await.len(), 1);
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_eq!(log.total_input_tokens, None);
-        assert_eq!(log.total_output_tokens, None);
-        assert_eq!(log.total_tokens, None);
-        assert_eq!(log.estimated_cost_nanos, Some(100));
-        assert_eq!(log.cost_catalog_id, Some(catalog_id));
-        assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("successful embedding should persist RequestRecord");
+        assert_eq!(record.total_input_tokens, None);
+        assert_eq!(record.total_output_tokens, None);
+        assert_eq!(record.total_tokens, None);
+        assert_eq!(record.estimated_cost_nanos, Some(100));
+        assert_eq!(record.cost_catalog_id, Some(catalog_id));
+        assert_eq!(record.cost_catalog_version_id, Some(catalog_version_id));
         let snapshot: CostSnapshot = serde_json::from_str(
-            log.cost_snapshot_json
+            record
+                .cost_snapshot_json
                 .as_deref()
                 .expect("request-fee-only snapshot should persist"),
         )
@@ -15044,7 +16507,7 @@ fn chat_without_usage_records_an_unmatched_invocation_when_the_catalog_has_no_co
                 .await
                 .expect("chat response should be readable");
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_input_tokens, None);
             assert_eq!(log.total_output_tokens, None);
             assert_eq!(log.total_tokens, None);
@@ -15139,11 +16602,8 @@ fn invalid_embeddings_requests_are_rejected_before_credentials_and_network() {
             assert!(!String::from_utf8_lossy(&response_body).contains("private-payload-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("invalid_request_error")
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
             upstream.shutdown().await;
         });
     }
@@ -15185,7 +16645,7 @@ fn embeddings_upstream_errors_are_single_call_and_release_the_lease() {
             .await
             .expect("embeddings error response should be readable");
         assert_eq!(upstream.requests().await.len(), 1);
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.upstream_http_status, Some(429));
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
@@ -15253,14 +16713,11 @@ fn embeddings_cancellation_closes_the_upstream_and_logs_one_terminal_request() {
             .expect("cancellation response should be readable");
         dropped.wait().await;
         assert_eq!(upstream.requests().await.len(), 1);
-        let log = router.wait_for_log(RequestStatus::Cancelled).await;
-        assert_eq!(
-            log.final_error_code.as_deref(),
-            Some("client_cancelled_error")
-        );
+        let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+        assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
         assert_eq!(log.upstream_http_status, Some(200));
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -15349,10 +16806,10 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
             }
         }
 
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert_eq!(log.model_kind_snapshot, Some(ModelKind::Rerank));
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_eq!(log.model_kind, Some(ModelKind::Rerank));
         assert_eq!(
-            log.source_profile_type_snapshot,
+            log.source_profile_type,
             Some(UpstreamProfileType::OpenaiCompatible)
         );
         assert_eq!(log.total_input_tokens, None);
@@ -15432,9 +16889,9 @@ fn rerank_requires_an_enabled_compatible_source_before_credential_decryption() {
             );
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty());
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("unsupported_capability_error")
             );
             upstream.shutdown().await;
@@ -15494,7 +16951,7 @@ fn compatible_rerank_errors_and_success_body_limits_are_bounded_single_calls() {
                     ..UpdateUpstreamSourceData::test_defaults()
                 })
                 .await;
-            let (catalog_id, _catalog_version_id) =
+            let (_catalog_id, _catalog_version_id) =
                 router.attach_cost_catalog(Some(37), Some(2)).await;
             if upstream_status.is_success() {
                 router
@@ -15519,13 +16976,13 @@ fn compatible_rerank_errors_and_success_body_limits_are_bounded_single_calls() {
                 .await
                 .expect("rerank failure response should be readable");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(log.final_error_code.as_deref(), Some(expected_code));
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some(expected_code));
             assert_eq!(
                 log.upstream_http_status,
                 Some(i32::from(upstream_status.as_u16()))
             );
-            assert_eq!(log.cost_catalog_id, Some(catalog_id));
+            assert_eq!(log.cost_catalog_id, None);
             assert_eq!(log.estimated_cost_nanos, None);
             assert_eq!(log.cost_catalog_version_id, None);
             assert_eq!(log.cost_snapshot_json, None);
@@ -15570,7 +17027,8 @@ fn compatible_rerank_cancellation_closes_the_upstream_and_releases_resources() {
                 ..UpdateUpstreamSourceData::test_defaults()
             })
             .await;
-        let (catalog_id, _catalog_version_id) = router.attach_cost_catalog(Some(37), Some(2)).await;
+        let (_catalog_id, _catalog_version_id) =
+            router.attach_cost_catalog(Some(37), Some(2)).await;
         let cancellation = ProxyCancellationContext::new();
         let cancellation_trigger = cancellation.clone();
         let captured = Arc::clone(&upstream.captured);
@@ -15614,17 +17072,14 @@ fn compatible_rerank_cancellation_closes_the_upstream_and_releases_resources() {
             .expect("rerank cancellation response should be readable");
         dropped.wait().await;
         assert_eq!(upstream.requests().await.len(), 1);
-        let log = router.wait_for_log(RequestStatus::Cancelled).await;
-        assert_eq!(
-            log.final_error_code.as_deref(),
-            Some("client_cancelled_error")
-        );
-        assert_eq!(log.cost_catalog_id, Some(catalog_id));
+        let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+        assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
+        assert_eq!(log.cost_catalog_id, None);
         assert_eq!(log.estimated_cost_nanos, None);
         assert_eq!(log.cost_catalog_version_id, None);
         assert_eq!(log.cost_snapshot_json, None);
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -15662,7 +17117,7 @@ fn direct_execution_client_identity_http_persists_normalized_forwarded_ip() {
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("successful response body should be consumed before log assertion");
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.client_ip.as_deref(), Some("198.51.100.42"));
         upstream.shutdown().await;
     });
@@ -15709,16 +17164,54 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("successful stream should persist one RequestRecord");
+            assert_eq!(record.status, RequestRecordStatus::Success, "{name}");
+            assert_eq!(record.stream_mode, RequestStreamMode::Streaming, "{name}");
+            assert_eq!(record.provider_id, Some(router.provider_id), "{name}");
+            assert_eq!(record.model_id, Some(router.model_id), "{name}");
+            assert_eq!(record.source_id, Some(router.source_id), "{name}");
             assert_eq!(
-                log.request_id, request_id,
-                "{name}: stream response and persisted canonical request id"
+                record.provider_key_id,
+                Some(router.provider_key_id),
+                "{name}"
             );
-            assert_log_common(&router, &fixture, &log);
-            assert_log_timing_order(&log);
-            assert!(log.first_token_at.is_some(), "{name}: stream TTFT sample");
-            assert!(log.is_stream, "{name}: log should be streaming");
-            assert_usage(&log, &fixture.usage);
+            let sent = record
+                .upstream_request_sent_after_ms
+                .expect("stream send timing");
+            let headers = record
+                .upstream_response_headers_after_ms
+                .expect("stream headers timing");
+            let upstream_body = record
+                .upstream_first_body_chunk_after_ms
+                .expect("stream upstream body timing");
+            let response_body = record
+                .first_response_body_after_ms
+                .expect("stream downstream body timing");
+            let first_token = record.first_token_after_ms.expect("stream TTFT timing");
+            assert!(sent <= headers, "{name}");
+            assert!(headers <= upstream_body, "{name}");
+            assert!(sent <= response_body, "{name}");
+            assert!(response_body <= first_token, "{name}");
+            assert!(first_token <= record.total_duration_ms, "{name}");
+            assert_eq!(
+                record.total_input_tokens,
+                Some(i64::from(fixture.usage.input)),
+                "{name}"
+            );
+            assert_eq!(
+                record.total_output_tokens,
+                Some(i64::from(fixture.usage.output)),
+                "{name}"
+            );
+            assert_eq!(
+                record.total_tokens,
+                Some(i64::from(fixture.usage.total)),
+                "{name}"
+            );
             upstream.shutdown().await;
         });
     }
@@ -15885,7 +17378,7 @@ fn all_public_downstream_reasoning_controls_reach_the_responses_target() {
             assert!(!serialized.contains("display"), "{name}");
             assert!(!serialized.contains("includeThoughts"), "{name}");
 
-            let log = router.wait_for_log(RequestStatus::Success).await;
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.reasoning_tokens, Some(2), "{name}");
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -15941,14 +17434,14 @@ fn responses_target_rejects_reasoning_conflicts_before_credentials() {
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
             let log = router
-                .wait_for_log_for_source(router.source_id, RequestStatus::Error)
+                .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
                 .await;
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_MARKER),
-                "{name}: private reasoning control must not enter Request Log"
+                "{name}: private reasoning control must not enter RequestRecord"
             );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -16022,7 +17515,7 @@ fn gemini_stream_preserves_openai_reasoning_as_native_thought_parts() {
             event.data.pointer("/candidates/0/content/parts/0/text") == Some(&json!("baseline "))
         }));
         router
-            .wait_for_log_for_source(source_id, RequestStatus::Success)
+            .wait_for_record_for_source(source_id, RequestRecordStatus::Success)
             .await;
         upstream.shutdown().await;
     });
@@ -16229,7 +17722,7 @@ fn all_public_downstream_multimodal_inputs_reach_the_responses_target() {
             assert!(!serialized.contains("file_data: "), "{name}");
             assert!(!serialized.contains("displayName"), "{name}");
 
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -16469,17 +17962,17 @@ fn responses_target_rejects_all_unportable_media_before_credentials() {
                 );
                 assert!(upstream.requests().await.is_empty(), "{case_name}");
                 let log = router
-                    .wait_for_log_for_source(router.source_id, RequestStatus::Error)
+                    .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
                     .await;
                 assert!(
-                    !log.final_error_message
+                    !log.error_summary
                         .as_deref()
                         .unwrap_or_default()
                         .contains(PRIVATE_MARKER),
-                    "{case_name}: private media must not enter Request Log"
+                    "{case_name}: private media must not enter RequestRecord"
                 );
                 router.wait_for_api_key_lease_release().await;
-                assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+                assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
             });
         }
@@ -16669,7 +18162,7 @@ fn all_public_downstream_structured_outputs_reach_the_responses_target() {
                 assert!(!format["schema"].to_string().contains("propertyOrdering"));
             }
 
-            router.wait_for_log(RequestStatus::Success).await;
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -16894,7 +18387,7 @@ fn assert_responses_advanced_cell(
                 assert!(body["text"]["format"]["name"].is_string());
             }
         }
-        router.wait_for_log(RequestStatus::Success).await;
+        router.wait_for_record(RequestRecordStatus::Success).await;
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -17342,14 +18835,14 @@ fn responses_target_rejects_invalid_or_forced_nonportable_tools_before_credentia
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
             let log = router
-                .wait_for_log_for_source(router.source_id, RequestStatus::Error)
+                .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
                 .await;
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_MARKER),
-                "{name}: private tool payload must not enter Request Log"
+                "{name}: private tool payload must not enter RequestRecord"
             );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -17402,14 +18895,14 @@ fn responses_target_rejects_invalid_or_forced_nonportable_tools_before_credentia
             );
             assert!(upstream.requests().await.is_empty(), "{name}");
             let log = router
-                .wait_for_log_for_source(router.source_id, RequestStatus::Error)
+                .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
                 .await;
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(PRIVATE_MARKER),
-                "{name}: private nonportable payload must not enter Request Log"
+                "{name}: private nonportable payload must not enter RequestRecord"
             );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -17671,17 +19164,17 @@ fn responses_target_rejects_invalid_structured_outputs_before_credentials() {
                 );
                 assert!(upstream.requests().await.is_empty(), "{case_name}");
                 let log = router
-                    .wait_for_log_for_source(router.source_id, RequestStatus::Error)
+                    .wait_for_record_for_source(router.source_id, RequestRecordStatus::Error)
                     .await;
                 assert!(
-                    !log.final_error_message
+                    !log.error_summary
                         .as_deref()
                         .unwrap_or_default()
                         .contains(PRIVATE_MARKER),
-                    "{case_name}: schema must not enter Request Log"
+                    "{case_name}: schema must not enter RequestRecord"
                 );
                 router.wait_for_api_key_lease_release().await;
-                assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+                assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
             });
         }
@@ -17722,12 +19215,12 @@ fn all_public_downstreams_insert_openai_stream_usage_on_the_final_target() {
                 .expect("stream response should complete");
             if status != StatusCode::OK {
                 let log = router
-                    .wait_for_log_for_source(source_id, RequestStatus::Error)
+                    .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
                     .await;
                 panic!(
                     "{name}: status={status}, response={}, operator={:?}",
                     String::from_utf8_lossy(&response_body),
-                    log.final_error_message
+                    log.error_summary
                 );
             }
             assert_eq!(
@@ -17840,7 +19333,7 @@ fn successful_stream_without_upstream_usage_keeps_tokens_unknown() {
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("stream response should complete");
-        let log = router.wait_for_log(RequestStatus::Success).await;
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.total_input_tokens, None);
         assert_eq!(log.total_output_tokens, None);
         assert_eq!(log.total_tokens, None);
@@ -17890,11 +19383,8 @@ fn four_public_protocols_reject_sse_encoding_before_headers() {
                 captured[0].headers.get("accept-encoding").unwrap(),
                 "identity"
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("upstream_response_error")
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
             assert_eq!(log.upstream_http_status, Some(200));
             assert_single_persisted_terminal_fact(
                 &persisted_sink,
@@ -17903,7 +19393,7 @@ fn four_public_protocols_reject_sse_encoding_before_headers() {
             )
             .await;
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{name}");
+            assert_eq!(router.request_records().await.len(), 1, "{name}");
             upstream.shutdown().await;
         });
     }
@@ -17966,11 +19456,11 @@ fn four_public_protocols_emit_one_native_terminal_on_cross_wire_stream_decode_fa
             dropped.wait().await;
 
             let log = router
-                .wait_for_log_for_source(source_id, RequestStatus::Error)
+                .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
                 .await;
             assert_eq!(log.request_id, request_id, "{name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{name}"
             );
@@ -18058,10 +19548,10 @@ fn cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_res
         dropped.wait().await;
 
         let log = router
-            .wait_for_log_for_source(source_id, RequestStatus::Error)
+            .wait_for_record_for_source(source_id, RequestRecordStatus::Error)
             .await;
         assert_eq!(log.request_id, request_id);
-        assert_eq!(log.final_error_code.as_deref(), Some(CODE));
+        assert_eq!(log.error_code.as_deref(), Some(CODE));
         assert_eq!(
             log.source_selection_reason.as_deref(),
             Some("provider_default_transform")
@@ -18141,12 +19631,9 @@ fn four_public_protocols_terminate_body_on_sse_parser_failure() {
             );
             dropped.wait().await;
 
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.request_id, request_id, "{name}");
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("upstream_response_error")
-            );
+            assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
             assert_eq!(log.upstream_http_status, Some(200));
             assert_single_persisted_terminal_fact(
                 &persisted_sink,
@@ -18155,7 +19642,7 @@ fn four_public_protocols_terminate_body_on_sse_parser_failure() {
             )
             .await;
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{name}");
+            assert_eq!(router.request_records().await.len(), 1, "{name}");
             assert_eq!(upstream.requests().await.len(), 1, "{name}: no retry");
             upstream.shutdown().await;
         });
@@ -18265,11 +19752,8 @@ fn direct_execution_sse_resource_limits_finalize_once() {
                 "{case_name}"
             );
             dropped.wait().await;
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("upstream_response_error")
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
             assert_single_persisted_terminal_fact(
                 &persisted_sink,
                 ExecutionStage::UpstreamResponse,
@@ -18277,7 +19761,7 @@ fn direct_execution_sse_resource_limits_finalize_once() {
             )
             .await;
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{case_name}");
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
@@ -18313,10 +19797,10 @@ fn direct_execution_sse_eof_residual_is_discarded() {
             .await
             .expect("EOF residual should be discarded without failing the stream");
         assert_eq!(parse_downstream_events(fixture.protocol, &body).len(), 1);
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert!(log.final_error_code.is_none());
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert!(log.error_code.is_none());
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -18349,10 +19833,10 @@ fn direct_execution_openai_done_closes_upstream_and_finalizes_once() {
             .expect("[DONE] should terminate the downstream stream cleanly");
         assert_eq!(body, Bytes::from_static(b"data: [DONE]\n\n"));
         dropped.wait().await;
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert!(log.final_error_code.is_none());
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert!(log.error_code.is_none());
         router.wait_for_api_key_lease_release().await;
-        assert_eq!(router.request_logs().await.len(), 1);
+        assert_eq!(router.request_records().await.len(), 1);
         let contexts = persisted_sink.contexts.lock().await;
         assert_eq!(contexts.len(), 1);
         drop(contexts);
@@ -18389,8 +19873,8 @@ fn direct_execution_stream_emits_one_event_per_downstream_body_chunk() {
             body_chunks += 1;
         }
         assert_eq!(body_chunks, fixture.stream.downstream_events.len());
-        let log = router.wait_for_log(RequestStatus::Success).await;
-        assert!(log.final_error_code.is_none());
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert!(log.error_code.is_none());
         upstream.shutdown().await;
     });
 }
@@ -18435,24 +19919,20 @@ fn direct_execution_regression_upstream_429_is_authentic_logged_and_never_retrie
                 &router.requested_model(),
                 &request_id,
             );
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
                 log.request_id, request_id,
                 "{name}: error response and persisted canonical request id"
             );
-            assert_log_common(&router, &fixture, &log);
+            assert_request_record_common(&router, &fixture, &log);
             assert_eq!(log.upstream_http_status, Some(429));
+            assert_eq!(log.error_code.as_deref(), Some("upstream_rate_limit_error"));
             assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("upstream_rate_limit_error")
+                log.error_summary.as_deref(),
+                downstream_error_message(&body)
             );
             assert!(
-                log.final_error_message
-                    .as_deref()
-                    .is_some_and(|message| message.contains("JSON error body with a message field"))
-            );
-            assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains("baseline throttled")
@@ -18507,15 +19987,15 @@ fn direct_execution_repeated_upstream_failures_never_create_cross_request_gating
             );
             router.wait_for_api_key_lease_release().await;
 
-            let logs = router.request_logs().await;
+            let logs = router.request_records().await;
             assert_eq!(
                 logs.len(),
                 attempt + 1,
                 "attempt {attempt} should persist exactly one request-level log"
             );
             assert!(logs.iter().all(|log| {
-                log.overall_status == RequestStatus::Error
-                    && log.final_error_code.as_deref() == Some("upstream_rate_limit_error")
+                log.status == RequestRecordStatus::Error
+                    && log.error_code.as_deref() == Some("upstream_rate_limit_error")
                     && log.upstream_http_status == Some(429)
             }));
         }
@@ -18776,9 +20256,9 @@ fn explicit_upstream_statuses_preserve_json_text_binary_empty_and_truncated_bodi
             }
 
             assert_eq!(upstream.requests().await.len(), 1, "{}", case.name);
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some(case.downstream_code),
                 "{}",
                 case.name
@@ -18799,15 +20279,15 @@ fn explicit_upstream_statuses_preserve_json_text_binary_empty_and_truncated_bodi
                 && !upstream_text.is_empty()
             {
                 assert!(
-                    !log.final_error_message
+                    !log.error_summary
                         .as_deref()
                         .unwrap_or_default()
                         .contains(upstream_text),
-                    "{}: Request Log must not persist the complete upstream body",
+                    "{}: RequestRecord must not persist the complete upstream body",
                     case.name
                 );
             }
-            assert_eq!(router.request_logs().await.len(), 1, "{}", case.name);
+            assert_eq!(router.request_records().await.len(), 1, "{}", case.name);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -18851,11 +20331,8 @@ fn direct_execution_connect_failure_has_fixed_gateway_payload_without_upstream_e
         );
         assert!(body.get("upstream_error").is_none());
 
-        let log = router.wait_for_log(RequestStatus::Error).await;
-        assert_eq!(
-            log.final_error_code.as_deref(),
-            Some("upstream_connect_error")
-        );
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(log.error_code.as_deref(), Some("upstream_connect_error"));
         assert!(log.upstream_http_status.is_none());
     });
 }
@@ -18889,11 +20366,8 @@ fn direct_execution_non_stream_body_interruption_is_an_upstream_response_error()
         );
         assert_eq!(upstream.requests().await.len(), 1);
 
-        let log = router.wait_for_log(RequestStatus::Error).await;
-        assert_eq!(
-            log.final_error_code.as_deref(),
-            Some("upstream_response_error")
-        );
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
         upstream.shutdown().await;
     });
 }
@@ -18970,14 +20444,14 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 "{case_name}"
             );
             let expected_status = if succeeds {
-                RequestStatus::Success
+                RequestRecordStatus::Success
             } else {
-                RequestStatus::Error
+                RequestRecordStatus::Error
             };
-            let log = router.wait_for_log(expected_status).await;
+            let log = router.wait_for_record(expected_status).await;
             assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 (!succeeds).then_some("upstream_response_error"),
                 "{case_name}"
             );
@@ -19020,15 +20494,15 @@ fn four_public_protocols_use_existing_envelopes_for_non_stream_response_limit() 
                 "{name}"
             );
             assert_eq!(upstream.requests().await.len(), 1, "{name}: no retry");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{name}"
             );
             assert_eq!(log.upstream_http_status, Some(200), "{name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{name}");
+            assert_eq!(router.request_records().await.len(), 1, "{name}");
             upstream.shutdown().await;
         });
     }
@@ -19074,15 +20548,15 @@ fn four_public_protocols_use_existing_envelopes_for_decoded_response_limit() {
                 "{name}"
             );
             assert_eq!(upstream.requests().await.len(), 1, "{name}: no retry");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{name}"
             );
             assert_eq!(log.upstream_http_status, Some(200), "{name}");
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{name}");
+            assert_eq!(router.request_records().await.len(), 1, "{name}");
             upstream.shutdown().await;
         });
     }
@@ -19141,21 +20615,18 @@ fn four_public_protocols_preserve_bounded_provider_error_when_body_reaches_hard_
                 "{name}"
             );
             assert_eq!(upstream.requests().await.len(), 1, "{name}: no retry");
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("upstream_rate_limit_error")
-            );
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.error_code.as_deref(), Some("upstream_rate_limit_error"));
             assert_eq!(log.upstream_http_status, Some(429));
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .as_deref()
                     .unwrap_or_default()
                     .contains(&marker),
                 "{name}: Provider body must not enter persisted operator diagnostics"
             );
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{name}");
+            assert_eq!(router.request_records().await.len(), 1, "{name}");
             upstream.shutdown().await;
         });
     }
@@ -19256,21 +20727,15 @@ fn direct_execution_provider_error_hard_limit_preserves_status_and_disclosure_pr
             );
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
 
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
                 log.upstream_http_status,
                 Some(i32::from(upstream_status.as_u16())),
                 "{case_name}"
             );
-            assert_eq!(
-                log.final_error_code.as_deref(),
-                Some(error_code),
-                "{case_name}"
-            );
+            assert_eq!(log.error_code.as_deref(), Some(error_code), "{case_name}");
             assert!(
-                !log.final_error_message
-                    .unwrap_or_default()
-                    .contains(&marker),
+                !log.error_summary.unwrap_or_default().contains(&marker),
                 "{case_name}"
             );
             router.wait_for_api_key_lease_release().await;
@@ -19318,14 +20783,14 @@ fn direct_execution_invalid_gzip_never_falls_back_to_compressed_bytes() {
             );
             assert!(body.get("upstream_error").is_none(), "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
                 log.upstream_http_status,
                 Some(i32::from(upstream_status.as_u16())),
                 "{case_name}"
             );
             assert!(
-                !log.final_error_message
+                !log.error_summary
                     .unwrap_or_default()
                     .contains("provider-body-secret"),
                 "{case_name}"
@@ -19378,10 +20843,10 @@ fn direct_execution_regression_credential_requests_never_follow_redirects() {
                 "{name}: redirect target must never receive credentials or request body"
             );
 
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.upstream_http_status, Some(307), "{name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_unexpected_status_error"),
                 "{name}"
             );
@@ -19523,7 +20988,21 @@ fn disabled_or_invalid_source_operation_fails_before_decryption_and_upstream_acc
             .send(&fixture, false, &fixture.request.downstream)
             .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let disabled_request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("disabled Source operation response should read");
         assert_eq!(disabled.app_state.secret_encryption.decrypt_call_count(), 0);
+        disabled.app_state.flush_request_records().await;
+        let disabled_record = RequestRecordRepository::get_by_request_id(
+            &disabled.app_state.database,
+            &disabled_request_id,
+        )
+        .await
+        .expect("disabled Source operation should persist RequestRecord");
+        assert_eq!(disabled_record.terminal_stage, ExecutionStage::Capability);
+        assert!(disabled_record.provider_key_id.is_none());
+        assert!(disabled_record.upstream_request_url.is_none());
 
         let invalid = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         invalid
@@ -19541,7 +21020,24 @@ fn disabled_or_invalid_source_operation_fails_before_decryption_and_upstream_acc
             .send(&fixture, false, &fixture.request.downstream)
             .await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let invalid_request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("invalid Source operation response should read");
         assert_eq!(invalid.app_state.secret_encryption.decrypt_call_count(), 0);
+        invalid.app_state.flush_request_records().await;
+        let invalid_record = RequestRecordRepository::get_by_request_id(
+            &invalid.app_state.database,
+            &invalid_request_id,
+        )
+        .await
+        .expect("invalid Source operation should persist RequestRecord");
+        assert_eq!(invalid_record.terminal_stage, ExecutionStage::Materialize);
+        assert_eq!(invalid_record.provider_id, Some(invalid.provider_id));
+        assert_eq!(invalid_record.model_id, Some(invalid.model_id));
+        assert_eq!(invalid_record.source_id, Some(invalid.source_id));
+        assert!(invalid_record.provider_key_id.is_none());
+        assert!(invalid_record.upstream_request_url.is_none());
 
         assert!(
             upstream.requests().await.is_empty(),
@@ -19576,14 +21072,28 @@ fn generation_model_kind_mismatch_is_rejected_for_all_downstream_protocols_befor
                 .send(&fixture, false, &fixture.request.downstream)
                 .await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+            let request_id = assert_downstream_request_identity(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("model kind rejection response should read");
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{name}");
-            let log = router.wait_for_log(RequestStatus::Error).await;
-            assert_eq!(log.model_kind_snapshot, Some(ModelKind::Embedding));
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("model kind rejection should persist RequestRecord");
+            assert_eq!(record.model_kind, Some(ModelKind::Embedding));
             assert_eq!(
-                log.final_error_code.as_deref(),
+                record.error_code.as_deref(),
                 Some("unsupported_capability_error")
             );
+            assert_eq!(record.terminal_stage, ExecutionStage::Capability);
+            assert_eq!(record.provider_id, Some(router.provider_id));
+            assert_eq!(record.model_id, Some(router.model_id));
+            assert_eq!(record.source_id, Some(router.source_id));
+            assert!(record.provider_key_id.is_none());
+            assert!(record.upstream_request_url.is_none());
             upstream.shutdown().await;
         });
     }
@@ -19896,15 +21406,14 @@ fn direct_execution_legacy_invalid_base_url_fails_before_upstream_access() {
         assert!(body.get("upstream_error").is_none());
         assert!(upstream.requests().await.is_empty());
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(
-            log.final_error_code.as_deref(),
+            log.error_code.as_deref(),
             Some("provider_configuration_error")
         );
-        assert!(
-            log.final_error_message
-                .as_deref()
-                .is_some_and(|message| message.contains("must not contain embedded credentials"))
+        assert_eq!(
+            log.error_summary.as_deref(),
+            downstream_error_message(&body)
         );
         upstream.shutdown().await;
     });
@@ -19941,8 +21450,30 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
             .await;
 
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("missing Source response should be readable");
         assert!(upstream.requests().await.is_empty());
-        assert!(router.request_logs().await.is_empty());
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("authenticated missing Source failure should persist RequestRecord");
+        assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(record.terminal_stage, ExecutionStage::Capability);
+        assert_eq!(record.visibility, ResponseVisibility::NotVisible);
+        assert_eq!(
+            record.error_code.as_deref(),
+            Some("provider_configuration_error")
+        );
+        assert!(record.provider_id.is_none());
+        assert!(record.model_id.is_none());
+        assert!(record.source_id.is_none());
+        assert!(record.provider_key_id.is_none());
+        assert!(record.upstream_request_url.is_none());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
         upstream.shutdown().await;
     });
 }
@@ -20002,7 +21533,7 @@ fn direct_execution_legacy_valid_endpoint_is_normalized_per_request_without_data
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("successful response body should be consumed before log assertion");
-        router.wait_for_log(RequestStatus::Success).await;
+        router.wait_for_record(RequestRecordStatus::Success).await;
         upstream.shutdown().await;
     });
 }
@@ -20077,14 +21608,14 @@ fn direct_execution_proxy_requirement_without_configuration_fails_closed() {
         assert!(body.get("upstream_error").is_none());
         assert!(upstream.requests().await.is_empty());
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
-        let log = router.wait_for_log(RequestStatus::Error).await;
+        let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(
-            log.final_error_code.as_deref(),
+            log.error_code.as_deref(),
             Some("provider_configuration_error")
         );
         assert_eq!(
-            log.final_error_message.as_deref(),
-            Some("provider requires the global proxy, but no proxy is configured")
+            log.error_summary.as_deref(),
+            downstream_error_message(&body)
         );
         upstream.shutdown().await;
     });
@@ -20133,32 +21664,28 @@ fn direct_execution_regression_client_cancellation_closes_upstream_and_logs_canc
                 &request_id,
             );
             let log = router
-                .wait_for_log(fixture.cancellation.expected_status.clone())
+                .wait_for_record(fixture.cancellation.expected_status.clone())
                 .await;
             assert_eq!(
                 log.request_id, request_id,
                 "{name}: cancelled stream response and persisted canonical request id"
             );
-            assert_log_common(&router, &fixture, &log);
-            assert_log_timing_order(&log);
-            assert_eq!(log.overall_status, RequestStatus::Cancelled);
+            assert_request_record_common(&router, &fixture, &log);
+            assert_request_record_timing_order(&log);
+            assert_eq!(log.status, RequestRecordStatus::Cancelled);
+            assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
             assert_eq!(
-                log.final_error_code.as_deref(),
-                Some("client_cancelled_error")
-            );
-            assert!(
-                log.final_error_message
-                    .as_deref()
-                    .is_some_and(|message| message.contains("Client disconnected")),
-                "{name}: cancelled stream must persist a bounded operator diagnostic"
+                log.error_summary.as_deref(),
+                Some("The client cancelled the request."),
+                "{name}: cancelled stream must persist the bounded public summary"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(name).await;
             assert_eq!(
-                router.request_logs().await.len(),
+                router.request_records().await.len(),
                 1,
-                "{name}: cancelled stream must persist exactly one terminal request log"
+                "{name}: cancelled stream must persist exactly one terminal RequestRecord"
             );
             assert_single_persisted_terminal_fact(
                 &persisted_sink,
@@ -20210,15 +21737,15 @@ fn direct_execution_regression_interrupted_stream_logs_same_request_id() {
                 }
             }
 
-            let log = router.wait_for_log(RequestStatus::Error).await;
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(
                 log.request_id, request_id,
                 "{name}: interrupted stream response and persisted canonical request id"
             );
-            assert_log_common(&router, &fixture, &log);
-            assert_eq!(log.overall_status, RequestStatus::Error, "{name}");
+            assert_request_record_common(&router, &fixture, &log);
+            assert_eq!(log.status, RequestRecordStatus::Error, "{name}");
             assert_eq!(
-                log.final_error_code.as_deref(),
+                log.error_code.as_deref(),
                 Some("upstream_response_error"),
                 "{name}"
             );
@@ -20229,7 +21756,7 @@ fn direct_execution_regression_interrupted_stream_logs_same_request_id() {
             )
             .await;
             router.wait_for_api_key_lease_release().await;
-            assert_eq!(router.request_logs().await.len(), 1, "{name}");
+            assert_eq!(router.request_records().await.len(), 1, "{name}");
             assert_eq!(
                 upstream.requests().await.len(),
                 1,
@@ -20265,16 +21792,27 @@ fn direct_execution_stream_interruption_before_first_chunk_is_headers_committed(
             "downstream body should fail before its first non-empty chunk"
         );
 
-        let log = router.wait_for_log(RequestStatus::Error).await;
-        assert_eq!(log.request_id, request_id);
+        persisted_sink.wait_for_count(1).await;
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("pre-first-chunk interruption should persist one RequestRecord");
+        assert_eq!(record.request_id, request_id);
+        assert_eq!(record.status, RequestRecordStatus::Error);
         assert_eq!(
-            log.final_error_code.as_deref(),
+            record.error_code.as_deref(),
             Some("upstream_response_error")
         );
-        assert_log_timing_order(&log);
-        assert!(log.upstream_first_body_chunk_at.is_none());
-        assert!(log.first_token_at.is_none());
-        assert!(log.first_response_body_at.is_none());
+        assert_eq!(record.terminal_stage, ExecutionStage::UpstreamResponse);
+        assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
+        assert!(record.upstream_request_sent_after_ms.is_some());
+        assert!(record.upstream_response_headers_after_ms.is_some());
+        assert!(record.upstream_first_body_chunk_after_ms.is_none());
+        assert!(record.first_token_after_ms.is_none());
+        assert!(record.first_response_body_after_ms.is_none());
+        assert!(record.total_tokens.is_none());
+        assert!(record.estimated_cost_nanos.is_none());
         assert_single_persisted_terminal_fact(
             &persisted_sink,
             ExecutionStage::UpstreamResponse,

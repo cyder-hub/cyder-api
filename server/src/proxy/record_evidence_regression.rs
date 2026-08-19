@@ -35,46 +35,57 @@ fn ordinary_success_path_modules_do_not_emit_info_logs() {
 
 #[test]
 fn hot_path_modules_do_not_use_structured_builder_api() {
+    let event_builder = ["event_", "message("].concat();
+    let field_builder = [".fi", "eld("].concat();
     for (path, contents) in hot_path_files() {
         assert!(
-            !contents.contains("event_message(") && !contents.contains(".field("),
+            !contents.contains(&event_builder) && !contents.contains(&field_builder),
             "{path} should not use the structured log builder API directly"
         );
     }
 }
 
 #[test]
-fn request_log_builder_ignores_transient_url_error_stage_and_visibility() {
-    let source = include_str!("logging.rs");
-    let builder = source
-        .split_once("fn build_request_log")
-        .expect("request log builder should exist")
-        .1
-        .split_once("#[derive(Default)]")
-        .expect("request log builder should end before CostOutcome")
-        .0;
+fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence() {
+    let types = include_str!("../service/request_evidence/types.rs");
+    let handle = include_str!("../service/request_evidence/handle.rs");
 
-    assert!(
-        !builder.contains("request_url"),
-        "transient raw request URL must not enter the Diesel RequestLog payload"
-    );
-    assert!(
-        !builder.contains("final_error_stage"),
-        "transient error stage must not enter the Diesel RequestLog payload"
-    );
-    assert!(
-        !builder.contains("response_visibility"),
-        "transient response visibility must not enter the Diesel RequestLog payload"
-    );
+    for required in [
+        "downstream_request_url: Option<UrlSnapshot>",
+        "request_url: Option<UrlSnapshot>",
+        "stage: ExecutionStage",
+        "visibility: ResponseVisibility",
+        "error: Option<ErrorFacts>",
+    ] {
+        assert!(
+            types.contains(required),
+            "RequestRecord must own {required}"
+        );
+    }
+    assert!(handle.contains("finish_error("));
+    assert!(handle.contains("finish_cancelled("));
+    assert!(handle.contains("compare_exchange("));
 }
 
 #[test]
-fn request_log_context_has_no_transient_response_header_map() {
-    let source = include_str!("logging.rs");
-    assert!(
-        !source.contains("response_headers_json"),
-        "raw upstream response headers must not be retained in request context"
-    );
+fn request_record_contract_excludes_payload_headers_cookies_and_raw_error_bodies() {
+    let types = include_str!("../service/request_evidence/types.rs");
+    for forbidden in [
+        "request_body:",
+        "response_body:",
+        "request_headers:",
+        "response_headers:",
+        "cookies:",
+        "body_text:",
+        "body_base64:",
+    ] {
+        assert!(
+            !types
+                .lines()
+                .any(|line| line.trim_start().starts_with(forbidden)),
+            "RequestRecord domain must not retain {forbidden}"
+        );
+    }
 }
 
 #[test]

@@ -1,13 +1,23 @@
 use axum::http::{HeaderMap, HeaderName};
 use chrono::Utc;
+use std::{sync::OnceLock, time::Instant};
 use uuid::Uuid;
 
 use super::ResponseVisibilityTracker;
+use crate::schema::enum_def::{DownstreamProtocol, RequestOperation, RequestStreamMode};
+use crate::service::request_evidence::RequestEvidenceHandle;
 
 pub(crate) const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 pub(crate) const X_CLIENT_REQUEST_ID: HeaderName = HeaderName::from_static("x-client-request-id");
 
 const MAX_CLIENT_REQUEST_ID_LEN: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProxyRouteMetadata {
+    pub(crate) operation: RequestOperation,
+    pub(crate) downstream_protocol: DownstreamProtocol,
+    pub(crate) initial_stream_mode: RequestStreamMode,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RequestId(String);
@@ -71,7 +81,10 @@ pub(crate) struct ProxyRequestContext {
     pub(crate) request_id: RequestId,
     pub(crate) client_request_id: Option<ClientRequestId>,
     pub(crate) received_at_ms: i64,
+    pub(crate) received_at_instant: Instant,
     pub(crate) response_visibility: ResponseVisibilityTracker,
+    evidence: OnceLock<RequestEvidenceHandle>,
+    route_metadata: OnceLock<ProxyRouteMetadata>,
 }
 
 impl ProxyRequestContext {
@@ -80,67 +93,28 @@ impl ProxyRequestContext {
             request_id: RequestId::new(),
             client_request_id: ClientRequestId::from_headers(headers),
             received_at_ms: Utc::now().timestamp_millis(),
+            received_at_instant: Instant::now(),
             response_visibility: ResponseVisibilityTracker::new(),
-        }
-    }
-}
-
-pub(super) fn derive_request_operation_kind(request_path: &str) -> String {
-    let normalized_path = request_path.trim_end_matches('/');
-    if normalized_path.ends_with("/chat/completions") {
-        "chat_completions_create".to_string()
-    } else if normalized_path.ends_with("/responses") {
-        "responses_create".to_string()
-    } else if normalized_path.ends_with("/messages") {
-        "messages_create".to_string()
-    } else if normalized_path.ends_with("/embeddings") {
-        "embeddings".to_string()
-    } else if normalized_path.ends_with("/rerank") {
-        "rerank".to_string()
-    } else if normalized_path.ends_with("/models") {
-        "models_list".to_string()
-    } else {
-        normalized_path
-            .rsplit('/')
-            .next()
-            .filter(|segment| !segment.is_empty())
-            .map(path_segment_to_operation_kind)
-            .unwrap_or_else(|| "request".to_string())
-    }
-}
-
-fn path_segment_to_operation_kind(segment: &str) -> String {
-    if let Some((_, action)) = segment.split_once(':') {
-        camel_case_to_snake_case(action)
-    } else {
-        segment
-            .chars()
-            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
-            .collect()
-    }
-}
-
-fn camel_case_to_snake_case(value: &str) -> String {
-    let mut normalized = String::with_capacity(value.len());
-    let mut prev_is_lower_or_digit = false;
-
-    for ch in value.chars() {
-        if ch.is_ascii_uppercase() {
-            if prev_is_lower_or_digit && !normalized.ends_with('_') {
-                normalized.push('_');
-            }
-            normalized.push(ch.to_ascii_lowercase());
-            prev_is_lower_or_digit = false;
-        } else if ch.is_ascii_alphanumeric() {
-            normalized.push(ch.to_ascii_lowercase());
-            prev_is_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
-        } else if !normalized.ends_with('_') {
-            normalized.push('_');
-            prev_is_lower_or_digit = false;
+            evidence: OnceLock::new(),
+            route_metadata: OnceLock::new(),
         }
     }
 
-    normalized.trim_matches('_').to_string()
+    pub(crate) fn attach_evidence(&self, evidence: RequestEvidenceHandle) -> bool {
+        self.evidence.set(evidence).is_ok()
+    }
+
+    pub(crate) fn evidence(&self) -> Option<RequestEvidenceHandle> {
+        self.evidence.get().cloned()
+    }
+
+    pub(crate) fn attach_route_metadata(&self, metadata: ProxyRouteMetadata) -> bool {
+        self.route_metadata.set(metadata).is_ok()
+    }
+
+    pub(crate) fn route_metadata(&self) -> Option<ProxyRouteMetadata> {
+        self.route_metadata.get().copied()
+    }
 }
 
 #[cfg(test)]
@@ -149,10 +123,13 @@ mod tests {
     use uuid::Version;
 
     use super::{
-        ClientRequestId, MAX_CLIENT_REQUEST_ID_LEN, ProxyRequestContext, RequestId,
-        X_CLIENT_REQUEST_ID, derive_request_operation_kind,
+        ClientRequestId, MAX_CLIENT_REQUEST_ID_LEN, ProxyRequestContext, ProxyRouteMetadata,
+        RequestId, X_CLIENT_REQUEST_ID,
     };
-    use crate::proxy::ResponseVisibility;
+    use crate::{
+        proxy::ResponseVisibility,
+        schema::enum_def::{DownstreamProtocol, RequestOperation, RequestStreamMode},
+    };
 
     #[test]
     fn request_id_is_lowercase_hyphenated_uuid_v4() {
@@ -250,18 +227,20 @@ mod tests {
     }
 
     #[test]
-    fn derive_request_operation_kind_covers_common_routes() {
-        assert_eq!(
-            derive_request_operation_kind("/openai/v1/chat/completions"),
-            "chat_completions_create"
-        );
-        assert_eq!(
-            derive_request_operation_kind("/responses/v1/responses"),
-            "responses_create"
-        );
-        assert_eq!(
-            derive_request_operation_kind("/gemini/v1beta/models/foo:streamGenerateContent"),
-            "stream_generate_content"
-        );
+    fn route_metadata_is_typed_and_attached_only_once() {
+        let context = ProxyRequestContext::from_headers(&HeaderMap::new());
+        let metadata = ProxyRouteMetadata {
+            operation: RequestOperation::Generation,
+            downstream_protocol: DownstreamProtocol::Responses,
+            initial_stream_mode: RequestStreamMode::Unknown,
+        };
+
+        assert!(context.attach_route_metadata(metadata));
+        assert_eq!(context.route_metadata(), Some(metadata));
+        assert!(!context.attach_route_metadata(ProxyRouteMetadata {
+            operation: RequestOperation::ModelsList,
+            downstream_protocol: DownstreamProtocol::Openai,
+            initial_stream_mode: RequestStreamMode::NonStreaming,
+        }));
     }
 }

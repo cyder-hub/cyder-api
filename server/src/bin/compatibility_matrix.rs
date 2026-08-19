@@ -754,7 +754,7 @@ const REQUIRED_R317_EXECUTABLE_EVIDENCE: [(&str, &str); 36] = [
     ),
     (
         "r3-17-source-check",
-        "controller::provider::tests::responses_source_check_saved_and_draft_keys_share_native_contract_without_proxy_logs",
+        "controller::provider::tests::responses_source_check_saved_and_draft_keys_share_native_contract_without_request_records",
     ),
     (
         "r3-17-openai-base",
@@ -1485,7 +1485,7 @@ fn validate_upstream_source_contract(
         "r3-11-source-selector",
         "r3-11-model-source-config",
         "r3-11-source-impact-and-check",
-        "r3-11-request-log-reason",
+        "r3-11-request-record-reason",
     ];
     const REQUIRED_R312_EVIDENCE: [&str; 3] = [
         "r3-12-request-patch-contract",

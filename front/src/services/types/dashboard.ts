@@ -9,7 +9,7 @@ export interface SystemOverviewStats {
   runtime_state_backend: RuntimeStateBackendStatus;
 }
 
-export interface TodayRequestLogStats {
+export interface TodayRequestRecordStats {
   requests_count: number;
   total_input_tokens: number;
   total_output_tokens: number;

@@ -1,14 +1,15 @@
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::FutureExt;
 use reqwest::{Client, Proxy, Url, redirect};
 
 use crate::config::{OutboundHttpConfig, ProxyRequestConfig};
 use crate::database::runtime::DatabaseRuntime;
-use crate::proxy::logging::LogManager;
-use crate::service::provider_http::parse_proxy_url;
+use crate::service::{provider_http::parse_proxy_url, request_evidence::EvidenceWriter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProviderHttpClientError {
@@ -127,7 +128,8 @@ impl HttpClientBundle {
 
 pub struct AppInfra {
     http_clients: Arc<HttpClientBundle>,
-    log_manager: Arc<LogManager>,
+    evidence_writer: Arc<EvidenceWriter>,
+    request_cleanup_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl AppInfra {
@@ -141,11 +143,12 @@ impl AppInfra {
             HttpClientBundle::build(outbound_http, proxy_request, proxy)
                 .expect("failed to build initial HTTP client bundle"),
         );
-        let log_manager = Arc::new(LogManager::new(database));
+        let evidence_writer = Arc::new(EvidenceWriter::new(database));
 
         Self {
             http_clients,
-            log_manager,
+            evidence_writer,
+            request_cleanup_tasks: Mutex::new(Vec::new()),
         }
     }
 
@@ -177,16 +180,20 @@ impl AppInfra {
         &self.http_clients.proxy_request
     }
 
-    pub(crate) fn log_manager(&self) -> &LogManager {
-        self.log_manager.as_ref()
+    pub(crate) fn evidence_writer(&self) -> &EvidenceWriter {
+        self.evidence_writer.as_ref()
     }
 
-    pub async fn flush_proxy_logs(&self) {
-        self.log_manager.flush().await;
+    pub(crate) fn evidence_writer_handle(&self) -> Arc<EvidenceWriter> {
+        Arc::clone(&self.evidence_writer)
     }
 
-    pub async fn close_and_drain_proxy_logs(&self) {
-        self.log_manager.close_and_drain().await;
+    pub async fn flush_request_records(&self) {
+        self.evidence_writer.flush().await;
+    }
+
+    pub async fn close_and_drain_request_records(&self) {
+        self.evidence_writer.close_and_drain().await;
     }
 
     pub(crate) fn spawn_background_task<F>(&self, future: F) -> tokio::task::JoinHandle<F::Output>
@@ -195,6 +202,50 @@ impl AppInfra {
         F::Output: Send + 'static,
     {
         tokio::spawn(future)
+    }
+
+    pub(crate) fn spawn_request_cleanup(&self, future: impl Future<Output = ()> + Send + 'static) {
+        let handle = tokio::spawn(async move {
+            if AssertUnwindSafe(future).catch_unwind().await.is_err() {
+                crate::error_event!("persistence.request_cleanup_panicked");
+            }
+        });
+        let mut tasks = self
+            .request_cleanup_tasks
+            .lock()
+            .expect("request cleanup task registry lock poisoned");
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(handle);
+    }
+
+    pub(crate) async fn drain_request_cleanup_tasks(&self, overdue_after: Duration) {
+        let tasks = {
+            let mut tasks = self
+                .request_cleanup_tasks
+                .lock()
+                .expect("request cleanup task registry lock poisoned");
+            std::mem::take(&mut *tasks)
+        };
+        for mut task in tasks {
+            let overdue = tokio::time::sleep(overdue_after);
+            tokio::pin!(overdue);
+            let result = tokio::select! {
+                result = &mut task => result,
+                () = &mut overdue => {
+                    crate::warn_event!(
+                        "persistence.request_cleanup_drain_overdue",
+                        operation_deadline_ms = overdue_after.as_millis(),
+                    );
+                    task.await
+                }
+            };
+            if let Err(error) = result {
+                crate::error_event!(
+                    "persistence.request_cleanup_join_failed",
+                    error = error.to_string(),
+                );
+            }
+        }
     }
 }
 

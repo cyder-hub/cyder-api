@@ -28,10 +28,10 @@ use crate::{
     proxy::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
         cancellation::{CancellationDropGuard, ProxyCancellationContext},
-        logging::RequestLogContext,
+        logging::{RequestEvidenceContext, RequestEvidenceStatus},
         runtime::api_key_lease::ApiKeyRequestLeaseFinalizer,
     },
-    schema::enum_def::{DownstreamProtocol, RequestStatus, UpstreamProtocol},
+    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
         app_state::AppState, cache::types::CacheCostCatalogVersion,
         upstream_response::normalize_content_type,
@@ -82,16 +82,16 @@ fn is_sse_response(status: StatusCode, headers: &HeaderMap) -> bool {
 
 pub(in crate::proxy) struct ProxyRequestOutcome {
     pub response: Response<Body>,
-    pub log_context: RequestLogContext,
+    pub evidence_context: RequestEvidenceContext,
 }
 
 pub(in crate::proxy) struct ProxyRequestFailure {
     pub error: ProxyError,
-    pub log_context: RequestLogContext,
+    pub evidence_context: RequestEvidenceContext,
 }
 
-fn finalize_send_failure_log_context(
-    context: &mut RequestLogContext,
+fn finalize_send_failure_evidence_context(
+    context: &mut RequestEvidenceContext,
     url: &str,
     completed_at: i64,
     cost_catalog_version: Option<&CacheCostCatalogVersion>,
@@ -101,9 +101,9 @@ fn finalize_send_failure_log_context(
     context.completed_at = Some(completed_at);
     context.cost_catalog_version = cost_catalog_version.cloned();
     context.overall_status = if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
-        RequestStatus::Cancelled
+        RequestEvidenceStatus::Cancelled
     } else {
-        RequestStatus::Error
+        RequestEvidenceStatus::Error
     };
 }
 
@@ -111,7 +111,7 @@ fn finalize_send_failure_log_context(
 pub(in crate::proxy) async fn send_materialized_request(
     app_state: Arc<AppState>,
     cancellation: ProxyCancellationContext,
-    log_context: RequestLogContext,
+    evidence_context: RequestEvidenceContext,
     url: String,
     data: Bytes,
     headers: HeaderMap,
@@ -122,14 +122,11 @@ pub(in crate::proxy) async fn send_materialized_request(
     response_mode: ProxyResponseMode,
     response_visibility: ResponseVisibilityTracker,
 ) -> Result<ProxyRequestOutcome, ProxyRequestFailure> {
+    cancellation.set_stage(ExecutionStage::Connect);
     let coordinator = cancellation.coordinator();
     let mut api_key_request_lease = api_key_request_lease.with_coordinator(coordinator.clone());
-    let log_context = Arc::new(TokioMutex::new(log_context));
-    log_context
-        .lock()
-        .await
-        .set_completion_coordinator(coordinator.clone());
-    log_context
+    let evidence_context = Arc::new(TokioMutex::new(evidence_context));
+    evidence_context
         .lock()
         .await
         .attach_transport_timing(cancellation.timing());
@@ -152,8 +149,8 @@ pub(in crate::proxy) async fn send_materialized_request(
             cancellation.try_terminate_error(&proxy_error);
             let completed_at = Utc::now().timestamp_millis();
             let failure_context = {
-                let mut context = log_context.lock().await;
-                finalize_send_failure_log_context(
+                let mut context = evidence_context.lock().await;
+                finalize_send_failure_evidence_context(
                     &mut context,
                     &url,
                     completed_at,
@@ -165,13 +162,13 @@ pub(in crate::proxy) async fn send_materialized_request(
             api_key_request_lease.release().await;
             return Err(ProxyRequestFailure {
                 error: proxy_error,
-                log_context: failure_context,
+                evidence_context: failure_context,
             });
         }
     };
 
     let (request_id, log_id) = {
-        let context = log_context.lock().await;
+        let context = evidence_context.lock().await;
         (context.request_id.clone(), context.id)
     };
     let mut drop_cancellation_guard = CancellationDropGuard::new(
@@ -204,8 +201,8 @@ pub(in crate::proxy) async fn send_materialized_request(
             cancellation.try_terminate_error(&proxy_error);
             let completed_at = Utc::now().timestamp_millis();
 
-            let mut context = log_context.lock().await;
-            finalize_send_failure_log_context(
+            let mut context = evidence_context.lock().await;
+            finalize_send_failure_evidence_context(
                 &mut context,
                 &url,
                 completed_at,
@@ -216,7 +213,7 @@ pub(in crate::proxy) async fn send_materialized_request(
 
             return Err(ProxyRequestFailure {
                 error: proxy_error,
-                log_context: context.clone(),
+                evidence_context: context.clone(),
             });
         }
     };
@@ -224,11 +221,16 @@ pub(in crate::proxy) async fn send_materialized_request(
     cancellation
         .timing()
         .mark_response_headers_received(response_headers_at, tokio::time::Instant::now());
+    evidence_context
+        .lock()
+        .await
+        .evidence
+        .record_upstream_status(response.status().as_u16());
     drop_cancellation_guard.set_stage(ExecutionStage::UpstreamResponse);
 
     let is_sse = is_sse_response(response.status(), response.headers());
     {
-        let mut context = log_context.lock().await;
+        let mut context = evidence_context.lock().await;
         context.is_stream = is_sse;
     }
 
@@ -237,7 +239,7 @@ pub(in crate::proxy) async fn send_materialized_request(
         match handle_streaming_response_guarded(
             &app_state,
             cancellation.clone(),
-            log_context.clone(),
+            evidence_context.clone(),
             model_str,
             response,
             &url,
@@ -252,21 +254,21 @@ pub(in crate::proxy) async fn send_materialized_request(
         .await
         {
             Ok(response) => {
-                let log_context = log_context.lock().await.clone();
+                let evidence_context = evidence_context.lock().await.clone();
                 Ok(ProxyRequestOutcome {
                     response,
-                    log_context,
+                    evidence_context,
                 })
             }
             Err(error) => Err(ProxyRequestFailure {
                 error,
-                log_context: log_context.lock().await.clone(),
+                evidence_context: evidence_context.lock().await.clone(),
             }),
         }
     } else {
         handle_non_streaming_response(
             &cancellation,
-            log_context,
+            evidence_context,
             model_str,
             response,
             &url,

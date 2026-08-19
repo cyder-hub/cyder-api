@@ -13,11 +13,18 @@ use super::types::{
 };
 
 pub const DEFAULT_API_KEY_REQUEST_LEASE_TTL: Duration = Duration::from_secs(900);
+const API_KEY_RUNTIME_NAMESPACE_VERSION: u8 = 2;
+
+type MemoryApiKeyRuntimeKey = (u8, i64);
+
+fn runtime_key(api_key_id: i64) -> MemoryApiKeyRuntimeKey {
+    (API_KEY_RUNTIME_NAMESPACE_VERSION, api_key_id)
+}
 
 /// Single-instance default and dev/test backend; not a multi-instance correctness backend.
 #[derive(Clone)]
 pub struct MemoryApiKeyRuntimeStore {
-    inner: Arc<Mutex<HashMap<i64, ApiKeyRuntimeState>>>,
+    inner: Arc<Mutex<HashMap<MemoryApiKeyRuntimeKey, ApiKeyRuntimeState>>>,
     request_lease_ttl: Duration,
 }
 
@@ -30,11 +37,12 @@ impl MemoryApiKeyRuntimeStore {
     }
 
     fn prune_expired_leases_locked(
-        guard: &mut HashMap<i64, ApiKeyRuntimeState>,
+        guard: &mut HashMap<MemoryApiKeyRuntimeKey, ApiKeyRuntimeState>,
         api_key_id: i64,
         now_ms: i64,
     ) {
-        let remove_entry = match guard.get_mut(&api_key_id) {
+        let key = runtime_key(api_key_id);
+        let remove_entry = match guard.get_mut(&key) {
             Some(state) => {
                 state.prune_expired_request_leases(now_ms);
                 !state.is_active()
@@ -43,7 +51,7 @@ impl MemoryApiKeyRuntimeStore {
         };
 
         if remove_entry {
-            guard.remove(&api_key_id);
+            guard.remove(&key);
         }
     }
 }
@@ -61,7 +69,7 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
             AppStoreError::LockError(format!("api key governance lock poisoned: {e}"))
         })?;
         Self::prune_expired_leases_locked(&mut guard, api_key_id, Utc::now().timestamp_millis());
-        Ok(match guard.get(&api_key_id) {
+        Ok(match guard.get(&runtime_key(api_key_id)) {
             Some(state) => state.snapshot(api_key_id),
             None => ApiKeyGovernanceSnapshot {
                 api_key_id,
@@ -84,14 +92,21 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
             AppStoreError::LockError(format!("api key governance lock poisoned: {e}"))
         })?;
         let now_ms = Utc::now().timestamp_millis();
-        let api_key_ids = guard.keys().copied().collect::<Vec<_>>();
+        let api_key_ids = guard
+            .keys()
+            .filter_map(|(version, api_key_id)| {
+                (*version == API_KEY_RUNTIME_NAMESPACE_VERSION).then_some(*api_key_id)
+            })
+            .collect::<Vec<_>>();
         for api_key_id in api_key_ids {
             Self::prune_expired_leases_locked(&mut guard, api_key_id, now_ms);
         }
         let mut snapshots = guard
             .iter()
             .filter(|(_, state)| state.is_active())
-            .map(|(api_key_id, state)| state.snapshot(*api_key_id))
+            .filter_map(|((version, api_key_id), state)| {
+                (*version == API_KEY_RUNTIME_NAMESPACE_VERSION).then(|| state.snapshot(*api_key_id))
+            })
             .collect::<Vec<_>>();
         snapshots.sort_by_key(|snapshot| snapshot.api_key_id);
         Ok(snapshots)
@@ -108,7 +123,7 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
                 "api key governance lock poisoned: {e}"
             ))
         })?;
-        let state = guard.entry(api_key.id).or_default();
+        let state = guard.entry(runtime_key(api_key.id)).or_default();
         state.try_begin_request(
             api_key,
             now_ms,
@@ -122,7 +137,8 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
         let mut guard = self.inner.lock().map_err(|e| {
             AppStoreError::LockError(format!("api key governance lock poisoned: {e}"))
         })?;
-        let remove_entry = match guard.get_mut(&lease.api_key_id()) {
+        let key = runtime_key(lease.api_key_id());
+        let remove_entry = match guard.get_mut(&key) {
             Some(state) => {
                 state.release_request_lease(lease.lease_id());
                 !state.is_active()
@@ -131,7 +147,7 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
         };
 
         if remove_entry {
-            guard.remove(&lease.api_key_id());
+            guard.remove(&key);
         }
 
         Ok(())
@@ -145,7 +161,7 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
         let mut guard = self.inner.lock().map_err(|e| {
             AppStoreError::LockError(format!("api key governance lock poisoned: {e}"))
         })?;
-        let state = guard.entry(delta.api_key_id).or_default();
+        let state = guard.entry(runtime_key(delta.api_key_id)).or_default();
         state.apply_rollup_baseline(baseline);
         state.apply_completion(delta);
         Ok(())
@@ -187,6 +203,42 @@ mod tests {
             budget_monthly_currency: Some("usd".to_string()),
             acl_rules: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn memory_store_ignores_previous_api_key_namespace_state() {
+        let store = MemoryApiKeyRuntimeStore::default();
+        store.inner.lock().expect("memory runtime lock").insert(
+            (1, 42),
+            ApiKeyRuntimeState {
+                current_minute_bucket: Some(1_744_000_000_000),
+                current_minute_request_count: 99,
+                daily_request_count: 99,
+                ..ApiKeyRuntimeState::default()
+            },
+        );
+
+        let initial = store.snapshot(42).await.expect("new namespace snapshot");
+        assert_eq!(initial.current_minute_request_count, 0);
+        assert_eq!(initial.daily_request_count, 0);
+
+        let now_ms = 1_744_000_000_000;
+        let baseline = ApiKeyRollupBaseline {
+            day_bucket: day_bucket_start(now_ms),
+            month_bucket: month_bucket_start(now_ms),
+            ..ApiKeyRollupBaseline::default()
+        };
+        store
+            .try_begin_request(&cache_api_key(), now_ms, &baseline)
+            .await
+            .expect("new namespace request should be admitted");
+        let current = store
+            .snapshot(42)
+            .await
+            .expect("current namespace snapshot");
+        assert_eq!(current.current_minute_request_count, 1);
+        assert_eq!(current.daily_request_count, 1);
+        assert_eq!(store.snapshots().await.expect("active snapshots").len(), 1);
     }
 
     #[tokio::test]

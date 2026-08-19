@@ -16,6 +16,7 @@ use super::{
 pub(crate) struct ProxyCancellationContext {
     token: CancellationToken,
     reason: Arc<Mutex<Option<String>>>,
+    stage: Arc<Mutex<ExecutionStage>>,
     coordinator: ProxyTerminationCoordinator,
     timing: TransportTimingState,
     total_deadline: Arc<Mutex<Option<Instant>>>,
@@ -26,6 +27,7 @@ impl ProxyCancellationContext {
         Self {
             token: CancellationToken::new(),
             reason: Arc::new(Mutex::new(None)),
+            stage: Arc::new(Mutex::new(ExecutionStage::Receive)),
             coordinator: ProxyTerminationCoordinator::default(),
             timing: TransportTimingState::default(),
             total_deadline: Arc::new(Mutex::new(None)),
@@ -51,8 +53,20 @@ impl ProxyCancellationContext {
         self.coordinator.clone()
     }
 
+    pub(crate) fn set_stage(&self, stage: ExecutionStage) {
+        *self.stage.lock().expect("execution stage lock poisoned") = stage;
+    }
+
+    pub(crate) fn current_stage(&self) -> ExecutionStage {
+        *self.stage.lock().expect("execution stage lock poisoned")
+    }
+
     pub(crate) fn timing(&self) -> TransportTimingState {
         self.timing.clone()
+    }
+
+    pub(crate) fn set_timing_origin(&self, origin: std::time::Instant) -> bool {
+        self.timing.set_request_origin(origin)
     }
 
     pub(crate) fn set_total_deadline(&self, deadline: Instant) -> bool {
@@ -126,6 +140,7 @@ impl CancellationDropGuard {
         stage: ExecutionStage,
         reason: impl Into<String>,
     ) -> Self {
+        cancellation.set_stage(stage);
         Self {
             cancellation,
             request_id,
@@ -143,6 +158,7 @@ impl CancellationDropGuard {
 
     pub(super) fn set_stage(&mut self, stage: ExecutionStage) {
         self.stage = stage;
+        self.cancellation.set_stage(stage);
     }
 
     fn phase(&self) -> &'static str {

@@ -7,7 +7,10 @@ use super::{
     pipeline::{AuthenticationStrategy, OperationAdapter},
     utility::{UtilityOperation, UtilityProtocol},
 };
-use crate::{schema::enum_def::DownstreamProtocol, service::app_state::AppState};
+use crate::{
+    schema::enum_def::{DownstreamProtocol, RequestOperation},
+    service::app_state::AppState,
+};
 
 const GEMINI_GENERATION_ACTIONS: [&str; 2] = ["generateContent", "streamGenerateContent"];
 const GEMINI_UTILITY_ACTIONS: [&str; 1] = ["countTokens"];
@@ -25,6 +28,7 @@ pub async fn handle_gemini_request(
             AuthenticationStrategy::Gemini,
             UtilityOperation {
                 name: action.to_string(),
+                request_operation: RequestOperation::CountTokens,
                 downstream_protocol: DownstreamProtocol::Gemini,
                 protocol: UtilityProtocol::GeminiCompatible,
                 downstream_path: action.to_string(),

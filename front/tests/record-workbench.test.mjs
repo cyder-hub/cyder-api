@@ -1,0 +1,236 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createPinia, setActivePinia } from "pinia";
+
+import { useRecordDetail } from "../src/pages/record/composables/useRecordDetail.ts";
+import { useRecordList } from "../src/pages/record/composables/useRecordList.ts";
+import { createRecordDrawerCloseGate } from "../src/pages/record/composables/recordDrawer.ts";
+import {
+  DEFAULT_RECORD_FILTERS,
+  buildClosedRecordQuery,
+  buildOpenRecordLocation,
+  buildRecordListParams,
+  mergeRecordFiltersIntoQuery,
+  parseRecordRouteState,
+} from "../src/pages/record/composables/useRecordQuery.ts";
+
+const ROOT = new URL("../", import.meta.url);
+const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
+const item = (request_id) => ({ identity: { request_id } });
+
+test("typed filters map to the fixed API surface without search or offset paging", () => {
+  const parsed = parseRecordRouteState({
+    filter_request_id: "018f0f55-1111-7111-8111-111111111111",
+    client_request_id: "caller-7",
+    provider_id: "8",
+    operation: "GENERATION",
+    status: "ERROR",
+    stream_mode: "STREAMING",
+    terminal_stage: "connect",
+    visibility: "not_visible",
+    received_at_from: "2026-08-19T08:00",
+    total_duration_ms_min: "20",
+    cursor: "opaque",
+    limit: "100",
+    search: "retired",
+    page: "3",
+  });
+  const params = buildRecordListParams(parsed.filters, parsed.cursor, parsed.limit);
+  assert.equal(params.request_id, "018f0f55-1111-7111-8111-111111111111");
+  assert.equal(params.client_request_id, "caller-7");
+  assert.equal(params.provider_id, 8);
+  assert.equal(params.operation, "GENERATION");
+  assert.equal(params.status, "ERROR");
+  assert.equal(params.cursor, "opaque");
+  assert.equal(params.limit, 100);
+  assert.equal("search" in params, false);
+  assert.equal("page" in params, false);
+});
+
+test("row open, browser Back, and direct deep-link close preserve list query state", () => {
+  const query = {
+    status: "ERROR",
+    cursor: "opaque",
+    provider_id: "8",
+    unrelated: "kept",
+  };
+  const open = buildOpenRecordLocation(
+    query,
+    "018f0f55-1111-7111-8111-111111111111",
+    { position: 4 },
+  );
+  assert.deepEqual(open.query, {
+    ...query,
+    request_id: "018f0f55-1111-7111-8111-111111111111",
+    record_tab: "overview",
+  });
+  assert.equal(open.state.requestRecordDrawerFromList, true);
+  assert.equal(open.state.position, 4);
+
+  assert.deepEqual(buildClosedRecordQuery(open.query), query);
+  assert.equal(parseRecordRouteState({ request_id: "direct" }).recordTab, "overview");
+  assert.equal(
+    parseRecordRouteState({ request_id: "direct", record_tab: "payload" })
+      .invalidRecordTab,
+    true,
+  );
+});
+
+test("filter application resets cursor while preserving unrelated route state", () => {
+  const filters = { ...DEFAULT_RECORD_FILTERS, status: "ERROR" };
+  const query = mergeRecordFiltersIntoQuery(
+    { cursor: "old", limit: "20", request_id: "drawer", unrelated: "kept" },
+    filters,
+  );
+  assert.equal(query.cursor, undefined);
+  assert.equal(query.limit, undefined);
+  assert.equal(query.status, "ERROR");
+  assert.equal(query.request_id, "drawer");
+  assert.equal(query.unrelated, "kept");
+});
+
+test("list loading appends by opaque cursor and restarts on filter change", async () => {
+  setActivePinia(createPinia());
+  const calls = [];
+  const pages = [
+    { items: [item("a")], next_cursor: "cursor-a" },
+    { items: [item("b")], next_cursor: null },
+    { items: [item("error-a")], next_cursor: null },
+  ];
+  const list = useRecordList((key) => key, {
+    getRequestRecordList: async (params) => {
+      calls.push(params);
+      return pages.shift();
+    },
+  });
+
+  await list.loadFirst(DEFAULT_RECORD_FILTERS, "", 50);
+  await list.loadNext();
+  assert.deepEqual(
+    list.records.value.map((entry) => entry.identity.request_id),
+    ["a", "b"],
+  );
+  assert.equal(calls[1].cursor, "cursor-a");
+  assert.deepEqual(list.cursorChain.value, ["cursor-a"]);
+
+  await list.loadFirst({ ...DEFAULT_RECORD_FILTERS, status: "ERROR" }, "", 50);
+  assert.deepEqual(
+    list.records.value.map((entry) => entry.identity.request_id),
+    ["error-a"],
+  );
+  assert.deepEqual(list.cursorChain.value, []);
+});
+
+test("stale continuation pages are discarded after the filter query changes", async () => {
+  setActivePinia(createPinia());
+  let resolveStaleContinuation;
+  const list = useRecordList((key) => key, {
+    getRequestRecordList: async (params) => {
+      if (params.cursor === "old-next") {
+        return new Promise((resolve) => {
+          resolveStaleContinuation = resolve;
+        });
+      }
+      if (params.status === "ERROR") {
+        return { items: [item("new-filter")], next_cursor: "new-next" };
+      }
+      return { items: [item("old-filter")], next_cursor: "old-next" };
+    },
+  });
+
+  await list.loadFirst(DEFAULT_RECORD_FILTERS, "", 50);
+  const staleContinuation = list.loadNext();
+  await list.loadFirst({ ...DEFAULT_RECORD_FILTERS, status: "ERROR" }, "", 50);
+  resolveStaleContinuation({
+    items: [item("stale-continuation")],
+    next_cursor: "stale-next",
+  });
+  await staleContinuation;
+
+  assert.deepEqual(
+    list.records.value.map((entry) => entry.identity.request_id),
+    ["new-filter"],
+  );
+  assert.equal(list.nextCursor.value, "new-next");
+  assert.deepEqual(list.cursorChain.value, []);
+});
+
+test("detail loading is independent, keeps errors in place, and retries", async () => {
+  let release;
+  let attempts = 0;
+  const detail = useRecordDetail((key) => key, {
+    getRequestRecordDetail: async (requestId) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Promise((resolve) => {
+          release = () => resolve({ identity: { request_id: requestId } });
+        });
+      }
+      if (attempts === 2) throw new Error("temporary detail failure");
+      return { identity: { request_id: requestId } };
+    },
+  });
+
+  const first = detail.load("request-a");
+  assert.equal(detail.loading.value, true);
+  release();
+  await first;
+  assert.equal(detail.record.value.identity.request_id, "request-a");
+
+  await detail.load("request-b");
+  assert.equal(detail.error.value, "temporary detail failure");
+  assert.equal(detail.record.value, null);
+  await detail.retry();
+  assert.equal(detail.error.value, null);
+  assert.equal(detail.record.value.identity.request_id, "request-b");
+});
+
+test("Drawer close requests are one-shot until a new open cycle", () => {
+  let closeCount = 0;
+  const gate = createRecordDrawerCloseGate(() => {
+    closeCount += 1;
+  });
+
+  assert.equal(gate.requestClose(), true);
+  assert.equal(gate.requestClose(), false);
+  assert.equal(closeCount, 1);
+  gate.reset();
+  assert.equal(gate.requestClose(), true);
+  assert.equal(closeCount, 2);
+});
+
+test("Record page implements push/back/replace restoration and responsive Overview-only Drawer", async () => {
+  const [page, drawer] = await Promise.all([
+    readSource("src/pages/record/RecordPage.vue"),
+    readSource("src/pages/record/components/RecordOverviewDrawer.vue"),
+  ]);
+  assert.match(page, /router\.push\(buildOpenRecordLocation/);
+  assert.match(page, /requestRecordDrawerFromList === true[\s\S]*router\.back\(\)/);
+  assert.match(page, /router\.replace\(\{ query: buildClosedRecordQuery/);
+  assert.match(page, /nextTick\(\)[\s\S]*scrollTo/);
+  assert.match(page, /store\.scrollPosition/);
+  assert.match(drawer, /useMediaQuery\("\(min-width: 768px\)"\)/);
+  assert.match(drawer, /isDesktop \? 'right' : 'bottom'/);
+  assert.match(drawer, /100dvh/);
+  assert.match(drawer, /@update:open="handleOpenChange"/);
+  assert.match(drawer, /@click="requestClose"/);
+  assert.match(drawer, /sectionProps\.fields\.map\(\(field\) =>/);
+  assert.doesNotMatch(drawer, /\(\) =>\s*sectionProps\.fields\?\.map/);
+  assert.doesNotMatch(drawer, /Timeline|Payload|record_tab/);
+});
+
+test("stage-aware and mobile Drawer keys exist in every locale", async () => {
+  const locales = await Promise.all(
+    ["en", "zh"].map((locale) =>
+      readSource(`src/i18n/locales/${locale}/messages.json`).then(JSON.parse),
+    ),
+  );
+  for (const messages of locales) {
+    assert.ok(messages.recordPage.cursor.continue);
+    assert.ok(messages.recordPage.detail.sections.identity);
+    assert.ok(messages.recordPage.detail.sections.cost);
+    assert.ok(messages.recordPage.value.notFormedAtStage);
+    assert.ok(messages.recordPage.value.unavailable);
+  }
+});

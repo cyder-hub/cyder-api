@@ -457,7 +457,7 @@ async fn database_reload_failure_leaves_provider_selection_fail_closed() {
 }
 
 #[tokio::test]
-async fn redis_provider_key_snapshot_round_trips_only_encrypted_material() {
+async fn redis_provider_key_snapshot_round_trips_encrypted_material_and_masked_identity() {
     use crate::service::cache::redis::RedisCacheBackend;
     use crate::service::cache::repository::CacheRepository;
     use crate::service::cache::types::CacheProviderKey;
@@ -473,6 +473,8 @@ async fn redis_provider_key_snapshot_round_trips_only_encrypted_material() {
     let snapshot = vec![CacheProviderKey {
         id: 99_101,
         provider_id: 99_001,
+        key_prefix: "cyde".to_string(),
+        key_last4: "last".to_string(),
         secret_ciphertext: vec![1, 2, 3, 4],
         secret_nonce: vec![0; 24],
         secret_format_version: 1,
@@ -488,6 +490,8 @@ async fn redis_provider_key_snapshot_round_trips_only_encrypted_material() {
         .expect("encrypted provider snapshot should read from Redis")
         .expect("encrypted provider snapshot should exist");
     assert_eq!(loaded[0].id, snapshot[0].id);
+    assert_eq!(loaded[0].key_prefix, snapshot[0].key_prefix);
+    assert_eq!(loaded[0].key_last4, snapshot[0].key_last4);
     assert_eq!(loaded[0].secret_ciphertext, snapshot[0].secret_ciphertext);
     let serialized = serde_json::to_value(loaded.as_ref()).expect("snapshot should serialize");
     let text = serialized.to_string();

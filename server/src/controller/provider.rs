@@ -1755,10 +1755,10 @@ mod tests {
     use crate::database::provider::{
         Provider, ProviderAggregate, ProviderApiKeyRepository, ProviderApiKeySummary,
     };
-    use crate::database::request_log::{RequestLog, RequestLogQueryPayload};
     use crate::database::request_patch::{
         RequestPatchRuleInput, RequestPatchVariantInput, RequestPatchVariantRepository,
     };
+    use crate::database::request_record::{RequestRecordListQuery, RequestRecordRepository};
     use crate::database::upstream_source::UpstreamSource;
     use crate::ingress::client_identity::{ClientIdentity, ClientIdentitySource};
     use crate::schema::enum_def::{
@@ -2314,7 +2314,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gemini_source_check_saved_and_draft_share_patch_contract_without_proxy_logs() {
+    async fn gemini_source_check_saved_and_draft_share_patch_contract_without_request_records() {
         let test_db_context =
             TestDatabase::new_sqlite_default("controller-gemini-source-check-native-http.sqlite")
                 .await;
@@ -2478,14 +2478,16 @@ mod tests {
                     .await
                     .expect("Gemini Source Check upstream should finish")
                     .expect("Gemini Source Check task should join");
-                assert!(RequestLog::list_full(&test_db_context, RequestLogQueryPayload {
-                    provider_id: Some(provider_id),
-                    page: Some(1),
-                    page_size: Some(10),
-                    ..Default::default()
-                }).await
-                .expect("request logs should query")
-                .list
+                assert!(RequestRecordRepository::list(
+                    &test_db_context,
+                    RequestRecordListQuery {
+                        limit: Some(10),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("RequestRecords should query")
+                .items
                 .is_empty());
             })
             .await;
@@ -2609,18 +2611,16 @@ mod tests {
                 "invalid model and Patch must make zero upstream calls"
             );
             assert!(
-                RequestLog::list_full(
+                RequestRecordRepository::list(
                     &test_db_context,
-                    RequestLogQueryPayload {
-                        provider_id: Some(provider_id),
-                        page: Some(1),
-                        page_size: Some(10),
+                    RequestRecordListQuery {
+                        limit: Some(10),
                         ..Default::default()
-                    }
+                    },
                 )
                 .await
-                .expect("request logs should query")
-                .list
+                .expect("RequestRecords should query")
+                .items
                 .is_empty()
             );
         })
@@ -2975,8 +2975,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn responses_source_check_saved_and_draft_keys_share_native_contract_without_proxy_logs()
-    {
+    async fn responses_source_check_saved_and_draft_keys_share_native_contract_without_request_records()
+     {
         let test_db_context = TestDatabase::new_sqlite_default(
             "controller-responses-source-check-native-http.sqlite",
         )
@@ -3134,17 +3134,21 @@ mod tests {
                 assert!(body.get("messages").is_none());
             }
 
-            app_state.flush_proxy_logs().await;
-            let logs = RequestLog::list_full(
+            app_state.flush_request_records().await;
+            let records = RequestRecordRepository::list(
                 &test_db_context,
-                RequestLogQueryPayload {
-                    page: Some(1),
-                    page_size: Some(10),
+                RequestRecordListQuery {
+                    limit: Some(10),
                     ..Default::default()
                 },
             )
             .await;
-            assert!(logs.expect("Request Logs should query").list.is_empty());
+            assert!(
+                records
+                    .expect("RequestRecords should query")
+                    .items
+                    .is_empty()
+            );
             timeout(Duration::from_secs(2), upstream)
                 .await
                 .expect("upstream fixture should finish")
@@ -3950,14 +3954,16 @@ mod tests {
                     .await
                     .expect("Gemini bootstrap check should finish")
                     .expect("Gemini bootstrap fixture should join");
-                assert!(RequestLog::list_full(&test_db_context, RequestLogQueryPayload {
-                    provider_id: body["data"]["provider"]["id"].as_i64(),
-                    page: Some(1),
-                    page_size: Some(10),
-                    ..Default::default()
-                }).await
-                .expect("request logs should query")
-                .list
+                assert!(RequestRecordRepository::list(
+                    &test_db_context,
+                    RequestRecordListQuery {
+                        limit: Some(10),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("RequestRecords should query")
+                .items
                 .is_empty());
             })
             .await;

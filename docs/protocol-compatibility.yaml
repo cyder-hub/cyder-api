@@ -66,7 +66,7 @@ evidence:
   - id: response-limit-raw-four-protocol
     kind: test
     reference: "proxy::direct_execution_regression::four_public_protocols_use_existing_envelopes_for_non_stream_response_limit"
-    summary: "Exercises raw response hard-limit failures through all four real downstream routers with stable pre-commit envelopes, one request log, and one upstream call."
+    summary: "Exercises raw response hard-limit failures through all four real downstream routers with stable pre-commit envelopes, one RequestRecord, and one upstream call."
   - id: response-limit-decoded-four-protocol
     kind: test
     reference: "proxy::direct_execution_regression::four_public_protocols_use_existing_envelopes_for_decoded_response_limit"
@@ -137,24 +137,24 @@ evidence:
     summary: "Exercises all four downstream requests in non-stream and stream modes through the native Responses materializer, exact POST /responses body, Bearer auth, and one call."
   - id: r3-17-source-check
     kind: test
-    reference: "controller::provider::tests::responses_source_check_saved_and_draft_keys_share_native_contract_without_proxy_logs"
-    summary: "Pins saved and draft Responses Source Check to one native stateless POST /responses without downstream quota or Request Log side effects."
+    reference: "controller::provider::tests::responses_source_check_saved_and_draft_keys_share_native_contract_without_request_records"
+    summary: "Pins saved and draft Responses Source Check to one native stateless POST /responses without downstream quota or RequestRecord side effects."
   - id: r3-17-openai-base
     kind: test
     reference: "proxy::direct_execution_regression::openai_to_responses_base_cell_success_is_verified"
-    summary: "Executes OpenAI downstream non-stream and stream text through one frozen Responses Source with terminal usage, cost, connection closure, and one request log."
+    summary: "Executes OpenAI downstream non-stream and stream text through one frozen Responses Source with terminal usage, cost, connection closure, and one RequestRecord."
   - id: r3-17-responses-base
     kind: test
     reference: "proxy::direct_execution_regression::responses_to_responses_base_cell_success_is_verified"
-    summary: "Executes Responses downstream non-stream and stream text through one frozen Responses Source with same-wire lifecycle, terminal usage, cost, and one request log."
+    summary: "Executes Responses downstream non-stream and stream text through one frozen Responses Source with same-wire lifecycle, terminal usage, cost, and one RequestRecord."
   - id: r3-17-anthropic-base
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_to_responses_base_cell_success_is_verified"
-    summary: "Executes Anthropic downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, cost, and one request log."
+    summary: "Executes Anthropic downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, cost, and one RequestRecord."
   - id: r3-17-gemini-base
     kind: test
     reference: "proxy::direct_execution_regression::gemini_to_responses_base_cell_success_is_verified"
-    summary: "Executes Gemini downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, cost, and one request log."
+    summary: "Executes Gemini downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, cost, and one RequestRecord."
   - id: r3-17-http-error
     kind: test
     reference: "proxy::direct_execution_regression::responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_downstreams"
@@ -707,10 +707,10 @@ evidence:
     kind: test
     reference: "controller::provider::tests::source_impact_http_preview_covers_all_actions_without_side_effects"
     summary: "Pins bounded DISABLE, DELETE, SET_DEFAULT, and UNSET_DEFAULT impact previews without mutation or Model ID disclosure."
-  - id: r3-11-request-log-reason
+  - id: r3-11-request-record-reason
     kind: test
     reference: "proxy::direct_execution_regression::direct_execution_model_default_selection_reason_is_persisted_after_flush"
-    summary: "Pins model-default Source selection reason persistence after request-log flush while retaining one selected Source."
+    summary: "Pins model-default Source selection reason persistence after RequestRecord flush while retaining one selected Source."
   - id: r3-11-model-catalog-selector
     kind: test
     reference: "proxy::models::tests::models_listing_uses_the_protocol_selector_for_source_visibility"
@@ -721,8 +721,8 @@ evidence:
     summary: "Pins Source and Model+Source aggregate Request Patch routes, current DTO shapes, old route negatives, no-store responses, and ownership errors."
   - id: r3-12-request-patch-execution
     kind: test
-    reference: "proxy::direct_execution_regression::request_patch_query_value_reaches_upstream_but_not_request_log"
-    summary: "Pins the Source-bound Variant through real request materialization and upstream execution while keeping patched values out of the persisted request log."
+    reference: "proxy::direct_execution_regression::credential_query_patch_reaches_upstream_but_request_record_redacts_it"
+    summary: "Pins the Source-bound Variant through real request materialization and upstream execution while keeping patched values out of the persisted RequestRecord."
   - id: r3-12-request-patch-migration
     kind: test
     reference: "database::migration_smoke_tests::sqlite_r310_source_migration_preserves_rows_and_enforces_source_contract"
@@ -742,7 +742,7 @@ evidence:
   - id: r3-15-minor-loss-runtime
     kind: test
     reference: "proxy::direct_execution_regression::retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata"
-    summary: "Pins cross-wire controlled minor loss, one upstream call, internal-only diagnostics, Request Log success, and resource release."
+    summary: "Pins cross-wire controlled minor loss, one upstream call, internal-only diagnostics, RequestRecord success, and resource release."
   - id: r3-15-four-protocol-stream-failure
     kind: test
     reference: "proxy::direct_execution_regression::four_public_protocols_emit_one_native_terminal_on_cross_wire_stream_decode_failure"
@@ -750,11 +750,11 @@ evidence:
   - id: r3-15-target-stream-failure
     kind: test
     reference: "proxy::direct_execution_regression::cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_resources"
-    summary: "Pins target transform rejection after headers to one native terminal, an error Request Log, one upstream call, and released resources."
+    summary: "Pins target transform rejection after headers to one native terminal, an error RequestRecord, one upstream call, and released resources."
   - id: r3-20-openai-compatible-chat
     kind: test
     reference: "proxy::direct_execution_regression::ollama_openai_compatible_recipe_targets_v1_chat_with_placeholder_bearer"
-    summary: "Proves a regular OPENAI_COMPATIBLE Source reaches /v1/chat/completions once with a placeholder Bearer credential, usage, and Request Log."
+    summary: "Proves a regular OPENAI_COMPATIBLE Source reaches /v1/chat/completions once with a placeholder Bearer credential, usage, and RequestRecord."
   - id: r3-20-openai-compatible-stream
     kind: test
     reference: "proxy::direct_execution_regression::ollama_openai_compatible_recipe_streams_v1_chat_once"
@@ -817,7 +817,7 @@ upstream_source_contract:
   request_patch_scope: source_bound_variant
   reasoning_scope: protocol_transform_only
   config_owner: R3.12
-  evidence: [r3-10-source-aggregate, r3-10-source-repository, r3-10-source-selector, r3-10-manager-source-contract, r3-10-runtime-source-contract, r3-10-migration-contract, r3-11-source-selector, r3-11-model-source-config, r3-11-source-impact-and-check, r3-11-request-log-reason, r3-12-request-patch-contract, r3-12-request-patch-execution, r3-12-request-patch-migration]
+  evidence: [r3-10-source-aggregate, r3-10-source-repository, r3-10-source-selector, r3-10-manager-source-contract, r3-10-runtime-source-contract, r3-10-migration-contract, r3-11-source-selector, r3-11-model-source-config, r3-11-source-impact-and-check, r3-11-request-record-reason, r3-12-request-patch-contract, r3-12-request-patch-execution, r3-12-request-patch-migration]
 
 upstream_source_profiles:
   - profile_type: OPENAI

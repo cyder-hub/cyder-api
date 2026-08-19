@@ -13,9 +13,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::CONFIG;
 use crate::database::runtime::DatabaseRuntime;
-use crate::proxy::logging::RequestLogPersistedSink;
 use crate::service::cache::CacheError;
 use crate::service::metrics::MetricsService;
+use crate::service::request_evidence::RequestRecordPersistedSink;
 use crate::service::secret_encryption::SecretEncryptionService;
 
 #[cfg(test)]
@@ -197,10 +197,8 @@ impl AppState {
             Arc::clone(&database),
             config.metrics.clone(),
         ));
-        let metrics_sink: Arc<dyn RequestLogPersistedSink> = metrics.clone();
-        infra
-            .log_manager()
-            .set_request_log_persisted_sink(metrics_sink);
+        let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
+        infra.evidence_writer().set_persisted_sink(metrics_sink);
 
         let runtime_backend = RuntimeStateBackendBundle::from_config(
             &config,
@@ -243,8 +241,8 @@ impl AppState {
         })
     }
 
-    pub async fn flush_proxy_logs(&self) {
-        self.infra.flush_proxy_logs().await;
+    pub async fn flush_request_records(&self) {
+        self.infra.flush_request_records().await;
     }
 
     pub async fn shutdown_persistence(&self) {
@@ -262,12 +260,24 @@ impl AppState {
 
         crate::info_event!(
             "persistence.shutdown_phase_started",
-            phase = "request_log_drain",
+            phase = "request_cleanup",
         );
-        self.infra.close_and_drain_proxy_logs().await;
+        self.infra
+            .drain_request_cleanup_tasks(self.database.operation_deadline())
+            .await;
         crate::info_event!(
             "persistence.shutdown_phase_completed",
-            phase = "request_log_drain",
+            phase = "request_cleanup",
+        );
+
+        crate::info_event!(
+            "persistence.shutdown_phase_started",
+            phase = "request_record_drain",
+        );
+        self.infra.close_and_drain_request_records().await;
+        crate::info_event!(
+            "persistence.shutdown_phase_completed",
+            phase = "request_record_drain",
         );
 
         crate::info_event!(
@@ -444,7 +454,7 @@ pub fn create_state_router() -> StateRouter {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::super::admin::AdminServices;
@@ -692,7 +702,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn app_state_shutdown_joins_workers_drains_logs_and_closes_database_last() {
+    async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_last() {
         let app_state = super::create_test_app_state(
             TestDatabase::new_sqlite_default("app-state-persistence-shutdown.sqlite").await,
         )
@@ -712,5 +722,51 @@ mod tests {
             app_state.database.readiness_probe().await,
             Err(crate::database::error::PersistenceError::ShuttingDown)
         ));
+    }
+
+    #[tokio::test]
+    async fn app_state_shutdown_waits_for_owned_request_cleanup_before_writer_drain() {
+        let app_state = super::create_test_app_state(
+            TestDatabase::new_sqlite_default("app-state-request-cleanup-shutdown.sqlite").await,
+        )
+        .await;
+        let started = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let completed = Arc::new(AtomicBool::new(false));
+        app_state.infra.spawn_request_cleanup({
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            let completed = Arc::clone(&completed);
+            async move {
+                started.add_permits(1);
+                release
+                    .acquire()
+                    .await
+                    .expect("cleanup release should remain open")
+                    .forget();
+                completed.store(true, Ordering::Release);
+            }
+        });
+        started
+            .acquire()
+            .await
+            .expect("cleanup should start")
+            .forget();
+
+        let shutdown_state = Arc::clone(&app_state);
+        let mut shutdown = tokio::spawn(async move {
+            shutdown_state.shutdown_persistence().await;
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut shutdown)
+                .await
+                .is_err(),
+            "shutdown must wait for the owned terminal cleanup"
+        );
+        release.add_permits(1);
+        shutdown.await.expect("shutdown should join");
+
+        assert!(completed.load(Ordering::Acquire));
+        assert!(app_state.database.snapshot().shutting_down);
     }
 }

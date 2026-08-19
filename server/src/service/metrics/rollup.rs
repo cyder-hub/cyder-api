@@ -3,9 +3,11 @@ use crate::{
         metrics::{
             MetricCostRollupMinute, MetricHttpStatusRollupMinute, MetricRequestRollupMinute,
         },
-        request_log::RequestLog,
+        request_record::RequestRecordRow,
     },
-    schema::enum_def::{RequestStatus, UpstreamProfileType},
+    schema::enum_def::{
+        RequestOperation, RequestRecordStatus, RequestStreamMode, UpstreamProfileType,
+    },
 };
 
 use super::types::{MetricsScope, MetricsScopeType};
@@ -18,40 +20,42 @@ pub struct MetricsRollupDeltas {
 }
 
 pub fn build_rollup_deltas(
-    request_log: &RequestLog,
+    request_record: &RequestRecordRow,
     bucket_seconds: u64,
     now_ms: i64,
 ) -> MetricsRollupDeltas {
     let bucket_ms = (bucket_seconds.max(1) as i64).saturating_mul(1_000);
-    let bucket_start_ms = request_log.request_received_at.div_euclid(bucket_ms) * bucket_ms;
-    let scopes = request_scopes(request_log);
+    let bucket_start_ms = request_record.received_at.div_euclid(bucket_ms) * bucket_ms;
+    let scopes = request_scopes(request_record);
     let request_rollups = scopes
         .iter()
-        .map(|scope| request_rollup_delta(request_log, scope, bucket_start_ms, now_ms))
+        .map(|scope| request_rollup_delta(request_record, scope, bucket_start_ms, now_ms))
         .collect();
-    let http_status_rollups = request_log
-        .upstream_http_status
-        .into_iter()
-        .flat_map(|http_status| {
-            scopes
-                .iter()
-                .map(move |scope| MetricHttpStatusRollupMinute {
-                    bucket_start_ms,
-                    scope_type: scope.scope_type.as_str().to_string(),
-                    scope_id: scope.scope_id.clone(),
-                    http_status,
-                    count: 1,
-                    created_at: now_ms,
-                    updated_at: now_ms,
-                })
+    let http_status_rollups = scopes
+        .iter()
+        .filter_map(|scope| {
+            let http_status = if is_gateway_scope(scope.scope_type) {
+                gateway_http_status(request_record)
+            } else {
+                request_record.upstream_http_status
+            }?;
+            Some(MetricHttpStatusRollupMinute {
+                bucket_start_ms,
+                scope_type: scope.scope_type.as_str().to_string(),
+                scope_id: scope.scope_id.clone(),
+                http_status,
+                count: 1,
+                created_at: now_ms,
+                updated_at: now_ms,
+            })
         })
         .collect();
     let mut cost_rollups = Vec::new();
     if let (Some(amount), Some(currency)) = (
-        request_log
+        request_record
             .estimated_cost_nanos
             .filter(|amount| *amount > 0),
-        request_log
+        request_record
             .estimated_cost_currency
             .as_deref()
             .map(str::trim)
@@ -84,51 +88,77 @@ fn id_scope(scope_type: MetricsScopeType, id: i64, label: Option<String>) -> Met
     }
 }
 
-fn request_scopes(request_log: &RequestLog) -> Vec<MetricsScope> {
-    let mut scopes = vec![MetricsScope::global()];
-    if let Some(provider_id) = request_log.provider_id {
+fn request_scopes(request_record: &RequestRecordRow) -> Vec<MetricsScope> {
+    let mut scopes = gateway_scopes(request_record.api_key_id);
+    if request_record.operation != RequestOperation::ModelsList
+        && request_record.upstream_request_sent_after_ms.is_some()
+    {
+        scopes.extend(execution_scopes_from_snapshots(
+            request_record.provider_id,
+            request_record.provider_name.clone(),
+            request_record.source_id,
+            request_record.source_profile_type,
+            request_record.model_id,
+            request_record.model_name.clone(),
+            request_record.provider_key_id,
+            request_record.provider_key_prefix.clone(),
+        ));
+    }
+    scopes
+}
+
+fn gateway_scopes(api_key_id: i64) -> Vec<MetricsScope> {
+    vec![
+        MetricsScope::global(),
+        id_scope(MetricsScopeType::ApiKey, api_key_id, None),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execution_scopes_from_snapshots(
+    provider_id: Option<i64>,
+    provider_name: Option<String>,
+    source_id: Option<i64>,
+    source_profile_type: Option<UpstreamProfileType>,
+    model_id: Option<i64>,
+    model_name: Option<String>,
+    provider_key_id: Option<i64>,
+    provider_key_prefix: Option<String>,
+) -> Vec<MetricsScope> {
+    let mut scopes = Vec::new();
+    if let Some(provider_id) = provider_id {
         scopes.push(id_scope(
             MetricsScopeType::Provider,
             provider_id,
-            request_log.provider_name_snapshot.clone(),
+            provider_name.clone(),
         ));
     }
-    if let Some(source_id) = request_log.source_id {
+    if let Some(source_id) = source_id {
         scopes.push(id_scope(
             MetricsScopeType::Source,
             source_id,
-            request_log
-                .source_profile_type_snapshot
-                .map(upstream_profile_wire_name),
+            source_profile_type.map(upstream_profile_wire_name),
         ));
     }
-    if let Some(model_id) = request_log.model_id {
+    if let Some(model_id) = model_id {
         scopes.push(id_scope(
             MetricsScopeType::Model,
             model_id,
-            request_log.model_name_snapshot.clone(),
+            model_name.clone(),
         ));
     }
-    scopes.push(id_scope(
-        MetricsScopeType::ApiKey,
-        request_log.api_key_id,
-        None,
-    ));
-    if let Some(provider_api_key_id) = request_log.provider_api_key_id {
+    if let Some(provider_key_id) = provider_key_id {
         scopes.push(id_scope(
             MetricsScopeType::ProviderApiKey,
-            provider_api_key_id,
-            request_log.provider_key_snapshot.clone(),
+            provider_key_id,
+            provider_key_prefix,
         ));
     }
-    if let (Some(provider_id), Some(model_id)) = (request_log.provider_id, request_log.model_id) {
+    if let (Some(provider_id), Some(model_id)) = (provider_id, model_id) {
         scopes.push(MetricsScope {
             scope_type: MetricsScopeType::ProviderModel,
             scope_id: format!("{provider_id}:{model_id}"),
-            scope_label: match (
-                request_log.provider_name_snapshot.as_deref(),
-                request_log.model_name_snapshot.as_deref(),
-            ) {
+            scope_label: match (provider_name.as_deref(), model_name.as_deref()) {
                 (Some(provider), Some(model)) => Some(format!("{provider} / {model}")),
                 _ => None,
             },
@@ -147,26 +177,21 @@ fn upstream_profile_wire_name(profile: UpstreamProfileType) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::request_scopes;
-    use crate::{
-        database::request_log::RequestLog, schema::enum_def::UpstreamProfileType,
-        service::metrics::types::MetricsScopeType,
-    };
+    use super::execution_scopes_from_snapshots;
+    use crate::{schema::enum_def::UpstreamProfileType, service::metrics::types::MetricsScopeType};
 
     #[test]
     fn request_scopes_preserve_provider_and_add_selected_source() {
-        let request_log = RequestLog {
-            api_key_id: 1,
-            provider_id: Some(2),
-            provider_name_snapshot: Some("Logical Provider".to_string()),
-            source_id: Some(3),
-            source_profile_type_snapshot: Some(
-                crate::schema::enum_def::UpstreamProfileType::Openai,
-            ),
-            ..RequestLog::default()
-        };
-
-        let scopes = request_scopes(&request_log);
+        let scopes = execution_scopes_from_snapshots(
+            Some(2),
+            Some("Logical Provider".to_string()),
+            Some(3),
+            Some(UpstreamProfileType::Openai),
+            None,
+            None,
+            None,
+            None,
+        );
         assert!(scopes.iter().any(|scope| {
             scope.scope_type == MetricsScopeType::Provider
                 && scope.scope_id == "2"
@@ -185,54 +210,63 @@ mod tests {
             (UpstreamProfileType::OpenaiCompatible, "OPENAI_COMPATIBLE"),
             (UpstreamProfileType::GeminiOpenai, "GEMINI_OPENAI"),
         ] {
-            let request_log = RequestLog {
-                api_key_id: 1,
-                source_id: Some(3),
-                source_profile_type_snapshot: Some(profile),
-                ..RequestLog::default()
-            };
-
-            let source_scope = request_scopes(&request_log)
-                .into_iter()
-                .find(|scope| scope.scope_type == MetricsScopeType::Source)
-                .expect("source scope should be present");
+            let source_scope = execution_scopes_from_snapshots(
+                None,
+                None,
+                Some(3),
+                Some(profile),
+                None,
+                None,
+                None,
+                None,
+            )
+            .into_iter()
+            .find(|scope| scope.scope_type == MetricsScopeType::Source)
+            .expect("source scope should be present");
             assert_eq!(source_scope.scope_label.as_deref(), Some(expected));
         }
     }
 }
 
 fn request_rollup_delta(
-    request_log: &RequestLog,
+    request_record: &RequestRecordRow,
     scope: &MetricsScope,
     bucket_start_ms: i64,
     now_ms: i64,
 ) -> MetricRequestRollupMinute {
     let time_to_first_response_body = positive_duration_ms(
-        request_log.upstream_request_sent_at,
-        request_log.first_response_body_at,
+        request_record.upstream_request_sent_after_ms,
+        request_record.first_response_body_after_ms,
     );
-    let ttft = request_log.is_stream.then(|| {
+    let ttft = (request_record.stream_mode == RequestStreamMode::Streaming).then(|| {
         positive_duration_ms(
-            request_log.upstream_request_sent_at,
-            request_log.first_token_at,
+            request_record.upstream_request_sent_after_ms,
+            request_record.first_token_after_ms,
         )
     });
     let ttft = ttft.flatten();
-    let total_latency = positive_duration_ms(
-        request_log.upstream_request_sent_at,
-        request_log.completed_at,
-    );
+    let total_latency = if is_gateway_scope(scope.scope_type) {
+        Some(request_record.total_duration_ms)
+    } else {
+        request_record
+            .upstream_request_sent_after_ms
+            .map(|sent| request_record.total_duration_ms - sent)
+            .filter(|duration| *duration >= 0)
+    };
     MetricRequestRollupMinute {
         bucket_start_ms,
         scope_type: scope.scope_type.as_str().to_string(),
         scope_id: scope.scope_id.clone(),
         scope_label: scope.scope_label.clone(),
         request_count: 1,
-        success_count: i64::from(matches!(request_log.overall_status, RequestStatus::Success)),
-        error_count: i64::from(matches!(request_log.overall_status, RequestStatus::Error)),
+        success_count: i64::from(matches!(
+            request_record.status,
+            RequestRecordStatus::Success
+        )),
+        error_count: i64::from(matches!(request_record.status, RequestRecordStatus::Error)),
         cancelled_count: i64::from(matches!(
-            request_log.overall_status,
-            RequestStatus::Cancelled
+            request_record.status,
+            RequestRecordStatus::Cancelled
         )),
         time_to_first_response_body_sum_ms: time_to_first_response_body.unwrap_or_default(),
         time_to_first_response_body_count: i64::from(time_to_first_response_body.is_some()),
@@ -240,12 +274,31 @@ fn request_rollup_delta(
         ttft_count: i64::from(ttft.is_some()),
         total_latency_sum_ms: total_latency.unwrap_or_default(),
         total_latency_count: i64::from(total_latency.is_some()),
-        input_tokens: i64::from(request_log.total_input_tokens.unwrap_or_default().max(0)),
-        output_tokens: i64::from(request_log.total_output_tokens.unwrap_or_default().max(0)),
-        reasoning_tokens: i64::from(request_log.reasoning_tokens.unwrap_or_default().max(0)),
-        total_tokens: i64::from(request_log.total_tokens.unwrap_or_default().max(0)),
+        input_tokens: request_record.total_input_tokens.unwrap_or_default().max(0),
+        output_tokens: request_record
+            .total_output_tokens
+            .unwrap_or_default()
+            .max(0),
+        reasoning_tokens: request_record.reasoning_tokens.unwrap_or_default().max(0),
+        total_tokens: request_record.total_tokens.unwrap_or_default().max(0),
         created_at: now_ms,
         updated_at: now_ms,
+    }
+}
+
+fn is_gateway_scope(scope_type: MetricsScopeType) -> bool {
+    matches!(
+        scope_type,
+        MetricsScopeType::Global | MetricsScopeType::ApiKey
+    )
+}
+
+fn gateway_http_status(request_record: &RequestRecordRow) -> Option<i32> {
+    match request_record.status {
+        RequestRecordStatus::Success => request_record.upstream_http_status.or(Some(200)),
+        RequestRecordStatus::Error | RequestRecordStatus::Cancelled => {
+            request_record.error_http_status
+        }
     }
 }
 

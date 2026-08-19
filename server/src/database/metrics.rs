@@ -16,11 +16,11 @@ use crate::db_object;
 
 db_object! {
     #[derive(Insertable, Queryable, Selectable, Debug, Clone, Serialize, Deserialize)]
-    #[diesel(table_name = metric_ingested_request_log)]
-    pub struct MetricIngestedRequestLog {
-        pub request_log_id: i64,
-        pub request_received_at: i64,
-        pub completed_at: Option<i64>,
+    #[diesel(table_name = metric_ingested_request_record)]
+    pub struct MetricIngestedRequestRecord {
+        pub request_record_id: i64,
+        pub received_at: i64,
+        pub completed_at: i64,
         pub ingested_at: i64,
     }
 
@@ -122,11 +122,11 @@ pub struct MetricsRepairDeleteSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, QueryableByName)]
-pub struct ReconciliationRequestLogRef {
+pub struct ReconciliationRequestRecordRef {
     #[diesel(sql_type = diesel::sql_types::BigInt)]
-    pub id: i64,
+    pub record_id: i64,
     #[diesel(sql_type = diesel::sql_types::BigInt)]
-    pub request_received_at: i64,
+    pub received_at: i64,
 }
 
 #[derive(QueryableByName)]
@@ -281,7 +281,7 @@ macro_rules! upsert_cost_rollup_delta_async_in_tx {
 
 pub async fn ingest_metric_rollups(
     database: &DatabaseRuntime,
-    marker: &MetricIngestedRequestLog,
+    marker: &MetricIngestedRequestRecord,
     request_rollups: &[MetricRequestRollupMinute],
     http_status_rollups: &[MetricHttpStatusRollupMinute],
     cost_rollups: &[MetricCostRollupMinute],
@@ -296,16 +296,16 @@ pub async fn ingest_metric_rollups(
                 async_db_execute!(connection as conn, {
                     use diesel_async::AsyncConnection;
                     conn.transaction(async move |conn| {
-                        let query = diesel::insert_into(metric_ingested_request_log::table)
-                            .values(MetricIngestedRequestLogDb::to_db(&marker))
-                            .on_conflict(metric_ingested_request_log::dsl::request_log_id)
+                        let query = diesel::insert_into(metric_ingested_request_record::table)
+                            .values(MetricIngestedRequestRecordDb::to_db(&marker))
+                            .on_conflict(metric_ingested_request_record::dsl::request_record_id)
                             .do_nothing();
                         let inserted = diesel_async::RunQueryDsl::execute(query, &mut *conn)
                             .await
                             .map_err(|error| {
                                 BaseError::DatabaseFatal(Some(format!(
-                                    "Failed to insert metrics ingest marker for request_log {}: {}",
-                                    marker.request_log_id, error
+                                    "Failed to insert metrics ingest marker for request_record {}: {}",
+                                    marker.request_record_id, error
                                 )))
                             })?;
                         if inserted == 0 {
@@ -403,13 +403,13 @@ pub async fn delete_metrics_data_in_range(
                                     )))
                                 })?;
                         let marker_query = diesel::delete(
-                            metric_ingested_request_log::table
+                            metric_ingested_request_record::table
                                 .filter(
-                                    metric_ingested_request_log::dsl::request_received_at
+                                    metric_ingested_request_record::dsl::received_at
                                         .ge(marker_start_time_ms),
                                 )
                                 .filter(
-                                    metric_ingested_request_log::dsl::request_received_at
+                                    metric_ingested_request_record::dsl::received_at
                                         .lt(marker_end_time_ms),
                                 ),
                         );
@@ -436,12 +436,12 @@ pub async fn delete_metrics_data_in_range(
         .await
 }
 
-pub async fn count_ingested_request_log_markers(database: &DatabaseRuntime) -> DbResult<i64> {
+pub async fn count_ingested_request_record_markers(database: &DatabaseRuntime) -> DbResult<i64> {
     database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 async_db_execute!(connection as conn, {
-                    let query = metric_ingested_request_log::table.count();
+                    let query = metric_ingested_request_record::table.count();
                     diesel_async::RunQueryDsl::get_result::<i64>(query, &mut **conn)
                         .await
                         .map_err(|error| {
@@ -456,7 +456,7 @@ pub async fn count_ingested_request_log_markers(database: &DatabaseRuntime) -> D
         .await
 }
 
-pub async fn count_uningested_request_logs_in_range(
+pub async fn count_uningested_request_records_in_range(
     database: &DatabaseRuntime,
     start_time_ms: i64,
     end_time_ms: i64,
@@ -468,12 +468,12 @@ pub async fn count_uningested_request_logs_in_range(
                     RuntimeConnection::Postgres(conn) => {
                         let query = sql_query(
                             "SELECT COUNT(*) AS count
-                             FROM request_log rl
-                             LEFT JOIN metric_ingested_request_log marker
-                               ON marker.request_log_id = rl.id
-                             WHERE rl.request_received_at >= $1
-                               AND rl.request_received_at < $2
-                               AND marker.request_log_id IS NULL",
+                             FROM request_record rr
+                             LEFT JOIN metric_ingested_request_record marker
+                               ON marker.request_record_id = rr.record_id
+                             WHERE rr.received_at >= $1
+                               AND rr.received_at < $2
+                               AND marker.request_record_id IS NULL",
                         )
                         .bind::<diesel::sql_types::BigInt, _>(start_time_ms)
                         .bind::<diesel::sql_types::BigInt, _>(end_time_ms);
@@ -482,12 +482,12 @@ pub async fn count_uningested_request_logs_in_range(
                     RuntimeConnection::Sqlite(conn) => {
                         let query = sql_query(
                             "SELECT COUNT(*) AS count
-                             FROM request_log rl
-                             LEFT JOIN metric_ingested_request_log marker
-                               ON marker.request_log_id = rl.id
-                             WHERE rl.request_received_at >= ?
-                               AND rl.request_received_at < ?
-                               AND marker.request_log_id IS NULL",
+                             FROM request_record rr
+                             LEFT JOIN metric_ingested_request_record marker
+                               ON marker.request_record_id = rr.record_id
+                             WHERE rr.received_at >= ?
+                               AND rr.received_at < ?
+                               AND marker.request_record_id IS NULL",
                         )
                         .bind::<diesel::sql_types::BigInt, _>(start_time_ms)
                         .bind::<diesel::sql_types::BigInt, _>(end_time_ms);
@@ -496,7 +496,7 @@ pub async fn count_uningested_request_logs_in_range(
                 };
                 result.map(|row| row.count).map_err(|error| {
                     BaseError::DatabaseFatal(Some(format!(
-                        "Failed to count uningested request logs {}..{}: {}",
+                        "Failed to count uningested RequestRecords {}..{}: {}",
                         start_time_ms, end_time_ms, error
                     )))
                 })
@@ -505,32 +505,32 @@ pub async fn count_uningested_request_logs_in_range(
         .await
 }
 
-pub async fn list_uningested_request_log_ids(
+pub async fn list_uningested_request_record_ids(
     database: &DatabaseRuntime,
     start_time_ms: i64,
     end_time_ms: i64,
     limit: i64,
-) -> DbResult<Vec<ReconciliationRequestLogRef>> {
+) -> DbResult<Vec<ReconciliationRequestRecordRef>> {
     database
         .run_db(DatabaseWorkload::Background, move |connection| {
             Box::pin(async move {
                 let result = match connection {
                     RuntimeConnection::Postgres(conn) => {
                         let query = sql_query(
-                            "SELECT rl.id AS id, rl.request_received_at AS request_received_at
-                             FROM request_log rl
-                             LEFT JOIN metric_ingested_request_log marker
-                               ON marker.request_log_id = rl.id
-                             WHERE rl.request_received_at >= $1
-                               AND rl.request_received_at < $2
-                               AND marker.request_log_id IS NULL
-                             ORDER BY rl.request_received_at ASC, rl.id ASC
+                            "SELECT rr.record_id AS record_id, rr.received_at AS received_at
+                             FROM request_record rr
+                             LEFT JOIN metric_ingested_request_record marker
+                               ON marker.request_record_id = rr.record_id
+                             WHERE rr.received_at >= $1
+                               AND rr.received_at < $2
+                               AND marker.request_record_id IS NULL
+                             ORDER BY rr.received_at ASC, rr.record_id ASC
                              LIMIT $3",
                         )
                         .bind::<diesel::sql_types::BigInt, _>(start_time_ms)
                         .bind::<diesel::sql_types::BigInt, _>(end_time_ms)
                         .bind::<diesel::sql_types::BigInt, _>(limit);
-                        diesel_async::RunQueryDsl::load::<ReconciliationRequestLogRef>(
+                        diesel_async::RunQueryDsl::load::<ReconciliationRequestRecordRef>(
                             query,
                             &mut **conn,
                         )
@@ -538,20 +538,20 @@ pub async fn list_uningested_request_log_ids(
                     }
                     RuntimeConnection::Sqlite(conn) => {
                         let query = sql_query(
-                            "SELECT rl.id AS id, rl.request_received_at AS request_received_at
-                             FROM request_log rl
-                             LEFT JOIN metric_ingested_request_log marker
-                               ON marker.request_log_id = rl.id
-                             WHERE rl.request_received_at >= ?
-                               AND rl.request_received_at < ?
-                               AND marker.request_log_id IS NULL
-                             ORDER BY rl.request_received_at ASC, rl.id ASC
+                            "SELECT rr.record_id AS record_id, rr.received_at AS received_at
+                             FROM request_record rr
+                             LEFT JOIN metric_ingested_request_record marker
+                               ON marker.request_record_id = rr.record_id
+                             WHERE rr.received_at >= ?
+                               AND rr.received_at < ?
+                               AND marker.request_record_id IS NULL
+                             ORDER BY rr.received_at ASC, rr.record_id ASC
                              LIMIT ?",
                         )
                         .bind::<diesel::sql_types::BigInt, _>(start_time_ms)
                         .bind::<diesel::sql_types::BigInt, _>(end_time_ms)
                         .bind::<diesel::sql_types::BigInt, _>(limit);
-                        diesel_async::RunQueryDsl::load::<ReconciliationRequestLogRef>(
+                        diesel_async::RunQueryDsl::load::<ReconciliationRequestRecordRef>(
                             query,
                             &mut **conn,
                         )
@@ -560,7 +560,7 @@ pub async fn list_uningested_request_log_ids(
                 };
                 result.map_err(|error| {
                     BaseError::DatabaseFatal(Some(format!(
-                        "Failed to list uningested request logs {}..{}: {}",
+                        "Failed to list uningested RequestRecords {}..{}: {}",
                         start_time_ms, end_time_ms, error
                     )))
                 })
@@ -569,37 +569,37 @@ pub async fn list_uningested_request_log_ids(
         .await
 }
 
-pub async fn list_request_log_ids_in_range_after(
+pub async fn list_request_record_ids_in_range_after(
     database: &DatabaseRuntime,
     start_time_ms: i64,
     end_time_ms: i64,
-    after_request_received_at: i64,
-    after_request_log_id: i64,
+    after_received_at: i64,
+    after_request_record_id: i64,
     limit: i64,
-) -> DbResult<Vec<ReconciliationRequestLogRef>> {
+) -> DbResult<Vec<ReconciliationRequestRecordRef>> {
     database
         .run_db(DatabaseWorkload::Background, move |connection| {
             Box::pin(async move {
                 let result = match connection {
                     RuntimeConnection::Postgres(conn) => {
                         let query = sql_query(
-                            "SELECT rl.id AS id, rl.request_received_at AS request_received_at
-                             FROM request_log rl
-                             WHERE rl.request_received_at >= $1
-                               AND rl.request_received_at < $2
+                            "SELECT rr.record_id AS record_id, rr.received_at AS received_at
+                             FROM request_record rr
+                             WHERE rr.received_at >= $1
+                               AND rr.received_at < $2
                                AND (
-                                   rl.request_received_at > $3
-                                   OR (rl.request_received_at = $3 AND rl.id > $4)
+                                   rr.received_at > $3
+                                   OR (rr.received_at = $3 AND rr.record_id > $4)
                                )
-                             ORDER BY rl.request_received_at ASC, rl.id ASC
+                             ORDER BY rr.received_at ASC, rr.record_id ASC
                              LIMIT $5",
                         )
                         .bind::<diesel::sql_types::BigInt, _>(start_time_ms)
                         .bind::<diesel::sql_types::BigInt, _>(end_time_ms)
-                        .bind::<diesel::sql_types::BigInt, _>(after_request_received_at)
-                        .bind::<diesel::sql_types::BigInt, _>(after_request_log_id)
+                        .bind::<diesel::sql_types::BigInt, _>(after_received_at)
+                        .bind::<diesel::sql_types::BigInt, _>(after_request_record_id)
                         .bind::<diesel::sql_types::BigInt, _>(limit);
-                        diesel_async::RunQueryDsl::load::<ReconciliationRequestLogRef>(
+                        diesel_async::RunQueryDsl::load::<ReconciliationRequestRecordRef>(
                             query,
                             &mut **conn,
                         )
@@ -607,24 +607,24 @@ pub async fn list_request_log_ids_in_range_after(
                     }
                     RuntimeConnection::Sqlite(conn) => {
                         let query = sql_query(
-                            "SELECT rl.id AS id, rl.request_received_at AS request_received_at
-                             FROM request_log rl
-                             WHERE rl.request_received_at >= ?
-                               AND rl.request_received_at < ?
+                            "SELECT rr.record_id AS record_id, rr.received_at AS received_at
+                             FROM request_record rr
+                             WHERE rr.received_at >= ?
+                               AND rr.received_at < ?
                                AND (
-                                   rl.request_received_at > ?
-                                   OR (rl.request_received_at = ? AND rl.id > ?)
+                                   rr.received_at > ?
+                                   OR (rr.received_at = ? AND rr.record_id > ?)
                                )
-                             ORDER BY rl.request_received_at ASC, rl.id ASC
+                             ORDER BY rr.received_at ASC, rr.record_id ASC
                              LIMIT ?",
                         )
                         .bind::<diesel::sql_types::BigInt, _>(start_time_ms)
                         .bind::<diesel::sql_types::BigInt, _>(end_time_ms)
-                        .bind::<diesel::sql_types::BigInt, _>(after_request_received_at)
-                        .bind::<diesel::sql_types::BigInt, _>(after_request_received_at)
-                        .bind::<diesel::sql_types::BigInt, _>(after_request_log_id)
+                        .bind::<diesel::sql_types::BigInt, _>(after_received_at)
+                        .bind::<diesel::sql_types::BigInt, _>(after_received_at)
+                        .bind::<diesel::sql_types::BigInt, _>(after_request_record_id)
                         .bind::<diesel::sql_types::BigInt, _>(limit);
-                        diesel_async::RunQueryDsl::load::<ReconciliationRequestLogRef>(
+                        diesel_async::RunQueryDsl::load::<ReconciliationRequestRecordRef>(
                             query,
                             &mut **conn,
                         )
@@ -633,11 +633,11 @@ pub async fn list_request_log_ids_in_range_after(
                 };
                 result.map_err(|error| {
                     BaseError::DatabaseFatal(Some(format!(
-                        "Failed to list request logs {}..{} after {}:{}: {}",
+                        "Failed to list RequestRecords {}..{} after {}:{}: {}",
                         start_time_ms,
                         end_time_ms,
-                        after_request_received_at,
-                        after_request_log_id,
+                        after_received_at,
+                        after_request_record_id,
                         error
                     )))
                 })
@@ -1027,6 +1027,30 @@ mod tests {
     use super::*;
     use crate::database::TestDatabase;
 
+    async fn insert_marker_parents(database: &TestDatabase, ids: &[i64]) {
+        for id in ids {
+            let request_id = format!("00000000-0000-4000-8000-{id:012x}");
+            database
+                .execute_sqlite_batch(format!(
+                    "INSERT INTO request_record (
+                        record_id, request_id,
+                        api_key_id, api_key_name, api_key_prefix, api_key_last4,
+                        operation, downstream_protocol, stream_mode, downstream_method,
+                        status, terminal_stage, visibility,
+                        received_at, completed_at, total_duration_ms
+                     ) VALUES (
+                        {id}, '{request_id}',
+                        1, 'metrics key', 'cyde', 'last',
+                        'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET',
+                        'SUCCESS', 'downstream_send', 'headers_committed',
+                        1000, 1001, 1
+                     );"
+                ))
+                .await
+                .expect("metric marker parent RequestRecord should insert");
+        }
+    }
+
     fn request_delta(
         bucket_start_ms: i64,
         scope_type: &str,
@@ -1060,10 +1084,11 @@ mod tests {
     async fn ingest_marker_is_idempotent() {
         let context = TestDatabase::new_sqlite_default("metrics-marker.sqlite").await;
         let database = context.runtime();
-        let marker = MetricIngestedRequestLog {
-            request_log_id: 42,
-            request_received_at: 1_000,
-            completed_at: Some(1_500),
+        insert_marker_parents(&context, &[42]).await;
+        let marker = MetricIngestedRequestRecord {
+            request_record_id: 42,
+            received_at: 1_000,
+            completed_at: 1_500,
             ingested_at: 2_000,
         };
 
@@ -1078,7 +1103,9 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            count_ingested_request_log_markers(&database).await.unwrap(),
+            count_ingested_request_record_markers(&database)
+                .await
+                .unwrap(),
             1
         );
     }
@@ -1087,6 +1114,7 @@ mod tests {
     async fn request_rollup_deltas_accumulate_by_scope() {
         let context = TestDatabase::new_sqlite_default("metrics-rollup.sqlite").await;
         let database = context.runtime();
+        insert_marker_parents(&context, &[1, 2]).await;
         let mut second = request_delta(60_000, "provider", "7");
         second.success_count = 0;
         second.error_count = 1;
@@ -1094,14 +1122,14 @@ mod tests {
         second.updated_at = 2;
 
         let first = request_delta(60_000, "provider", "7");
-        for (request_log_id, delta) in [(1, first), (2, second)] {
+        for (request_record_id, delta) in [(1, first), (2, second)] {
             assert!(
                 ingest_metric_rollups(
                     &database,
-                    &MetricIngestedRequestLog {
-                        request_log_id,
-                        request_received_at: 60_000,
-                        completed_at: Some(60_250),
+                    &MetricIngestedRequestRecord {
+                        request_record_id,
+                        received_at: 60_000,
+                        completed_at: 60_250,
                         ingested_at: 120_000,
                     },
                     &[delta],
@@ -1133,6 +1161,7 @@ mod tests {
     async fn request_rollup_window_preserves_independent_latency_sample_counts() {
         let context = TestDatabase::new_sqlite_default("metrics-weighted-window.sqlite").await;
         let database = context.runtime();
+        insert_marker_parents(&context, &[1, 2]).await;
         let first = request_delta(60_000, "global", "global");
         let mut second = request_delta(120_000, "global", "global");
         second.time_to_first_response_body_sum_ms = 300;
@@ -1142,13 +1171,13 @@ mod tests {
         second.total_latency_sum_ms = 900;
         second.total_latency_count = 3;
 
-        for (request_log_id, delta) in [(1, first), (2, second)] {
+        for (request_record_id, delta) in [(1, first), (2, second)] {
             ingest_metric_rollups(
                 &database,
-                &MetricIngestedRequestLog {
-                    request_log_id,
-                    request_received_at: delta.bucket_start_ms,
-                    completed_at: None,
+                &MetricIngestedRequestRecord {
+                    request_record_id,
+                    received_at: delta.bucket_start_ms,
+                    completed_at: delta.bucket_start_ms + 1,
                     ingested_at: 180_000,
                 },
                 &[delta],
@@ -1191,6 +1220,7 @@ mod tests {
     async fn cost_and_http_status_queries_aggregate_and_sort() {
         let context = TestDatabase::new_sqlite_default("metrics-cost-status.sqlite").await;
         let database = context.runtime();
+        insert_marker_parents(&context, &[1]).await;
         let http_status_rollups = [
             MetricHttpStatusRollupMinute {
                 bucket_start_ms: 60_000,
@@ -1242,10 +1272,10 @@ mod tests {
         ];
         ingest_metric_rollups(
             &database,
-            &MetricIngestedRequestLog {
-                request_log_id: 1,
-                request_received_at: 60_000,
-                completed_at: Some(60_250),
+            &MetricIngestedRequestRecord {
+                request_record_id: 1,
+                received_at: 60_000,
+                completed_at: 60_250,
                 ingested_at: 180_000,
             },
             &[],

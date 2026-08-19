@@ -6,19 +6,20 @@ use crate::database::{
     DbResult,
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
-use crate::schema::enum_def::RequestStatus;
+use crate::schema::enum_def::{RequestRecordStatus, RequestStreamMode};
 
 #[derive(Queryable, Debug, Clone)]
-pub struct RequestLogEntryForProviderRuntime {
+pub struct RequestRecordEntryForProviderRuntime {
     pub provider_id: i64,
     pub source_id: i64,
-    pub request_received_at: i64,
-    pub upstream_request_sent_at: Option<i64>,
-    pub first_response_body_at: Option<i64>,
-    pub first_token_at: Option<i64>,
-    pub is_stream: bool,
-    pub completed_at: Option<i64>,
-    pub status: RequestStatus,
+    pub received_at: i64,
+    pub upstream_request_sent_after_ms: Option<i64>,
+    pub first_response_body_after_ms: Option<i64>,
+    pub first_token_after_ms: Option<i64>,
+    pub stream_mode: RequestStreamMode,
+    pub total_duration_ms: i64,
+    pub status: RequestRecordStatus,
+    pub upstream_http_status: Option<i32>,
     pub estimated_cost_nanos: Option<i64>,
     pub estimated_cost_currency: Option<String>,
 }
@@ -135,12 +136,15 @@ fn update_latest(target: &mut Option<i64>, candidate: i64) {
     *target = Some(target.map_or(candidate, |current| current.max(candidate)));
 }
 
-fn is_success_status(status: &RequestStatus) -> bool {
-    matches!(status, RequestStatus::Success)
+fn is_success_status(status: &RequestRecordStatus) -> bool {
+    matches!(status, RequestRecordStatus::Success)
 }
 
-fn is_error_status(status: &RequestStatus) -> bool {
-    matches!(status, RequestStatus::Error | RequestStatus::Cancelled)
+fn is_error_status(status: &RequestRecordStatus) -> bool {
+    matches!(
+        status,
+        RequestRecordStatus::Error | RequestRecordStatus::Cancelled
+    )
 }
 
 fn positive_duration_ms(start_ms: Option<i64>, end_ms: Option<i64>) -> Option<i64> {
@@ -150,55 +154,64 @@ fn positive_duration_ms(start_ms: Option<i64>, end_ms: Option<i64>) -> Option<i6
 }
 
 pub fn aggregate_provider_runtime_entries(
-    entries: Vec<RequestLogEntryForProviderRuntime>,
+    entries: Vec<RequestRecordEntryForProviderRuntime>,
 ) -> Vec<ProviderRuntimeAggregate> {
     let mut by_source: HashMap<(i64, i64), ProviderRuntimeAccumulator> = HashMap::new();
 
     for entry in entries {
-        let RequestLogEntryForProviderRuntime {
+        let RequestRecordEntryForProviderRuntime {
             provider_id,
             source_id,
-            request_received_at,
-            upstream_request_sent_at,
-            first_response_body_at,
-            first_token_at,
-            is_stream,
-            completed_at,
+            received_at,
+            upstream_request_sent_after_ms,
+            first_response_body_after_ms,
+            first_token_after_ms,
+            stream_mode,
+            total_duration_ms,
             status,
+            upstream_http_status,
             estimated_cost_nanos,
             estimated_cost_currency,
         } = entry;
 
         let item = by_source.entry((provider_id, source_id)).or_default();
         item.request_count += 1;
-        update_latest(&mut item.last_request_at, request_received_at);
+        update_latest(&mut item.last_request_at, received_at);
 
         if is_success_status(&status) {
             item.success_count += 1;
-            update_latest(&mut item.last_success_at, request_received_at);
+            update_latest(&mut item.last_success_at, received_at);
         } else if is_error_status(&status) {
             item.error_count += 1;
-            update_latest(&mut item.last_error_at, request_received_at);
+            update_latest(&mut item.last_error_at, received_at);
         }
 
         if let Some(time_to_first_response_body_ms) =
-            positive_duration_ms(upstream_request_sent_at, first_response_body_at)
+            positive_duration_ms(upstream_request_sent_after_ms, first_response_body_after_ms)
         {
             item.time_to_first_response_body_sum_ms += time_to_first_response_body_ms;
             item.time_to_first_response_body_count += 1;
         }
 
-        if is_stream {
-            if let Some(ttft_ms) = positive_duration_ms(upstream_request_sent_at, first_token_at) {
+        if stream_mode == RequestStreamMode::Streaming {
+            if let Some(ttft_ms) =
+                positive_duration_ms(upstream_request_sent_after_ms, first_token_after_ms)
+            {
                 item.ttft_sum_ms += ttft_ms;
                 item.ttft_count += 1;
             }
         }
 
-        if let Some(total_latency_ms) = positive_duration_ms(upstream_request_sent_at, completed_at)
+        if let Some(total_latency_ms) = upstream_request_sent_after_ms
+            .map(|sent| total_duration_ms - sent)
+            .filter(|duration| *duration >= 0)
         {
             item.total_latency_sum_ms += total_latency_ms;
             item.total_latency_count += 1;
+        }
+
+        if let Some(http_status) = upstream_http_status {
+            *item.status_code_breakdown.entry(http_status).or_default() += 1;
         }
 
         if let (Some(cost_nanos), Some(currency)) = (estimated_cost_nanos, estimated_cost_currency)
@@ -227,30 +240,33 @@ pub async fn get_provider_runtime_aggregates_in_range(
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 async_db_execute!(connection as conn, no_models, {
-                    let mut query = request_log::table
-                        .filter(request_log::dsl::request_received_at.ge(start_time_ms))
-                        .filter(request_log::dsl::request_received_at.lt(end_time_ms))
-                        .filter(request_log::dsl::provider_id.is_not_null())
-                        .filter(request_log::dsl::source_id.is_not_null())
+                    let mut query = request_record::table
+                        .filter(request_record::dsl::received_at.ge(start_time_ms))
+                        .filter(request_record::dsl::received_at.lt(end_time_ms))
+                        .filter(request_record::dsl::provider_id.is_not_null())
+                        .filter(request_record::dsl::source_id.is_not_null())
+                        .filter(request_record::dsl::upstream_request_sent_after_ms.is_not_null())
                         .into_boxed();
                     if let Some(provider_id) = provider_id_filter {
-                        query = query.filter(request_log::dsl::provider_id.eq(Some(provider_id)));
+                        query =
+                            query.filter(request_record::dsl::provider_id.eq(Some(provider_id)));
                     }
                     let query = query
                         .select((
-                            request_log::dsl::provider_id,
-                            request_log::dsl::source_id,
-                            request_log::dsl::request_received_at,
-                            request_log::dsl::upstream_request_sent_at,
-                            request_log::dsl::first_response_body_at,
-                            request_log::dsl::first_token_at,
-                            request_log::dsl::is_stream,
-                            request_log::dsl::completed_at,
-                            request_log::dsl::status,
-                            request_log::dsl::estimated_cost_nanos,
-                            request_log::dsl::estimated_cost_currency.nullable(),
+                            request_record::dsl::provider_id,
+                            request_record::dsl::source_id,
+                            request_record::dsl::received_at,
+                            request_record::dsl::upstream_request_sent_after_ms,
+                            request_record::dsl::first_response_body_after_ms,
+                            request_record::dsl::first_token_after_ms,
+                            request_record::dsl::stream_mode,
+                            request_record::dsl::total_duration_ms,
+                            request_record::dsl::status,
+                            request_record::dsl::upstream_http_status,
+                            request_record::dsl::estimated_cost_nanos,
+                            request_record::dsl::estimated_cost_currency,
                         ))
-                        .order(request_log::dsl::request_received_at.asc());
+                        .order(request_record::dsl::received_at.asc());
                     let rows = diesel_async::RunQueryDsl::load::<(
                         Option<i64>,
                         Option<i64>,
@@ -258,9 +274,10 @@ pub async fn get_provider_runtime_aggregates_in_range(
                         Option<i64>,
                         Option<i64>,
                         Option<i64>,
-                        bool,
-                        Option<i64>,
-                        RequestStatus,
+                        RequestStreamMode,
+                        i64,
+                        RequestRecordStatus,
+                        Option<i32>,
                         Option<i64>,
                         Option<String>,
                     )>(query, &mut **conn)
@@ -271,27 +288,29 @@ pub async fn get_provider_runtime_aggregates_in_range(
                             |(
                                 provider_id,
                                 source_id,
-                                request_received_at,
-                                upstream_request_sent_at,
-                                first_response_body_at,
-                                first_token_at,
-                                is_stream,
-                                completed_at,
+                                received_at,
+                                upstream_request_sent_after_ms,
+                                first_response_body_after_ms,
+                                first_token_after_ms,
+                                stream_mode,
+                                total_duration_ms,
                                 status,
+                                upstream_http_status,
                                 estimated_cost_nanos,
                                 estimated_cost_currency,
                             )| {
                                 provider_id.zip(source_id).map(|(provider_id, source_id)| {
-                                    RequestLogEntryForProviderRuntime {
+                                    RequestRecordEntryForProviderRuntime {
                                         provider_id,
                                         source_id,
-                                        request_received_at,
-                                        upstream_request_sent_at,
-                                        first_response_body_at,
-                                        first_token_at,
-                                        is_stream,
-                                        completed_at,
+                                        received_at,
+                                        upstream_request_sent_after_ms,
+                                        first_response_body_after_ms,
+                                        first_token_after_ms,
+                                        stream_mode,
+                                        total_duration_ms,
                                         status,
+                                        upstream_http_status,
                                         estimated_cost_nanos,
                                         estimated_cost_currency,
                                     }
@@ -309,31 +328,32 @@ pub async fn get_provider_runtime_aggregates_in_range(
 #[cfg(test)]
 mod tests {
     use super::{
-        RequestLogEntryForProviderRuntime, aggregate_provider_runtime_entries,
+        RequestRecordEntryForProviderRuntime, aggregate_provider_runtime_entries,
         get_provider_runtime_aggregates_in_range,
     };
-    use crate::schema::enum_def::RequestStatus;
+    use crate::schema::enum_def::{RequestRecordStatus, RequestStreamMode};
 
     fn entry(
         provider_id: i64,
-        request_received_at: i64,
-        upstream_request_sent_at: i64,
-        first_chunk_at: Option<i64>,
-        completed_at: Option<i64>,
-        status: RequestStatus,
+        received_at: i64,
+        upstream_request_sent_after_ms: i64,
+        first_chunk_after_ms: Option<i64>,
+        total_duration_ms: i64,
+        status: RequestRecordStatus,
         estimated_cost_nanos: Option<i64>,
         estimated_cost_currency: Option<&str>,
-    ) -> RequestLogEntryForProviderRuntime {
-        RequestLogEntryForProviderRuntime {
+    ) -> RequestRecordEntryForProviderRuntime {
+        RequestRecordEntryForProviderRuntime {
             provider_id,
             source_id: provider_id + 100,
-            request_received_at,
-            upstream_request_sent_at: Some(upstream_request_sent_at),
-            first_response_body_at: first_chunk_at,
-            first_token_at: first_chunk_at,
-            is_stream: true,
-            completed_at,
+            received_at,
+            upstream_request_sent_after_ms: Some(upstream_request_sent_after_ms),
+            first_response_body_after_ms: first_chunk_after_ms,
+            first_token_after_ms: first_chunk_after_ms,
+            stream_mode: RequestStreamMode::Streaming,
+            total_duration_ms,
             status,
+            upstream_http_status: None,
             estimated_cost_nanos,
             estimated_cost_currency: estimated_cost_currency.map(str::to_string),
         }
@@ -351,30 +371,30 @@ mod tests {
             entry(
                 1,
                 1_000,
-                1_000,
-                Some(1_050),
-                Some(1_200),
-                RequestStatus::Success,
+                0,
+                Some(50),
+                200,
+                RequestRecordStatus::Success,
                 Some(100),
                 Some("USD"),
             ),
             entry(
                 1,
                 2_000,
-                2_000,
-                Some(2_100),
-                Some(2_400),
-                RequestStatus::Error,
-                Some(50),
-                Some("USD"),
+                0,
+                Some(100),
+                400,
+                RequestRecordStatus::Error,
+                None,
+                None,
             ),
             entry(
                 1,
                 3_000,
-                3_000,
+                0,
                 None,
-                None,
-                RequestStatus::Cancelled,
+                0,
+                RequestRecordStatus::Cancelled,
                 None,
                 None,
             ),
@@ -389,15 +409,15 @@ mod tests {
         assert_eq!(aggregate.time_to_first_response_body_sample_count, 2);
         assert_eq!(aggregate.avg_ttft_ms, Some(75.0));
         assert_eq!(aggregate.ttft_sample_count, 2);
-        assert_eq!(aggregate.avg_total_latency_ms, Some(300.0));
-        assert_eq!(aggregate.total_latency_sample_count, 2);
+        assert_eq!(aggregate.avg_total_latency_ms, Some(200.0));
+        assert_eq!(aggregate.total_latency_sample_count, 3);
         assert_eq!(aggregate.last_request_at, Some(3_000));
         assert_eq!(aggregate.last_success_at, Some(1_000));
         assert_eq!(aggregate.last_error_at, Some(3_000));
         assert!(aggregate.status_code_breakdown.is_empty());
         assert_eq!(aggregate.total_cost.len(), 1);
         assert_eq!(aggregate.total_cost[0].currency, "USD");
-        assert_eq!(aggregate.total_cost[0].amount_nanos, 150);
+        assert_eq!(aggregate.total_cost[0].amount_nanos, 100);
     }
 
     #[test]
@@ -405,22 +425,22 @@ mod tests {
         let first = entry(
             7,
             1_000,
-            1_000,
-            Some(1_050),
-            Some(1_200),
-            RequestStatus::Success,
+            0,
+            Some(50),
+            200,
+            RequestRecordStatus::Success,
             Some(100),
             Some("USD"),
         );
         let mut second = entry(
             7,
             2_000,
-            2_000,
-            Some(2_100),
-            Some(2_400),
-            RequestStatus::Error,
-            Some(50),
-            Some("EUR"),
+            0,
+            Some(100),
+            400,
+            RequestRecordStatus::Error,
+            None,
+            None,
         );
         second.source_id = 702;
 
@@ -438,7 +458,7 @@ mod tests {
         assert_eq!(result[1].request_count, 1);
         assert_eq!(result[1].success_count, 0);
         assert_eq!(result[1].error_count, 1);
-        assert_eq!(result[1].total_cost[0].currency, "EUR");
+        assert!(result[1].total_cost.is_empty());
     }
 
     #[test]
@@ -446,10 +466,10 @@ mod tests {
         let result = aggregate_provider_runtime_entries(vec![entry(
             1,
             1_000,
-            2_000,
-            Some(1_000),
-            Some(1_500),
-            RequestStatus::Success,
+            100,
+            Some(50),
+            50,
+            RequestRecordStatus::Success,
             None,
             None,
         )]);
@@ -465,14 +485,14 @@ mod tests {
         let mut non_stream = entry(
             1,
             1_000,
-            1_000,
-            Some(1_050),
-            Some(1_200),
-            RequestStatus::Success,
+            0,
+            Some(50),
+            200,
+            RequestRecordStatus::Success,
             None,
             None,
         );
-        non_stream.is_stream = false;
+        non_stream.stream_mode = RequestStreamMode::NonStreaming;
 
         let aggregate = aggregate_provider_runtime_entries(vec![non_stream])
             .into_iter()
@@ -488,10 +508,10 @@ mod tests {
         let aggregate = aggregate_provider_runtime_entries(vec![entry(
             1,
             1_000,
-            1_000,
-            Some(1_000),
-            Some(1_000),
-            RequestStatus::Success,
+            0,
+            Some(0),
+            0,
+            RequestRecordStatus::Success,
             None,
             None,
         )])
@@ -513,20 +533,20 @@ mod tests {
             entry(
                 2,
                 2_000,
-                2_000,
-                Some(2_020),
-                Some(2_100),
-                RequestStatus::Success,
+                0,
+                Some(20),
+                100,
+                RequestRecordStatus::Success,
                 None,
                 None,
             ),
             entry(
                 1,
                 1_000,
-                1_000,
-                Some(1_050),
-                Some(1_200),
-                RequestStatus::Error,
+                0,
+                Some(50),
+                200,
+                RequestRecordStatus::Error,
                 None,
                 None,
             ),
@@ -538,7 +558,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_runtime_db_query_returns_empty_when_no_logs_match() {
+    async fn provider_runtime_db_query_returns_empty_when_no_records_match() {
         let database = crate::database::TestDatabase::new_sqlite_default(
             "provider-runtime-empty-range.sqlite",
         )

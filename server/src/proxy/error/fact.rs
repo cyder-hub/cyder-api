@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
-use serde::Serialize;
 use std::{fmt, num::NonZeroU64, time::Duration};
+
+pub(crate) use crate::schema::enum_def::{ExecutionStage, ProxyErrorCode, TimeoutPhase};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ErrorResponseHints {
@@ -34,38 +35,6 @@ impl RetryAfterSeconds {
 pub(crate) enum ProxyLogLevel {
     Debug,
     Error,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ProxyErrorCode {
-    AuthenticationError,
-    ApiKeyDisabledError,
-    ApiKeyExpiredError,
-    InvalidRequestError,
-    PermissionError,
-    RequestBodyTooLargeError,
-    UnsupportedCapabilityError,
-    RequestPatchConflictError,
-    RateLimitError,
-    ConcurrencyLimitError,
-    QuotaExhaustedError,
-    BudgetExhaustedError,
-    ClientCancelledError,
-    ServerError,
-    ProtocolTransformError,
-    ProviderConfigurationError,
-    DownstreamSendError,
-    UpstreamInvalidRequestError,
-    UpstreamAuthenticationError,
-    UpstreamRateLimitError,
-    UpstreamPayloadTooLargeError,
-    UpstreamTimeoutError,
-    UpstreamServiceError,
-    UpstreamUnexpectedStatusError,
-    UpstreamConnectError,
-    UpstreamRequestError,
-    UpstreamResponseError,
 }
 
 impl ProxyErrorCode {
@@ -276,86 +245,6 @@ impl ProxyErrorCode {
 
     pub(crate) const fn accepts_upstream_payload(self) -> bool {
         self.requires_upstream_payload() || matches!(self, Self::UpstreamTimeoutError)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ExecutionStage {
-    Receive,
-    Authentication,
-    Parse,
-    Capability,
-    Patch,
-    Transform,
-    Materialize,
-    Governance,
-    Connect,
-    UpstreamResponse,
-    DownstreamSend,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum TimeoutPhase {
-    Connect,
-    RequestSend,
-    FirstByte,
-    ResponseIdle,
-    Total,
-}
-
-impl TimeoutPhase {
-    #[cfg(test)]
-    pub(crate) const ALL: [Self; 5] = [
-        Self::Connect,
-        Self::RequestSend,
-        Self::FirstByte,
-        Self::ResponseIdle,
-        Self::Total,
-    ];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Connect => "connect",
-            Self::RequestSend => "request_send",
-            Self::FirstByte => "first_byte",
-            Self::ResponseIdle => "response_idle",
-            Self::Total => "total",
-        }
-    }
-}
-
-impl ExecutionStage {
-    #[cfg(test)]
-    pub(crate) const ALL: [Self; 11] = [
-        Self::Receive,
-        Self::Authentication,
-        Self::Parse,
-        Self::Capability,
-        Self::Patch,
-        Self::Transform,
-        Self::Materialize,
-        Self::Governance,
-        Self::Connect,
-        Self::UpstreamResponse,
-        Self::DownstreamSend,
-    ];
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Receive => "receive",
-            Self::Authentication => "authentication",
-            Self::Parse => "parse",
-            Self::Capability => "capability",
-            Self::Patch => "patch",
-            Self::Transform => "transform",
-            Self::Materialize => "materialize",
-            Self::Governance => "governance",
-            Self::Connect => "connect",
-            Self::UpstreamResponse => "upstream_response",
-            Self::DownstreamSend => "downstream_send",
-        }
     }
 }
 

@@ -2,106 +2,232 @@
 mod tests {
     use crate::config::MetricsConfig;
     use crate::controller::BaseError;
-    use crate::database::TestDatabase;
-    use crate::database::api_key::{ApiKey, ApiKeyIssuance, CreateApiKeyPayload};
-    use crate::database::request_log::RequestLog;
-    use crate::schema::enum_def::{Action, DownstreamProtocol, RequestStatus, UpstreamProtocol};
-    use crate::service::metrics::MetricsService;
-    use crate::service::metrics::types::MetricsReconciliationParams;
-    use crate::utils::ID_GENERATOR;
+    use crate::database::{TestDatabase, request_record::RequestRecordRepository};
+    use crate::schema::enum_def::{
+        DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode, RequestOperation,
+        RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProfileType,
+        UpstreamProtocol,
+    };
+    use crate::service::{
+        metrics::{MetricsService, types::MetricsReconciliationParams},
+        request_evidence::{
+            ApiKeySnapshot, ErrorFacts, ModelSnapshot, ProviderSnapshot, RequestRecord,
+            RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSnapshot,
+            TargetSnapshot, TerminalOutcome, UpstreamSnapshot, UsageSummary, normalize_url,
+        },
+        source_selector::SourceSelectionReason,
+    };
 
-    async fn api_key_id(context: &TestDatabase) -> i64 {
-        let secret = format!(
-            "cyder-metrics-reconciliation-{}",
-            ID_GENERATOR.generate_id()
-        );
-        let issuance = ApiKeyIssuance::new(ID_GENERATOR.generate_id(), &secret, None);
-        ApiKey::create_issued(
-            context.runtime().as_ref(),
-            &CreateApiKeyPayload {
-                name: format!("metrics-reconciliation-{}", ID_GENERATOR.generate_id()),
-                description: None,
-                default_action: Some(Action::Allow),
-                is_enabled: Some(true),
-                expires_at: None,
-                rate_limit_rpm: None,
-                max_concurrent_requests: None,
-                quota_daily_requests: None,
-                quota_daily_tokens: None,
-                quota_monthly_tokens: None,
-                budget_daily_nanos: None,
-                budget_daily_currency: None,
-                budget_monthly_nanos: None,
-                budget_monthly_currency: None,
-                acl_rules: None,
-            },
-            &issuance,
-        )
-        .await
-        .expect("api key should create")
-        .id
-    }
-
-    fn request_log(
-        id: i64,
-        api_key_id: i64,
-        request_received_at: i64,
-        status: RequestStatus,
-    ) -> RequestLog {
-        RequestLog {
-            id,
-            request_id: uuid::Uuid::new_v4().hyphenated().to_string(),
+    fn request_record(
+        request_id: &str,
+        received_at: i64,
+        status: RequestRecordStatus,
+    ) -> RequestRecord {
+        let outcome = match status {
+            RequestRecordStatus::Success => {
+                TerminalOutcome::success(ResponseVisibility::HeadersCommitted)
+            }
+            RequestRecordStatus::Error => TerminalOutcome::error(
+                ExecutionStage::UpstreamResponse,
+                ResponseVisibility::NotVisible,
+                ErrorFacts::try_new(
+                    ProxyErrorCode::UpstreamServiceError,
+                    502,
+                    None,
+                    None,
+                    "Upstream request failed.",
+                )
+                .expect("error facts should be valid"),
+            )
+            .expect("error outcome should be valid"),
+            RequestRecordStatus::Cancelled => unreachable!("fixture does not need cancellation"),
+        };
+        let usage_summary = (status == RequestRecordStatus::Success).then_some(UsageSummary {
+            total_input_tokens: 10,
+            total_output_tokens: 20,
+            input_text_tokens: 10,
+            output_text_tokens: 20,
+            input_image_tokens: 0,
+            output_image_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 5,
+            total_tokens: 35,
+        });
+        RequestRecord::try_new(RequestRecordInput {
+            request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
             client_request_id: None,
-            api_key_id,
+            api_key: ApiKeySnapshot {
+                id: 1,
+                name: "metrics key".to_string(),
+                key_prefix: "cyde".to_string(),
+                key_last4: "last".to_string(),
+            },
+            client_ip: None,
+            operation: RequestOperation::Generation,
+            downstream_protocol: DownstreamProtocol::Openai,
+            stream_mode: RequestStreamMode::Streaming,
+            downstream_method: "POST".to_string(),
+            downstream_request_url: normalize_url("/ai/openai/v1/chat/completions"),
             requested_model_name: Some("test-model".to_string()),
             base_requested_model_name: Some("test-model".to_string()),
             resolved_patch_suffix: None,
-            downstream_protocol: DownstreamProtocol::Openai,
-            overall_status: status,
-            final_error_code: None,
-            final_error_message: None,
-            request_received_at,
-            upstream_request_sent_at: Some(request_received_at + 10),
-            upstream_response_headers_at: Some(request_received_at + 20),
-            upstream_first_body_chunk_at: Some(request_received_at + 30),
-            first_response_body_at: Some(request_received_at + 30),
-            first_token_at: Some(request_received_at + 40),
-            max_upstream_response_idle_ms: Some(10),
-            completed_at: Some(request_received_at + 100),
-            is_stream: true,
+            target: Some(TargetSnapshot {
+                provider: ProviderSnapshot {
+                    id: 2,
+                    provider_key: "provider".to_string(),
+                    name: "Provider".to_string(),
+                },
+                model: ModelSnapshot {
+                    id: 3,
+                    name: "test-model".to_string(),
+                    real_model_name: "upstream-model".to_string(),
+                    model_kind: ModelKind::Chat,
+                },
+                source: Some(SourceSnapshot {
+                    id: 4,
+                    profile_type: UpstreamProfileType::Openai,
+                    base_url: normalize_url("https://example.com/v1"),
+                    upstream_protocol: UpstreamProtocol::Openai,
+                    selection_reason: SourceSelectionReason::ProtocolMatch,
+                    provider_key: None,
+                }),
+            }),
+            upstream: Some(UpstreamSnapshot {
+                method: Some("POST".to_string()),
+                request_url: normalize_url("https://example.com/v1/chat/completions"),
+                http_status: Some(if status == RequestRecordStatus::Success {
+                    201
+                } else {
+                    500
+                }),
+            }),
+            outcome,
+            timing: RequestTiming::try_new(RequestTimingInput {
+                received_at,
+                total_duration_ms: 100,
+                upstream_request_sent_after_ms: Some(10),
+                upstream_response_headers_after_ms: Some(20),
+                upstream_first_body_chunk_after_ms: Some(30),
+                first_response_body_after_ms: Some(30),
+                first_token_after_ms: Some(40),
+                max_upstream_response_idle_ms: Some(10),
+            })
+            .expect("timing should be valid"),
+            usage_summary,
+            cost_summary: None,
+        })
+        .expect("RequestRecord should be valid")
+    }
+
+    fn models_list_record(request_id: &str, received_at: i64) -> RequestRecord {
+        RequestRecord::try_new(RequestRecordInput {
+            request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
+            client_request_id: None,
+            api_key: ApiKeySnapshot {
+                id: 1,
+                name: "metrics key".to_string(),
+                key_prefix: "cyde".to_string(),
+                key_last4: "last".to_string(),
+            },
             client_ip: None,
-            provider_id: None,
-            provider_api_key_id: None,
-            model_id: None,
-            source_id: None,
-            source_selection_reason: None,
-            provider_key_snapshot: None,
-            provider_name_snapshot: None,
-            model_name_snapshot: Some("test-model".to_string()),
-            real_model_name_snapshot: None,
-            model_kind_snapshot: None,
-            source_profile_type_snapshot: None,
-            source_base_url_snapshot: None,
-            upstream_protocol: Some(UpstreamProtocol::Openai),
-            upstream_http_status: Some(200),
-            estimated_cost_nanos: Some(25),
-            estimated_cost_currency: Some("USD".to_string()),
-            cost_catalog_id: None,
-            cost_catalog_version_id: None,
-            cost_snapshot_json: None,
-            total_input_tokens: Some(10),
-            total_output_tokens: Some(20),
-            input_text_tokens: Some(10),
-            output_text_tokens: Some(20),
-            input_image_tokens: Some(0),
-            output_image_tokens: Some(0),
-            cache_read_tokens: Some(0),
-            cache_write_tokens: Some(0),
-            reasoning_tokens: Some(5),
-            total_tokens: Some(35),
-            created_at: request_received_at,
-            updated_at: request_received_at + 100,
-        }
+            operation: RequestOperation::ModelsList,
+            downstream_protocol: DownstreamProtocol::Openai,
+            stream_mode: RequestStreamMode::NonStreaming,
+            downstream_method: "GET".to_string(),
+            downstream_request_url: normalize_url("/ai/openai/v1/models"),
+            requested_model_name: None,
+            base_requested_model_name: None,
+            resolved_patch_suffix: None,
+            target: None,
+            upstream: None,
+            outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
+            timing: RequestTiming::try_new(RequestTimingInput {
+                received_at,
+                total_duration_ms: 25,
+                upstream_request_sent_after_ms: None,
+                upstream_response_headers_after_ms: None,
+                upstream_first_body_chunk_after_ms: None,
+                first_response_body_after_ms: None,
+                first_token_after_ms: None,
+                max_upstream_response_idle_ms: None,
+            })
+            .expect("Models List timing should be valid"),
+            usage_summary: None,
+            cost_summary: None,
+        })
+        .expect("Models List RequestRecord should be valid")
+    }
+
+    fn pre_send_error_record(request_id: &str, received_at: i64) -> RequestRecord {
+        RequestRecord::try_new(RequestRecordInput {
+            request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
+            client_request_id: None,
+            api_key: ApiKeySnapshot {
+                id: 1,
+                name: "metrics key".to_string(),
+                key_prefix: "cyde".to_string(),
+                key_last4: "last".to_string(),
+            },
+            client_ip: None,
+            operation: RequestOperation::Generation,
+            downstream_protocol: DownstreamProtocol::Openai,
+            stream_mode: RequestStreamMode::NonStreaming,
+            downstream_method: "POST".to_string(),
+            downstream_request_url: normalize_url("/ai/openai/v1/chat/completions"),
+            requested_model_name: Some("test-model".to_string()),
+            base_requested_model_name: Some("test-model".to_string()),
+            resolved_patch_suffix: None,
+            target: Some(TargetSnapshot {
+                provider: ProviderSnapshot {
+                    id: 2,
+                    provider_key: "provider".to_string(),
+                    name: "Provider".to_string(),
+                },
+                model: ModelSnapshot {
+                    id: 3,
+                    name: "test-model".to_string(),
+                    real_model_name: "upstream-model".to_string(),
+                    model_kind: ModelKind::Chat,
+                },
+                source: Some(SourceSnapshot {
+                    id: 4,
+                    profile_type: UpstreamProfileType::Openai,
+                    base_url: normalize_url("https://example.com/v1"),
+                    upstream_protocol: UpstreamProtocol::Openai,
+                    selection_reason: SourceSelectionReason::ProtocolMatch,
+                    provider_key: None,
+                }),
+            }),
+            upstream: None,
+            outcome: TerminalOutcome::error(
+                ExecutionStage::Capability,
+                ResponseVisibility::NotVisible,
+                ErrorFacts::try_new(
+                    ProxyErrorCode::UnsupportedCapabilityError,
+                    400,
+                    None,
+                    None,
+                    "The selected target does not support the requested capability.",
+                )
+                .expect("pre-send error facts should be valid"),
+            )
+            .expect("pre-send outcome should be valid"),
+            timing: RequestTiming::try_new(RequestTimingInput {
+                received_at,
+                total_duration_ms: 40,
+                upstream_request_sent_after_ms: None,
+                upstream_response_headers_after_ms: None,
+                upstream_first_body_chunk_after_ms: None,
+                first_response_body_after_ms: None,
+                first_token_after_ms: None,
+                max_upstream_response_idle_ms: None,
+            })
+            .expect("pre-send timing should be valid"),
+            usage_summary: None,
+            cost_summary: None,
+        })
+        .expect("pre-send RequestRecord should be valid")
     }
 
     #[tokio::test]
@@ -109,7 +235,7 @@ mod tests {
         let context = TestDatabase::new_sqlite_default("metrics-reconciliation-range.sqlite").await;
         let service = MetricsService::new(context.runtime(), MetricsConfig::default());
         let err = service
-            .reconcile_request_logs(MetricsReconciliationParams {
+            .reconcile_request_records(MetricsReconciliationParams {
                 start_time: 2,
                 end_time: 1,
                 limit: 10,
@@ -137,7 +263,7 @@ mod tests {
             },
         );
         let err = service
-            .reconcile_request_logs(MetricsReconciliationParams {
+            .reconcile_request_records(MetricsReconciliationParams {
                 start_time: 1,
                 end_time: 2,
                 limit: 6,
@@ -158,40 +284,38 @@ mod tests {
     async fn async_ingestion_is_idempotent_and_reconciliation_closes_pending_gap() {
         let context =
             TestDatabase::new_sqlite_default("metrics-reconciliation-runtime.sqlite").await;
-        let api_key_id = api_key_id(&context).await;
         let database = context.runtime();
         let service = MetricsService::new(database.clone(), MetricsConfig::default());
-        let first = request_log(
-            ID_GENERATOR.generate_id(),
-            api_key_id,
+        let first = request_record(
+            "2f1cc9e5-12f7-45eb-a020-71a0b742fef2",
             60_000,
-            RequestStatus::Success,
+            RequestRecordStatus::Success,
         );
-        RequestLog::insert(&database, &first)
+        let first_row = RequestRecordRepository::insert(&database, &first)
             .await
-            .expect("first request log should insert");
+            .expect("first RequestRecord should insert");
+        let first_id = first_row.internal_record_id();
 
         let immediate = service
-            .ingest_request_log_id(first.id)
+            .ingest_request_record_id(first_id)
             .await
             .expect("immediate ingestion should succeed");
         assert!(immediate.ingested);
         let duplicate = service
-            .ingest_request_log_id(first.id)
+            .ingest_request_record_id(first_id)
             .await
             .expect("duplicate ingestion should succeed");
         assert!(!duplicate.ingested);
         assert!(duplicate.skipped_existing);
 
-        let second = request_log(
-            ID_GENERATOR.generate_id(),
-            api_key_id,
+        let second = request_record(
+            "3f1cc9e5-12f7-45eb-a020-71a0b742fef3",
             61_000,
-            RequestStatus::Error,
+            RequestRecordStatus::Error,
         );
-        RequestLog::insert(&database, &second)
+        RequestRecordRepository::insert(&database, &second)
             .await
-            .expect("second request log should insert");
+            .expect("second RequestRecord should insert");
         assert_eq!(
             service
                 .count_pending_reconciliation(0, 120_000)
@@ -201,7 +325,7 @@ mod tests {
         );
 
         let preview = service
-            .reconcile_request_logs(MetricsReconciliationParams {
+            .reconcile_request_records(MetricsReconciliationParams {
                 start_time: 0,
                 end_time: 120_000,
                 limit: 10,
@@ -213,7 +337,7 @@ mod tests {
         assert_eq!(preview.skipped, 1);
 
         let reconciled = service
-            .reconcile_request_logs(MetricsReconciliationParams {
+            .reconcile_request_records(MetricsReconciliationParams {
                 start_time: 0,
                 end_time: 120_000,
                 limit: 10,
@@ -240,6 +364,110 @@ mod tests {
         assert_eq!(global[0].request_count, 2);
         assert_eq!(global[0].success_count, 1);
         assert_eq!(global[0].error_count, 1);
-        assert_eq!(global[0].total_tokens, 70);
+        assert_eq!(global[0].total_tokens, 35);
+        assert_eq!(global[0].total_latency_sum_ms, 200);
+        assert_eq!(global[0].total_latency_count, 2);
+
+        let source = service
+            .query_request_window_metrics(0, 120_000, Some("source"), Some("4"))
+            .await
+            .expect("source execution metrics should load");
+        assert_eq!(source.len(), 1);
+        assert_eq!(source[0].request_count, 2);
+        assert_eq!(source[0].total_latency_sum_ms, 180);
+        assert_eq!(source[0].total_latency_count, 2);
+        assert_eq!(source[0].time_to_first_response_body_sum_ms, 40);
+        assert_eq!(source[0].time_to_first_response_body_count, 2);
+        assert_eq!(source[0].ttft_sum_ms, 60);
+        assert_eq!(source[0].ttft_count, 2);
+
+        let source_statuses = service
+            .query_http_status_breakdown(0, 120_000, "source", "4")
+            .await
+            .expect("source upstream HTTP statuses should load");
+        assert_eq!(
+            source_statuses
+                .into_iter()
+                .map(|row| (row.status_code, row.count))
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            std::collections::BTreeMap::from([(201, 1), (500, 1)])
+        );
+        let gateway_statuses = service
+            .query_http_status_breakdown(0, 120_000, "global", "global")
+            .await
+            .expect("gateway HTTP statuses should load");
+        assert_eq!(
+            gateway_statuses
+                .into_iter()
+                .map(|row| (row.status_code, row.count))
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            std::collections::BTreeMap::from([(201, 1), (502, 1)])
+        );
+    }
+
+    #[tokio::test]
+    async fn models_list_and_pre_send_failures_only_contribute_gateway_scopes() {
+        let context =
+            TestDatabase::new_sqlite_default("metrics-gateway-scope-boundary.sqlite").await;
+        let database = context.runtime();
+        let service = MetricsService::new(database.clone(), MetricsConfig::default());
+        for record in [
+            models_list_record("4f1cc9e5-12f7-45eb-a020-71a0b742fef4", 60_000),
+            pre_send_error_record("5f1cc9e5-12f7-45eb-a020-71a0b742fef5", 61_000),
+        ] {
+            let row = RequestRecordRepository::insert(&database, &record)
+                .await
+                .expect("gateway-only RequestRecord should insert");
+            service
+                .ingest_request_record_id(row.internal_record_id())
+                .await
+                .expect("gateway-only RequestRecord should ingest");
+        }
+
+        let global = service
+            .query_request_window_metrics(0, 120_000, Some("global"), Some("global"))
+            .await
+            .expect("global metrics should load");
+        assert_eq!(global.len(), 1);
+        assert_eq!(global[0].request_count, 2);
+        assert_eq!(global[0].success_count, 1);
+        assert_eq!(global[0].error_count, 1);
+        assert_eq!(global[0].total_latency_sum_ms, 65);
+        assert_eq!(global[0].total_latency_count, 2);
+
+        let api_key = service
+            .query_request_window_metrics(0, 120_000, Some("api_key"), Some("1"))
+            .await
+            .expect("API key metrics should load");
+        assert_eq!(api_key.len(), 1);
+        assert_eq!(api_key[0].request_count, 2);
+        for execution_scope in [
+            "provider",
+            "source",
+            "model",
+            "provider_api_key",
+            "provider_model",
+        ] {
+            assert!(
+                service
+                    .query_request_window_metrics(0, 120_000, Some(execution_scope), None)
+                    .await
+                    .expect("execution metrics should load")
+                    .is_empty(),
+                "{execution_scope} must exclude Models List and pre-send failures"
+            );
+        }
+
+        let statuses = service
+            .query_http_status_breakdown(0, 120_000, "global", "global")
+            .await
+            .expect("gateway HTTP statuses should load");
+        assert_eq!(
+            statuses
+                .into_iter()
+                .map(|row| (row.status_code, row.count))
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            std::collections::BTreeMap::from([(200, 1), (400, 1)])
+        );
     }
 }

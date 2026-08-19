@@ -7,18 +7,23 @@ use super::{
     pipeline::{AuthenticationStrategy, OperationAdapter},
     utility::{UtilityOperation, UtilityProtocol},
 };
-use crate::{schema::enum_def::DownstreamProtocol, service::app_state::AppState};
+use crate::{
+    schema::enum_def::{DownstreamProtocol, RequestOperation},
+    service::app_state::AppState,
+};
 
 pub async fn openai_utility_handler(
     app_state: Arc<AppState>,
     params: HashMap<String, String>,
     request: Request<Body>,
     downstream_path: &'static str,
+    request_operation: RequestOperation,
 ) -> Result<Response<Body>, ProxyError> {
     OperationAdapter::utility(
         AuthenticationStrategy::OpenaiCompatible,
         UtilityOperation {
             name: downstream_path.to_string(),
+            request_operation,
             downstream_protocol: DownstreamProtocol::Openai,
             protocol: UtilityProtocol::OpenaiCompatible,
             downstream_path: downstream_path.to_string(),

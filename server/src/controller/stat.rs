@@ -13,8 +13,8 @@ use crate::{
     controller::error::BaseError,
     database::stat::{
         DashboardOverviewStats as DbDashboardOverviewStats, DashboardTopModelItem,
-        SystemOverviewStats, TodayRequestLogStats, UsageStatsGroupBy as DbUsageStatsGroupBy,
-        UsageStatsQueryItem, get_system_overview_stats, get_today_request_log_stats,
+        SystemOverviewStats, TodayRequestRecordStats, UsageStatsGroupBy as DbUsageStatsGroupBy,
+        UsageStatsQueryItem, get_system_overview_stats, get_today_request_record_stats,
     },
     utils::HttpResult,
 };
@@ -680,11 +680,11 @@ async fn system_overview_stats(
     }))
 }
 
-async fn today_request_log_stats(
+async fn today_request_record_stats(
     State(app_state): State<Arc<AppState>>,
-) -> Result<HttpResult<TodayRequestLogStats>, BaseError> {
+) -> Result<HttpResult<TodayRequestRecordStats>, BaseError> {
     let timezone = configured_timezone(&app_state);
-    let stats = get_today_request_log_stats(&app_state.database, timezone.as_deref()).await?;
+    let stats = get_today_request_record_stats(&app_state.database, timezone.as_deref()).await?;
     Ok(HttpResult::new(stats))
 }
 
@@ -933,7 +933,10 @@ pub fn routes() -> StateRouter {
     create_state_router()
         .route("/system/dashboard", get(system_dashboard))
         .route("/system/overview", get(system_overview_stats))
-        .route("/system/today_log_stats", get(today_request_log_stats))
+        .route(
+            "/system/today_record_stats",
+            get(today_request_record_stats),
+        )
         .route("/system/usage_stats", get(system_usage_stats))
 }
 

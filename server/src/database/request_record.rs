@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use cyder_tools::log::error;
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,6 +10,12 @@ use thiserror::Error;
 use super::{
     DbResult,
     error::PersistenceError,
+    request_diagnostic::{
+        self, _postgres_model as diagnostic_postgres_model,
+        _sqlite_model as diagnostic_sqlite_model, MappedRequestDiagnosticDetail,
+        MappedRequestDiagnosticEvent, RequestDiagnosticDetailRows, RequestDiagnosticTimeline,
+        reconstruct_request_diagnostics,
+    },
     runtime::{
         DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
     },
@@ -22,7 +29,7 @@ use crate::{
         UpstreamProfileType, UpstreamProtocol,
     },
     service::request_evidence::{
-        EvidenceEnvelopeV1, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
+        EvidenceEnvelopeV2, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
         UrlSnapshot,
     },
 };
@@ -243,6 +250,7 @@ db_object_no_default! {
         pub(crate) request_record_id: i64,
         pub(crate) schema_version: i32,
         pub(crate) content_sha256: String,
+        pub(crate) diagnostic_event_count: i32,
         pub(crate) persisted_at: i64,
     }
 
@@ -253,6 +261,7 @@ db_object_no_default! {
         pub(crate) request_record_id: i64,
         pub(crate) schema_version: i32,
         pub(crate) content_sha256: String,
+        pub(crate) diagnostic_event_count: i32,
         pub(crate) persisted_at: i64,
     }
 }
@@ -431,10 +440,38 @@ impl From<diesel::result::Error> for EvidenceTransactionError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiagnosticDetailTable {
+    Source,
+    Acl,
+    Governance,
+    ProviderKey,
+    PatchEvaluation,
+    PatchLayer,
+    PatchRule,
+    PatchConflict,
+    Truncation,
+}
+
+pub(crate) struct LoadedRequestDiagnosticRows {
+    pub(crate) events: Vec<request_diagnostic::RequestDiagnosticEventRow>,
+    pub(crate) sources: Vec<request_diagnostic::RequestDiagnosticSourceRow>,
+    pub(crate) acls: Vec<request_diagnostic::RequestDiagnosticAclRow>,
+    pub(crate) governance: Vec<request_diagnostic::RequestDiagnosticGovernanceRow>,
+    pub(crate) provider_keys: Vec<request_diagnostic::RequestDiagnosticProviderKeyRow>,
+    pub(crate) patch_evaluations: Vec<request_diagnostic::RequestDiagnosticPatchEvaluationRow>,
+    pub(crate) patch_layers: Vec<request_diagnostic::RequestDiagnosticPatchLayerRow>,
+    pub(crate) patch_rules: Vec<request_diagnostic::RequestDiagnosticPatchRuleRow>,
+    pub(crate) patch_conflicts: Vec<request_diagnostic::RequestDiagnosticPatchConflictRow>,
+    pub(crate) truncations: Vec<request_diagnostic::RequestDiagnosticTruncationRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PersistEnvelopeFailpoint {
     None,
     AfterRequestRecordInsert,
     AfterCostCatalogFreeze,
+    AfterDiagnosticEventInsert,
+    AfterDiagnosticDetailInsert(DiagnosticDetailTable),
     AfterReceiptInsert,
     AfterCommitAmbiguous,
 }
@@ -449,7 +486,7 @@ impl RequestRecordRow {
 impl RequestRecordRepository {
     pub(crate) async fn persist_envelope(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV1,
+        envelope: &EvidenceEnvelopeV2,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, PersistEnvelopeFailpoint::None).await
     }
@@ -457,7 +494,7 @@ impl RequestRecordRepository {
     #[cfg(test)]
     async fn persist_envelope_with_failpoint(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV1,
+        envelope: &EvidenceEnvelopeV2,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, failpoint).await
@@ -465,13 +502,27 @@ impl RequestRecordRepository {
 
     async fn persist_envelope_inner(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV1,
+        envelope: &EvidenceEnvelopeV2,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         let new_record =
             NewRequestRecordRow::try_from(envelope.request_record()).map_err(|_| {
                 EvidencePersistenceError::Permanent {
                     category: EvidenceErrorCategory::Validation,
+                }
+            })?;
+        let mapped_diagnostic_events = envelope
+            .diagnostic_events()
+            .iter()
+            .map(|event| MappedRequestDiagnosticEvent::try_from_domain(event, 1))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::Validation,
+            })?;
+        let diagnostic_event_count =
+            i32::try_from(mapped_diagnostic_events.len()).map_err(|_| {
+                EvidencePersistenceError::Permanent {
+                    category: EvidenceErrorCategory::Invariant,
                 }
             })?;
         let request_id = envelope.request_id().as_str().to_string();
@@ -485,10 +536,15 @@ impl RequestRecordRepository {
 
         let attempt_request_id = request_id.clone();
         let attempt_content_sha256 = content_sha256.clone();
+        let attempt_diagnostic_events = mapped_diagnostic_events;
         let result = database
             .run_domain_error(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
+                    async_db_execute!(
+                        connection as conn,
+                        models(diagnostic_postgres_model, diagnostic_sqlite_model),
+                        insert_rows(insert_diagnostic_rows),
+                        {
                         use diesel::OptionalExtension;
                         use diesel_async::AsyncConnection;
 
@@ -517,6 +573,7 @@ impl RequestRecordRepository {
                                         &receipt,
                                         schema_version,
                                         &attempt_content_sha256,
+                                        diagnostic_event_count,
                                     ));
                                 }
 
@@ -552,6 +609,7 @@ impl RequestRecordRepository {
                                             &receipt,
                                             schema_version,
                                             &attempt_content_sha256,
+                                            diagnostic_event_count,
                                         ));
                                     }
                                     return Ok(PersistOutcome::Conflict {
@@ -600,11 +658,222 @@ impl RequestRecordRepository {
                                     PersistEnvelopeFailpoint::AfterCostCatalogFreeze,
                                 )?;
 
+                                let mut mapped_diagnostic_events = attempt_diagnostic_events;
+                                for mapped in &mut mapped_diagnostic_events {
+                                    mapped.set_request_record_id(inserted.record_id);
+                                }
+                                let new_event_rows = mapped_diagnostic_events
+                                    .iter()
+                                    .map(|mapped| {
+                                        NewRequestDiagnosticEventRowDb::to_db(&mapped.event)
+                                    })
+                                    .collect::<Vec<_>>();
+                                if !new_event_rows.is_empty() {
+                                    let inserted_count = insert_diagnostic_rows!(
+                                        &mut *conn,
+                                        request_diagnostic_event::table,
+                                        &new_event_rows
+                                    );
+                                    if inserted_count != new_event_rows.len() {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                }
+                                let query = request_diagnostic_event::table
+                                    .filter(
+                                        request_diagnostic_event::dsl::request_record_id
+                                            .eq(inserted.record_id),
+                                    )
+                                    .order(request_diagnostic_event::dsl::sequence.asc())
+                                    .select(RequestDiagnosticEventRowDb::as_select());
+                                let inserted_event_rows =
+                                    diesel_async::RunQueryDsl::load::<
+                                        RequestDiagnosticEventRowDb,
+                                    >(query, &mut *conn)
+                                    .await?
+                                    .into_iter()
+                                    .map(RequestDiagnosticEventRowDb::from_db)
+                                    .collect::<Vec<_>>();
+                                if inserted_event_rows.len() != mapped_diagnostic_events.len() {
+                                    return Err(EvidenceTransactionError::Injected);
+                                }
+                                fail_if(
+                                    failpoint,
+                                    PersistEnvelopeFailpoint::AfterDiagnosticEventInsert,
+                                )?;
+
+                                let mut source_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticSourceRow,
+                                > = Vec::new();
+                                let mut acl_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticAclRow,
+                                > = Vec::new();
+                                let mut governance_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticGovernanceRow,
+                                > = Vec::new();
+                                let mut provider_key_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticProviderKeyRow,
+                                > = Vec::new();
+                                let mut patch_evaluation_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticPatchEvaluationRow,
+                                > = Vec::new();
+                                let mut patch_layer_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticPatchLayerRow,
+                                > = Vec::new();
+                                let mut patch_rule_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticPatchRuleRow,
+                                > = Vec::new();
+                                let mut patch_conflict_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticPatchConflictRow,
+                                > = Vec::new();
+                                let mut truncation_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticTruncationRow,
+                                > = Vec::new();
+
+                                for (mut mapped, inserted_event) in mapped_diagnostic_events
+                                    .into_iter()
+                                    .zip(inserted_event_rows)
+                                {
+                                    if i32::from(mapped.event.sequence)
+                                        != inserted_event.sequence
+                                        || mapped.event.request_id != inserted_event.request_id
+                                        || mapped.event.request_record_id
+                                            != inserted_event.request_record_id
+                                    {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                    mapped.detail.set_event_id(inserted_event.event_id);
+                                    match mapped.detail {
+                                        MappedRequestDiagnosticDetail::Source(row) => {
+                                            source_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::Acl(row) => acl_rows.push(row),
+                                        MappedRequestDiagnosticDetail::Governance(row) => {
+                                            governance_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::ProviderKey(row) => {
+                                            provider_key_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::PatchEvaluation(row) => {
+                                            patch_evaluation_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::PatchLayer(row) => {
+                                            patch_layer_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::PatchRule(row) => {
+                                            patch_rule_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::PatchConflict(row) => {
+                                            patch_conflict_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::Truncation(row) => {
+                                            truncation_rows.push(row)
+                                        }
+                                    }
+                                }
+
+                                macro_rules! insert_detail_rows {
+                                    ($counter:ident, $rows:ident, $table:ident, $db_row:ident, $kind:ident) => {
+                                        if !$rows.is_empty() {
+                                            let db_rows = $rows
+                                                .iter()
+                                                .map($db_row::to_db)
+                                                .collect::<Vec<_>>();
+                                            $counter = $counter
+                                                .checked_add(
+                                                    insert_diagnostic_rows!(
+                                                        &mut *conn,
+                                                        $table::table,
+                                                        &db_rows
+                                                    ),
+                                                )
+                                                .ok_or(EvidenceTransactionError::Injected)?;
+                                            fail_if(
+                                                failpoint,
+                                                PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                                                    DiagnosticDetailTable::$kind,
+                                                ),
+                                            )?;
+                                        }
+                                    };
+                                }
+
+                                let mut detail_rows_inserted = 0_usize;
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    source_rows,
+                                    request_diagnostic_source,
+                                    NewRequestDiagnosticSourceRowDb,
+                                    Source
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    acl_rows,
+                                    request_diagnostic_acl,
+                                    NewRequestDiagnosticAclRowDb,
+                                    Acl
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    governance_rows,
+                                    request_diagnostic_governance,
+                                    NewRequestDiagnosticGovernanceRowDb,
+                                    Governance
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    provider_key_rows,
+                                    request_diagnostic_provider_key,
+                                    NewRequestDiagnosticProviderKeyRowDb,
+                                    ProviderKey
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    patch_evaluation_rows,
+                                    request_diagnostic_patch_evaluation,
+                                    NewRequestDiagnosticPatchEvaluationRowDb,
+                                    PatchEvaluation
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    patch_layer_rows,
+                                    request_diagnostic_patch_layer,
+                                    NewRequestDiagnosticPatchLayerRowDb,
+                                    PatchLayer
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    patch_rule_rows,
+                                    request_diagnostic_patch_rule,
+                                    NewRequestDiagnosticPatchRuleRowDb,
+                                    PatchRule
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    patch_conflict_rows,
+                                    request_diagnostic_patch_conflict,
+                                    NewRequestDiagnosticPatchConflictRowDb,
+                                    PatchConflict
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    truncation_rows,
+                                    request_diagnostic_truncation,
+                                    NewRequestDiagnosticTruncationRowDb,
+                                    Truncation
+                                );
+                                if detail_rows_inserted
+                                    != usize::try_from(diagnostic_event_count)
+                                        .map_err(|_| EvidenceTransactionError::Injected)?
+                                {
+                                    return Err(EvidenceTransactionError::Injected);
+                                }
+
                                 let receipt = NewRequestEvidenceEnvelopeReceiptRow {
                                     request_id: attempt_request_id,
                                     request_record_id: inserted.record_id,
                                     schema_version,
                                     content_sha256: attempt_content_sha256,
+                                    diagnostic_event_count,
                                     persisted_at: inserted.persisted_at,
                                 };
                                 let query =
@@ -645,6 +914,7 @@ impl RequestRecordRepository {
                                         &receipt,
                                         schema_version,
                                         &lookup_content_sha256,
+                                        diagnostic_event_count,
                                     )
                                 } else {
                                     let query = request_record::table
@@ -680,6 +950,7 @@ impl RequestRecordRepository {
                                                     &receipt,
                                                     schema_version,
                                                     &lookup_content_sha256,
+                                                    diagnostic_event_count,
                                                 )
                                             } else {
                                                 PersistOutcome::Conflict {
@@ -705,7 +976,8 @@ impl RequestRecordRepository {
                             });
                         }
                         Ok(outcome)
-                    })
+                        }
+                    )
                 })
             })
             .await;
@@ -718,6 +990,7 @@ impl RequestRecordRepository {
                     &request_id,
                     schema_version,
                     &content_sha256,
+                    diagnostic_event_count,
                 )
                 .await
                 {
@@ -734,6 +1007,7 @@ impl RequestRecordRepository {
         request_id: &str,
         schema_version: i32,
         content_sha256: &str,
+        diagnostic_event_count: i32,
     ) -> Result<Option<PersistOutcome>, EvidencePersistenceError> {
         let request_id = request_id.to_string();
         let content_sha256 = content_sha256.to_string();
@@ -761,6 +1035,7 @@ impl RequestRecordRepository {
                                 &receipt,
                                 schema_version,
                                 &content_sha256,
+                                diagnostic_event_count,
                             )));
                         }
 
@@ -789,9 +1064,12 @@ impl RequestRecordRepository {
                         .map_err(|error| classify_diesel_error(error, backend))?
                         .map(|row| row.from_db());
                         Ok(Some(match committed_receipt {
-                            Some(receipt) => {
-                                outcome_for_receipt(&receipt, schema_version, &content_sha256)
-                            }
+                            Some(receipt) => outcome_for_receipt(
+                                &receipt,
+                                schema_version,
+                                &content_sha256,
+                                diagnostic_event_count,
+                            ),
                             None => PersistOutcome::Conflict {
                                 existing_request_record_id,
                                 conflict_kind: EvidenceConflictKind::LegacyRecordWithoutReceipt,
@@ -808,8 +1086,9 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
-        let envelope = EvidenceEnvelopeV1::try_new(record.request_id.clone(), record.clone())
-            .map_err(|error| BaseError::InternalServerError(Some(error.to_string())))?;
+        let envelope =
+            EvidenceEnvelopeV2::try_new(record.request_id.clone(), record.clone(), Vec::new())
+                .map_err(|error| BaseError::InternalServerError(Some(error.to_string())))?;
         let request_record_id = match Self::persist_envelope(database, &envelope).await {
             Ok(PersistOutcome::Inserted { request_record_id }) => request_record_id,
             Ok(PersistOutcome::AlreadyPersisted { .. } | PersistOutcome::Conflict { .. }) => {
@@ -909,6 +1188,286 @@ impl RequestRecordRepository {
                                     "Failed to read request record {request_id}: {other}"
                                 ))),
                             })
+                    })
+                })
+            })
+            .await
+    }
+
+    async fn load_diagnostic_rows(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<LoadedRequestDiagnosticRows> {
+        let request_id = request_id.to_string();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(diagnostic_postgres_model, diagnostic_sqlite_model),
+                        {
+                            use diesel::OptionalExtension;
+
+                            let query = request_record::table
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .select(request_record::dsl::record_id);
+                            let request_record_id = diesel_async::RunQueryDsl::first::<i64>(
+                                query,
+                                &mut **conn,
+                            )
+                            .await
+                            .optional()
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to locate RequestRecord {request_id}: {error}"
+                                )))
+                            })?;
+                            if request_record_id.is_none() {
+                                return Err(BaseError::NotFound(Some(format!(
+                                    "RequestRecord {request_id} was not found"
+                                ))));
+                            }
+
+                            let query = request_diagnostic_event::table
+                                .filter(request_diagnostic_event::dsl::request_id.eq(&request_id))
+                                .order(request_diagnostic_event::dsl::sequence.asc())
+                                .select(RequestDiagnosticEventRowDb::as_select());
+                            let events = diesel_async::RunQueryDsl::load::<
+                                RequestDiagnosticEventRowDb,
+                            >(query, &mut **conn)
+                            .await
+                            .map(|rows| {
+                                rows.into_iter()
+                                    .map(RequestDiagnosticEventRowDb::from_db)
+                                    .collect::<Vec<_>>()
+                            })
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to read diagnostic events for {request_id}: {error}"
+                                )))
+                            })?;
+                            let event_ids = events
+                                .iter()
+                                .map(|event| event.event_id)
+                                .collect::<Vec<_>>();
+                            macro_rules! load_test_detail_rows {
+                                ($table:ident, $row:ident, $label:literal) => {{
+                                    if event_ids.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        let query = $table::table
+                                            .filter($table::dsl::event_id.eq_any(&event_ids))
+                                            .select($row::as_select());
+                                        diesel_async::RunQueryDsl::load::<$row>(query, &mut **conn)
+                                            .await
+                                            .map(|rows| {
+                                                rows.into_iter()
+                                                    .map($row::from_db)
+                                                    .collect::<Vec<_>>()
+                                            })
+                                            .map_err(|error| {
+                                                BaseError::DatabaseFatal(Some(format!(
+                                                    "Failed to read diagnostic {} rows for {request_id}: {error}",
+                                                    $label
+                                                )))
+                                            })?
+                                    }
+                                }};
+                            }
+                            let sources = if event_ids.is_empty() {
+                                Vec::new()
+                            } else {
+                                let query = request_diagnostic_source::table
+                                    .filter(
+                                        request_diagnostic_source::dsl::event_id
+                                            .eq_any(&event_ids),
+                                    )
+                                    .select(RequestDiagnosticSourceRowDb::as_select());
+                                diesel_async::RunQueryDsl::load::<
+                                    RequestDiagnosticSourceRowDb,
+                                >(query, &mut **conn)
+                                .await
+                                .map(|rows| {
+                                    rows.into_iter()
+                                        .map(RequestDiagnosticSourceRowDb::from_db)
+                                        .collect::<Vec<_>>()
+                                })
+                                .map_err(|error| {
+                                    BaseError::DatabaseFatal(Some(format!(
+                                        "Failed to read diagnostic source rows for {request_id}: {error}"
+                                    )))
+                                })?
+                            };
+                            let acls = if event_ids.is_empty() {
+                                Vec::new()
+                            } else {
+                                let query = request_diagnostic_acl::table
+                                    .filter(
+                                        request_diagnostic_acl::dsl::event_id.eq_any(&event_ids),
+                                    )
+                                    .select(RequestDiagnosticAclRowDb::as_select());
+                                diesel_async::RunQueryDsl::load::<RequestDiagnosticAclRowDb>(
+                                    query,
+                                    &mut **conn,
+                                )
+                                .await
+                                .map(|rows| {
+                                    rows.into_iter()
+                                        .map(RequestDiagnosticAclRowDb::from_db)
+                                        .collect::<Vec<_>>()
+                                })
+                                .map_err(|error| {
+                                    BaseError::DatabaseFatal(Some(format!(
+                                        "Failed to read diagnostic ACL rows for {request_id}: {error}"
+                                    )))
+                                })?
+                            };
+                            let governance = if event_ids.is_empty() {
+                                Vec::new()
+                            } else {
+                                let query = request_diagnostic_governance::table
+                                    .filter(
+                                        request_diagnostic_governance::dsl::event_id
+                                            .eq_any(&event_ids),
+                                    )
+                                    .select(RequestDiagnosticGovernanceRowDb::as_select());
+                                diesel_async::RunQueryDsl::load::<
+                                    RequestDiagnosticGovernanceRowDb,
+                                >(query, &mut **conn)
+                                .await
+                                .map(|rows| {
+                                    rows.into_iter()
+                                        .map(RequestDiagnosticGovernanceRowDb::from_db)
+                                        .collect::<Vec<_>>()
+                                })
+                                .map_err(|error| {
+                                    BaseError::DatabaseFatal(Some(format!(
+                                        "Failed to read diagnostic Governance rows for {request_id}: {error}"
+                                    )))
+                                })?
+                            };
+                            let provider_keys = if event_ids.is_empty() {
+                                Vec::new()
+                            } else {
+                                let query = request_diagnostic_provider_key::table
+                                    .filter(
+                                        request_diagnostic_provider_key::dsl::event_id
+                                            .eq_any(&event_ids),
+                                    )
+                                    .select(RequestDiagnosticProviderKeyRowDb::as_select());
+                                diesel_async::RunQueryDsl::load::<
+                                    RequestDiagnosticProviderKeyRowDb,
+                                >(query, &mut **conn)
+                                .await
+                                .map(|rows| {
+                                    rows.into_iter()
+                                        .map(RequestDiagnosticProviderKeyRowDb::from_db)
+                                        .collect::<Vec<_>>()
+                                })
+                                .map_err(|error| {
+                                    BaseError::DatabaseFatal(Some(format!(
+                                        "Failed to read diagnostic Provider Key rows for {request_id}: {error}"
+                                    )))
+                                })?
+                            };
+                            let patch_evaluations = load_test_detail_rows!(
+                                request_diagnostic_patch_evaluation,
+                                RequestDiagnosticPatchEvaluationRowDb,
+                                "Patch evaluation"
+                            );
+                            let patch_layers = load_test_detail_rows!(
+                                request_diagnostic_patch_layer,
+                                RequestDiagnosticPatchLayerRowDb,
+                                "Patch layer"
+                            );
+                            let patch_rules = load_test_detail_rows!(
+                                request_diagnostic_patch_rule,
+                                RequestDiagnosticPatchRuleRowDb,
+                                "Patch rule"
+                            );
+                            let patch_conflicts = load_test_detail_rows!(
+                                request_diagnostic_patch_conflict,
+                                RequestDiagnosticPatchConflictRowDb,
+                                "Patch conflict"
+                            );
+                            let truncations = load_test_detail_rows!(
+                                request_diagnostic_truncation,
+                                RequestDiagnosticTruncationRowDb,
+                                "truncation"
+                            );
+                            Ok(LoadedRequestDiagnosticRows {
+                                events,
+                                sources,
+                                acls,
+                                governance,
+                                provider_keys,
+                                patch_evaluations,
+                                patch_layers,
+                                patch_rules,
+                                patch_conflicts,
+                                truncations,
+                            })
+                        }
+                    )
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn get_diagnostics_by_request_id(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<RequestDiagnosticTimeline> {
+        let loaded = Self::load_diagnostic_rows(database, request_id).await?;
+        reconstruct_request_diagnostics(
+            request_id.to_string(),
+            loaded.events,
+            RequestDiagnosticDetailRows {
+                sources: loaded.sources,
+                acls: loaded.acls,
+                governance: loaded.governance,
+                provider_keys: loaded.provider_keys,
+                patch_evaluations: loaded.patch_evaluations,
+                patch_layers: loaded.patch_layers,
+                patch_rules: loaded.patch_rules,
+                patch_conflicts: loaded.patch_conflicts,
+                truncations: loaded.truncations,
+            },
+        )
+        .map_err(|reconstruction| {
+            error!(
+                "request diagnostic reconstruction failed: request_id={}, reason={}",
+                request_id,
+                reconstruction.reason(),
+            );
+            BaseError::InternalServerError(Some("Request diagnostics are inconsistent".to_string()))
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn get_diagnostic_rows_for_test(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<LoadedRequestDiagnosticRows> {
+        Self::load_diagnostic_rows(database, request_id).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn delete_diagnostic_source_for_test(
+        database: &DatabaseRuntime,
+        event_id: i64,
+    ) -> DbResult<usize> {
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let query = diesel::delete(
+                            request_diagnostic_source::table
+                                .filter(request_diagnostic_source::dsl::event_id.eq(event_id)),
+                        );
+                        diesel_async::RunQueryDsl::execute(query, &mut **conn)
+                            .await
+                            .map_err(BaseError::from)
                     })
                 })
             })
@@ -1143,9 +1702,11 @@ fn outcome_for_receipt(
     receipt: &RequestEvidenceEnvelopeReceiptRow,
     expected_schema_version: i32,
     expected_content_sha256: &str,
+    expected_diagnostic_event_count: i32,
 ) -> PersistOutcome {
     if receipt.schema_version == expected_schema_version
         && receipt.content_sha256 == expected_content_sha256
+        && receipt.diagnostic_event_count == expected_diagnostic_event_count
     {
         PersistOutcome::AlreadyPersisted {
             request_record_id: receipt.request_record_id,
@@ -1773,7 +2334,9 @@ mod tests {
     use super::*;
     use crate::{
         database::TestDatabase,
-        service::request_evidence::{EvidenceEnvelopeV1, RequestRecord},
+        service::request_evidence::{
+            DiagnosticCollectorV1, EvidenceEnvelopeV2, MAX_DIAGNOSTIC_EVENTS_V1, RequestRecord,
+        },
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -1785,20 +2348,65 @@ mod tests {
         first_used_at: Option<i64>,
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct DiagnosticStorageFacts {
+        event_count: i64,
+        detail_count: i64,
+        source_count: i64,
+        acl_count: i64,
+        governance_count: i64,
+        provider_key_count: i64,
+        patch_evaluation_count: i64,
+        patch_layer_count: i64,
+        patch_rule_count: i64,
+        patch_conflict_count: i64,
+        truncation_count: i64,
+        receipt_event_count: Option<i32>,
+        minimum_sequence: Option<i32>,
+        maximum_sequence: Option<i32>,
+    }
+
     fn success_record(request_id: &str, received_at: i64) -> RequestRecord {
         success_record_fixture(request_id, received_at)
     }
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV1 {
-        EvidenceEnvelopeV1::try_new(record.request_id.clone(), record)
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV2 {
+        EvidenceEnvelopeV2::try_new(record.request_id.clone(), record, Vec::new())
             .expect("test RequestRecord should form a valid Envelope")
     }
 
-    fn conflicting_envelope(envelope: &EvidenceEnvelopeV1) -> EvidenceEnvelopeV1 {
+    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV2 {
+        full_diagnostic_envelope_with_target(record, &"诊断路径.".repeat(256))
+    }
+
+    fn full_diagnostic_envelope_with_target(
+        record: RequestRecord,
+        target: &str,
+    ) -> EvidenceEnvelopeV2 {
+        let diagnostics =
+            DiagnosticCollectorV1::full_contract_for_test(record.request_id.clone(), target)
+                .into_events();
+        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V1);
+        EvidenceEnvelopeV2::try_new(record.request_id.clone(), record, diagnostics)
+            .expect("full diagnostic fixture should form a valid Envelope")
+    }
+
+    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV2) -> EvidenceEnvelopeV2 {
+        full_diagnostic_envelope_with_target(
+            envelope.request_record().clone(),
+            &"different-target.".repeat(128),
+        )
+    }
+
+    fn conflicting_envelope(envelope: &EvidenceEnvelopeV2) -> EvidenceEnvelopeV2 {
         let mut record = envelope.request_record().clone();
         record.client_ip = Some("192.0.2.44".to_string());
-        EvidenceEnvelopeV1::try_new(record.request_id.clone(), record)
-            .expect("conflicting test Envelope should remain valid")
+        EvidenceEnvelopeV2::try_new(
+            record.request_id.clone(),
+            record,
+            envelope.diagnostic_events().to_vec(),
+        )
+        .expect("conflicting test Envelope should remain valid")
     }
 
     async fn evidence_storage_facts(
@@ -1874,6 +2482,149 @@ mod tests {
             })
             .await
             .expect("evidence storage facts should query")
+    }
+
+    async fn diagnostic_storage_facts(
+        database: &TestDatabase,
+        request_id: &str,
+    ) -> DiagnosticStorageFacts {
+        let request_id = request_id.to_string();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        use diesel::OptionalExtension;
+
+                        macro_rules! count_for_request {
+                            ($table:ident) => {
+                                diesel_async::RunQueryDsl::get_result::<i64>(
+                                    $table::table
+                                        .inner_join(request_diagnostic_event::table)
+                                        .filter(
+                                            request_diagnostic_event::dsl::request_id
+                                                .eq(&request_id),
+                                        )
+                                        .count(),
+                                    &mut **conn,
+                                )
+                                .await?
+                            };
+                        }
+
+                        let event_count = diesel_async::RunQueryDsl::get_result::<i64>(
+                            request_diagnostic_event::table
+                                .filter(request_diagnostic_event::dsl::request_id.eq(&request_id))
+                                .count(),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let source_count = count_for_request!(request_diagnostic_source);
+                        let acl_count = count_for_request!(request_diagnostic_acl);
+                        let governance_count = count_for_request!(request_diagnostic_governance);
+                        let provider_key_count =
+                            count_for_request!(request_diagnostic_provider_key);
+                        let patch_evaluation_count =
+                            count_for_request!(request_diagnostic_patch_evaluation);
+                        let patch_layer_count = count_for_request!(request_diagnostic_patch_layer);
+                        let patch_rule_count = count_for_request!(request_diagnostic_patch_rule);
+                        let patch_conflict_count =
+                            count_for_request!(request_diagnostic_patch_conflict);
+                        let truncation_count = count_for_request!(request_diagnostic_truncation);
+                        let detail_count = source_count
+                            + acl_count
+                            + governance_count
+                            + provider_key_count
+                            + patch_evaluation_count
+                            + patch_layer_count
+                            + patch_rule_count
+                            + patch_conflict_count
+                            + truncation_count;
+                        let receipt_event_count = diesel_async::RunQueryDsl::first::<i32>(
+                            request_evidence_envelope_receipt::table
+                                .filter(
+                                    request_evidence_envelope_receipt::dsl::request_id
+                                        .eq(&request_id),
+                                )
+                                .select(
+                                    request_evidence_envelope_receipt::dsl::diagnostic_event_count,
+                                ),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()?;
+                        let minimum_sequence = diesel_async::RunQueryDsl::first::<Option<i32>>(
+                            request_diagnostic_event::table
+                                .filter(request_diagnostic_event::dsl::request_id.eq(&request_id))
+                                .select(diesel::dsl::min(request_diagnostic_event::dsl::sequence)),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let maximum_sequence = diesel_async::RunQueryDsl::first::<Option<i32>>(
+                            request_diagnostic_event::table
+                                .filter(request_diagnostic_event::dsl::request_id.eq(&request_id))
+                                .select(diesel::dsl::max(request_diagnostic_event::dsl::sequence)),
+                            &mut **conn,
+                        )
+                        .await?;
+                        Ok(DiagnosticStorageFacts {
+                            event_count,
+                            detail_count,
+                            source_count,
+                            acl_count,
+                            governance_count,
+                            provider_key_count,
+                            patch_evaluation_count,
+                            patch_layer_count,
+                            patch_rule_count,
+                            patch_conflict_count,
+                            truncation_count,
+                            receipt_event_count,
+                            minimum_sequence,
+                            maximum_sequence,
+                        })
+                    })
+                })
+            })
+            .await
+            .expect("diagnostic storage facts should query")
+    }
+
+    fn full_diagnostic_storage_facts() -> DiagnosticStorageFacts {
+        DiagnosticStorageFacts {
+            event_count: 256,
+            detail_count: 256,
+            source_count: 1,
+            acl_count: 1,
+            governance_count: 1,
+            provider_key_count: 1,
+            patch_evaluation_count: 1,
+            patch_layer_count: 4,
+            patch_rule_count: 245,
+            patch_conflict_count: 1,
+            truncation_count: 1,
+            receipt_event_count: Some(256),
+            minimum_sequence: Some(1),
+            maximum_sequence: Some(256),
+        }
+    }
+
+    fn empty_diagnostic_storage_facts() -> DiagnosticStorageFacts {
+        DiagnosticStorageFacts {
+            event_count: 0,
+            detail_count: 0,
+            source_count: 0,
+            acl_count: 0,
+            governance_count: 0,
+            provider_key_count: 0,
+            patch_evaluation_count: 0,
+            patch_layer_count: 0,
+            patch_rule_count: 0,
+            patch_conflict_count: 0,
+            truncation_count: 0,
+            receipt_event_count: None,
+            minimum_sequence: None,
+            maximum_sequence: None,
+        }
     }
 
     async fn seed_sqlite_cost_catalog(database: &TestDatabase) {
@@ -1979,6 +2730,80 @@ mod tests {
         );
     }
 
+    #[test]
+    fn receipt_v2_identity_includes_diagnostic_event_count() {
+        let receipt = RequestEvidenceEnvelopeReceiptRow {
+            request_id: "001cc9e5-12f7-45eb-a020-71a0b742fef0".to_string(),
+            request_record_id: 7,
+            schema_version: 2,
+            content_sha256: "digest".to_string(),
+            diagnostic_event_count: 256,
+            persisted_at: 1,
+        };
+        assert_eq!(
+            outcome_for_receipt(&receipt, 2, "digest", 256),
+            PersistOutcome::AlreadyPersisted {
+                request_record_id: 7,
+            }
+        );
+        assert_eq!(
+            outcome_for_receipt(&receipt, 2, "digest", 255),
+            PersistOutcome::Conflict {
+                existing_request_record_id: 7,
+                conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_diagnostics_query_reconstructs_the_bounded_ordered_typed_union() {
+        let database =
+            TestDatabase::new_sqlite_default("diagnostics-query-reconstruct.sqlite").await;
+        let request_id = "0b1cc9e5-12f7-45eb-a020-71a0b742fef0";
+        let full_envelope = full_diagnostic_envelope(success_record(request_id, 1_700_000_000_900));
+        RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &full_envelope)
+            .await
+            .expect("typed diagnostics fixture should persist");
+
+        let timeline = RequestRecordRepository::get_diagnostics_by_request_id(
+            database.runtime().as_ref(),
+            request_id,
+        )
+        .await
+        .expect("typed diagnostics should reconstruct");
+        assert_eq!(timeline.request_id, request_id);
+        assert_eq!(timeline.events.len(), MAX_DIAGNOSTIC_EVENTS_V1);
+        assert!(timeline.has_truncation);
+        for (index, event) in timeline.events.iter().enumerate() {
+            assert_eq!(usize::from(event.sequence), index + 1);
+            assert_eq!(event.event_schema_version, 1);
+            assert_eq!(event.scope, event.detail.scope());
+        }
+        assert_eq!(
+            timeline.events.last().unwrap().detail.kind().as_str(),
+            "COLLECTION_TRUNCATED"
+        );
+
+        let empty_request_id = "0c1cc9e5-12f7-45eb-a020-71a0b742fef0";
+        RequestRecordRepository::persist_envelope(
+            database.runtime().as_ref(),
+            &envelope(models_list_record_fixture(
+                empty_request_id,
+                1_700_000_000_901,
+            )),
+        )
+        .await
+        .expect("empty diagnostics fixture should persist");
+        let empty = RequestRecordRepository::get_diagnostics_by_request_id(
+            database.runtime().as_ref(),
+            empty_request_id,
+        )
+        .await
+        .expect("empty diagnostics should reconstruct");
+        assert!(empty.events.is_empty());
+        assert!(!empty.has_truncation);
+    }
+
     #[tokio::test]
     async fn sqlite_persist_envelope_is_atomic_idempotent_and_first_writer_wins() {
         let database = TestDatabase::new_sqlite_default("evidence-persist-envelope.sqlite").await;
@@ -1989,7 +2814,7 @@ mod tests {
 
         let request_id = "0a1cc9e5-12f7-45eb-a020-71a0b742fef0";
         let received_at = 1_700_000_001_000;
-        let first_envelope = envelope(success_record(request_id, received_at));
+        let first_envelope = full_diagnostic_envelope(success_record(request_id, received_at));
         let inserted = RequestRecordRepository::persist_envelope(runtime.as_ref(), &first_envelope)
             .await
             .expect("first Envelope should persist");
@@ -2005,6 +2830,8 @@ mod tests {
             first_facts.receipt_persisted_at
         );
         assert_eq!(first_facts.first_used_at, Some(received_at));
+        let first_diagnostic_facts = diagnostic_storage_facts(&database, request_id).await;
+        assert_eq!(first_diagnostic_facts, full_diagnostic_storage_facts());
 
         assert_eq!(
             RequestRecordRepository::persist_envelope(runtime.as_ref(), &first_envelope)
@@ -2016,6 +2843,11 @@ mod tests {
             evidence_storage_facts(&database, request_id, Some(602)).await,
             first_facts,
             "exact persistence must not rewrite receipt, Record, or Cost freeze"
+        );
+        assert_eq!(
+            diagnostic_storage_facts(&database, request_id).await,
+            first_diagnostic_facts,
+            "exact persistence must not reinsert diagnostic rows"
         );
 
         let conflict = conflicting_envelope(&first_envelope);
@@ -2033,6 +2865,29 @@ mod tests {
             evidence_storage_facts(&database, request_id, Some(602)).await,
             first_facts,
             "conflict must preserve the first writer"
+        );
+        assert_eq!(
+            diagnostic_storage_facts(&database, request_id).await,
+            first_diagnostic_facts,
+            "conflict must preserve the first diagnostic set"
+        );
+        let diagnostic_conflict = conflicting_diagnostic_envelope(&first_envelope);
+        assert_ne!(
+            diagnostic_conflict.content_sha256(),
+            first_envelope.content_sha256()
+        );
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &diagnostic_conflict)
+                .await
+                .expect("diagnostic-only digest difference is a typed conflict"),
+            PersistOutcome::Conflict {
+                existing_request_record_id: request_record_id,
+                conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+            }
+        );
+        assert_eq!(
+            diagnostic_storage_facts(&database, request_id).await,
+            first_diagnostic_facts
         );
 
         let legacy_id = "0b1cc9e5-12f7-45eb-a020-71a0b742fef1";
@@ -2058,7 +2913,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_transaction_failpoints_rollback_all_three_steps() {
+    async fn sqlite_transaction_failpoints_rollback_record_every_detail_cost_and_receipt() {
         let database =
             TestDatabase::new_sqlite_default("evidence-transaction-rollback.sqlite").await;
         seed_sqlite_cost_catalog(&database).await;
@@ -2067,13 +2922,35 @@ mod tests {
         for (index, failpoint) in [
             PersistEnvelopeFailpoint::AfterRequestRecordInsert,
             PersistEnvelopeFailpoint::AfterCostCatalogFreeze,
+            PersistEnvelopeFailpoint::AfterDiagnosticEventInsert,
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Source),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Acl),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::Governance,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::ProviderKey,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::PatchEvaluation,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::PatchLayer,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::PatchRule),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::PatchConflict,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::Truncation,
+            ),
             PersistEnvelopeFailpoint::AfterReceiptInsert,
         ]
         .into_iter()
         .enumerate()
         {
-            let request_id = format!("1{index}1cc9e5-12f7-45eb-a020-71a0b742fef{index}");
-            let envelope = envelope(success_record(
+            let request_id = format!("1{index:x}1cc9e5-12f7-45eb-a020-71a0b742fef{index:x}");
+            let envelope = full_diagnostic_envelope(success_record(
                 &request_id,
                 1_700_000_002_000 + index as i64,
             ));
@@ -2098,6 +2975,10 @@ mod tests {
                     first_used_at: None,
                 }
             );
+            assert_eq!(
+                diagnostic_storage_facts(&database, &request_id).await,
+                empty_diagnostic_storage_facts()
+            );
         }
     }
 
@@ -2113,7 +2994,8 @@ mod tests {
         assert_eq!(runtime.background_capacity(), 1);
 
         let ambiguous_id = "2a1cc9e5-12f7-45eb-a020-71a0b742fef0";
-        let ambiguous = envelope(models_list_record_fixture(ambiguous_id, 1_700_000_003_000));
+        let ambiguous =
+            full_diagnostic_envelope(models_list_record_fixture(ambiguous_id, 1_700_000_003_000));
         let ambiguous_outcome = RequestRecordRepository::persist_envelope_with_failpoint(
             runtime.as_ref(),
             &ambiguous,
@@ -2131,9 +3013,13 @@ mod tests {
                 .receipt_count,
             1
         );
+        assert_eq!(
+            diagnostic_storage_facts(&database, ambiguous_id).await,
+            full_diagnostic_storage_facts()
+        );
 
         let same_id = "2b1cc9e5-12f7-45eb-a020-71a0b742fef1";
-        let same = Arc::new(envelope(models_list_record_fixture(
+        let same = Arc::new(full_diagnostic_envelope(models_list_record_fixture(
             same_id,
             1_700_000_003_001,
         )));
@@ -2150,9 +3036,14 @@ mod tests {
             })
             .expect("one same-digest contender should insert");
         assert_insert_and_idempotent(&outcomes, same_record_id);
+        assert_eq!(
+            diagnostic_storage_facts(&database, same_id).await,
+            full_diagnostic_storage_facts()
+        );
 
         let conflict_id = "2c1cc9e5-12f7-45eb-a020-71a0b742fef2";
-        let first = envelope(models_list_record_fixture(conflict_id, 1_700_000_003_002));
+        let first =
+            full_diagnostic_envelope(models_list_record_fixture(conflict_id, 1_700_000_003_002));
         let second = conflicting_envelope(&first);
         let (left, right) = tokio::join!(
             RequestRecordRepository::persist_envelope(runtime.as_ref(), &first),
@@ -2185,6 +3076,10 @@ mod tests {
                 .await
                 .receipt_count,
             1
+        );
+        assert_eq!(
+            diagnostic_storage_facts(&database, conflict_id).await,
+            full_diagnostic_storage_facts()
         );
         assert!(ambiguous_record_id > 0);
     }
@@ -2597,16 +3492,16 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the dedicated R4.2 PostgreSQL 17 database"]
-    async fn postgres_persist_envelope_matches_atomic_idempotent_race_contract() {
+    #[ignore = "requires the dedicated R4.3 PostgreSQL 17 database"]
+    async fn postgres_v2_persist_envelope_matches_atomic_idempotent_race_contract() {
         use diesel::connection::SimpleConnection;
 
-        const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
-        const DATABASE_NAME: &str = "cyder_r42_migration_test";
-        const DATABASE_USER: &str = "cyder_r42_test";
+        const DATABASE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
+        const DATABASE_NAME: &str = "cyder_r1_migration_smoke";
+        const DATABASE_USER: &str = "postgres";
 
         let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.2 PostgreSQL 17 database")
+            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.3 PostgreSQL 17 database")
         });
         TestDatabase::reset_dedicated_postgres17_schema(
             &database_url,
@@ -2623,7 +3518,7 @@ mod tests {
             let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
                 startup.backend_mut()
             else {
-                panic!("R4.2 PostgreSQL test opened the wrong backend")
+                panic!("R4.3 PostgreSQL test opened the wrong backend")
             };
             connection
                 .batch_execute(
@@ -2640,13 +3535,35 @@ mod tests {
         for (index, failpoint) in [
             PersistEnvelopeFailpoint::AfterRequestRecordInsert,
             PersistEnvelopeFailpoint::AfterCostCatalogFreeze,
+            PersistEnvelopeFailpoint::AfterDiagnosticEventInsert,
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Source),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Acl),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::Governance,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::ProviderKey,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::PatchEvaluation,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::PatchLayer,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::PatchRule),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::PatchConflict,
+            ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
+                DiagnosticDetailTable::Truncation,
+            ),
             PersistEnvelopeFailpoint::AfterReceiptInsert,
         ]
         .into_iter()
         .enumerate()
         {
-            let request_id = format!("3{index}1cc9e5-12f7-45eb-a020-71a0b742fef{index}");
-            let candidate = envelope(success_record(
+            let request_id = format!("3{index:x}1cc9e5-12f7-45eb-a020-71a0b742fef{index:x}");
+            let candidate = full_diagnostic_envelope(success_record(
                 &request_id,
                 1_700_000_004_000 + index as i64,
             ));
@@ -2671,11 +3588,15 @@ mod tests {
                     first_used_at: None,
                 }
             );
+            assert_eq!(
+                diagnostic_storage_facts(&database, &request_id).await,
+                empty_diagnostic_storage_facts()
+            );
         }
 
         let request_id = "3a1cc9e5-12f7-45eb-a020-71a0b742fefa";
         let received_at = 1_700_000_004_100;
-        let first = envelope(success_record(request_id, received_at));
+        let first = full_diagnostic_envelope(success_record(request_id, received_at));
         let request_record_id =
             match RequestRecordRepository::persist_envelope(runtime.as_ref(), &first)
                 .await
@@ -2692,6 +3613,8 @@ mod tests {
             first_facts.receipt_persisted_at
         );
         assert_eq!(first_facts.first_used_at, Some(received_at));
+        let first_diagnostic_facts = diagnostic_storage_facts(&database, request_id).await;
+        assert_eq!(first_diagnostic_facts, full_diagnostic_storage_facts());
         assert_eq!(
             RequestRecordRepository::persist_envelope(runtime.as_ref(), &first)
                 .await
@@ -2701,6 +3624,10 @@ mod tests {
         assert_eq!(
             evidence_storage_facts(&database, request_id, Some(602)).await,
             first_facts
+        );
+        assert_eq!(
+            diagnostic_storage_facts(&database, request_id).await,
+            first_diagnostic_facts
         );
         assert_eq!(
             RequestRecordRepository::persist_envelope(
@@ -2714,9 +3641,28 @@ mod tests {
                 conflict_kind: EvidenceConflictKind::ConflictingTerminal,
             }
         );
+        assert_eq!(
+            diagnostic_storage_facts(&database, request_id).await,
+            first_diagnostic_facts
+        );
+        let diagnostic_conflict = conflicting_diagnostic_envelope(&first);
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &diagnostic_conflict)
+                .await
+                .unwrap(),
+            PersistOutcome::Conflict {
+                existing_request_record_id: request_record_id,
+                conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+            }
+        );
+        assert_eq!(
+            diagnostic_storage_facts(&database, request_id).await,
+            first_diagnostic_facts
+        );
 
         let ambiguous_id = "3b1cc9e5-12f7-45eb-a020-71a0b742fefb";
-        let ambiguous = envelope(models_list_record_fixture(ambiguous_id, 1_700_000_004_101));
+        let ambiguous =
+            full_diagnostic_envelope(models_list_record_fixture(ambiguous_id, 1_700_000_004_101));
         assert!(matches!(
             RequestRecordRepository::persist_envelope_with_failpoint(
                 runtime.as_ref(),
@@ -2727,6 +3673,10 @@ mod tests {
             .unwrap(),
             PersistOutcome::AlreadyPersisted { .. }
         ));
+        assert_eq!(
+            diagnostic_storage_facts(&database, ambiguous_id).await,
+            full_diagnostic_storage_facts()
+        );
 
         let legacy_id = "3c1cc9e5-12f7-45eb-a020-71a0b742fefc";
         let legacy_record = models_list_record_fixture(legacy_id, 1_700_000_004_102);
@@ -2747,7 +3697,7 @@ mod tests {
         );
 
         let same_id = "3d1cc9e5-12f7-45eb-a020-71a0b742fefd";
-        let same = Arc::new(envelope(models_list_record_fixture(
+        let same = Arc::new(full_diagnostic_envelope(models_list_record_fixture(
             same_id,
             1_700_000_004_103,
         )));
@@ -2764,9 +3714,14 @@ mod tests {
             })
             .expect("one PostgreSQL same-digest contender should insert");
         assert_insert_and_idempotent(&outcomes, same_record_id);
+        assert_eq!(
+            diagnostic_storage_facts(&database, same_id).await,
+            full_diagnostic_storage_facts()
+        );
 
         let conflict_id = "3e1cc9e5-12f7-45eb-a020-71a0b742fefe";
-        let left_envelope = envelope(models_list_record_fixture(conflict_id, 1_700_000_004_104));
+        let left_envelope =
+            full_diagnostic_envelope(models_list_record_fixture(conflict_id, 1_700_000_004_104));
         let right_envelope = conflicting_envelope(&left_envelope);
         assert_ne!(
             left_envelope.content_sha256(),
@@ -2805,6 +3760,10 @@ mod tests {
         assert_eq!(
             conflict_facts.record_persisted_at,
             conflict_facts.receipt_persisted_at
+        );
+        assert_eq!(
+            diagnostic_storage_facts(&database, conflict_id).await,
+            full_diagnostic_storage_facts()
         );
     }
 

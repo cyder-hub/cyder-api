@@ -475,6 +475,10 @@ async fn execute_generation_operation(
     let execution_plan = build_execution_plan(
         &context.app_state,
         &context.api_key,
+        &context
+            .request_context
+            .evidence()
+            .expect("authenticated request evidence should be attached"),
         &requested_model,
         operation.downstream_protocol,
         ModelKind::Chat,
@@ -527,6 +531,10 @@ async fn execute_utility_operation(
     let execution_plan = build_execution_plan(
         &context.app_state,
         &context.api_key,
+        &context
+            .request_context
+            .evidence()
+            .expect("authenticated request evidence should be attached"),
         &requested_model,
         operation.operation.downstream_protocol,
         required_model_kind,

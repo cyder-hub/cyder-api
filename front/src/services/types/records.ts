@@ -189,6 +189,269 @@ export interface RequestRecordDetail {
   } | null;
 }
 
+export type DiagnosticScope =
+  | "SOURCE"
+  | "API_KEY_ACL"
+  | "API_KEY_GOVERNANCE"
+  | "PROVIDER_KEY"
+  | "REQUEST_PATCH"
+  | "EVIDENCE";
+
+export type DiagnosticEventKind =
+  | "SOURCE_SELECTED"
+  | "SOURCE_SELECTION_FAILED"
+  | "ACL_ALLOWED"
+  | "ACL_DENIED"
+  | "GOVERNANCE_ADMITTED"
+  | "GOVERNANCE_REJECTED"
+  | "GOVERNANCE_FAILED"
+  | "PROVIDER_KEY_SELECTED"
+  | "PROVIDER_KEY_SELECTION_FAILED"
+  | "PATCH_EVALUATED"
+  | "PATCH_LAYER"
+  | "PATCH_RULE_APPLIED"
+  | "PATCH_RULE_OVERRIDDEN"
+  | "PATCH_CONFLICT"
+  | "COLLECTION_TRUNCATED";
+
+export interface RequestDiagnosticEventCommon {
+  sequence: number;
+  scope: DiagnosticScope;
+  stage: ExecutionStage;
+  event_schema_version: 1;
+  occurred_after_ms: number;
+  summary: string;
+  summary_truncated: boolean;
+  summary_original_bytes: number;
+}
+
+export type RequestDiagnosticEventOf<
+  Kind extends DiagnosticEventKind,
+  Detail,
+> = RequestDiagnosticEventCommon & {
+  kind: Kind;
+  detail: Detail;
+};
+
+export type SourceSelectionMode = "INHERIT_ALL" | "EXPLICIT";
+export type SourceSelectionReason =
+  | "PROTOCOL_MATCH"
+  | "PROVIDER_DEFAULT_TRANSFORM"
+  | "MODEL_DEFAULT_TRANSFORM";
+export type SourceSelectionFailure =
+  | "INVALID_MODE_BINDING_STATE"
+  | "BINDING_PROVIDER_MISMATCH"
+  | "BINDING_SOURCE_MISSING"
+  | "DUPLICATE_SOURCE"
+  | "DUPLICATE_DEFAULT"
+  | "EXPLICIT_EMPTY"
+  | "NO_ENABLED_SOURCE"
+  | "NO_PROTOCOL_MATCH"
+  | "PROVIDER_DEFAULT_MISSING"
+  | "PROVIDER_DEFAULT_UNAVAILABLE"
+  | "MODEL_DEFAULT_MISSING"
+  | "MODEL_DEFAULT_UNAVAILABLE";
+
+export interface SourceSelectedDiagnosticDetail {
+  mode: SourceSelectionMode;
+  downstream_protocol: DownstreamProtocol;
+  reason: SourceSelectionReason;
+  source_id: number;
+  total_count: number;
+  eligible_count: number;
+  protocol_match_count: number;
+}
+
+export interface SourceSelectionFailedDiagnosticDetail {
+  mode: SourceSelectionMode;
+  downstream_protocol: DownstreamProtocol;
+  failure: SourceSelectionFailure;
+  total_count: number;
+  eligible_count: number;
+  protocol_match_count: number;
+}
+
+export interface AclDecisionDiagnosticDetail {
+  origin: "RULE" | "DEFAULT";
+  effect: "ALLOW" | "DENY";
+  rule_id: number | null;
+  rule_scope: "PROVIDER" | "MODEL" | null;
+}
+
+export type GovernanceDimension =
+  | "RPM"
+  | "CONCURRENCY"
+  | "DAILY_REQUESTS"
+  | "DAILY_TOKENS"
+  | "MONTHLY_TOKENS"
+  | "DAILY_BUDGET"
+  | "MONTHLY_BUDGET";
+
+export interface GovernanceRejectedDiagnosticDetail {
+  dimension: GovernanceDimension;
+  limit: number;
+  observed: number;
+  currency: string | null;
+  retry_after_ms: number | null;
+}
+
+export interface GovernanceFailedDiagnosticDetail {
+  failure: "RUNTIME_STATE_UNAVAILABLE";
+}
+
+export type ProviderKeySelectionStrategy = "QUEUE" | "RANDOM";
+
+export interface ProviderKeySelectedDiagnosticDetail {
+  strategy: ProviderKeySelectionStrategy;
+  eligible_count: number;
+  provider_key_id: number;
+}
+
+export interface ProviderKeySelectionFailedDiagnosticDetail {
+  strategy: ProviderKeySelectionStrategy;
+  eligible_count: number;
+  failure: "NO_ENABLED_KEY" | "RUNTIME_STATE_UNAVAILABLE";
+}
+
+export type PatchVariantOrigin =
+  | "SOURCE_BASE"
+  | "MODEL_BASE"
+  | "SOURCE_SUFFIX"
+  | "MODEL_SUFFIX";
+export type PatchLayerStatus =
+  | "EFFECTIVE"
+  | "OVERRIDDEN"
+  | "CONFLICTED"
+  | "MASKED"
+  | "DORMANT";
+export type PatchPlacement = "HEADER" | "QUERY" | "BODY";
+export type PatchAction = "SET" | "REMOVE";
+
+export interface PatchEvaluatedDiagnosticDetail {
+  source_id: number;
+  model_id: number | null;
+  suffix: string | null;
+  suffix_truncated: boolean | null;
+  suffix_original_bytes: number | null;
+  executable: boolean;
+  relevant_layer_count: number;
+  applied_count: number;
+  overridden_count: number;
+  conflict_count: number;
+  failure: "CONFLICT" | "INVALID_CONFIGURATION" | null;
+}
+
+export interface PatchLayerDiagnosticDetail {
+  variant_id: number;
+  origin: PatchVariantOrigin;
+  status: PatchLayerStatus;
+  rule_count: number;
+  enabled: boolean;
+  tombstone: boolean;
+}
+
+export interface PatchRuleDiagnosticDetailCommon {
+  variant_id: number;
+  rule_id: number;
+  origin: PatchVariantOrigin;
+  placement: PatchPlacement;
+  target: string;
+  target_truncated: boolean;
+  target_original_bytes: number;
+  action: PatchAction;
+}
+
+export interface PatchRuleAppliedDiagnosticDetail
+  extends PatchRuleDiagnosticDetailCommon {
+  application_order: number;
+}
+
+export interface PatchRuleOverriddenDiagnosticDetail
+  extends PatchRuleDiagnosticDetailCommon {
+  effective_rule_id: number;
+}
+
+export interface PatchConflictDiagnosticDetail {
+  lower_variant_id: number;
+  lower_rule_id: number;
+  lower_origin: PatchVariantOrigin;
+  higher_variant_id: number;
+  higher_rule_id: number;
+  higher_origin: PatchVariantOrigin;
+  placement: "BODY";
+  lower_target: string;
+  lower_target_truncated: boolean;
+  lower_target_original_bytes: number;
+  higher_target: string;
+  higher_target_truncated: boolean;
+  higher_target_original_bytes: number;
+  target_relation:
+    | "EQUAL"
+    | "LOWER_ANCESTOR_OF_HIGHER"
+    | "LOWER_DESCENDANT_OF_HIGHER";
+}
+
+export interface CollectionTruncatedDiagnosticDetail {
+  limit: 256;
+  observed: number;
+  recorded: number;
+  omitted: number;
+  omitted_applied: number;
+  omitted_overridden: number;
+  omitted_conflict: number;
+}
+
+export type EmptyDiagnosticDetail = { readonly [Key in never]: never };
+
+export type RequestDiagnosticEvent =
+  | RequestDiagnosticEventOf<"SOURCE_SELECTED", SourceSelectedDiagnosticDetail>
+  | RequestDiagnosticEventOf<
+      "SOURCE_SELECTION_FAILED",
+      SourceSelectionFailedDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<"ACL_ALLOWED", AclDecisionDiagnosticDetail>
+  | RequestDiagnosticEventOf<"ACL_DENIED", AclDecisionDiagnosticDetail>
+  | RequestDiagnosticEventOf<"GOVERNANCE_ADMITTED", EmptyDiagnosticDetail>
+  | RequestDiagnosticEventOf<
+      "GOVERNANCE_REJECTED",
+      GovernanceRejectedDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<
+      "GOVERNANCE_FAILED",
+      GovernanceFailedDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<
+      "PROVIDER_KEY_SELECTED",
+      ProviderKeySelectedDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<
+      "PROVIDER_KEY_SELECTION_FAILED",
+      ProviderKeySelectionFailedDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<"PATCH_EVALUATED", PatchEvaluatedDiagnosticDetail>
+  | RequestDiagnosticEventOf<"PATCH_LAYER", PatchLayerDiagnosticDetail>
+  | RequestDiagnosticEventOf<
+      "PATCH_RULE_APPLIED",
+      PatchRuleAppliedDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<
+      "PATCH_RULE_OVERRIDDEN",
+      PatchRuleOverriddenDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<"PATCH_CONFLICT", PatchConflictDiagnosticDetail>
+  | RequestDiagnosticEventOf<
+      "COLLECTION_TRUNCATED",
+      CollectionTruncatedDiagnosticDetail
+    >;
+
+export interface RequestDiagnosticTimeline {
+  diagnostics_schema_version: 1;
+  request_id: string;
+  event_count: number;
+  has_truncation: boolean;
+  events: RequestDiagnosticEvent[];
+}
+
 export interface RequestRecordListParams {
   request_id?: string;
   client_request_id?: string;

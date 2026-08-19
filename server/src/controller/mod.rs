@@ -693,6 +693,7 @@ mod tests {
             for uri in [
                 "/manager/api/request-records",
                 &format!("/manager/api/request-records/{request_id}"),
+                &format!("/manager/api/request-records/{request_id}/diagnostics"),
             ] {
                 let response = send(
                     &app_state,
@@ -702,6 +703,21 @@ mod tests {
                 assert_eq!(response.status(), StatusCode::OK);
                 assert_no_store(&response);
             }
+
+            let diagnostics_without_manager_auth = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    &format!("/manager/api/request-records/{request_id}/diagnostics"),
+                    None,
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(
+                diagnostics_without_manager_auth.status(),
+                StatusCode::UNAUTHORIZED
+            );
 
             for uri in [
                 "/manager/api/request_log/list",

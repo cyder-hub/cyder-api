@@ -57,7 +57,7 @@ test("provider checks use one dialog, enabled automatic candidates, and impact p
 test("Provider Key rows and Record Detail expose the same durable Provider Key ID", async () => {
   const [keys, detail] = await Promise.all([
     readSource("src/pages/provider-edit/components/ProviderApiKeyList.vue"),
-    readSource("src/pages/record/components/RecordOverviewDrawer.vue"),
+    readSource("src/pages/record/components/RecordOverviewPanel.vue"),
   ]);
 
   assert.match(keys, /keyItem\.id/);

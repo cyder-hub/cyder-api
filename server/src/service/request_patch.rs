@@ -9,7 +9,7 @@ use crate::schema::enum_def::RequestPatchPlacement;
 use crate::service::cache::types::{
     CacheRequestPatchConflict, CacheRequestPatchExplainEntry, CacheRequestPatchRule,
     CacheRequestPatchVariant, CacheResolvedRequestPatch, RequestPatchExplainStatus,
-    RequestPatchVariantOrigin,
+    RequestPatchTargetRelation, RequestPatchVariantOrigin,
 };
 
 /// Turn a validated Manager Preview payload into an ephemeral catalog Variant.
@@ -79,16 +79,23 @@ fn placement_rank(placement: RequestPatchPlacement) -> u8 {
     }
 }
 
-fn body_target_is_ancestor_or_descendant(left: &str, right: &str) -> bool {
-    if left == right {
-        return false;
+fn body_target_relation(lower: &str, higher: &str) -> Option<RequestPatchTargetRelation> {
+    if lower == higher {
+        return Some(RequestPatchTargetRelation::Equal);
     }
-    let is_prefix = |prefix: &str, target: &str| {
-        target
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with('/'))
-    };
-    is_prefix(left, right) || is_prefix(right, left)
+    if higher
+        .strip_prefix(lower)
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return Some(RequestPatchTargetRelation::LowerAncestorOfHigher);
+    }
+    if lower
+        .strip_prefix(higher)
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return Some(RequestPatchTargetRelation::LowerDescendantOfHigher);
+    }
+    None
 }
 
 fn normalized_target(rule: &CacheRequestPatchRule) -> String {
@@ -197,15 +204,19 @@ fn add_conflict(
     conflicts: &mut Vec<CacheRequestPatchConflict>,
     lower: (&CacheRequestPatchRule, &RequestPatchVariantOrigin),
     higher: (&CacheRequestPatchRule, &RequestPatchVariantOrigin),
+    target_relation: RequestPatchTargetRelation,
 ) {
     conflicts.push(CacheRequestPatchConflict {
         lower_priority_variant_id: lower.0.variant_id,
+        lower_priority_rule_id: lower.0.id,
         higher_priority_variant_id: higher.0.variant_id,
+        higher_priority_rule_id: higher.0.id,
         lower_priority_origin: lower.1.clone(),
         higher_priority_origin: higher.1.clone(),
         placement: RequestPatchPlacement::Body,
         lower_priority_target: lower.0.target.clone(),
         higher_priority_target: higher.0.target.clone(),
+        target_relation,
         reason: format!(
             "{} BODY target '{}' conflicts with higher-priority {} BODY target '{}'",
             lower.0.variant_id, lower.0.target, higher.0.variant_id, higher.0.target
@@ -340,15 +351,19 @@ pub fn evaluate_request_patch_variants(
     for candidate in candidates {
         let mut retained = Vec::with_capacity(winners.len());
         for existing in winners {
-            if existing.0.placement == RequestPatchPlacement::Body
+            let body_targets_conflict = existing.0.placement == RequestPatchPlacement::Body
                 && candidate.0.placement == RequestPatchPlacement::Body
-                && body_target_is_ancestor_or_descendant(&existing.0.target, &candidate.0.target)
-            {
-                add_conflict(
-                    &mut conflicts,
-                    (&existing.0, &existing.1),
-                    (&candidate.0, &candidate.1),
-                );
+                && body_target_relation(&existing.0.target, &candidate.0.target)
+                    .is_some_and(|relation| relation != RequestPatchTargetRelation::Equal);
+            if body_targets_conflict {
+                let (lower, higher) = if existing.2 <= candidate.2 {
+                    ((existing.0, &existing.1), (candidate.0, &candidate.1))
+                } else {
+                    ((candidate.0, &candidate.1), (existing.0, &existing.1))
+                };
+                let target_relation = body_target_relation(&lower.0.target, &higher.0.target)
+                    .expect("conflicting BODY targets must have a typed relation");
+                add_conflict(&mut conflicts, lower, higher, target_relation);
                 conflict_ids
                     .entry(existing.0.id)
                     .or_default()
@@ -383,6 +398,14 @@ pub fn evaluate_request_patch_variants(
             .then_with(|| {
                 left.lower_priority_variant_id
                     .cmp(&right.lower_priority_variant_id)
+            })
+            .then_with(|| {
+                left.lower_priority_rule_id
+                    .cmp(&right.lower_priority_rule_id)
+            })
+            .then_with(|| {
+                left.higher_priority_rule_id
+                    .cmp(&right.higher_priority_rule_id)
             })
     });
 
@@ -733,6 +756,14 @@ mod tests {
         assert!(result.has_conflicts);
         assert!(!result.executable);
         assert_eq!(result.conflicts.len(), 1);
+        assert_eq!(result.conflicts[0].lower_priority_variant_id, 1);
+        assert_eq!(result.conflicts[0].lower_priority_rule_id, 11);
+        assert_eq!(result.conflicts[0].higher_priority_variant_id, 2);
+        assert_eq!(result.conflicts[0].higher_priority_rule_id, 12);
+        assert_eq!(
+            result.conflicts[0].target_relation,
+            RequestPatchTargetRelation::LowerAncestorOfHigher
+        );
         assert!(
             result
                 .explain
@@ -865,6 +896,14 @@ mod tests {
             result.failure_reason.as_deref(),
             Some("enabled Source suffix Variant has no Rules")
         );
+        let source_suffix = result
+            .layers
+            .iter()
+            .find(|layer| layer.origin == RequestPatchVariantOrigin::SourceSuffix)
+            .expect("configured Source suffix layer should exist");
+        assert!(source_suffix.enabled);
+        assert_eq!(source_suffix.rule_count, 0);
+        assert_eq!(source_suffix.status, RequestPatchExplainStatus::Dormant);
     }
 
     #[test]
@@ -941,5 +980,13 @@ mod tests {
         assert!(result.has_conflicts);
         assert!(!result.executable);
         assert_eq!(result.conflicts.len(), 1);
+        assert_eq!(result.conflicts[0].lower_priority_variant_id, 80);
+        assert_eq!(result.conflicts[0].lower_priority_rule_id, 801);
+        assert_eq!(result.conflicts[0].higher_priority_variant_id, 81);
+        assert_eq!(result.conflicts[0].higher_priority_rule_id, 811);
+        assert_eq!(
+            result.conflicts[0].target_relation,
+            RequestPatchTargetRelation::LowerDescendantOfHigher
+        );
     }
 }

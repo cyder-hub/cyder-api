@@ -19,9 +19,9 @@ test("record timing preserves zero durations and rejects reversed stages", () =>
   assert.equal(formatMilliseconds(null), emptyValue);
 });
 
-test("Overview Drawer uses offset timing fields and stage-aware missing values", async () => {
+test("Overview panel uses offset timing fields and stage-aware missing values", async () => {
   const source = await readFile(
-    new URL("src/pages/record/components/RecordOverviewDrawer.vue", ROOT),
+    new URL("src/pages/record/components/RecordOverviewPanel.vue", ROOT),
     "utf8",
   );
   for (const field of [

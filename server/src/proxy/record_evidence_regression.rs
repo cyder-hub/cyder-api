@@ -118,7 +118,6 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
         ".try_send(",
         "set_persisted_sink",
         "LogManager",
-        "DiagnosticEvent",
         "PayloadArtifact",
         "ArtifactWriter",
     ] {
@@ -142,6 +141,97 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
                 .iter()
                 .all(|migration| !migration.to_ascii_lowercase().contains(forbidden)),
             "R4.2 migrations must not create {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn core_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed() {
+    let sqlite_migration =
+        include_str!("../../migrations/sqlite/2026-08-19-120000_core_diagnostic_timeline/up.sql");
+    let postgres_migration =
+        include_str!("../../migrations/postgres/2026-08-19-120000_core_diagnostic_timeline/up.sql");
+    let migrations = [sqlite_migration, postgres_migration];
+
+    for table in [
+        "request_diagnostic_event",
+        "request_diagnostic_source",
+        "request_diagnostic_acl",
+        "request_diagnostic_governance",
+        "request_diagnostic_provider_key",
+        "request_diagnostic_patch_evaluation",
+        "request_diagnostic_patch_layer",
+        "request_diagnostic_patch_rule",
+        "request_diagnostic_patch_conflict",
+        "request_diagnostic_truncation",
+    ] {
+        assert!(
+            migrations
+                .iter()
+                .all(|migration| migration.contains(&format!("CREATE TABLE {table}"))),
+            "both R4.3 migrations must create typed relation {table}"
+        );
+    }
+    for migration in migrations {
+        let migration = migration.to_ascii_lowercase();
+        for forbidden in [
+            "context_json",
+            "details_json",
+            "payload_json",
+            " jsonb",
+            "request_body",
+            "response_body",
+            "api_key_value",
+            "provider_credential",
+            "value_json",
+            "raw_error",
+        ] {
+            assert!(
+                !migration.contains(forbidden),
+                "R4.3 relational migration must not contain {forbidden}"
+            );
+        }
+        assert!(migration.contains("sequence between 1 and 256"));
+        assert!(migration.contains("on delete cascade"));
+    }
+
+    let controller = include_str!("../controller/request_record.rs");
+    let diagnostics_api = controller
+        .split_once("struct RequestDiagnosticTimelineResponse")
+        .expect("request controller should define the diagnostics DTO")
+        .1
+        .split_once("impl TryFrom<RequestRecordListRow>")
+        .expect("diagnostics DTO should end before list mapping")
+        .0;
+    let production_sources = [
+        include_str!("../service/request_evidence/diagnostic.rs"),
+        include_str!("../service/request_evidence/envelope.rs"),
+        include_str!("../database/request_diagnostic.rs"),
+        diagnostics_api,
+    ];
+    let production = production_sources.join("\n");
+    assert!(production.contains("EvidenceEnvelopeV2"));
+    assert!(!production.contains("EvidenceEnvelopeV1"));
+    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V1: usize = 256"));
+    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V1: usize = 246"));
+    assert!(controller.contains("/request-records/{request_id}/diagnostics"));
+    assert!(!production.contains("serde_json::Value"));
+    assert!(!production.contains("HashMap<String"));
+
+    for forbidden in [
+        "TransformEvidence",
+        "PayloadArtifact",
+        "RequestAttempt",
+        "RouteCandidate",
+        "ReplayBundle",
+        "AlertDelivery",
+        "SystemConfig",
+        "WorkspaceId",
+        "TenantId",
+    ] {
+        assert!(
+            !production.contains(forbidden),
+            "R4.3 production boundary must not restore or prebuild {forbidden}"
         );
     }
 }

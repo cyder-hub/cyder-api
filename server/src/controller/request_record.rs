@@ -1,13 +1,16 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query, RawQuery, State},
     routing::get,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
-    database::request_record::{
-        RequestRecordListFilters, RequestRecordListQuery, RequestRecordListRow,
-        RequestRecordRepository, RequestRecordRow,
+    database::{
+        request_diagnostic::{ReconstructedRequestDiagnosticEvent, RequestDiagnosticTimeline},
+        request_record::{
+            RequestRecordListFilters, RequestRecordListQuery, RequestRecordListRow,
+            RequestRecordRepository, RequestRecordRow,
+        },
     },
     schema::enum_def::{
         DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode, RequestOperation,
@@ -16,7 +19,10 @@ use crate::{
     },
     service::{
         app_state::{AppState, StateRouter},
-        request_evidence::RequestRecordId,
+        request_evidence::{
+            DIAGNOSTIC_EVENT_SCHEMA_VERSION_V1, DiagnosticDetailV1, DiagnosticEventKindV1,
+            DiagnosticScopeV1, RequestRecordId,
+        },
     },
     utils::HttpResult,
 };
@@ -344,6 +350,209 @@ struct RequestRecordDetailResponse {
     timing: RequestRecordTimingResponse,
     usage_summary: Option<UsageSummaryResponse>,
     cost_summary: Option<CostSummaryResponse>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct RequestDiagnosticTimelineResponse {
+    diagnostics_schema_version: u16,
+    request_id: String,
+    event_count: u16,
+    has_truncation: bool,
+    events: Vec<RequestDiagnosticEventResponse>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct RequestDiagnosticEventResponse {
+    sequence: u16,
+    scope: DiagnosticScopeV1,
+    stage: ExecutionStage,
+    kind: DiagnosticEventKindV1,
+    event_schema_version: u16,
+    occurred_after_ms: i64,
+    summary: String,
+    summary_truncated: bool,
+    summary_original_bytes: u64,
+    detail: RequestDiagnosticDetailResponse,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RequestDiagnosticDetailResponse(DiagnosticDetailV1);
+
+#[derive(Serialize)]
+struct EmptyDiagnosticDetailResponse {}
+
+#[derive(Serialize)]
+struct PatchEvaluatedDetailResponse<'a> {
+    source_id: i64,
+    model_id: Option<i64>,
+    suffix: Option<&'a str>,
+    suffix_truncated: Option<bool>,
+    suffix_original_bytes: Option<usize>,
+    executable: bool,
+    relevant_layer_count: u32,
+    applied_count: u32,
+    overridden_count: u32,
+    conflict_count: u32,
+    failure: Option<crate::service::request_evidence::PatchEvaluationFailureKindV1>,
+}
+
+#[derive(Serialize)]
+struct PatchRuleAppliedDetailResponse<'a> {
+    variant_id: i64,
+    rule_id: i64,
+    origin: crate::service::request_evidence::PatchVariantOriginV1,
+    placement: crate::schema::enum_def::RequestPatchPlacement,
+    target: &'a str,
+    target_truncated: bool,
+    target_original_bytes: usize,
+    action: crate::schema::enum_def::RequestPatchOperation,
+    application_order: u32,
+}
+
+#[derive(Serialize)]
+struct PatchRuleOverriddenDetailResponse<'a> {
+    variant_id: i64,
+    rule_id: i64,
+    origin: crate::service::request_evidence::PatchVariantOriginV1,
+    placement: crate::schema::enum_def::RequestPatchPlacement,
+    target: &'a str,
+    target_truncated: bool,
+    target_original_bytes: usize,
+    action: crate::schema::enum_def::RequestPatchOperation,
+    effective_rule_id: i64,
+}
+
+#[derive(Serialize)]
+struct PatchConflictDetailResponse<'a> {
+    lower_variant_id: i64,
+    lower_rule_id: i64,
+    lower_origin: crate::service::request_evidence::PatchVariantOriginV1,
+    higher_variant_id: i64,
+    higher_rule_id: i64,
+    higher_origin: crate::service::request_evidence::PatchVariantOriginV1,
+    placement: crate::schema::enum_def::RequestPatchPlacement,
+    lower_target: &'a str,
+    lower_target_truncated: bool,
+    lower_target_original_bytes: usize,
+    higher_target: &'a str,
+    higher_target_truncated: bool,
+    higher_target_original_bytes: usize,
+    target_relation: crate::service::request_evidence::PatchTargetRelationV1,
+}
+
+impl Serialize for RequestDiagnosticDetailResponse {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match &self.0 {
+            DiagnosticDetailV1::SourceSelected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::SourceSelectionFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::AclAllowed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::AclDenied(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::GovernanceAdmitted => {
+                EmptyDiagnosticDetailResponse {}.serialize(serializer)
+            }
+            DiagnosticDetailV1::GovernanceRejected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::GovernanceFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::ProviderKeySelected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::ProviderKeySelectionFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::PatchEvaluated(detail) => PatchEvaluatedDetailResponse {
+                source_id: detail.source_id,
+                model_id: detail.model_id,
+                suffix: detail.suffix.as_ref().map(|suffix| suffix.value()),
+                suffix_truncated: detail.suffix.as_ref().map(|suffix| suffix.truncated()),
+                suffix_original_bytes: detail.suffix.as_ref().map(|suffix| suffix.original_bytes()),
+                executable: detail.executable,
+                relevant_layer_count: detail.relevant_layer_count,
+                applied_count: detail.applied_count,
+                overridden_count: detail.overridden_count,
+                conflict_count: detail.conflict_count,
+                failure: detail.failure,
+            }
+            .serialize(serializer),
+            DiagnosticDetailV1::PatchLayer(detail) => detail.serialize(serializer),
+            DiagnosticDetailV1::PatchRuleApplied(detail) => PatchRuleAppliedDetailResponse {
+                variant_id: detail.variant_id,
+                rule_id: detail.rule_id,
+                origin: detail.origin,
+                placement: detail.placement,
+                target: detail.target.value(),
+                target_truncated: detail.target.truncated(),
+                target_original_bytes: detail.target.original_bytes(),
+                action: detail.action,
+                application_order: detail.application_order,
+            }
+            .serialize(serializer),
+            DiagnosticDetailV1::PatchRuleOverridden(detail) => PatchRuleOverriddenDetailResponse {
+                variant_id: detail.variant_id,
+                rule_id: detail.rule_id,
+                origin: detail.origin,
+                placement: detail.placement,
+                target: detail.target.value(),
+                target_truncated: detail.target.truncated(),
+                target_original_bytes: detail.target.original_bytes(),
+                action: detail.action,
+                effective_rule_id: detail.effective_rule_id,
+            }
+            .serialize(serializer),
+            DiagnosticDetailV1::PatchConflict(detail) => PatchConflictDetailResponse {
+                lower_variant_id: detail.lower_variant_id,
+                lower_rule_id: detail.lower_rule_id,
+                lower_origin: detail.lower_origin,
+                higher_variant_id: detail.higher_variant_id,
+                higher_rule_id: detail.higher_rule_id,
+                higher_origin: detail.higher_origin,
+                placement: detail.placement,
+                lower_target: detail.lower_target.value(),
+                lower_target_truncated: detail.lower_target.truncated(),
+                lower_target_original_bytes: detail.lower_target.original_bytes(),
+                higher_target: detail.higher_target.value(),
+                higher_target_truncated: detail.higher_target.truncated(),
+                higher_target_original_bytes: detail.higher_target.original_bytes(),
+                target_relation: detail.target_relation,
+            }
+            .serialize(serializer),
+            DiagnosticDetailV1::CollectionTruncated(detail) => detail.serialize(serializer),
+        }
+    }
+}
+
+impl TryFrom<RequestDiagnosticTimeline> for RequestDiagnosticTimelineResponse {
+    type Error = BaseError;
+
+    fn try_from(timeline: RequestDiagnosticTimeline) -> Result<Self, Self::Error> {
+        let event_count = u16::try_from(timeline.events.len()).map_err(|_| {
+            BaseError::InternalServerError(Some(
+                "Request diagnostics exceed the public event limit".to_string(),
+            ))
+        })?;
+        Ok(Self {
+            diagnostics_schema_version: DIAGNOSTIC_EVENT_SCHEMA_VERSION_V1,
+            request_id: timeline.request_id,
+            event_count,
+            has_truncation: timeline.has_truncation,
+            events: timeline.events.into_iter().map(Into::into).collect(),
+        })
+    }
+}
+
+impl From<ReconstructedRequestDiagnosticEvent> for RequestDiagnosticEventResponse {
+    fn from(event: ReconstructedRequestDiagnosticEvent) -> Self {
+        let kind = event.detail.kind();
+        Self {
+            sequence: event.sequence,
+            scope: event.scope,
+            stage: event.stage,
+            kind,
+            event_schema_version: event.event_schema_version,
+            occurred_after_ms: event.occurred_after_ms,
+            summary: event.summary,
+            summary_truncated: event.summary_truncated,
+            summary_original_bytes: event.summary_original_bytes,
+            detail: RequestDiagnosticDetailResponse(event.detail),
+        }
+    }
 }
 
 impl TryFrom<RequestRecordListRow> for RequestRecordListItemResponse {
@@ -867,10 +1076,34 @@ async fn get_request_record(
     Ok(HttpResult::new(row.try_into()?))
 }
 
+async fn get_request_record_diagnostics(
+    State(app_state): State<std::sync::Arc<AppState>>,
+    Path(request_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
+) -> Result<HttpResult<RequestDiagnosticTimelineResponse>, BaseError> {
+    if raw_query.is_some_and(|query| !query.is_empty()) {
+        return Err(BaseError::ParamInvalid(Some(
+            "diagnostics does not accept query parameters".to_string(),
+        )));
+    }
+    let request_id = RequestRecordId::parse(&request_id)
+        .map_err(|error| BaseError::ParamInvalid(Some(error.to_string())))?;
+    let timeline = RequestRecordRepository::get_diagnostics_by_request_id(
+        &app_state.database,
+        request_id.as_str(),
+    )
+    .await?;
+    Ok(HttpResult::new(timeline.try_into()?))
+}
+
 pub fn create_request_record_router() -> StateRouter {
     StateRouter::new()
         .route("/request-records", get(list_request_records))
         .route("/request-records/{request_id}", get(get_request_record))
+        .route(
+            "/request-records/{request_id}/diagnostics",
+            get(get_request_record_diagnostics),
+        )
 }
 
 #[cfg(test)]
@@ -884,7 +1117,10 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    use super::{RequestRecordListQuery, RequestRecordQueryParams, create_request_record_router};
+    use super::{
+        RequestDiagnosticDetailResponse, RequestRecordListQuery, RequestRecordQueryParams,
+        create_request_record_router,
+    };
     use crate::{
         database::{
             TestDatabase,
@@ -897,7 +1133,12 @@ mod tests {
             DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
             RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
         },
-        service::app_state::{AppState, create_test_app_state},
+        service::{
+            app_state::{AppState, create_test_app_state},
+            request_evidence::{
+                DiagnosticCollectorV1, EvidenceEnvelopeV2, MAX_DIAGNOSTIC_EVENTS_V1,
+            },
+        },
     };
 
     async fn send(app_state: &Arc<AppState>, uri: &str) -> axum::response::Response {
@@ -1219,6 +1460,728 @@ mod tests {
                 send(&app_state, legacy).await.status(),
                 StatusCode::NOT_FOUND
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn http_diagnostics_distinguishes_invalid_missing_and_empty_records() {
+        let database =
+            TestDatabase::new_sqlite_default("request-record-controller-diagnostics-empty.sqlite")
+                .await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let request_id = "af1cc9e5-12f7-45eb-a020-71a0b742fefa";
+        RequestRecordRepository::insert(
+            &app_state.database,
+            &success_record_fixture(request_id, 1_700_000_001_000),
+        )
+        .await
+        .expect("zero-diagnostic fixture should insert");
+
+        let response = send(
+            &app_state,
+            &format!("/request-records/{request_id}/diagnostics"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["data"]["diagnostics_schema_version"], 1);
+        assert_eq!(body["data"]["request_id"], request_id);
+        assert_eq!(body["data"]["event_count"], 0);
+        assert_eq!(body["data"]["has_truncation"], false);
+        assert_eq!(body["data"]["events"], json!([]));
+
+        assert_eq!(
+            send(&app_state, "/request-records/not-a-uuid/diagnostics")
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                &app_state,
+                "/request-records/AF1CC9E5-12F7-45EB-A020-71A0B742FEFA/diagnostics",
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            send(
+                &app_state,
+                "/request-records/bf1cc9e5-12f7-45eb-a020-71a0b742fefb/diagnostics",
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(
+                &app_state,
+                &format!("/request-records/{request_id}/diagnostics?limit=1"),
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn http_diagnostics_returns_bounded_ordered_typed_and_safe_union() {
+        let database =
+            TestDatabase::new_sqlite_default("request-record-controller-diagnostics-full.sqlite")
+                .await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let request_id = "cf1cc9e5-12f7-45eb-a020-71a0b742fefc";
+        let record = success_record_fixture(request_id, 1_700_000_001_100);
+        let diagnostics = DiagnosticCollectorV1::full_contract_for_test(
+            record.request_id.clone(),
+            &"诊断目标.".repeat(256),
+        )
+        .into_events();
+        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V1);
+        let envelope = EvidenceEnvelopeV2::try_new(record.request_id.clone(), record, diagnostics)
+            .expect("diagnostic controller fixture should be valid");
+        RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
+            .await
+            .expect("diagnostic controller fixture should persist");
+
+        let response = send(
+            &app_state,
+            &format!("/request-records/{request_id}/diagnostics"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let data = &body["data"];
+        assert_eq!(data["event_count"], 256);
+        assert_eq!(data["has_truncation"], true);
+        let events = data["events"]
+            .as_array()
+            .expect("events should be an array");
+        assert_eq!(events.len(), 256);
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(event["sequence"], index + 1);
+            assert_eq!(event["event_schema_version"], 1);
+            assert!(event["detail"].is_object());
+            assert!(event.get("event_id").is_none());
+            assert!(event.get("detail_kind").is_none());
+        }
+
+        let kinds = events
+            .iter()
+            .map(|event| event["kind"].as_str().expect("kind should be text"))
+            .collect::<std::collections::BTreeSet<_>>();
+        for kind in [
+            "ACL_ALLOWED",
+            "SOURCE_SELECTED",
+            "PATCH_EVALUATED",
+            "PATCH_LAYER",
+            "PATCH_CONFLICT",
+            "PATCH_RULE_APPLIED",
+            "PATCH_RULE_OVERRIDDEN",
+            "GOVERNANCE_ADMITTED",
+            "PROVIDER_KEY_SELECTED",
+            "COLLECTION_TRUNCATED",
+        ] {
+            assert!(kinds.contains(kind), "missing typed event kind {kind}");
+        }
+        let patch_rule = events
+            .iter()
+            .find(|event| event["kind"] == "PATCH_RULE_APPLIED")
+            .expect("applied Patch rule should be present");
+        assert!(patch_rule["detail"]["target"].is_string());
+        assert!(patch_rule["detail"]["target_truncated"].is_boolean());
+        assert!(patch_rule["detail"]["target_original_bytes"].is_number());
+        assert!(patch_rule["detail"].get("value").is_none());
+        let truncation = events.last().expect("truncation should be last");
+        assert_eq!(truncation["kind"], "COLLECTION_TRUNCATED");
+        assert_eq!(truncation["detail"]["limit"], 256);
+        assert!(truncation["detail"]["omitted"].as_u64().unwrap() > 0);
+
+        let serialized = serde_json::to_string(data).expect("diagnostics should serialize");
+        for forbidden in [
+            "\"event_id\"",
+            "\"record_id\"",
+            "\"secret\"",
+            "\"value\"",
+            "\"description\"",
+            "\"raw_error\"",
+            "\"context\"",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "diagnostics exposed forbidden field {forbidden}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn http_diagnostics_fails_closed_when_a_typed_detail_is_missing() {
+        let database = TestDatabase::new_sqlite_default(
+            "request-record-controller-diagnostics-inconsistent.sqlite",
+        )
+        .await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let request_id = "df1cc9e5-12f7-45eb-a020-71a0b742fefd";
+        let record = success_record_fixture(request_id, 1_700_000_001_200);
+        let diagnostics =
+            DiagnosticCollectorV1::full_contract_for_test(record.request_id.clone(), "safe-target")
+                .into_events();
+        let envelope = EvidenceEnvelopeV2::try_new(record.request_id.clone(), record, diagnostics)
+            .expect("inconsistent fixture should start valid");
+        RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
+            .await
+            .expect("inconsistent fixture should persist");
+        let rows =
+            RequestRecordRepository::get_diagnostic_rows_for_test(&app_state.database, request_id)
+                .await
+                .expect("diagnostic rows should load");
+        let source_event_id = rows.sources[0].event_id;
+        assert_eq!(
+            RequestRecordRepository::delete_diagnostic_source_for_test(
+                &app_state.database,
+                source_event_id,
+            )
+            .await
+            .expect("detail corruption fixture should delete"),
+            1
+        );
+
+        let response = send(
+            &app_state,
+            &format!("/request-records/{request_id}/diagnostics"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], 0);
+        assert_eq!(body["msg"], "Request diagnostics are inconsistent");
+        assert!(body.get("data").is_none());
+    }
+
+    #[test]
+    fn manager_request_record_openapi_covers_overview_and_exhaustive_diagnostic_union() {
+        let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
+            "../../../docs/openapi/manager-request-record.openapi.yaml"
+        ))
+        .expect("manager RequestRecord OpenAPI should parse");
+        assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
+        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.1"));
+        assert_eq!(
+            document["x-cyder-diagnostics-event-limit"].as_u64(),
+            Some(256)
+        );
+
+        for path in [
+            "/ai/manager/api/request-records",
+            "/ai/manager/api/request-records/{request_id}",
+            "/ai/manager/api/request-records/{request_id}/diagnostics",
+        ] {
+            assert!(document["paths"][path]["get"].is_mapping());
+        }
+        let diagnostics_operation =
+            &document["paths"]["/ai/manager/api/request-records/{request_id}/diagnostics"]["get"];
+        assert_eq!(
+            diagnostics_operation["operationId"].as_str(),
+            Some("getRequestRecordDiagnostics")
+        );
+        assert!(diagnostics_operation.get("parameters").is_none());
+        for status in ["200", "400", "401", "404", "500", "503"] {
+            assert!(diagnostics_operation["responses"][status].is_mapping());
+        }
+
+        let schemas = &document["components"]["schemas"];
+        let diagnostic_union = &schemas["RequestDiagnosticEvent"];
+        assert_eq!(diagnostic_union["oneOf"].as_sequence().unwrap().len(), 15);
+        assert_eq!(
+            diagnostic_union["discriminator"]["propertyName"].as_str(),
+            Some("kind")
+        );
+        assert_eq!(
+            diagnostic_union["discriminator"]["mapping"]
+                .as_mapping()
+                .unwrap()
+                .len(),
+            15
+        );
+        let expected_kinds = [
+            "SOURCE_SELECTED",
+            "SOURCE_SELECTION_FAILED",
+            "ACL_ALLOWED",
+            "ACL_DENIED",
+            "GOVERNANCE_ADMITTED",
+            "GOVERNANCE_REJECTED",
+            "GOVERNANCE_FAILED",
+            "PROVIDER_KEY_SELECTED",
+            "PROVIDER_KEY_SELECTION_FAILED",
+            "PATCH_EVALUATED",
+            "PATCH_LAYER",
+            "PATCH_RULE_APPLIED",
+            "PATCH_RULE_OVERRIDDEN",
+            "PATCH_CONFLICT",
+            "COLLECTION_TRUNCATED",
+        ];
+        let documented_kinds = schemas["DiagnosticEventKind"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            documented_kinds,
+            expected_kinds
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        for (kind, event_schema, variant_schema, detail_schema) in [
+            (
+                "SOURCE_SELECTED",
+                "SourceSelectedEvent",
+                "SourceSelectedVariant",
+                "SourceSelectedDetail",
+            ),
+            (
+                "SOURCE_SELECTION_FAILED",
+                "SourceSelectionFailedEvent",
+                "SourceSelectionFailedVariant",
+                "SourceSelectionFailedDetail",
+            ),
+            (
+                "ACL_ALLOWED",
+                "AclAllowedEvent",
+                "AclAllowedVariant",
+                "AclDecisionDetail",
+            ),
+            (
+                "ACL_DENIED",
+                "AclDeniedEvent",
+                "AclDeniedVariant",
+                "AclDecisionDetail",
+            ),
+            (
+                "GOVERNANCE_ADMITTED",
+                "GovernanceAdmittedEvent",
+                "GovernanceAdmittedVariant",
+                "EmptyDiagnosticDetail",
+            ),
+            (
+                "GOVERNANCE_REJECTED",
+                "GovernanceRejectedEvent",
+                "GovernanceRejectedVariant",
+                "GovernanceRejectedDetail",
+            ),
+            (
+                "GOVERNANCE_FAILED",
+                "GovernanceFailedEvent",
+                "GovernanceFailedVariant",
+                "GovernanceFailedDetail",
+            ),
+            (
+                "PROVIDER_KEY_SELECTED",
+                "ProviderKeySelectedEvent",
+                "ProviderKeySelectedVariant",
+                "ProviderKeySelectedDetail",
+            ),
+            (
+                "PROVIDER_KEY_SELECTION_FAILED",
+                "ProviderKeySelectionFailedEvent",
+                "ProviderKeySelectionFailedVariant",
+                "ProviderKeySelectionFailedDetail",
+            ),
+            (
+                "PATCH_EVALUATED",
+                "PatchEvaluatedEvent",
+                "PatchEvaluatedVariant",
+                "PatchEvaluatedDetail",
+            ),
+            (
+                "PATCH_LAYER",
+                "PatchLayerEvent",
+                "PatchLayerVariant",
+                "PatchLayerDetail",
+            ),
+            (
+                "PATCH_RULE_APPLIED",
+                "PatchRuleAppliedEvent",
+                "PatchRuleAppliedVariant",
+                "PatchRuleAppliedDetail",
+            ),
+            (
+                "PATCH_RULE_OVERRIDDEN",
+                "PatchRuleOverriddenEvent",
+                "PatchRuleOverriddenVariant",
+                "PatchRuleOverriddenDetail",
+            ),
+            (
+                "PATCH_CONFLICT",
+                "PatchConflictEvent",
+                "PatchConflictVariant",
+                "PatchConflictDetail",
+            ),
+            (
+                "COLLECTION_TRUNCATED",
+                "CollectionTruncatedEvent",
+                "CollectionTruncatedVariant",
+                "CollectionTruncatedDetail",
+            ),
+        ] {
+            assert_eq!(
+                diagnostic_union["discriminator"]["mapping"][kind].as_str(),
+                Some(format!("#/components/schemas/{event_schema}").as_str())
+            );
+            assert_eq!(
+                schemas[variant_schema]["properties"]["kind"]["const"].as_str(),
+                Some(kind)
+            );
+            assert_eq!(
+                schemas[variant_schema]["properties"]["detail"]["$ref"].as_str(),
+                Some(format!("#/components/schemas/{detail_schema}").as_str())
+            );
+            assert_eq!(
+                schemas[event_schema]["allOf"][1]["$ref"].as_str(),
+                Some(format!("#/components/schemas/{variant_schema}").as_str())
+            );
+        }
+
+        let timeline = &schemas["RequestDiagnosticTimeline"];
+        assert_eq!(timeline["properties"]["event_count"]["maximum"], 256);
+        assert_eq!(timeline["properties"]["events"]["maxItems"], 256);
+        let timeline_required = timeline["required"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            timeline_required,
+            [
+                "diagnostics_schema_version",
+                "request_id",
+                "event_count",
+                "has_truncation",
+                "events",
+            ]
+            .into_iter()
+            .collect()
+        );
+        for field in [
+            "source_id",
+            "model_id",
+            "suffix",
+            "suffix_truncated",
+            "suffix_original_bytes",
+            "executable",
+            "relevant_layer_count",
+            "applied_count",
+            "overridden_count",
+            "conflict_count",
+            "failure",
+        ] {
+            assert!(
+                schemas["PatchEvaluatedDetail"]["required"]
+                    .as_sequence()
+                    .unwrap()
+                    .contains(&serde_yaml::Value::from(field)),
+                "Patch evaluation must require {field}"
+            );
+        }
+        for schema_name in [
+            "DiagnosticEventCommon",
+            "SourceSelectedDetail",
+            "SourceSelectionFailedDetail",
+            "AclDecisionDetail",
+            "GovernanceRejectedDetail",
+            "GovernanceFailedDetail",
+            "ProviderKeySelectedDetail",
+            "ProviderKeySelectionFailedDetail",
+            "PatchEvaluatedDetail",
+            "PatchLayerDetail",
+            "PatchRuleCommon",
+            "PatchConflictDetail",
+            "CollectionTruncatedDetail",
+            "RequestDiagnosticTimeline",
+        ] {
+            let schema = serde_yaml::to_string(&schemas[schema_name])
+                .expect("diagnostic schema should serialize");
+            for forbidden in [
+                "event_id",
+                "record_id",
+                "secret",
+                "value_json",
+                "description",
+                "raw_error",
+                "context",
+            ] {
+                assert!(
+                    !schema.to_ascii_lowercase().contains(forbidden),
+                    "{schema_name} documents forbidden field {forbidden}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
+        use crate::{
+            schema::enum_def::{RequestPatchOperation, RequestPatchPlacement},
+            service::request_evidence::*,
+        };
+
+        let text = || DiagnosticTextV1::new("safe.target");
+        let cases: Vec<(DiagnosticDetailV1, &[&str])> = vec![
+            (
+                DiagnosticDetailV1::SourceSelected(SourceSelectedDetailV1 {
+                    mode: SourceSelectionModeV1::InheritAll,
+                    downstream_protocol: DownstreamProtocol::Openai,
+                    reason: SourceSelectionReasonV1::ProtocolMatch,
+                    source_id: 1,
+                    total_count: 2,
+                    eligible_count: 1,
+                    protocol_match_count: 1,
+                }),
+                &[
+                    "mode",
+                    "downstream_protocol",
+                    "reason",
+                    "source_id",
+                    "total_count",
+                    "eligible_count",
+                    "protocol_match_count",
+                ],
+            ),
+            (
+                DiagnosticDetailV1::SourceSelectionFailed(SourceSelectionFailedDetailV1 {
+                    mode: SourceSelectionModeV1::Explicit,
+                    downstream_protocol: DownstreamProtocol::Gemini,
+                    failure: SourceSelectionFailureV1::NoProtocolMatch,
+                    total_count: 2,
+                    eligible_count: 1,
+                    protocol_match_count: 0,
+                }),
+                &[
+                    "mode",
+                    "downstream_protocol",
+                    "failure",
+                    "total_count",
+                    "eligible_count",
+                    "protocol_match_count",
+                ],
+            ),
+            (
+                DiagnosticDetailV1::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
+                &["origin", "effect", "rule_id", "rule_scope"],
+            ),
+            (
+                DiagnosticDetailV1::AclDenied(AclDecisionDetailV1::rule(
+                    1,
+                    AclRuleScopeV1::Model,
+                    AclEffectV1::Deny,
+                )),
+                &["origin", "effect", "rule_id", "rule_scope"],
+            ),
+            (DiagnosticDetailV1::GovernanceAdmitted, &[]),
+            (
+                DiagnosticDetailV1::GovernanceRejected(GovernanceRejectedDetailV1 {
+                    dimension: GovernanceDimensionV1::Rpm,
+                    limit: 10,
+                    observed: 11,
+                    currency: None,
+                    retry_after_ms: Some(1_000),
+                }),
+                &[
+                    "dimension",
+                    "limit",
+                    "observed",
+                    "currency",
+                    "retry_after_ms",
+                ],
+            ),
+            (
+                DiagnosticDetailV1::GovernanceFailed(GovernanceFailedDetailV1 {
+                    failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
+                }),
+                &["failure"],
+            ),
+            (
+                DiagnosticDetailV1::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                    strategy: ProviderKeySelectionStrategyV1::Queue,
+                    eligible_count: 1,
+                    provider_key_id: 2,
+                }),
+                &["strategy", "eligible_count", "provider_key_id"],
+            ),
+            (
+                DiagnosticDetailV1::ProviderKeySelectionFailed(
+                    ProviderKeySelectionFailedDetailV1 {
+                        strategy: ProviderKeySelectionStrategyV1::Random,
+                        eligible_count: 0,
+                        failure: ProviderKeySelectionFailureV1::NoEnabledKey,
+                    },
+                ),
+                &["strategy", "eligible_count", "failure"],
+            ),
+            (
+                DiagnosticDetailV1::PatchEvaluated(PatchEvaluatedDetailV1 {
+                    source_id: 1,
+                    model_id: Some(2),
+                    suffix: Some(text()),
+                    executable: false,
+                    relevant_layer_count: 2,
+                    applied_count: 0,
+                    overridden_count: 1,
+                    conflict_count: 1,
+                    failure: Some(PatchEvaluationFailureKindV1::Conflict),
+                }),
+                &[
+                    "source_id",
+                    "model_id",
+                    "suffix",
+                    "suffix_truncated",
+                    "suffix_original_bytes",
+                    "executable",
+                    "relevant_layer_count",
+                    "applied_count",
+                    "overridden_count",
+                    "conflict_count",
+                    "failure",
+                ],
+            ),
+            (
+                DiagnosticDetailV1::PatchLayer(PatchLayerDetailV1 {
+                    variant_id: 1,
+                    origin: PatchVariantOriginV1::ModelSuffix,
+                    status: PatchLayerStatusV1::Masked,
+                    rule_count: 0,
+                    enabled: false,
+                    tombstone: true,
+                }),
+                &[
+                    "variant_id",
+                    "origin",
+                    "status",
+                    "rule_count",
+                    "enabled",
+                    "tombstone",
+                ],
+            ),
+            (
+                DiagnosticDetailV1::PatchRuleApplied(PatchRuleAppliedDetailV1 {
+                    variant_id: 1,
+                    rule_id: 2,
+                    origin: PatchVariantOriginV1::SourceBase,
+                    placement: RequestPatchPlacement::Body,
+                    target: text(),
+                    action: RequestPatchOperation::Set,
+                    application_order: 1,
+                }),
+                &[
+                    "variant_id",
+                    "rule_id",
+                    "origin",
+                    "placement",
+                    "target",
+                    "target_truncated",
+                    "target_original_bytes",
+                    "action",
+                    "application_order",
+                ],
+            ),
+            (
+                DiagnosticDetailV1::PatchRuleOverridden(PatchRuleOverriddenDetailV1 {
+                    variant_id: 1,
+                    rule_id: 2,
+                    origin: PatchVariantOriginV1::ModelBase,
+                    placement: RequestPatchPlacement::Query,
+                    target: text(),
+                    action: RequestPatchOperation::Remove,
+                    effective_rule_id: 3,
+                }),
+                &[
+                    "variant_id",
+                    "rule_id",
+                    "origin",
+                    "placement",
+                    "target",
+                    "target_truncated",
+                    "target_original_bytes",
+                    "action",
+                    "effective_rule_id",
+                ],
+            ),
+            (
+                DiagnosticDetailV1::PatchConflict(PatchConflictDetailV1 {
+                    lower_variant_id: 1,
+                    lower_rule_id: 2,
+                    lower_origin: PatchVariantOriginV1::SourceBase,
+                    higher_variant_id: 3,
+                    higher_rule_id: 4,
+                    higher_origin: PatchVariantOriginV1::ModelBase,
+                    placement: RequestPatchPlacement::Body,
+                    lower_target: text(),
+                    higher_target: text(),
+                    target_relation: PatchTargetRelationV1::Equal,
+                }),
+                &[
+                    "lower_variant_id",
+                    "lower_rule_id",
+                    "lower_origin",
+                    "higher_variant_id",
+                    "higher_rule_id",
+                    "higher_origin",
+                    "placement",
+                    "lower_target",
+                    "lower_target_truncated",
+                    "lower_target_original_bytes",
+                    "higher_target",
+                    "higher_target_truncated",
+                    "higher_target_original_bytes",
+                    "target_relation",
+                ],
+            ),
+            (
+                DiagnosticDetailV1::CollectionTruncated(CollectionTruncatedDetailV1 {
+                    limit: 256,
+                    observed: 257,
+                    recorded: 255,
+                    omitted: 2,
+                    omitted_applied: 1,
+                    omitted_overridden: 1,
+                    omitted_conflict: 0,
+                }),
+                &[
+                    "limit",
+                    "observed",
+                    "recorded",
+                    "omitted",
+                    "omitted_applied",
+                    "omitted_overridden",
+                    "omitted_conflict",
+                ],
+            ),
+        ];
+        assert_eq!(cases.len(), 15);
+
+        for (detail, expected_fields) in cases {
+            let kind = detail.kind().as_str();
+            let value = serde_json::to_value(RequestDiagnosticDetailResponse(detail))
+                .expect("typed diagnostic detail should serialize");
+            let fields = value
+                .as_object()
+                .expect("typed detail should be an object")
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(
+                fields,
+                expected_fields
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>(),
+                "unexpected JSON shape for {kind}"
+            );
+            assert!(value.get("value").is_none(), "{kind} exposed Patch value");
+            assert!(value.get("description").is_none());
+            assert!(value.get("context").is_none());
         }
     }
 }

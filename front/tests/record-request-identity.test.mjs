@@ -22,9 +22,9 @@ test("desktop and mobile record views open by canonical request ID", async () =>
   assert.doesNotMatch(source, /record\.id\b/);
 });
 
-test("Overview Drawer copies request, caller, and URL evidence", async () => {
+test("Overview panel copies request, caller, and URL evidence", async () => {
   const source = await readSource(
-    "src/pages/record/components/RecordOverviewDrawer.vue",
+    "src/pages/record/components/RecordOverviewPanel.vue",
   );
   assert.match(source, /record\.identity\.request_id/);
   assert.match(source, /record\.identity\.client_request_id/);

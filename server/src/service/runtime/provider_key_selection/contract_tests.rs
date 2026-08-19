@@ -1,6 +1,7 @@
 use super::{
     GroupItemSelectionStrategy, MemoryProviderKeyCursorStore, ProviderKeyCursorStore,
-    ProviderKeySelector, RedisProviderKeyCursorStore,
+    ProviderKeySelectionFailure, ProviderKeySelectionOutcome, ProviderKeySelector,
+    RedisProviderKeyCursorStore,
 };
 use crate::config::SecretEncryptionConfig;
 use crate::database::TestDatabase;
@@ -12,6 +13,7 @@ use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
 use crate::service::catalog::CatalogService;
 use crate::service::redis::RedisPool;
 use crate::service::secret_encryption::{SecretDomain, SecretEncryptionService, SensitiveSecret};
+use async_trait::async_trait;
 use bb8::Pool;
 use bb8_redis::RedisConnectionManager;
 use std::env;
@@ -97,11 +99,13 @@ async fn seed_provider_api_key(
 }
 
 async fn selected_api_key(selector: &ProviderKeySelector, provider_id: i64) -> Option<i64> {
-    selector
-        .get_one_provider_api_key_by_provider(provider_id, GroupItemSelectionStrategy::Queue)
+    match selector
+        .select_provider_key(provider_id, GroupItemSelectionStrategy::Queue)
         .await
-        .expect("provider key selection should succeed")
-        .map(|key| key.id)
+    {
+        ProviderKeySelectionOutcome::Selected { selected_key, .. } => Some(selected_key.id),
+        ProviderKeySelectionOutcome::Failed { .. } => None,
+    }
 }
 
 async fn redis_pool_or_skip() -> Option<RedisPool> {
@@ -122,6 +126,28 @@ async fn redis_pool_or_skip() -> Option<RedisPool> {
 
 fn redis_cursor_store(pool: RedisPool, key_prefix: &str) -> RedisProviderKeyCursorStore {
     RedisProviderKeyCursorStore::new(pool, key_prefix.to_string(), TEST_REDIS_STATE_TTL)
+}
+
+struct FailingProviderKeyCursorStore;
+
+#[async_trait]
+impl ProviderKeyCursorStore for FailingProviderKeyCursorStore {
+    async fn next_queue_index(
+        &self,
+        _provider_id: i64,
+        _key_count: usize,
+    ) -> Result<usize, crate::service::app_state::AppStoreError> {
+        Err(crate::service::app_state::AppStoreError::CacheError(
+            "injected cursor failure".to_string(),
+        ))
+    }
+
+    async fn reset_provider_cursor(
+        &self,
+        _provider_id: i64,
+    ) -> Result<(), crate::service::app_state::AppStoreError> {
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -149,6 +175,107 @@ async fn memory_cursor_reset_restarts_provider_from_zero() {
     store.reset_provider_cursor(9).await.unwrap();
 
     assert_eq!(store.next_queue_index(9, 3).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn selector_reports_zero_single_and_random_outcomes_from_the_same_snapshot() {
+    let test_db_context =
+        TestDatabase::new_sqlite_default("provider-key-selection-outcomes.sqlite").await;
+    let database = test_db_context.runtime();
+
+    let empty_provider = seed_provider(&database, 90_001).await;
+    let single_provider = seed_provider(&database, 90_002).await;
+    seed_provider_api_key(&database, 90_102, single_provider.id, "sk-single", 1).await;
+    let random_provider = seed_provider(&database, 90_003).await;
+    let random_key_ids = [90_103, 90_104, 90_105];
+    for (created_at, key_id) in random_key_ids.into_iter().enumerate() {
+        seed_provider_api_key(
+            &database,
+            key_id,
+            random_provider.id,
+            &format!("sk-random-{key_id}"),
+            created_at as i64 + 1,
+        )
+        .await;
+    }
+
+    let catalog = Arc::new(CatalogService::new(database, true).await);
+    let selector = ProviderKeySelector::new_memory(catalog).await;
+
+    assert!(matches!(
+        selector
+            .select_provider_key(empty_provider.id, GroupItemSelectionStrategy::Queue)
+            .await,
+        ProviderKeySelectionOutcome::Failed {
+            strategy: GroupItemSelectionStrategy::Queue,
+            eligible_count: 0,
+            failure: ProviderKeySelectionFailure::NoEnabledKey,
+        }
+    ));
+
+    match selector
+        .select_provider_key(single_provider.id, GroupItemSelectionStrategy::Random)
+        .await
+    {
+        ProviderKeySelectionOutcome::Selected {
+            strategy,
+            eligible_count,
+            selected_key,
+        } => {
+            assert_eq!(strategy, GroupItemSelectionStrategy::Random);
+            assert_eq!(eligible_count, 1);
+            assert_eq!(selected_key.id, 90_102);
+        }
+        ProviderKeySelectionOutcome::Failed { .. } => panic!("single key selection should succeed"),
+    }
+
+    for _ in 0..16 {
+        match selector
+            .select_provider_key(random_provider.id, GroupItemSelectionStrategy::Random)
+            .await
+        {
+            ProviderKeySelectionOutcome::Selected {
+                strategy,
+                eligible_count,
+                selected_key,
+            } => {
+                assert_eq!(strategy, GroupItemSelectionStrategy::Random);
+                assert_eq!(eligible_count, 3);
+                assert!(random_key_ids.contains(&selected_key.id));
+            }
+            ProviderKeySelectionOutcome::Failed { .. } => {
+                panic!("random selection from three keys should succeed")
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cursor_failure_reports_runtime_state_with_snapshot_eligible_count() {
+    let test_db_context =
+        TestDatabase::new_sqlite_default("provider-key-selection-cursor-failure.sqlite").await;
+    let database = test_db_context.runtime();
+    let provider = seed_provider(&database, 90_011).await;
+    seed_provider_api_key(&database, 90_111, provider.id, "sk-one", 1).await;
+    seed_provider_api_key(&database, 90_112, provider.id, "sk-two", 2).await;
+
+    let catalog = Arc::new(CatalogService::new(database, true).await);
+    let selector = ProviderKeySelector::new(
+        catalog,
+        Arc::new(FailingProviderKeyCursorStore) as Arc<dyn ProviderKeyCursorStore>,
+    )
+    .await;
+
+    assert!(matches!(
+        selector
+            .select_provider_key(provider.id, GroupItemSelectionStrategy::Queue)
+            .await,
+        ProviderKeySelectionOutcome::Failed {
+            strategy: GroupItemSelectionStrategy::Queue,
+            eligible_count: 2,
+            failure: ProviderKeySelectionFailure::RuntimeStateUnavailable,
+        }
+    ));
 }
 
 #[tokio::test]
@@ -447,11 +574,16 @@ async fn database_reload_failure_leaves_provider_selection_fail_closed() {
                 .await
                 .is_err()
         );
-        let error = selector
-            .get_one_provider_api_key_by_provider(provider.id, GroupItemSelectionStrategy::Queue)
-            .await
-            .expect_err("provider must remain fail-closed after DB reload failure");
-        assert!(error.to_string().contains("fail-closed"));
+        assert!(matches!(
+            selector
+                .select_provider_key(provider.id, GroupItemSelectionStrategy::Queue)
+                .await,
+            ProviderKeySelectionOutcome::Failed {
+                strategy: GroupItemSelectionStrategy::Queue,
+                eligible_count: 0,
+                failure: ProviderKeySelectionFailure::RuntimeStateUnavailable,
+            }
+        ));
     })
     .await;
 }

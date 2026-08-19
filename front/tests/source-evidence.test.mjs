@@ -62,7 +62,7 @@ test("Record and Runtime views render Source-first evidence without legacy Runti
       readSource("src/services/types/records.ts"),
       readSource("src/services/types/providerRuntime.ts"),
       readSource("src/pages/record/components/RecordTable.vue"),
-      readSource("src/pages/record/components/RecordOverviewDrawer.vue"),
+      readSource("src/pages/record/components/RecordOverviewPanel.vue"),
       readSource("src/pages/provider-runtime/ProviderRuntimePage.vue"),
       readSource("src/pages/provider-runtime/components/ProviderRuntimeCards.vue"),
       readSource("src/pages/provider-runtime/components/ProviderRuntimeTable.vue"),

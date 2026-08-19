@@ -18,6 +18,26 @@ pub enum GroupItemSelectionStrategy {
     Queue,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKeySelectionFailure {
+    NoEnabledKey,
+    RuntimeStateUnavailable,
+}
+
+#[derive(Debug)]
+pub enum ProviderKeySelectionOutcome {
+    Selected {
+        strategy: GroupItemSelectionStrategy,
+        eligible_count: u32,
+        selected_key: Arc<CacheProviderKey>,
+    },
+    Failed {
+        strategy: GroupItemSelectionStrategy,
+        eligible_count: u32,
+        failure: ProviderKeySelectionFailure,
+    },
+}
+
 impl From<ProviderApiKeyMode> for GroupItemSelectionStrategy {
     fn from(value: ProviderApiKeyMode) -> Self {
         match value {
@@ -126,27 +146,78 @@ impl ProviderKeySelector {
             .await;
     }
 
-    pub async fn get_one_provider_api_key_by_provider(
+    pub async fn select_provider_key(
         &self,
         provider_id: i64,
         strategy: GroupItemSelectionStrategy,
-    ) -> Result<Option<Arc<CacheProviderKey>>, AppStoreError> {
-        let keys = self.catalog.get_provider_api_keys(provider_id).await?;
+    ) -> ProviderKeySelectionOutcome {
+        let keys = match self.catalog.get_provider_api_keys(provider_id).await {
+            Ok(keys) => keys,
+            Err(_) => {
+                return ProviderKeySelectionOutcome::Failed {
+                    strategy,
+                    eligible_count: 0,
+                    failure: ProviderKeySelectionFailure::RuntimeStateUnavailable,
+                };
+            }
+        };
+        let eligible_count = u32::try_from(keys.len()).unwrap_or(u32::MAX);
 
         match keys.len() {
-            0 => Ok(None),
-            1 => Ok(keys.first().cloned().map(Arc::new)),
+            0 => ProviderKeySelectionOutcome::Failed {
+                strategy,
+                eligible_count,
+                failure: ProviderKeySelectionFailure::NoEnabledKey,
+            },
+            1 => ProviderKeySelectionOutcome::Selected {
+                strategy,
+                eligible_count,
+                selected_key: Arc::new(
+                    keys.first()
+                        .cloned()
+                        .expect("singleton Provider Key snapshot must have one key"),
+                ),
+            },
             _ => match strategy {
                 GroupItemSelectionStrategy::Queue => {
-                    let index = self
+                    let index = match self
                         .queue_cursor_store
                         .next_queue_index(provider_id, keys.len())
-                        .await?;
-                    Ok(keys.get(index).cloned().map(Arc::new))
+                        .await
+                    {
+                        Ok(index) => index,
+                        Err(_) => {
+                            return ProviderKeySelectionOutcome::Failed {
+                                strategy,
+                                eligible_count,
+                                failure: ProviderKeySelectionFailure::RuntimeStateUnavailable,
+                            };
+                        }
+                    };
+                    match keys.get(index).cloned() {
+                        Some(selected_key) => ProviderKeySelectionOutcome::Selected {
+                            strategy,
+                            eligible_count,
+                            selected_key: Arc::new(selected_key),
+                        },
+                        None => ProviderKeySelectionOutcome::Failed {
+                            strategy,
+                            eligible_count,
+                            failure: ProviderKeySelectionFailure::RuntimeStateUnavailable,
+                        },
+                    }
                 }
                 GroupItemSelectionStrategy::Random => {
                     let index = Self::random_index(keys.len());
-                    Ok(keys.get(index).cloned().map(Arc::new))
+                    ProviderKeySelectionOutcome::Selected {
+                        strategy,
+                        eligible_count,
+                        selected_key: Arc::new(
+                            keys.get(index)
+                                .cloned()
+                                .expect("random index must address the Provider Key snapshot"),
+                        ),
+                    }
                 }
             },
         }

@@ -2111,6 +2111,38 @@ impl RouterFixture {
             .await
     }
 
+    async fn wait_for_record_without_source(
+        &self,
+        expected: RequestRecordStatus,
+    ) -> RequestRecordRow {
+        let request_id = self
+            .canonical_request_ids
+            .lock()
+            .await
+            .last()
+            .cloned()
+            .expect("proxy response should have a canonical request id");
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        loop {
+            self.app_state.flush_request_records().await;
+            if let Ok(record) =
+                RequestRecordRepository::get_by_request_id(&self.app_state.database, &request_id)
+                    .await
+            {
+                assert_eq!(record.status, expected);
+                assert!(record.source_id.is_none());
+                assert!(record.source_profile_type.is_none());
+                assert!(record.source_selection_reason.is_none());
+                return record;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "RequestRecord {request_id} should reach {expected:?} before deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     async fn wait_for_record_for_source(
         &self,
         source_id: i64,
@@ -13495,7 +13527,7 @@ fn acl_rejection_precedes_model_kind_and_invalid_provider_base_url_preflight() {
         assert_eq!(record.terminal_stage, ExecutionStage::Governance);
         assert_eq!(record.provider_id, Some(router.provider_id));
         assert_eq!(record.model_id, Some(router.model_id));
-        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(record.source_id, None);
         assert!(record.source_base_url.is_none());
         assert!(record.provider_key_id.is_none());
         assert!(record.upstream_request_url.is_none());
@@ -13505,8 +13537,265 @@ fn acl_rejection_precedes_model_kind_and_invalid_provider_base_url_preflight() {
                 .as_deref()
                 .is_some_and(|message| message.contains("Access denied"))
         );
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("ACL rejection diagnostics should persist");
+        assert_eq!(diagnostics.events.len(), 1);
+        assert_eq!(diagnostics.events[0].sequence, 1);
+        assert_eq!(diagnostics.events[0].kind, "ACL_DENIED");
+        assert_eq!(diagnostics.acls.len(), 1);
+        assert!(!diagnostics.acls[0].allowed);
+        assert_eq!(diagnostics.acls[0].decision_origin, "DEFAULT");
+        assert_eq!(diagnostics.acls[0].effect, "DENY");
+        assert_eq!(diagnostics.acls[0].rule_id, None);
+        assert_eq!(diagnostics.acls[0].rule_scope, None);
+        assert!(diagnostics.sources.is_empty());
         upstream.shutdown().await;
     });
+}
+
+#[test]
+fn capability_rejection_records_acl_but_does_not_run_source_selection() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new_with_model_kind(
+            context,
+            &fixture,
+            &upstream.base_url,
+            ModelKind::Embedding,
+        )
+        .await;
+        UpstreamSource::update(
+            &router.app_state.database,
+            router.source_id,
+            router.provider_id,
+            &UpdateUpstreamSourceData {
+                base_url: None,
+                use_proxy: None,
+                is_enabled: Some(false),
+                is_default: None,
+                updated_at: chrono::Utc::now().timestamp_millis(),
+                ..UpdateUpstreamSourceData::test_defaults()
+            },
+        )
+        .await
+        .expect("Source should be disabled for the ordering proof");
+        router
+            .app_state
+            .catalog
+            .invalidate_provider(router.provider_id, Some(&router.provider_key))
+            .await
+            .expect("provider cache should invalidate");
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("capability rejection response should be readable");
+        let body: Value = serde_json::from_slice(&body)
+            .expect("capability rejection should use the protocol envelope");
+        assert_eq!(
+            downstream_error_code(&body, fixture.protocol),
+            Some("unsupported_capability_error")
+        );
+        assert!(upstream.requests().await.is_empty());
+        router.app_state.flush_request_records().await;
+        let record =
+            RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                .await
+                .expect("capability rejection should persist one RequestRecord");
+        assert_eq!(record.terminal_stage, ExecutionStage::Capability);
+        assert_eq!(
+            record.error_code.as_deref(),
+            Some("unsupported_capability_error")
+        );
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(record.model_id, Some(router.model_id));
+        assert!(record.source_id.is_none());
+
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("capability rejection diagnostics should persist");
+        assert_eq!(diagnostics.events.len(), 1);
+        assert_eq!(diagnostics.events[0].kind, "ACL_ALLOWED");
+        assert_eq!(diagnostics.acls.len(), 1);
+        assert!(diagnostics.acls[0].allowed);
+        assert!(diagnostics.sources.is_empty());
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn typed_acl_denial_is_protocol_stable_and_never_selects_a_source() {
+    for (name, fixture) in fixtures() {
+        let case_name = format!("typed-acl-denial-{name}");
+        run_case(&case_name, move |context| async move {
+            let upstream = TestUpstream::spawn(ScriptedReply::Json {
+                status: StatusCode::OK,
+                body: fixture.non_stream.upstream_response.clone(),
+            })
+            .await;
+            let router = RouterFixture::new_with_default_action(
+                context,
+                &fixture,
+                &upstream.base_url,
+                Action::Deny,
+            )
+            .await;
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+            let request_id = assert_downstream_request_identity(&response);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("ACL denial response should be readable");
+            let body: Value = serde_json::from_slice(&body)
+                .expect("ACL denial should use the downstream protocol envelope");
+            assert_eq!(
+                downstream_error_code(&body, fixture.protocol),
+                Some("permission_error"),
+                "{name}"
+            );
+            assert!(upstream.requests().await.is_empty(), "{name}");
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("ACL denial should persist one RequestRecord");
+            assert_eq!(record.provider_id, Some(router.provider_id), "{name}");
+            assert_eq!(record.model_id, Some(router.model_id), "{name}");
+            assert!(record.source_id.is_none(), "{name}");
+            assert_eq!(record.terminal_stage, ExecutionStage::Governance, "{name}");
+
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("ACL denial diagnostics should persist");
+            assert_eq!(diagnostics.events.len(), 1, "{name}");
+            assert_eq!(diagnostics.events[0].kind, "ACL_DENIED", "{name}");
+            assert_eq!(diagnostics.acls.len(), 1, "{name}");
+            assert!(!diagnostics.acls[0].allowed, "{name}");
+            assert!(diagnostics.sources.is_empty(), "{name}");
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
+fn typed_source_failure_is_protocol_stable_and_never_calls_upstream() {
+    for (name, fixture) in fixtures() {
+        let case_name = format!("typed-source-failure-{name}");
+        run_case(&case_name, move |context| async move {
+            let upstream = TestUpstream::spawn(ScriptedReply::Json {
+                status: StatusCode::OK,
+                body: fixture.non_stream.upstream_response.clone(),
+            })
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            UpstreamSource::update(
+                &router.app_state.database,
+                router.source_id,
+                router.provider_id,
+                &UpdateUpstreamSourceData {
+                    base_url: None,
+                    use_proxy: None,
+                    is_enabled: Some(false),
+                    is_default: None,
+                    updated_at: chrono::Utc::now().timestamp_millis(),
+                    ..UpdateUpstreamSourceData::test_defaults()
+                },
+            )
+            .await
+            .expect("Source should be disabled");
+            router
+                .app_state
+                .catalog
+                .invalidate_provider(router.provider_id, Some(&router.provider_key))
+                .await
+                .expect("provider cache should invalidate");
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+
+            assert_eq!(
+                response.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{name}"
+            );
+            let request_id = assert_downstream_request_identity(&response);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("Source failure response should be readable");
+            let body: Value = serde_json::from_slice(&body)
+                .expect("Source failure should use the downstream protocol envelope");
+            assert_eq!(
+                downstream_error_code(&body, fixture.protocol),
+                Some("provider_configuration_error"),
+                "{name}"
+            );
+            assert!(upstream.requests().await.is_empty(), "{name}");
+            router.app_state.flush_request_records().await;
+            let record =
+                RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
+                    .await
+                    .expect("Source failure should persist one RequestRecord");
+            assert_eq!(record.provider_id, Some(router.provider_id), "{name}");
+            assert_eq!(record.model_id, Some(router.model_id), "{name}");
+            assert!(record.source_id.is_none(), "{name}");
+            assert_eq!(record.terminal_stage, ExecutionStage::Capability, "{name}");
+
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("Source failure diagnostics should persist");
+            assert_eq!(
+                diagnostics
+                    .events
+                    .iter()
+                    .map(|event| event.kind.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["ACL_ALLOWED", "SOURCE_SELECTION_FAILED"],
+                "{name}"
+            );
+            assert_eq!(diagnostics.sources.len(), 1, "{name}");
+            assert!(!diagnostics.sources[0].selected, "{name}");
+            assert_eq!(
+                diagnostics.sources[0].selection_failure.as_deref(),
+                Some("PROVIDER_DEFAULT_MISSING"),
+                "{name}"
+            );
+            assert_eq!(diagnostics.sources[0].total_count, 1, "{name}");
+            assert_eq!(diagnostics.sources[0].eligible_count, 0, "{name}");
+            assert_eq!(diagnostics.sources[0].protocol_match_count, 0, "{name}");
+            upstream.shutdown().await;
+        });
+    }
 }
 
 #[test]
@@ -13584,12 +13873,472 @@ fn acl_rejection_precedes_masked_request_patch_suffix_validation() {
 
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_record(RequestRecordStatus::Error).await;
+        let log = router
+            .wait_for_record_without_source(RequestRecordStatus::Error)
+            .await;
         assert_eq!(log.error_code.as_deref(), Some("permission_error"));
         assert!(
             log.error_summary
                 .as_deref()
                 .is_some_and(|message| message.contains("Access denied"))
+        );
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_patch_model_suffix_tombstone_records_masked_layers_before_failure() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let source_variant = router
+            .app_state
+            .admin
+            .request_patch
+            .create_source_variant(
+                router.source_id,
+                RequestPatchVariantInput {
+                    source_id: router.source_id,
+                    model_id: None,
+                    suffix: Some("fast".to_string()),
+                    enabled: true,
+                    expose_in_models: true,
+                    rules: vec![RequestPatchRuleInput {
+                        placement: RequestPatchPlacement::Body,
+                        target: "/options/temperature".to_string(),
+                        operation: RequestPatchOperation::Set,
+                        value_json: Some(Some(json!(0.2))),
+                        description: Some("masked Source suffix".to_string()),
+                    }],
+                },
+            )
+            .await
+            .expect("Source suffix should create");
+        let model_tombstone = router
+            .app_state
+            .admin
+            .request_patch
+            .create_model_source_variant(
+                router.model_id,
+                router.source_id,
+                RequestPatchVariantInput {
+                    source_id: router.source_id,
+                    model_id: Some(router.model_id),
+                    suffix: Some("fast".to_string()),
+                    enabled: false,
+                    expose_in_models: false,
+                    rules: Vec::new(),
+                },
+            )
+            .await
+            .expect("Model suffix tombstone should create");
+        router
+            .app_state
+            .secret_encryption
+            .reset_decrypt_call_count();
+
+        let requested_model = format!("{}-fast", router.requested_model());
+        let uri = fixture
+            .downstream_path
+            .replace("$REQUESTED_MODEL", &requested_model);
+        let response = router
+            .send_raw_post(
+                uri,
+                render_value(&fixture.request.downstream, &requested_model),
+                fixture.downstream_auth,
+            )
+            .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let request_id = canonical_request_id(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("masked suffix failure response should be readable");
+        assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
+        assert!(upstream.requests().await.is_empty());
+        router.app_state.flush_request_records().await;
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("masked suffix diagnostics should persist");
+        assert_eq!(diagnostics.patch_evaluations.len(), 1);
+        let evaluation = &diagnostics.patch_evaluations[0];
+        assert_eq!(evaluation.suffix.as_deref(), Some("fast"));
+        assert!(!evaluation.executable);
+        assert_eq!(evaluation.relevant_layer_count, 2);
+        assert_eq!(evaluation.applied_count, 0);
+        assert_eq!(evaluation.overridden_count, 0);
+        assert_eq!(evaluation.conflict_count, 0);
+        assert_eq!(
+            evaluation.failure_kind.as_deref(),
+            Some("INVALID_CONFIGURATION")
+        );
+        assert_eq!(diagnostics.patch_layers.len(), 2);
+        let source_layer = diagnostics
+            .patch_layers
+            .iter()
+            .find(|layer| layer.origin == "SOURCE_SUFFIX")
+            .expect("Source suffix layer should persist");
+        assert_eq!(source_layer.variant_id, source_variant.variant.id);
+        assert_eq!(source_layer.status, "MASKED");
+        assert_eq!(source_layer.rule_count, 1);
+        assert!(source_layer.enabled);
+        assert!(!source_layer.tombstone);
+        let model_layer = diagnostics
+            .patch_layers
+            .iter()
+            .find(|layer| layer.origin == "MODEL_SUFFIX")
+            .expect("Model suffix tombstone should persist");
+        assert_eq!(model_layer.variant_id, model_tombstone.variant.id);
+        assert_eq!(model_layer.status, "MASKED");
+        assert_eq!(model_layer.rule_count, 0);
+        assert!(!model_layer.enabled);
+        assert!(model_layer.tombstone);
+        assert!(diagnostics.patch_rules.is_empty());
+        assert!(diagnostics.patch_conflicts.is_empty());
+        assert!(diagnostics.governance.is_empty());
+        assert!(diagnostics.provider_keys.is_empty());
+        assert!(diagnostics.truncations.is_empty());
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_patch_four_layers_record_actual_application_and_override_order() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        const SOURCE_HEADER_VALUE: &str = "source-layer-private-value";
+        const MODEL_HEADER_VALUE: &str = "model-layer-private-value";
+        const SUFFIX_QUERY_VALUE: &str = "suffix-private-value";
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let one_rule = |model_id, suffix: Option<&str>, placement, target: &str, value| {
+            RequestPatchVariantInput {
+                source_id: router.source_id,
+                model_id,
+                suffix: suffix.map(str::to_string),
+                enabled: true,
+                expose_in_models: false,
+                rules: vec![RequestPatchRuleInput {
+                    placement,
+                    target: target.to_string(),
+                    operation: RequestPatchOperation::Set,
+                    value_json: Some(Some(value)),
+                    description: Some("four-layer diagnostic private description".to_string()),
+                }],
+            }
+        };
+        let source_base = router
+            .app_state
+            .admin
+            .request_patch
+            .create_source_variant(
+                router.source_id,
+                one_rule(
+                    None,
+                    None,
+                    RequestPatchPlacement::Header,
+                    "x-r43-layer",
+                    json!(SOURCE_HEADER_VALUE),
+                ),
+            )
+            .await
+            .expect("Source base Variant should create");
+        let model_base = router
+            .app_state
+            .admin
+            .request_patch
+            .create_model_source_variant(
+                router.model_id,
+                router.source_id,
+                one_rule(
+                    Some(router.model_id),
+                    None,
+                    RequestPatchPlacement::Header,
+                    "X-R43-Layer",
+                    json!(MODEL_HEADER_VALUE),
+                ),
+            )
+            .await
+            .expect("Model base Variant should create");
+        let source_suffix = router
+            .app_state
+            .admin
+            .request_patch
+            .create_source_variant(
+                router.source_id,
+                one_rule(
+                    None,
+                    Some("four"),
+                    RequestPatchPlacement::Query,
+                    "r43",
+                    json!(SUFFIX_QUERY_VALUE),
+                ),
+            )
+            .await
+            .expect("Source suffix Variant should create");
+        let model_suffix = router
+            .app_state
+            .admin
+            .request_patch
+            .create_model_source_variant(
+                router.model_id,
+                router.source_id,
+                one_rule(
+                    Some(router.model_id),
+                    Some("four"),
+                    RequestPatchPlacement::Body,
+                    "/temperature",
+                    json!(0.25),
+                ),
+            )
+            .await
+            .expect("Model suffix Variant should create");
+
+        let requested_model = format!("{}-four", router.requested_model());
+        let uri = fixture
+            .downstream_path
+            .replace("$REQUESTED_MODEL", &requested_model);
+        let response = router
+            .send_raw_post(
+                uri,
+                render_value(&fixture.request.downstream, &requested_model),
+                fixture.downstream_auth,
+            )
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = canonical_request_id(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("four-layer Patch response should be readable");
+        let captured = upstream.requests().await;
+        assert_eq!(captured.len(), 1);
+        assert_eq!(
+            captured[0]
+                .headers
+                .get("x-r43-layer")
+                .and_then(|value| value.to_str().ok()),
+            Some(MODEL_HEADER_VALUE)
+        );
+        assert!(
+            captured[0]
+                .query
+                .as_deref()
+                .is_some_and(|query| query.contains("r43=suffix-private-value"))
+        );
+        let upstream_body: Value = serde_json::from_slice(&captured[0].body)
+            .expect("four-layer upstream request should be JSON");
+        assert_eq!(upstream_body["temperature"], json!(0.25));
+
+        router.app_state.flush_request_records().await;
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("four-layer Patch diagnostics should persist");
+        assert_eq!(diagnostics.patch_evaluations.len(), 1);
+        let evaluation = &diagnostics.patch_evaluations[0];
+        assert!(evaluation.executable);
+        assert_eq!(evaluation.relevant_layer_count, 4);
+        assert_eq!(evaluation.applied_count, 3);
+        assert_eq!(evaluation.overridden_count, 1);
+        assert_eq!(evaluation.conflict_count, 0);
+        assert!(evaluation.failure_kind.is_none());
+        assert_eq!(diagnostics.patch_layers.len(), 4);
+        for (variant_id, origin, expected_status) in [
+            (source_base.variant.id, "SOURCE_BASE", "OVERRIDDEN"),
+            (model_base.variant.id, "MODEL_BASE", "EFFECTIVE"),
+            (source_suffix.variant.id, "SOURCE_SUFFIX", "EFFECTIVE"),
+            (model_suffix.variant.id, "MODEL_SUFFIX", "EFFECTIVE"),
+        ] {
+            let layer = diagnostics
+                .patch_layers
+                .iter()
+                .find(|layer| layer.variant_id == variant_id)
+                .expect("each relevant layer should persist");
+            assert_eq!(layer.origin, origin);
+            assert_eq!(layer.status, expected_status);
+            assert_eq!(layer.rule_count, 1);
+            assert!(layer.enabled);
+            assert!(!layer.tombstone);
+        }
+        assert_eq!(diagnostics.patch_rules.len(), 4);
+        for (rule_id, origin, order) in [
+            (model_base.rules[0].id, "MODEL_BASE", 1),
+            (source_suffix.rules[0].id, "SOURCE_SUFFIX", 2),
+            (model_suffix.rules[0].id, "MODEL_SUFFIX", 3),
+        ] {
+            let rule = diagnostics
+                .patch_rules
+                .iter()
+                .find(|rule| rule.rule_id == rule_id)
+                .expect("each applied Rule should persist");
+            assert_eq!(rule.disposition, "APPLIED");
+            assert_eq!(rule.origin, origin);
+            assert_eq!(rule.application_order, Some(order));
+            assert!(rule.effective_rule_id.is_none());
+        }
+        let overridden = diagnostics
+            .patch_rules
+            .iter()
+            .find(|rule| rule.rule_id == source_base.rules[0].id)
+            .expect("overridden Source base Rule should persist");
+        assert_eq!(overridden.disposition, "OVERRIDDEN");
+        assert_eq!(overridden.origin, "SOURCE_BASE");
+        assert!(overridden.application_order.is_none());
+        assert_eq!(overridden.effective_rule_id, Some(model_base.rules[0].id));
+        assert!(diagnostics.patch_conflicts.is_empty());
+        assert!(diagnostics.truncations.is_empty());
+        for private in [
+            SOURCE_HEADER_VALUE,
+            MODEL_HEADER_VALUE,
+            SUFFIX_QUERY_VALUE,
+            "four-layer diagnostic private description",
+        ] {
+            assert!(
+                diagnostics
+                    .events
+                    .iter()
+                    .all(|event| !event.summary.contains(private))
+            );
+            assert!(
+                diagnostics
+                    .patch_rules
+                    .iter()
+                    .all(|rule| !rule.target.contains(private))
+            );
+        }
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
+    const RULE_COUNT: usize = 300;
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let rules = (0..RULE_COUNT)
+            .map(|index| RequestPatchRuleInput {
+                placement: RequestPatchPlacement::Query,
+                target: format!("r43_{index:03}"),
+                operation: RequestPatchOperation::Set,
+                value_json: Some(Some(json!(index))),
+                description: Some("large diagnostic set private description".to_string()),
+            })
+            .collect();
+        let variant = router
+            .app_state
+            .admin
+            .request_patch
+            .create_source_variant(
+                router.source_id,
+                RequestPatchVariantInput {
+                    source_id: router.source_id,
+                    model_id: None,
+                    suffix: None,
+                    enabled: true,
+                    expose_in_models: false,
+                    rules,
+                },
+            )
+            .await
+            .expect("large Request Patch Variant should create");
+        assert_eq!(variant.rules.len(), RULE_COUNT);
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("large Patch response should be readable");
+        let captured = upstream.requests().await;
+        assert_eq!(captured.len(), 1);
+        let query = captured[0]
+            .query
+            .as_deref()
+            .expect("large Query Patch should reach upstream");
+        assert!(query.contains("r43_000=0"));
+        assert!(query.contains("r43_299=299"));
+
+        router.app_state.flush_request_records().await;
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("large Patch diagnostics should persist");
+        assert_eq!(diagnostics.patch_evaluations.len(), 1);
+        assert_eq!(
+            diagnostics.patch_evaluations[0].applied_count,
+            RULE_COUNT as i64
+        );
+        assert_eq!(diagnostics.patch_evaluations[0].relevant_layer_count, 1);
+        assert_eq!(diagnostics.patch_layers.len(), 1);
+        assert_eq!(diagnostics.patch_layers[0].rule_count, RULE_COUNT as i64);
+        assert_eq!(diagnostics.patch_rules.len(), 246);
+        assert!(
+            diagnostics
+                .patch_rules
+                .iter()
+                .all(|rule| rule.disposition == "APPLIED")
+        );
+        let mut orders = diagnostics
+            .patch_rules
+            .iter()
+            .map(|rule| rule.application_order.expect("applied Rule order"))
+            .collect::<Vec<_>>();
+        orders.sort_unstable();
+        assert_eq!(orders, (1_i64..=246).collect::<Vec<_>>());
+        assert_eq!(diagnostics.truncations.len(), 1);
+        let truncation = &diagnostics.truncations[0];
+        assert_eq!(truncation.event_limit, 256);
+        assert_eq!(truncation.observed, 306);
+        assert_eq!(truncation.recorded, 252);
+        assert_eq!(truncation.omitted, 54);
+        assert_eq!(truncation.omitted_applied, 54);
+        assert_eq!(truncation.omitted_overridden, 0);
+        assert_eq!(truncation.omitted_conflict, 0);
+        assert_eq!(diagnostics.events.len(), 253);
+        assert_eq!(
+            diagnostics.events.last().map(|event| event.kind.as_str()),
+            Some("COLLECTION_TRUNCATED")
+        );
+        assert!(
+            diagnostics
+                .events
+                .iter()
+                .all(|event| !event.summary.contains("private description"))
         );
         upstream.shutdown().await;
     });
@@ -13657,7 +14406,9 @@ fn acl_rejection_precedes_missing_proxy_preflight() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
-        let log = router.wait_for_record(RequestRecordStatus::Error).await;
+        let log = router
+            .wait_for_record_without_source(RequestRecordStatus::Error)
+            .await;
         assert_eq!(log.error_code.as_deref(), Some("permission_error"));
         assert!(
             log.error_summary
@@ -13695,7 +14446,7 @@ fn request_patch_conflict_rejection_does_not_decrypt_provider_credential() {
                 description: Some("decrypt ordering regression".to_string()),
             }],
         };
-        router
+        let source_variant = router
             .app_state
             .admin
             .request_patch
@@ -13736,8 +14487,49 @@ fn request_patch_conflict_rejection_does_not_decrypt_provider_credential() {
             .await;
 
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("Patch conflict response should be readable");
         assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
         assert!(upstream.requests().await.is_empty());
+        router.app_state.flush_request_records().await;
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("Patch conflict diagnostics should persist");
+        assert_eq!(diagnostics.patch_evaluations.len(), 1);
+        let evaluation = &diagnostics.patch_evaluations[0];
+        assert!(!evaluation.executable);
+        assert_eq!(evaluation.relevant_layer_count, 2);
+        assert_eq!(evaluation.applied_count, 0);
+        assert_eq!(evaluation.overridden_count, 0);
+        assert_eq!(evaluation.conflict_count, 1);
+        assert_eq!(evaluation.failure_kind.as_deref(), Some("CONFLICT"));
+        assert_eq!(diagnostics.patch_layers.len(), 2);
+        assert!(
+            diagnostics
+                .patch_layers
+                .iter()
+                .all(|layer| layer.status == "CONFLICTED" && layer.enabled && !layer.tombstone)
+        );
+        assert_eq!(diagnostics.patch_conflicts.len(), 1);
+        let conflict = &diagnostics.patch_conflicts[0];
+        assert_eq!(conflict.lower_variant_id, source_variant.variant.id);
+        assert_eq!(conflict.lower_rule_id, source_variant.rules[0].id);
+        assert_eq!(conflict.lower_origin, "SOURCE_BASE");
+        assert_eq!(conflict.higher_variant_id, model_variant.variant.id);
+        assert_eq!(conflict.higher_rule_id, model_variant.rules[0].id);
+        assert_eq!(conflict.higher_origin, "MODEL_BASE");
+        assert_eq!(conflict.lower_target, "/generation_config");
+        assert_eq!(conflict.higher_target, "/generation_config/temperature");
+        assert_eq!(conflict.target_relation, "LOWER_ANCESTOR_OF_HIGHER");
+        assert!(diagnostics.patch_rules.is_empty());
+        assert!(diagnostics.governance.is_empty());
+        assert!(diagnostics.provider_keys.is_empty());
+        assert!(diagnostics.truncations.is_empty());
         upstream.shutdown().await;
     });
 }
@@ -13902,6 +14694,7 @@ fn utility_execution_does_not_resolve_or_apply_request_patch() {
             .await;
 
         assert_eq!(response.status(), StatusCode::OK);
+        let request_id = canonical_request_id(&response);
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("utility response should be consumed");
@@ -13911,6 +14704,18 @@ fn utility_execution_does_not_resolve_or_apply_request_patch() {
         let upstream_body: Value = serde_json::from_slice(&requests[0].body)
             .expect("captured utility request should contain JSON");
         assert!(upstream_body.get("metadata").is_none());
+        router.app_state.flush_request_records().await;
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("utility diagnostics should persist");
+        assert!(diagnostics.patch_evaluations.is_empty());
+        assert!(diagnostics.patch_layers.is_empty());
+        assert!(diagnostics.patch_rules.is_empty());
+        assert!(diagnostics.patch_conflicts.is_empty());
+        assert!(diagnostics.truncations.is_empty());
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -13930,7 +14735,7 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router
+        let patch_variant = router
             .app_state
             .admin
             .request_patch
@@ -14008,6 +14813,52 @@ fn credential_query_patch_reaches_upstream_but_request_record_redacts_it() {
         assert!(!upstream_url.contains(&router.downstream_key));
         assert_eq!(record.provider_key_prefix.as_deref(), Some("prov"));
         assert_eq!(record.provider_key_last4.as_deref(), Some("cret"));
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("query Patch diagnostics should persist");
+        assert_eq!(diagnostics.patch_evaluations.len(), 1);
+        let evaluation = &diagnostics.patch_evaluations[0];
+        assert_eq!(evaluation.source_id, router.source_id);
+        assert_eq!(evaluation.model_id, Some(router.model_id));
+        assert_eq!(evaluation.suffix.as_deref(), Some("tool-use-v2"));
+        assert!(evaluation.executable);
+        assert_eq!(evaluation.relevant_layer_count, 1);
+        assert_eq!(evaluation.applied_count, 1);
+        assert_eq!(evaluation.overridden_count, 0);
+        assert_eq!(evaluation.conflict_count, 0);
+        assert!(evaluation.failure_kind.is_none());
+        assert_eq!(diagnostics.patch_layers.len(), 1);
+        assert_eq!(
+            diagnostics.patch_layers[0].variant_id,
+            patch_variant.variant.id
+        );
+        assert_eq!(diagnostics.patch_layers[0].origin, "SOURCE_SUFFIX");
+        assert_eq!(diagnostics.patch_layers[0].status, "EFFECTIVE");
+        assert_eq!(diagnostics.patch_layers[0].rule_count, 1);
+        assert!(diagnostics.patch_layers[0].enabled);
+        assert!(!diagnostics.patch_layers[0].tombstone);
+        assert_eq!(diagnostics.patch_rules.len(), 1);
+        let rule = &diagnostics.patch_rules[0];
+        assert_eq!(rule.disposition, "APPLIED");
+        assert_eq!(rule.variant_id, patch_variant.variant.id);
+        assert_eq!(rule.rule_id, patch_variant.rules[0].id);
+        assert_eq!(rule.origin, "SOURCE_SUFFIX");
+        assert_eq!(rule.placement, RequestPatchPlacement::Query);
+        assert_eq!(rule.target, "token");
+        assert_eq!(rule.action, RequestPatchOperation::Set);
+        assert_eq!(rule.application_order, Some(1));
+        assert!(rule.effective_rule_id.is_none());
+        assert!(diagnostics.patch_conflicts.is_empty());
+        assert!(diagnostics.truncations.is_empty());
+        assert!(
+            diagnostics
+                .events
+                .iter()
+                .all(|event| !event.summary.contains(PATCH_QUERY_SECRET))
+        );
         upstream.shutdown().await;
     });
 }
@@ -14306,6 +15157,30 @@ fn request_record_freezes_provider_key_identity_before_auth_header_materializati
         assert!(record.total_tokens.is_none());
         assert!(record.estimated_cost_nanos.is_none());
         assert!(upstream.requests().await.is_empty());
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("provider auth materialization failure diagnostics should persist");
+        assert_eq!(
+            diagnostics
+                .events
+                .iter()
+                .filter(|event| event.kind.starts_with("PROVIDER_KEY_"))
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["PROVIDER_KEY_SELECTED"]
+        );
+        assert_eq!(diagnostics.provider_keys.len(), 1);
+        assert!(diagnostics.provider_keys[0].selected);
+        assert_eq!(diagnostics.provider_keys[0].strategy, "QUEUE");
+        assert_eq!(diagnostics.provider_keys[0].eligible_count, 1);
+        assert_eq!(
+            diagnostics.provider_keys[0].provider_key_id,
+            record.provider_key_id
+        );
+        assert!(diagnostics.provider_keys[0].failure_kind.is_none());
         upstream.shutdown().await;
     });
 }
@@ -14425,6 +15300,34 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
         assert!(record.total_tokens.is_none());
         assert!(record.estimated_cost_nanos.is_none());
         assert!(upstream.requests().await.is_empty());
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("provider key selection failure diagnostics should persist");
+        assert_eq!(
+            diagnostics
+                .events
+                .iter()
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "ACL_ALLOWED",
+                "SOURCE_SELECTED",
+                "GOVERNANCE_ADMITTED",
+                "PROVIDER_KEY_SELECTION_FAILED",
+            ]
+        );
+        assert_eq!(diagnostics.provider_keys.len(), 1);
+        assert!(!diagnostics.provider_keys[0].selected);
+        assert_eq!(diagnostics.provider_keys[0].strategy, "QUEUE");
+        assert_eq!(diagnostics.provider_keys[0].eligible_count, 0);
+        assert!(diagnostics.provider_keys[0].provider_key_id.is_none());
+        assert_eq!(
+            diagnostics.provider_keys[0].failure_kind.as_deref(),
+            Some("NO_ENABLED_KEY")
+        );
         upstream.shutdown().await;
     });
 }
@@ -15297,6 +16200,16 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             assert!(record.upstream_http_status.is_none(), "{path}");
             assert!(record.total_tokens.is_none(), "{path}");
             assert!(record.estimated_cost_nanos.is_none(), "{path}");
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("Models List governance diagnostics should persist");
+            assert_eq!(diagnostics.events.len(), 1, "{path}");
+            assert_eq!(diagnostics.events[0].kind, "GOVERNANCE_ADMITTED", "{path}");
+            assert_eq!(diagnostics.governance.len(), 1, "{path}");
+            assert_eq!(diagnostics.governance[0].decision, "ADMITTED", "{path}");
         }
 
         sink.wait_for_count(routes.len()).await;
@@ -15497,6 +16410,26 @@ fn request_record_body_drop_finishes_cancelled_once() {
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("body drop diagnostics should persist atomically");
+        assert_eq!(
+            diagnostics
+                .events
+                .iter()
+                .map(|event| (event.sequence, event.kind.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, "ACL_ALLOWED"),
+                (2, "SOURCE_SELECTED"),
+                (3, "GOVERNANCE_ADMITTED"),
+                (4, "PROVIDER_KEY_SELECTED"),
+            ]
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
         assert_eq!(sink.contexts.lock().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -15552,6 +16485,26 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("explicit cancellation diagnostics should persist atomically");
+        assert_eq!(
+            diagnostics
+                .events
+                .iter()
+                .map(|event| (event.sequence, event.kind.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (1, "ACL_ALLOWED"),
+                (2, "SOURCE_SELECTED"),
+                (3, "GOVERNANCE_ADMITTED"),
+                (4, "PROVIDER_KEY_SELECTED"),
+            ]
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
         assert_eq!(sink.contexts.lock().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -15882,6 +16835,61 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
                 Some(expected_reason),
                 "{name}: Zen fixture should use the shared selector"
             );
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &log.request_id,
+            )
+            .await
+            .expect("successful Source diagnostics should persist");
+            assert_eq!(
+                diagnostics
+                    .events
+                    .iter()
+                    .map(|event| (event.sequence, event.kind.as_str()))
+                    .collect::<Vec<_>>(),
+                vec![
+                    (1, "ACL_ALLOWED"),
+                    (2, "SOURCE_SELECTED"),
+                    (3, "GOVERNANCE_ADMITTED"),
+                    (4, "PROVIDER_KEY_SELECTED"),
+                ],
+                "{name}"
+            );
+            assert_eq!(diagnostics.acls.len(), 1, "{name}");
+            assert!(diagnostics.acls[0].allowed, "{name}");
+            assert_eq!(diagnostics.sources.len(), 1, "{name}");
+            assert!(diagnostics.sources[0].selected, "{name}");
+            assert_eq!(
+                diagnostics.sources[0].downstream_protocol, fixture.protocol,
+                "{name}"
+            );
+            assert_eq!(diagnostics.sources[0].source_id, Some(router.source_id));
+            assert_eq!(diagnostics.sources[0].total_count, 1, "{name}");
+            assert_eq!(diagnostics.sources[0].eligible_count, 1, "{name}");
+            assert_eq!(
+                diagnostics.sources[0].protocol_match_count,
+                if expected_reason == "protocol_match" {
+                    1
+                } else {
+                    0
+                },
+                "{name}"
+            );
+            assert_eq!(diagnostics.governance.len(), 1, "{name}");
+            assert_eq!(diagnostics.governance[0].decision, "ADMITTED", "{name}");
+            assert_eq!(diagnostics.provider_keys.len(), 1, "{name}");
+            assert!(diagnostics.provider_keys[0].selected, "{name}");
+            assert_eq!(diagnostics.provider_keys[0].strategy, "QUEUE", "{name}");
+            assert_eq!(diagnostics.provider_keys[0].eligible_count, 1, "{name}");
+            assert_eq!(
+                diagnostics.provider_keys[0].provider_key_id,
+                Some(router.provider_key_id),
+                "{name}"
+            );
+            assert!(
+                diagnostics.provider_keys[0].failure_kind.is_none(),
+                "{name}"
+            );
             upstream.shutdown().await;
         });
     }
@@ -16089,6 +17097,35 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
         RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
             .await
             .expect("singleton explicit Source failure should persist by canonical request ID");
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("explicit Source failure diagnostics should persist");
+        assert_eq!(
+            diagnostics
+                .events
+                .iter()
+                .map(|event| (event.sequence, event.kind.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, "ACL_ALLOWED"), (2, "SOURCE_SELECTION_FAILED")]
+        );
+        assert_eq!(diagnostics.acls.len(), 1);
+        assert!(diagnostics.acls[0].allowed);
+        assert_eq!(diagnostics.acls[0].decision_origin, "DEFAULT");
+        assert_eq!(diagnostics.acls[0].effect, "ALLOW");
+        assert_eq!(diagnostics.sources.len(), 1);
+        assert!(!diagnostics.sources[0].selected);
+        assert_eq!(diagnostics.sources[0].selection_mode, "EXPLICIT");
+        assert_eq!(
+            diagnostics.sources[0].selection_failure.as_deref(),
+            Some("MODEL_DEFAULT_MISSING")
+        );
+        assert_eq!(diagnostics.sources[0].source_id, None);
+        assert_eq!(diagnostics.sources[0].total_count, 1);
+        assert_eq!(diagnostics.sources[0].eligible_count, 1);
+        assert_eq!(diagnostics.sources[0].protocol_match_count, 0);
 
         replace_for_model(
             &router.app_state.database,
@@ -21350,9 +22387,20 @@ fn generation_model_kind_mismatch_is_rejected_for_all_downstream_protocols_befor
             assert_eq!(record.terminal_stage, ExecutionStage::Capability);
             assert_eq!(record.provider_id, Some(router.provider_id));
             assert_eq!(record.model_id, Some(router.model_id));
-            assert_eq!(record.source_id, Some(router.source_id));
+            assert!(record.source_id.is_none());
             assert!(record.provider_key_id.is_none());
             assert!(record.upstream_request_url.is_none());
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("model kind rejection diagnostics should persist");
+            assert_eq!(diagnostics.events.len(), 1, "{name}");
+            assert_eq!(diagnostics.events[0].kind, "ACL_ALLOWED", "{name}");
+            assert_eq!(diagnostics.acls.len(), 1, "{name}");
+            assert!(diagnostics.acls[0].allowed, "{name}");
+            assert!(diagnostics.sources.is_empty(), "{name}");
             upstream.shutdown().await;
         });
     }
@@ -21674,6 +22722,19 @@ fn direct_execution_legacy_invalid_base_url_fails_before_upstream_access() {
             log.error_summary.as_deref(),
             downstream_error_message(&body)
         );
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &log.request_id,
+        )
+        .await
+        .expect("proxy preflight failure diagnostics should persist");
+        assert!(diagnostics.provider_keys.is_empty());
+        assert!(
+            diagnostics
+                .events
+                .iter()
+                .all(|event| !event.kind.starts_with("PROVIDER_KEY_"))
+        );
         upstream.shutdown().await;
     });
 }
@@ -21726,13 +22787,33 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
             record.error_code.as_deref(),
             Some("provider_configuration_error")
         );
-        assert!(record.provider_id.is_none());
-        assert!(record.model_id.is_none());
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(record.model_id, Some(router.model_id));
         assert!(record.source_id.is_none());
         assert!(record.provider_key_id.is_none());
         assert!(record.upstream_request_url.is_none());
         assert!(record.total_tokens.is_none());
         assert!(record.estimated_cost_nanos.is_none());
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("missing Source diagnostics should persist");
+        assert_eq!(
+            diagnostics
+                .events
+                .iter()
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ACL_ALLOWED", "SOURCE_SELECTION_FAILED"]
+        );
+        assert_eq!(diagnostics.sources.len(), 1);
+        assert!(!diagnostics.sources[0].selected);
+        assert_eq!(
+            diagnostics.sources[0].selection_failure.as_deref(),
+            Some("PROVIDER_DEFAULT_MISSING")
+        );
         upstream.shutdown().await;
     });
 }
@@ -21874,6 +22955,19 @@ fn direct_execution_proxy_requirement_without_configuration_fails_closed() {
         assert_eq!(
             log.error_summary.as_deref(),
             downstream_error_message(&body)
+        );
+        let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+            &router.app_state.database,
+            &log.request_id,
+        )
+        .await
+        .expect("missing proxy diagnostics should persist");
+        assert!(diagnostics.provider_keys.is_empty());
+        assert!(
+            diagnostics
+                .events
+                .iter()
+                .all(|event| !event.kind.starts_with("PROVIDER_KEY_"))
         );
         upstream.shutdown().await;
     });

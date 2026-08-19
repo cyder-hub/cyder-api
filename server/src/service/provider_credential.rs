@@ -10,7 +10,9 @@ use crate::{
     service::{
         app_state::AppState,
         cache::types::{CacheProvider, CacheProviderKey, CacheUpstreamSource},
-        runtime::GroupItemSelectionStrategy,
+        runtime::{
+            GroupItemSelectionStrategy, ProviderKeySelectionFailure, ProviderKeySelectionOutcome,
+        },
         secret_encryption::{SecretDomain, SensitiveSecret},
         upstream_profile::{UpstreamAuthProfile, upstream_runtime_profile},
         vertex::get_vertex_token,
@@ -62,6 +64,17 @@ pub struct ProviderCredential {
 pub(crate) struct SelectedProviderCredential {
     selected_key: Arc<CacheProviderKey>,
     client: Arc<reqwest::Client>,
+    selection_strategy: GroupItemSelectionStrategy,
+    eligible_count: u32,
+}
+
+pub(crate) enum ProviderCredentialSelectionOutcome {
+    Selected(SelectedProviderCredential),
+    Failed {
+        strategy: GroupItemSelectionStrategy,
+        eligible_count: u32,
+        failure: ProviderKeySelectionFailure,
+    },
 }
 
 impl SelectedProviderCredential {
@@ -76,14 +89,22 @@ impl SelectedProviderCredential {
     pub(crate) fn key_last4(&self) -> &str {
         &self.selected_key.key_last4
     }
+
+    pub(crate) fn selection_strategy(&self) -> GroupItemSelectionStrategy {
+        self.selection_strategy
+    }
+
+    pub(crate) fn eligible_count(&self) -> u32 {
+        self.eligible_count
+    }
 }
 
 impl fmt::Debug for SelectedProviderCredential {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "SelectedProviderCredential {{ key_id: {}, key_prefix: {:?}, key_last4: {:?}, secret_material: <redacted> }}",
-            self.selected_key.id, self.selected_key.key_prefix, self.selected_key.key_last4
+            "SelectedProviderCredential {{ key_id: {}, selection_strategy: {:?}, eligible_count: {}, secret_material: <redacted> }}",
+            self.selected_key.id, self.selection_strategy, self.eligible_count
         )
     }
 }
@@ -161,19 +182,34 @@ pub(crate) async fn select_provider_credential(
     provider: &CacheProvider,
     source: &CacheUpstreamSource,
     app_state: &Arc<AppState>,
-) -> Result<SelectedProviderCredential, ProviderCredentialError> {
+) -> Result<ProviderCredentialSelectionOutcome, ProviderCredentialError> {
     let client = auxiliary_client(app_state, source.use_proxy).await?;
     let strategy = GroupItemSelectionStrategy::from(provider.provider_api_key_mode.clone());
-    let selected_key = app_state
+    let outcome = app_state
         .provider_key_selector
-        .get_one_provider_api_key_by_provider(provider.id, strategy)
-        .await
-        .map_err(|_| ProviderCredentialError::RuntimeStateUnavailable)?
-        .ok_or(ProviderCredentialError::NoEnabledCredential)?;
+        .select_provider_key(provider.id, strategy)
+        .await;
 
-    Ok(SelectedProviderCredential {
-        selected_key,
-        client,
+    Ok(match outcome {
+        ProviderKeySelectionOutcome::Selected {
+            strategy,
+            eligible_count,
+            selected_key,
+        } => ProviderCredentialSelectionOutcome::Selected(SelectedProviderCredential {
+            selected_key,
+            client,
+            selection_strategy: strategy,
+            eligible_count,
+        }),
+        ProviderKeySelectionOutcome::Failed {
+            strategy,
+            eligible_count,
+            failure,
+        } => ProviderCredentialSelectionOutcome::Failed {
+            strategy,
+            eligible_count,
+            failure,
+        },
     })
 }
 
@@ -449,6 +485,33 @@ mod tests {
     fn credential_debug_redacts_secret() {
         let rendered = format!("{:?}", credential());
         assert!(!rendered.contains("provider-secret"));
+        assert!(rendered.contains("<redacted>"));
+    }
+
+    #[test]
+    fn selected_credential_debug_keeps_masked_identity_in_request_record_only() {
+        let selected = SelectedProviderCredential {
+            selected_key: Arc::new(CacheProviderKey {
+                id: 7,
+                provider_id: 1,
+                key_prefix: "sensitive-prefix".to_string(),
+                key_last4: "last".to_string(),
+                secret_ciphertext: vec![1, 2, 3, 4],
+                secret_nonce: vec![0; 24],
+                secret_format_version: 1,
+                secret_key_fingerprint: "fingerprint".to_string(),
+            }),
+            client: Arc::new(reqwest::Client::new()),
+            selection_strategy: GroupItemSelectionStrategy::Queue,
+            eligible_count: 1,
+        };
+
+        let rendered = format!("{selected:?}");
+        assert!(!rendered.contains("sensitive-prefix"));
+        assert!(!rendered.contains("last"));
+        assert!(!rendered.contains("fingerprint"));
+        assert!(rendered.contains("key_id: 7"));
+        assert!(rendered.contains("eligible_count: 1"));
         assert!(rendered.contains("<redacted>"));
     }
 }

@@ -4,8 +4,9 @@ use axum::{body::Body, response::Response};
 use serde::Serialize;
 
 use super::{
-    ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, auth::admit_api_key_request,
-    auth::evaluate_access_control, request_context::ProxyRequestContext,
+    ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
+    auth::admit_api_key_request_with_evidence, auth::evaluate_access_control,
+    request_context::ProxyRequestContext,
 };
 use crate::{
     schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProtocol},
@@ -57,7 +58,11 @@ pub(super) async fn execute_models_listing(
     downstream_protocol: DownstreamProtocol,
     request_context: Arc<ProxyRequestContext>,
 ) -> Result<Response<Body>, ProxyError> {
-    let request_lease = admit_api_key_request(&app_state, &api_key).await?;
+    let evidence = request_context
+        .evidence()
+        .expect("authenticated request evidence should be attached");
+    let request_lease =
+        admit_api_key_request_with_evidence(&app_state, &api_key, &evidence).await?;
     let mut request_lease = super::runtime::api_key_lease::ApiKeyRequestLeaseFinalizer::new(
         &app_state,
         request_lease,
@@ -231,15 +236,20 @@ fn push_model(
 }
 
 fn is_model_allowed(api_key: &CacheApiKey, provider: &CacheProvider, model: &CacheModel) -> bool {
-    match evaluate_access_control(api_key, provider, model) {
-        Ok(_) => true,
-        Err(reason) => {
-            debug!(
-                "Model {}/{} denied for ApiKey ID {}. Reason: {}",
-                provider.provider_key, model.model_name, api_key.id, reason
-            );
-            false
-        }
+    let decision = evaluate_access_control(api_key, provider, model);
+    if decision.is_allowed() {
+        true
+    } else {
+        debug!(
+            "Model {}/{} denied for ApiKey ID {}. Reason: {}",
+            provider.provider_key,
+            model.model_name,
+            api_key.id,
+            decision
+                .denial_reason(&api_key.name)
+                .expect("denied ACL decision must have a reason")
+        );
+        false
     }
 }
 

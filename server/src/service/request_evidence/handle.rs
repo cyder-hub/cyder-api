@@ -11,11 +11,14 @@ use crate::schema::enum_def::{
 };
 
 use super::{
-    ApiKeySnapshot, CostSummary, ErrorFacts, EvidenceAdmissionResult, EvidenceEnvelopeV1,
+    ApiKeySnapshot, CostSummary, DiagnosticCollectorV1, DiagnosticDetailV1,
+    DiagnosticValidationError, ErrorFacts, EvidenceAdmissionResult, EvidenceEnvelopeV2,
     EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission,
-    EvidenceWriter, ProviderKeySnapshot, RequestRecord, RequestRecordId, RequestRecordInput,
-    RequestRecordValidationError, RequestTiming, RequestTimingInput, TargetSnapshot,
-    TerminalOutcome, UpstreamSnapshot, UrlSnapshot, UsageSummary,
+    EvidenceWriter, ModelSnapshot, PatchConflictDetailV1, PatchEvaluatedDetailV1,
+    PatchLayerDetailV1, PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1, ProviderKeySnapshot,
+    ProviderSnapshot, RequestRecord, RequestRecordId, RequestRecordInput,
+    RequestRecordValidationError, RequestTiming, RequestTimingInput, SourceSnapshot,
+    TargetSnapshot, TerminalOutcome, UpstreamSnapshot, UrlSnapshot, UsageSummary,
 };
 
 #[derive(Debug, Clone)]
@@ -72,6 +75,7 @@ struct RequestEvidenceDraft {
     timing: RequestEvidenceTimingFacts,
     usage_summary: Option<UsageSummary>,
     cost_summary: Option<CostSummary>,
+    diagnostics: DiagnosticCollectorV1,
 }
 
 struct RequestEvidenceInner {
@@ -108,6 +112,7 @@ impl RequestEvidenceHandle {
         start: RequestEvidenceStart,
     ) -> Result<Self, RequestRecordValidationError> {
         let request_id = RequestRecordId::parse(start.request_id)?;
+        let diagnostics = DiagnosticCollectorV1::new(request_id.clone());
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
                 terminal: AtomicBool::new(false),
@@ -131,6 +136,7 @@ impl RequestEvidenceHandle {
                     timing: RequestEvidenceTimingFacts::default(),
                     usage_summary: None,
                     cost_summary: None,
+                    diagnostics,
                 }),
                 writer,
             }),
@@ -186,6 +192,37 @@ impl RequestEvidenceHandle {
                 return false;
             }
             draft.target = Some(target);
+            true
+        })
+    }
+
+    pub(crate) fn record_target_identity(
+        &self,
+        provider: ProviderSnapshot,
+        model: ModelSnapshot,
+    ) -> bool {
+        self.mutate(|draft| {
+            if draft.target.is_some() {
+                return false;
+            }
+            draft.target = Some(TargetSnapshot {
+                provider,
+                model,
+                source: None,
+            });
+            true
+        })
+    }
+
+    pub(crate) fn record_source(&self, source: SourceSnapshot) -> bool {
+        self.mutate(|draft| {
+            let Some(target) = draft.target.as_mut() else {
+                return false;
+            };
+            if target.source.is_some() {
+                return false;
+            }
+            target.source = Some(source);
             true
         })
     }
@@ -261,6 +298,76 @@ impl RequestEvidenceHandle {
             draft.cost_summary = cost_summary;
             true
         })
+    }
+
+    pub(crate) fn record_diagnostic(
+        &self,
+        stage: ExecutionStage,
+        detail: DiagnosticDetailV1,
+    ) -> Result<bool, DiagnosticValidationError> {
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let mut draft = self.lock_draft();
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let occurred_after_ms = draft
+            .received_instant
+            .elapsed()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        draft
+            .diagnostics
+            .try_record(stage, occurred_after_ms, detail)
+    }
+
+    pub(crate) fn record_patch_diagnostics<L, C, A, O>(
+        &self,
+        evaluation: PatchEvaluatedDetailV1,
+        layers: L,
+        conflicts: C,
+        applied: A,
+        overridden: O,
+    ) -> Result<bool, DiagnosticValidationError>
+    where
+        L: IntoIterator<Item = PatchLayerDetailV1>,
+        C: IntoIterator<Item = PatchConflictDetailV1>,
+        A: IntoIterator<Item = PatchRuleAppliedDetailV1>,
+        O: IntoIterator<Item = PatchRuleOverriddenDetailV1>,
+    {
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let mut draft = self.lock_draft();
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let occurred_after_ms = draft
+            .received_instant
+            .elapsed()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        draft.diagnostics.try_record(
+            ExecutionStage::Patch,
+            occurred_after_ms,
+            DiagnosticDetailV1::PatchEvaluated(evaluation),
+        )?;
+        for layer in layers {
+            draft.diagnostics.try_record(
+                ExecutionStage::Patch,
+                occurred_after_ms,
+                DiagnosticDetailV1::PatchLayer(layer),
+            )?;
+        }
+        draft.diagnostics.record_patch_details(
+            ExecutionStage::Patch,
+            occurred_after_ms,
+            conflicts,
+            applied,
+            overridden,
+        )?;
+        Ok(true)
     }
 
     #[cfg(test)]
@@ -428,6 +535,7 @@ impl RequestEvidenceHandle {
         let sequence = self.inner.writer.allocate_submission_sequence();
 
         let draft = self.lock_draft().clone();
+        let diagnostic_events = draft.diagnostics.clone().into_events();
         let request_id = draft.request_id.clone();
         let total_duration_ms = draft
             .received_instant
@@ -470,7 +578,7 @@ impl RequestEvidenceHandle {
 
         let record = RequestRecord::try_new(input)
             .map_err(|error| self.invalid_snapshot(sequence, &request_id, error))?;
-        let envelope = EvidenceEnvelopeV1::try_new(request_id.clone(), record)
+        let envelope = EvidenceEnvelopeV2::try_new(request_id.clone(), record, diagnostic_events)
             .map_err(|error| self.invalid_envelope(sequence, &request_id, error))?;
         Ok(EvidenceSubmission::new(sequence, envelope))
     }
@@ -540,6 +648,36 @@ impl RequestEvidenceHandle {
                 EvidenceErrorCategory::Validation,
                 "cost_collection_too_large",
             ),
+            EvidenceEnvelopeValidationError::DiagnosticEventCountTooLarge => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "diagnostic_event_count_too_large",
+            ),
+            EvidenceEnvelopeValidationError::DiagnosticEventRequestIdMismatch => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "diagnostic_event_request_id_mismatch",
+            ),
+            EvidenceEnvelopeValidationError::DiagnosticEventSequenceInvalid => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "diagnostic_event_sequence_invalid",
+            ),
+            EvidenceEnvelopeValidationError::UnsupportedDiagnosticEventVersion => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "unsupported_diagnostic_event_version",
+            ),
+            EvidenceEnvelopeValidationError::DiagnosticEventMappingInvalid => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "diagnostic_event_mapping_invalid",
+            ),
+            EvidenceEnvelopeValidationError::DiagnosticTruncationInvalid => (
+                EvidenceGapReason::FreezeInvalid,
+                EvidenceErrorCategory::Validation,
+                "diagnostic_truncation_invalid",
+            ),
         };
         crate::error_event!(
             "persistence.request_record_freeze_failed",
@@ -582,7 +720,10 @@ mod tests {
             runtime::DatabaseWorkload,
         },
         schema::enum_def::{ProxyErrorCode, RequestRecordStatus},
-        service::request_evidence::normalize_url,
+        service::request_evidence::{
+            AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV1, DiagnosticEventKindV1,
+            normalize_url,
+        },
     };
     use tokio::sync::{Barrier, Notify};
 
@@ -728,6 +869,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn diagnostic_mutation_is_bounded_by_the_shared_terminal_freeze() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-diagnostic-terminal.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let handle = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            start("a01cc9e5-12f7-45eb-a020-71a0b742fef0"),
+        )
+        .expect("handle should construct");
+
+        assert!(
+            handle
+                .record_diagnostic(
+                    ExecutionStage::Authentication,
+                    DiagnosticDetailV1::AclAllowed(AclDecisionDetailV1::default(
+                        AclEffectV1::Allow,
+                    )),
+                )
+                .expect("typed diagnostic should be valid")
+        );
+        assert_eq!(
+            handle
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted
+        );
+        assert!(
+            !handle
+                .record_diagnostic(
+                    ExecutionStage::Governance,
+                    DiagnosticDetailV1::GovernanceAdmitted,
+                )
+                .expect("post-terminal mutation should be a no-op")
+        );
+
+        let events = handle.lock_draft().diagnostics.clone().into_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].sequence(), 1);
+        assert!(events[0].occurred_after_ms() >= 0);
+        assert_eq!(events[0].kind(), DiagnosticEventKindV1::AclAllowed);
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
     async fn downstream_construction_failure_persists_structured_terminal_record() {
         let database =
             TestDatabase::new_sqlite_default("request-evidence-downstream-send.sqlite").await;
@@ -832,6 +1017,67 @@ mod tests {
         assert_eq!(
             snapshot.recent_gaps[0].error_category,
             Some(EvidenceErrorCategory::Validation)
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_diagnostic_envelope_becomes_a_typed_freeze_gap() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-invalid-diagnostic.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let handle = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            start("ce1cc9e5-12f7-45eb-a020-71a0b742fefc"),
+        )
+        .expect("handle should construct");
+        assert!(
+            handle
+                .record_diagnostic(
+                    ExecutionStage::Authentication,
+                    DiagnosticDetailV1::AclAllowed(AclDecisionDetailV1::default(
+                        AclEffectV1::Allow,
+                    )),
+                )
+                .expect("typed diagnostic should be valid")
+        );
+        handle
+            .lock_draft()
+            .diagnostics
+            .set_event_sequence_for_test(0, 2);
+
+        assert_eq!(
+            handle
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::InvalidSnapshot
+        );
+        assert_eq!(
+            handle.finish_error(
+                ExecutionStage::Parse,
+                ResponseVisibility::NotVisible,
+                error_facts(),
+            ),
+            RequestEvidenceFinish::AlreadyTerminal
+        );
+        let report = writer.close_and_drain().await;
+        assert_eq!(report.gaps, 1);
+        let snapshot = writer.snapshot();
+        assert_eq!(
+            snapshot.gaps_by_reason[&EvidenceGapReason::FreezeInvalid],
+            1
+        );
+        assert_eq!(
+            snapshot.recent_gaps[0].error_category,
+            Some(EvidenceErrorCategory::Validation)
+        );
+        assert!(
+            RequestRecordRepository::get_by_request_id(
+                &database,
+                "ce1cc9e5-12f7-45eb-a020-71a0b742fefc",
+            )
+            .await
+            .is_err(),
+            "invalid diagnostics must not fabricate a fallback record"
         );
     }
 

@@ -1,0 +1,839 @@
+use diesel::{
+    Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
+    connection::SimpleConnection,
+    migration::Migration,
+    pg::Pg,
+    sql_types::{BigInt, Text},
+    sqlite::Sqlite,
+};
+use diesel_migrations::MigrationHarness;
+use std::{
+    env,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
+
+use super::{
+    POSTGRES_ARCHIVED_UPGRADE_VERSIONS, POSTGRES_CLEAN_BASELINE_MIGRATIONS,
+    POSTGRES_UPGRADE_MIGRATIONS, SQLITE_ARCHIVED_UPGRADE_VERSIONS,
+    SQLITE_CLEAN_BASELINE_MIGRATIONS, SQLITE_UPGRADE_MIGRATIONS, open_test_sqlite_connection,
+    record_postgres_migration_versions, record_sqlite_migration_versions, run_postgres_migrations,
+};
+
+const R43_VERSION: &str = "20260819120000";
+const POSTGRES_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
+const POSTGRES_DATABASE: &str = "cyder_r1_migration_smoke";
+const REQUEST_ID: &str = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
+const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+const DIAGNOSTIC_TABLES: [&str; 10] = [
+    "request_diagnostic_event",
+    "request_diagnostic_source",
+    "request_diagnostic_acl",
+    "request_diagnostic_governance",
+    "request_diagnostic_provider_key",
+    "request_diagnostic_patch_evaluation",
+    "request_diagnostic_patch_layer",
+    "request_diagnostic_patch_rule",
+    "request_diagnostic_patch_conflict",
+    "request_diagnostic_truncation",
+];
+
+#[derive(QueryableByName)]
+struct CountRow {
+    #[diesel(sql_type = BigInt)]
+    count: i64,
+}
+
+#[derive(QueryableByName)]
+struct TextRow {
+    #[diesel(sql_type = Text)]
+    value: String,
+}
+
+fn count_sqlite(connection: &mut SqliteConnection, query: &str) -> i64 {
+    diesel::sql_query(query)
+        .get_result::<CountRow>(connection)
+        .expect("SQLite count query should succeed")
+        .count
+}
+
+fn count_postgres(connection: &mut PgConnection, query: &str) -> i64 {
+    diesel::sql_query(query)
+        .get_result::<CountRow>(connection)
+        .expect("PostgreSQL count query should succeed")
+        .count
+}
+
+fn migrate_sqlite_to_before_r43(connection: &mut SqliteConnection) -> Box<dyn Migration<Sqlite>> {
+    connection
+        .run_pending_migrations(SQLITE_CLEAN_BASELINE_MIGRATIONS)
+        .expect("SQLite clean baseline should run");
+    record_sqlite_migration_versions(connection, SQLITE_ARCHIVED_UPGRADE_VERSIONS)
+        .expect("SQLite archived versions should be recorded");
+    let mut pending = connection
+        .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
+        .expect("SQLite pending migrations should load");
+    let r43 = pending.pop().expect("R4.3 SQLite migration should exist");
+    assert_eq!(r43.name().version().to_string(), R43_VERSION);
+    connection
+        .run_migrations(&pending)
+        .expect("SQLite migrations before R4.3 should run");
+    r43
+}
+
+fn migrate_postgres_to_before_r43(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
+    connection
+        .run_pending_migrations(POSTGRES_CLEAN_BASELINE_MIGRATIONS)
+        .expect("PostgreSQL clean baseline should run");
+    record_postgres_migration_versions(connection, POSTGRES_ARCHIVED_UPGRADE_VERSIONS)
+        .expect("PostgreSQL archived versions should be recorded");
+    let mut pending = connection
+        .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
+        .expect("PostgreSQL pending migrations should load");
+    let r43 = pending
+        .pop()
+        .expect("R4.3 PostgreSQL migration should exist");
+    assert_eq!(r43.name().version().to_string(), R43_VERSION);
+    connection
+        .run_migrations(&pending)
+        .expect("PostgreSQL migrations before R4.3 should run");
+    r43
+}
+
+fn seed_sqlite_r42_state(connection: &mut SqliteConnection) {
+    connection
+        .batch_execute(&seed_r42_state_sql(
+            "X'01'",
+            "X'000000000000000000000000000000000000000000000000'",
+        ))
+        .expect("SQLite R4.2 state should seed");
+}
+
+fn seed_postgres_r42_state(connection: &mut PgConnection) {
+    connection
+        .batch_execute(&seed_r42_state_sql(
+            "decode('01', 'hex')",
+            "decode('000000000000000000000000000000000000000000000000', 'hex')",
+        ))
+        .expect("PostgreSQL R4.2 state should seed");
+}
+
+fn seed_r42_state_sql(ciphertext: &str, nonce: &str) -> String {
+    format!(
+        r#"
+        INSERT INTO manager_credential (
+            manager_id, manager_subject, password_verifier, credential_epoch,
+            created_at, updated_at
+        ) VALUES (
+            0, 'admin', 'preserved-verifier',
+            '018fa7d8-6a00-7c9a-8f7e-111111111111', 1, 1
+        );
+        INSERT INTO manager_auth_instance (
+            id, manager_id, manager_subject, current_refresh_jti,
+            refresh_generation, session_version, signing_key_id,
+            credential_epoch, created_at, last_rotated_at,
+            idle_expires_at, absolute_expires_at
+        ) VALUES (
+            1, 0, 'admin', 'preserved-refresh-jti', 1, 1,
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            '018fa7d8-6a00-7c9a-8f7e-111111111111', 1, 2, 3, 4
+        );
+        INSERT INTO manager_totp_recovery_code
+            (code_id, manager_id, code_verifier, created_at)
+        VALUES ('R43A', 0, 'preserved-recovery-verifier', 1);
+
+        INSERT INTO api_key (
+            id, api_key_hash, key_prefix, key_last4, name, default_action,
+            is_enabled, created_at, updated_at
+        ) VALUES (1, 'r43-api-key-hash', 'cyde', 'last', 'R4.3 key', 'ALLOW', TRUE, 1, 1);
+        INSERT INTO api_key_rollup_daily VALUES
+            (1, 0, 'USD', 1, 2, 3, 4, 9, 100, 25, 1, 1);
+        INSERT INTO api_key_rollup_monthly VALUES
+            (1, 0, 'USD', 1, 2, 3, 4, 9, 100, 25, 1, 1);
+
+        INSERT INTO cost_catalogs (id, name, created_at, updated_at)
+            VALUES (10, 'R4.3 catalog', 1, 1);
+        INSERT INTO cost_catalog_versions (
+            id, catalog_id, version, currency, effective_from, first_used_at,
+            is_archived, is_enabled, created_at, updated_at
+        ) VALUES (11, 10, 'v1', 'USD', 1, 777, FALSE, TRUE, 1, 1);
+
+        INSERT INTO provider (
+            id, provider_key, name, is_enabled, created_at, updated_at,
+            provider_api_key_mode
+        ) VALUES (20, 'r43-provider', 'R4.3 Provider', TRUE, 1, 1, 'QUEUE');
+        INSERT INTO provider_api_key (
+            id, provider_id, description, key_prefix, key_last4,
+            secret_ciphertext, secret_nonce, secret_format_version,
+            secret_key_fingerprint, secret_hmac,
+            is_enabled, created_at, updated_at
+        ) VALUES (
+            21, 20, 'preserved credential', 'sk-r43', '0043',
+            {ciphertext}, {nonce}, 1,
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            TRUE, 1, 1
+        );
+        INSERT INTO upstream_source (
+            id, provider_id, profile_type, base_url, use_proxy,
+            chat_completions_enabled, embeddings_enabled, rerank_enabled,
+            is_enabled, is_default, created_at, updated_at
+        ) VALUES (
+            22, 20, 'OPENAI_COMPATIBLE', 'https://r43.example/v1', FALSE,
+            TRUE, TRUE, FALSE, TRUE, TRUE, 1, 1
+        );
+        INSERT INTO model (
+            id, provider_id, cost_catalog_id, model_name, real_model_name,
+            model_kind, source_selection_mode, is_enabled, created_at, updated_at
+        ) VALUES (23, 20, 10, 'r43-model', 'r43-real', 'CHAT', 'EXPLICIT', TRUE, 1, 1);
+        INSERT INTO model_source_binding
+            (model_id, source_id, is_default, created_at, updated_at)
+        VALUES (23, 22, TRUE, 1, 1);
+        INSERT INTO api_key_acl_rule (
+            id, api_key_id, effect, scope, provider_id, priority,
+            is_enabled, description, created_at, updated_at
+        ) VALUES (24, 1, 'ALLOW', 'PROVIDER', 20, 0, TRUE, 'preserved ACL', 1, 1);
+        INSERT INTO request_patch_variant (
+            id, source_id, model_id, suffix, enabled, expose_in_models,
+            created_at, updated_at
+        ) VALUES (25, 22, 23, 'safe', TRUE, TRUE, 1, 1);
+        INSERT INTO request_patch_rule (
+            id, variant_id, placement, target, operation, value_json,
+            description, created_at, updated_at
+        ) VALUES (26, 25, 'BODY', '/temperature', 'SET', '0.3', 'preserved patch', 1, 1);
+
+        INSERT INTO request_record (
+            record_id, request_id, api_key_id, api_key_name, api_key_prefix,
+            api_key_last4, operation, downstream_protocol, stream_mode,
+            downstream_method, status, terminal_stage, visibility,
+            received_at, completed_at, persisted_at, total_duration_ms
+        ) VALUES (
+            41, '{REQUEST_ID}', 1, 'R4.3 key', 'cyde', 'last',
+            'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET', 'SUCCESS',
+            'downstream_send', 'headers_committed', 100, 125, 130, 25
+        );
+        INSERT INTO request_evidence_envelope_receipt
+            (request_id, request_record_id, schema_version, content_sha256, persisted_at)
+        VALUES ('{REQUEST_ID}', 41, 1, '{DIGEST}', 130);
+        INSERT INTO metric_ingested_request_record VALUES (41, 100, 125, 131);
+        INSERT INTO metric_request_rollup_minute VALUES (
+            0, 'global', 'all', NULL, 1, 1, 0, 0,
+            1, 1, 1, 1, 25, 1, 2, 3, 4, 9, 1, 1
+        );
+        INSERT INTO metric_http_status_rollup_minute VALUES
+            (0, 'global', 'all', 200, 1, 1, 1);
+        INSERT INTO metric_cost_rollup_minute VALUES
+            (0, 'global', 'all', 'USD', 100, 1, 1);
+        "#
+    )
+}
+
+fn insert_record_and_diagnostics(connection: &mut impl SimpleConnection) {
+    connection
+        .batch_execute(&format!(
+            r#"
+            INSERT INTO request_record (
+                record_id, request_id, api_key_id, api_key_name, api_key_prefix,
+                api_key_last4, operation, downstream_protocol, stream_mode,
+                downstream_method, status, terminal_stage, visibility,
+                received_at, completed_at, persisted_at, total_duration_ms
+            ) VALUES (
+                42, '{REQUEST_ID}', 1, 'R4.3 key', 'cyde', 'last',
+                'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET', 'SUCCESS',
+                'downstream_send', 'headers_committed', 200, 225, 230, 25
+            );
+
+            INSERT INTO request_diagnostic_event VALUES
+                (1, '{REQUEST_ID}', 42, 1, 'SOURCE', 'capability', 'SOURCE_SELECTED', 1, 1, 'event', FALSE, 5),
+                (2, '{REQUEST_ID}', 42, 2, 'API_KEY_ACL', 'authentication', 'ACL_ALLOWED', 1, 2, 'event', FALSE, 5),
+                (3, '{REQUEST_ID}', 42, 3, 'API_KEY_GOVERNANCE', 'governance', 'GOVERNANCE_ADMITTED', 1, 3, 'event', FALSE, 5),
+                (4, '{REQUEST_ID}', 42, 4, 'PROVIDER_KEY', 'materialize', 'PROVIDER_KEY_SELECTED', 1, 4, 'event', FALSE, 5),
+                (5, '{REQUEST_ID}', 42, 5, 'REQUEST_PATCH', 'patch', 'PATCH_EVALUATED', 1, 5, 'event', FALSE, 5),
+                (6, '{REQUEST_ID}', 42, 6, 'REQUEST_PATCH', 'patch', 'PATCH_LAYER', 1, 6, 'event', FALSE, 5),
+                (7, '{REQUEST_ID}', 42, 7, 'REQUEST_PATCH', 'patch', 'PATCH_RULE_APPLIED', 1, 7, 'event', FALSE, 5),
+                (8, '{REQUEST_ID}', 42, 8, 'REQUEST_PATCH', 'patch', 'PATCH_CONFLICT', 1, 8, 'event', FALSE, 5),
+                (9, '{REQUEST_ID}', 42, 9, 'EVIDENCE', 'patch', 'COLLECTION_TRUNCATED', 1, 9, 'event', FALSE, 5);
+
+            INSERT INTO request_diagnostic_source VALUES
+                (1, TRUE, 'INHERIT_ALL', 'OPENAI', 'PROTOCOL_MATCH', NULL, 22, 1, 1, 1);
+            INSERT INTO request_diagnostic_acl VALUES
+                (2, TRUE, 'DEFAULT', 'ALLOW', NULL, NULL);
+            INSERT INTO request_diagnostic_governance VALUES
+                (3, 'ADMITTED', NULL, NULL, NULL, NULL, NULL, NULL);
+            INSERT INTO request_diagnostic_provider_key VALUES
+                (4, TRUE, 'QUEUE', 1, 21, NULL);
+            INSERT INTO request_diagnostic_patch_evaluation VALUES
+                (5, 22, 23, NULL, NULL, NULL, TRUE, 1, 1, 0, 1, NULL);
+            INSERT INTO request_diagnostic_patch_layer VALUES
+                (6, 25, 'MODEL_SUFFIX', 'EFFECTIVE', 1, TRUE, FALSE);
+            INSERT INTO request_diagnostic_patch_rule VALUES
+                (7, 'APPLIED', 25, 26, 'MODEL_SUFFIX', 'BODY', '/temperature', FALSE, 12, 'SET', 1, NULL);
+            INSERT INTO request_diagnostic_patch_conflict VALUES
+                (8, 25, 26, 'MODEL_SUFFIX', 25, 27, 'MODEL_SUFFIX', 'BODY',
+                 '/a', FALSE, 2, '/a/b', FALSE, 4, 'LOWER_ANCESTOR_OF_HIGHER');
+            INSERT INTO request_diagnostic_truncation VALUES
+                (9, 256, 9, 8, 1, 1, 0, 0);
+            INSERT INTO request_evidence_envelope_receipt
+                (request_id, request_record_id, schema_version, content_sha256,
+                 diagnostic_event_count, persisted_at)
+            VALUES ('{REQUEST_ID}', 42, 2, '{DIGEST}', 9, 230);
+            "#
+        ))
+        .expect("valid RequestRecord, diagnostics, and receipt v2 should insert");
+}
+
+fn insert_r42_shape_evidence(connection: &mut impl SimpleConnection) {
+    connection
+        .batch_execute(&format!(
+            r#"
+            INSERT INTO request_record (
+                record_id, request_id, api_key_id, api_key_name, api_key_prefix,
+                api_key_last4, operation, downstream_protocol, stream_mode,
+                downstream_method, status, terminal_stage, visibility,
+                received_at, completed_at, persisted_at, total_duration_ms
+            ) VALUES (
+                43, '{REQUEST_ID}', 1, 'R4.3 key', 'cyde', 'last',
+                'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET', 'SUCCESS',
+                'downstream_send', 'headers_committed', 300, 325, 330, 25
+            );
+            INSERT INTO request_evidence_envelope_receipt
+            VALUES ('{REQUEST_ID}', 43, 1, '{DIGEST}', 330);
+            "#
+        ))
+        .expect("down-migrated empty R4.2 evidence shape should accept receipt v1");
+}
+
+fn assert_configuration_preserved_sqlite(connection: &mut SqliteConnection) {
+    for table in [
+        "manager_credential",
+        "manager_auth_instance",
+        "manager_totp_recovery_code",
+        "api_key",
+        "provider",
+        "provider_api_key",
+        "upstream_source",
+        "model",
+        "model_source_binding",
+        "api_key_acl_rule",
+        "request_patch_variant",
+        "request_patch_rule",
+        "cost_catalogs",
+        "cost_catalog_versions",
+    ] {
+        assert_eq!(
+            count_sqlite(
+                connection,
+                &format!("SELECT COUNT(*) AS count FROM {table}")
+            ),
+            1,
+            "SQLite R4.3 migration must preserve {table}"
+        );
+    }
+    assert_eq!(
+        count_sqlite(
+            connection,
+            "SELECT COUNT(*) AS count FROM cost_catalog_versions WHERE id = 11 AND first_used_at = 777"
+        ),
+        1
+    );
+}
+
+fn assert_configuration_preserved_postgres(connection: &mut PgConnection) {
+    for table in [
+        "manager_credential",
+        "manager_auth_instance",
+        "manager_totp_recovery_code",
+        "api_key",
+        "provider",
+        "provider_api_key",
+        "upstream_source",
+        "model",
+        "model_source_binding",
+        "api_key_acl_rule",
+        "request_patch_variant",
+        "request_patch_rule",
+        "cost_catalogs",
+        "cost_catalog_versions",
+    ] {
+        assert_eq!(
+            count_postgres(
+                connection,
+                &format!("SELECT COUNT(*) AS count FROM {table}")
+            ),
+            1,
+            "PostgreSQL R4.3 migration must preserve {table}"
+        );
+    }
+    assert_eq!(
+        count_postgres(
+            connection,
+            "SELECT COUNT(*) AS count FROM cost_catalog_versions WHERE id = 11 AND first_used_at = 777"
+        ),
+        1
+    );
+}
+
+fn assert_cleared_sqlite(connection: &mut SqliteConnection) {
+    for table in [
+        "request_record",
+        "request_evidence_envelope_receipt",
+        "metric_ingested_request_record",
+        "metric_request_rollup_minute",
+        "metric_http_status_rollup_minute",
+        "metric_cost_rollup_minute",
+        "api_key_rollup_daily",
+        "api_key_rollup_monthly",
+    ] {
+        assert_eq!(
+            count_sqlite(
+                connection,
+                &format!("SELECT COUNT(*) AS count FROM {table}")
+            ),
+            0,
+            "SQLite R4.3 migration must clear {table}"
+        );
+    }
+}
+
+fn assert_cleared_postgres(connection: &mut PgConnection) {
+    for table in [
+        "request_record",
+        "request_evidence_envelope_receipt",
+        "metric_ingested_request_record",
+        "metric_request_rollup_minute",
+        "metric_http_status_rollup_minute",
+        "metric_cost_rollup_minute",
+        "api_key_rollup_daily",
+        "api_key_rollup_monthly",
+    ] {
+        assert_eq!(
+            count_postgres(
+                connection,
+                &format!("SELECT COUNT(*) AS count FROM {table}")
+            ),
+            0,
+            "PostgreSQL R4.3 migration must clear {table}"
+        );
+    }
+}
+
+fn assert_sqlite_schema(connection: &mut SqliteConnection) {
+    for table in DIAGNOSTIC_TABLES {
+        assert_eq!(
+            count_sqlite(
+                connection,
+                &format!(
+                    "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = '{table}'"
+                )
+            ),
+            1,
+            "missing SQLite table {table}"
+        );
+    }
+    assert_eq!(
+        count_sqlite(
+            connection,
+            "SELECT COUNT(*) AS count FROM pragma_table_info('request_evidence_envelope_receipt')"
+        ),
+        6
+    );
+    assert_eq!(
+        count_sqlite(
+            connection,
+            "SELECT COUNT(*) AS count FROM sqlite_master
+             WHERE type = 'trigger' AND name LIKE 'reject_request_diagnostic_%_update'"
+        ),
+        10
+    );
+    assert_eq!(
+        count_sqlite(
+            connection,
+            "SELECT COUNT(*) AS count FROM sqlite_master
+             WHERE type = 'trigger' AND name LIKE 'validate_request_diagnostic_%_kind'"
+        ),
+        9
+    );
+}
+
+fn assert_postgres_schema(connection: &mut PgConnection) {
+    for table in DIAGNOSTIC_TABLES {
+        assert_eq!(
+            count_postgres(
+                connection,
+                &format!(
+                    "SELECT COUNT(*) AS count FROM information_schema.tables
+                     WHERE table_schema = current_schema() AND table_name = '{table}'"
+                )
+            ),
+            1,
+            "missing PostgreSQL table {table}"
+        );
+    }
+    assert_eq!(
+        count_postgres(
+            connection,
+            "SELECT COUNT(*) AS count FROM information_schema.columns
+             WHERE table_schema = current_schema()
+               AND table_name = 'request_evidence_envelope_receipt'"
+        ),
+        6
+    );
+    assert_eq!(
+        count_postgres(
+            connection,
+            "SELECT COUNT(*) AS count FROM pg_trigger
+             WHERE NOT tgisinternal AND tgname LIKE 'reject_request_diagnostic_%_update'"
+        ),
+        10
+    );
+    assert_eq!(
+        count_postgres(
+            connection,
+            "SELECT COUNT(*) AS count FROM pg_trigger
+             WHERE NOT tgisinternal AND tgname LIKE 'validate_request_diagnostic_%_kind'"
+        ),
+        9
+    );
+}
+
+fn assert_negative_contracts(connection: &mut impl SimpleConnection) {
+    for invalid in [
+        format!(
+            "INSERT INTO request_diagnostic_event VALUES
+             (20, '{REQUEST_ID}', 42, 0, 'SOURCE', 'capability', 'SOURCE_SELECTED', 1, 0, 'event', FALSE, 5)"
+        ),
+        format!(
+            "INSERT INTO request_diagnostic_event VALUES
+             (20, '{REQUEST_ID}', 42, 10, 'SOURCE', 'capability', 'ACL_ALLOWED', 1, 0, 'event', FALSE, 5)"
+        ),
+        format!(
+            "INSERT INTO request_evidence_envelope_receipt VALUES
+             ('8f1cc9e5-12f7-45eb-a020-71a0b742fef8', 42, 1, '{DIGEST}', 0, 1)"
+        ),
+    ] {
+        assert!(
+            connection.batch_execute(&invalid).is_err(),
+            "invalid parent/receipt contract should fail: {invalid}"
+        );
+    }
+
+    connection
+        .batch_execute(&format!(
+            r#"
+            INSERT INTO request_diagnostic_event VALUES
+                (20, '{REQUEST_ID}', 42, 10, 'SOURCE', 'capability', 'SOURCE_SELECTED', 1, 10, 'event', FALSE, 5),
+                (21, '{REQUEST_ID}', 42, 11, 'API_KEY_ACL', 'authentication', 'ACL_ALLOWED', 1, 11, 'event', FALSE, 5),
+                (22, '{REQUEST_ID}', 42, 12, 'API_KEY_GOVERNANCE', 'governance', 'GOVERNANCE_ADMITTED', 1, 12, 'event', FALSE, 5),
+                (23, '{REQUEST_ID}', 42, 13, 'PROVIDER_KEY', 'materialize', 'PROVIDER_KEY_SELECTION_FAILED', 1, 13, 'event', FALSE, 5),
+                (24, '{REQUEST_ID}', 42, 14, 'REQUEST_PATCH', 'patch', 'PATCH_EVALUATED', 1, 14, 'event', FALSE, 5),
+                (25, '{REQUEST_ID}', 42, 15, 'REQUEST_PATCH', 'patch', 'PATCH_LAYER', 1, 15, 'event', FALSE, 5),
+                (26, '{REQUEST_ID}', 42, 16, 'REQUEST_PATCH', 'patch', 'PATCH_RULE_APPLIED', 1, 16, 'event', FALSE, 5),
+                (27, '{REQUEST_ID}', 42, 17, 'REQUEST_PATCH', 'patch', 'PATCH_CONFLICT', 1, 17, 'event', FALSE, 5),
+                (28, '{REQUEST_ID}', 42, 18, 'EVIDENCE', 'patch', 'COLLECTION_TRUNCATED', 1, 18, 'event', FALSE, 5);
+            "#
+        ))
+        .expect("negative-test parents should insert");
+
+    for invalid in [
+        "INSERT INTO request_diagnostic_source VALUES (20, TRUE, 'INHERIT_ALL', 'OPENAI', 'PROTOCOL_MATCH', NULL, NULL, 1, 1, 1)",
+        "INSERT INTO request_diagnostic_acl VALUES (21, TRUE, 'DEFAULT', 'ALLOW', 1, 'MODEL')",
+        "INSERT INTO request_diagnostic_governance VALUES (22, 'ADMITTED', 'RPM', NULL, NULL, NULL, NULL, NULL)",
+        "INSERT INTO request_diagnostic_provider_key VALUES (23, FALSE, 'QUEUE', 1, NULL, 'NO_ENABLED_KEY')",
+        "INSERT INTO request_diagnostic_patch_evaluation VALUES (24, 22, 23, NULL, NULL, NULL, TRUE, 0, 0, 0, 0, 'CONFLICT')",
+        "INSERT INTO request_diagnostic_patch_layer VALUES (25, 25, 'SOURCE_BASE', 'DORMANT', 0, FALSE, FALSE)",
+        "INSERT INTO request_diagnostic_patch_rule VALUES (26, 'APPLIED', 25, 26, 'MODEL_SUFFIX', 'BODY', '/x', FALSE, 2, 'SET', NULL, NULL)",
+        "INSERT INTO request_diagnostic_patch_conflict VALUES (27, 25, 26, 'MODEL_SUFFIX', 25, 27, 'MODEL_SUFFIX', 'HEADER', '/a', FALSE, 2, '/a/b', FALSE, 4, 'LOWER_ANCESTOR_OF_HIGHER')",
+        "INSERT INTO request_diagnostic_truncation VALUES (28, 256, 8, 8, 0, 0, 0, 0)",
+        "INSERT INTO request_diagnostic_source VALUES (21, TRUE, 'INHERIT_ALL', 'OPENAI', 'PROTOCOL_MATCH', NULL, 22, 1, 1, 1)",
+    ] {
+        assert!(
+            connection.batch_execute(invalid).is_err(),
+            "invalid detail contract should fail: {invalid}"
+        );
+    }
+}
+
+fn assert_immutable_and_cascade_sqlite(connection: &mut SqliteConnection) {
+    for table in DIAGNOSTIC_TABLES {
+        assert!(
+            connection
+                .batch_execute(&format!("UPDATE {table} SET event_id = event_id"))
+                .is_err(),
+            "SQLite {table} update must be rejected"
+        );
+    }
+    connection
+        .batch_execute("DELETE FROM request_record WHERE record_id = 42")
+        .expect("SQLite RequestRecord cascade should succeed");
+    for table in DIAGNOSTIC_TABLES {
+        assert_eq!(
+            count_sqlite(
+                connection,
+                &format!("SELECT COUNT(*) AS count FROM {table}")
+            ),
+            0,
+            "SQLite cascade must clear {table}"
+        );
+    }
+    assert_eq!(
+        count_sqlite(
+            connection,
+            "SELECT COUNT(*) AS count FROM request_evidence_envelope_receipt"
+        ),
+        0
+    );
+}
+
+fn assert_immutable_and_cascade_postgres(connection: &mut PgConnection) {
+    for table in DIAGNOSTIC_TABLES {
+        assert!(
+            connection
+                .batch_execute(&format!("UPDATE {table} SET event_id = event_id"))
+                .is_err(),
+            "PostgreSQL {table} update must be rejected"
+        );
+    }
+    connection
+        .batch_execute("DELETE FROM request_record WHERE record_id = 42")
+        .expect("PostgreSQL RequestRecord cascade should succeed");
+    for table in DIAGNOSTIC_TABLES {
+        assert_eq!(
+            count_postgres(
+                connection,
+                &format!("SELECT COUNT(*) AS count FROM {table}")
+            ),
+            0,
+            "PostgreSQL cascade must clear {table}"
+        );
+    }
+    assert_eq!(
+        count_postgres(
+            connection,
+            "SELECT COUNT(*) AS count FROM request_evidence_envelope_receipt"
+        ),
+        0
+    );
+}
+
+#[test]
+fn sqlite_r43_clean_populated_constraints_cascade_and_up_down_up_are_exact() {
+    let (_clean_temp, mut clean) = open_test_sqlite_connection("r43-clean.sqlite");
+    super::run_sqlite_migrations(&mut clean).expect("clean SQLite R4.3 chain should run");
+    assert_sqlite_schema(&mut clean);
+
+    let (_temp_dir, mut connection) = open_test_sqlite_connection("r43-populated.sqlite");
+    let r43 = migrate_sqlite_to_before_r43(&mut connection);
+    seed_sqlite_r42_state(&mut connection);
+    connection
+        .run_migration(r43.as_ref())
+        .expect("R4.3 SQLite migration should run");
+    assert_sqlite_schema(&mut connection);
+    assert_configuration_preserved_sqlite(&mut connection);
+    assert_cleared_sqlite(&mut connection);
+
+    insert_record_and_diagnostics(&mut connection);
+    assert_negative_contracts(&mut connection);
+    assert_immutable_and_cascade_sqlite(&mut connection);
+
+    connection
+        .revert_last_migration(SQLITE_UPGRADE_MIGRATIONS)
+        .expect("R4.3 SQLite down migration should run");
+    assert_eq!(
+        count_sqlite(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM pragma_table_info('request_evidence_envelope_receipt')"
+        ),
+        5
+    );
+    assert_eq!(
+        count_sqlite(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM request_record"
+        ),
+        0,
+        "R4.3 down must restore an empty R4.2 evidence shape"
+    );
+    assert_configuration_preserved_sqlite(&mut connection);
+    insert_r42_shape_evidence(&mut connection);
+    connection
+        .run_pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
+        .expect("R4.3 SQLite re-upgrade should run");
+    assert_sqlite_schema(&mut connection);
+    assert_cleared_sqlite(&mut connection);
+    assert_configuration_preserved_sqlite(&mut connection);
+}
+
+#[test]
+fn sqlite_r43_failed_cutover_rolls_back_destructive_deletes_and_v1_receipt_drop() {
+    let (_temp_dir, mut connection) = open_test_sqlite_connection("r43-rollback.sqlite");
+    let r43 = migrate_sqlite_to_before_r43(&mut connection);
+    seed_sqlite_r42_state(&mut connection);
+    connection
+        .batch_execute("CREATE TABLE request_diagnostic_event (sentinel INTEGER)")
+        .expect("conflicting SQLite sentinel should create");
+
+    assert!(connection.run_migration(r43.as_ref()).is_err());
+    assert_eq!(
+        count_sqlite(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM request_record"
+        ),
+        1
+    );
+    assert_eq!(
+        count_sqlite(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM request_evidence_envelope_receipt"
+        ),
+        1
+    );
+    assert_eq!(
+        count_sqlite(
+            &mut connection,
+            "SELECT COUNT(*) AS count FROM pragma_table_info('request_evidence_envelope_receipt')"
+        ),
+        5
+    );
+    assert_configuration_preserved_sqlite(&mut connection);
+}
+
+#[test]
+fn r43_migrations_use_only_relational_typed_diagnostic_storage() {
+    for (name, migration) in [
+        (
+            "SQLite up",
+            include_str!(
+                "../../migrations/sqlite/2026-08-19-120000_core_diagnostic_timeline/up.sql"
+            ),
+        ),
+        (
+            "PostgreSQL up",
+            include_str!(
+                "../../migrations/postgres/2026-08-19-120000_core_diagnostic_timeline/up.sql"
+            ),
+        ),
+    ] {
+        for forbidden in ["context_json", "details_json", "payload_json", "JSONB"] {
+            assert!(
+                !migration
+                    .to_ascii_uppercase()
+                    .contains(&forbidden.to_ascii_uppercase()),
+                "{name} contains forbidden storage {forbidden}"
+            );
+        }
+        for table in DIAGNOSTIC_TABLES {
+            assert!(
+                migration.contains(&format!("CREATE TABLE {table}")),
+                "{name} missing {table}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the dedicated PostgreSQL 17 CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL database"]
+fn postgres_r43_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact() {
+    let database_url = env::var(POSTGRES_URL_ENV)
+        .unwrap_or_else(|_| panic!("{POSTGRES_URL_ENV} must be configured"));
+    let mut connection = PgConnection::establish(&database_url)
+        .expect("dedicated PostgreSQL R4.3 database should be reachable");
+    let database_name = diesel::sql_query("SELECT current_database()::text AS value")
+        .get_result::<TextRow>(&mut connection)
+        .expect("PostgreSQL database name should query")
+        .value;
+    assert_eq!(database_name, POSTGRES_DATABASE);
+    let version = diesel::sql_query("SELECT current_setting('server_version_num') AS value")
+        .get_result::<TextRow>(&mut connection)
+        .expect("PostgreSQL version should query")
+        .value
+        .parse::<u32>()
+        .expect("PostgreSQL version should be numeric");
+    assert!(
+        (170_000..180_000).contains(&version),
+        "PostgreSQL 17 required"
+    );
+
+    connection
+        .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .expect("dedicated PostgreSQL schema should reset");
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        run_postgres_migrations(&mut connection)
+            .expect("clean PostgreSQL baseline plus R4.3 should run");
+        assert_postgres_schema(&mut connection);
+
+        connection
+            .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+            .expect("PostgreSQL populated phase should reset");
+        let r43 = migrate_postgres_to_before_r43(&mut connection);
+        seed_postgres_r42_state(&mut connection);
+        connection
+            .run_migration(r43.as_ref())
+            .expect("R4.3 PostgreSQL migration should run");
+        assert_postgres_schema(&mut connection);
+        assert_configuration_preserved_postgres(&mut connection);
+        assert_cleared_postgres(&mut connection);
+        insert_record_and_diagnostics(&mut connection);
+        assert_negative_contracts(&mut connection);
+        assert_immutable_and_cascade_postgres(&mut connection);
+
+        connection
+            .revert_last_migration(POSTGRES_UPGRADE_MIGRATIONS)
+            .expect("R4.3 PostgreSQL down migration should run");
+        assert_eq!(
+            count_postgres(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM information_schema.columns
+                 WHERE table_schema = current_schema()
+                   AND table_name = 'request_evidence_envelope_receipt'"
+            ),
+            5
+        );
+        assert_eq!(
+            count_postgres(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM request_record"
+            ),
+            0,
+            "R4.3 down must restore an empty R4.2 evidence shape"
+        );
+        assert_configuration_preserved_postgres(&mut connection);
+        insert_r42_shape_evidence(&mut connection);
+        connection
+            .run_pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
+            .expect("R4.3 PostgreSQL re-upgrade should run");
+        assert_postgres_schema(&mut connection);
+        assert_cleared_postgres(&mut connection);
+        assert_configuration_preserved_postgres(&mut connection);
+
+        connection
+            .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+            .expect("PostgreSQL rollback phase should reset");
+        let r43 = migrate_postgres_to_before_r43(&mut connection);
+        seed_postgres_r42_state(&mut connection);
+        connection
+            .batch_execute("CREATE TABLE request_diagnostic_event (sentinel INTEGER)")
+            .expect("conflicting PostgreSQL sentinel should create");
+        assert!(connection.run_migration(r43.as_ref()).is_err());
+        assert_eq!(
+            count_postgres(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM request_record"
+            ),
+            1
+        );
+        assert_eq!(
+            count_postgres(
+                &mut connection,
+                "SELECT COUNT(*) AS count FROM request_evidence_envelope_receipt"
+            ),
+            1
+        );
+        assert_configuration_preserved_postgres(&mut connection);
+    }));
+    connection
+        .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .expect("dedicated PostgreSQL schema should clean up");
+    if let Err(payload) = result {
+        resume_unwind(payload);
+    }
+}

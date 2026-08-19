@@ -12,6 +12,10 @@ import type {
 import type { RecordFilters } from "../types";
 
 export const DEFAULT_RECORD_LIMIT = 50;
+export const RECORD_TABS = ["overview", "timeline", "patch"] as const;
+export type RecordTab = (typeof RECORD_TABS)[number];
+
+const RECORD_TAB_SET = new Set<RecordTab>(RECORD_TABS);
 
 export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   request_id: "",
@@ -184,7 +188,7 @@ export interface ParsedRecordRouteState {
   cursor: string;
   limit: number;
   selectedRequestId: string;
-  recordTab: "overview";
+  recordTab: RecordTab;
   invalidRecordTab: boolean;
 }
 
@@ -193,6 +197,8 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
     getSingleRecordQueryValue(query[ROUTE_FILTER_KEYS[key]]);
   const rawLimit = Number(getSingleRecordQueryValue(query.limit));
   const rawTab = getSingleRecordQueryValue(query.record_tab);
+  const selectedRequestId = getSingleRecordQueryValue(query.request_id).trim();
+  const validRecordTab = RECORD_TAB_SET.has(rawTab as RecordTab);
 
   return {
     filters: {
@@ -232,9 +238,11 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 200
         ? rawLimit
         : DEFAULT_RECORD_LIMIT,
-    selectedRequestId: getSingleRecordQueryValue(query.request_id).trim(),
-    recordTab: "overview",
-    invalidRecordTab: rawTab !== "" && rawTab !== "overview",
+    selectedRequestId,
+    recordTab:
+      selectedRequestId && validRecordTab ? (rawTab as RecordTab) : "overview",
+    invalidRecordTab:
+      rawTab !== "" && (!selectedRequestId || !validRecordTab),
   };
 };
 
@@ -333,3 +341,19 @@ export const buildClosedRecordQuery = (current: LocationQuery): LocationQueryRaw
   delete query.record_tab;
   return query;
 };
+
+export const buildRecordTabQuery = (
+  current: LocationQuery,
+  tab: RecordTab,
+): LocationQueryRaw => {
+  const query: LocationQueryRaw = { ...current };
+  if (getSingleRecordQueryValue(current.request_id).trim()) {
+    query.record_tab = tab;
+  } else {
+    delete query.record_tab;
+  }
+  return query;
+};
+
+export const recordTabRequiresDiagnostics = (tab: RecordTab) =>
+  tab === "timeline" || tab === "patch";

@@ -32,14 +32,20 @@
       </div>
     </div>
 
-    <RecordOverviewDrawer
+    <RecordDetailDrawer
       :open="Boolean(selectedRequestId)"
       :request-id="selectedRequestId"
-      :loading="detail.loading.value"
-      :error="detail.error.value"
+      :active-tab="activeRecordTab"
+      :detail-loading="detail.loading.value"
+      :detail-error="detail.error.value"
       :record="detail.record.value"
+      :diagnostics-loading="diagnostics.loading.value"
+      :diagnostics-error="diagnostics.error.value"
+      :diagnostics="diagnostics.diagnostics.value"
       @close="closeRecord"
-      @retry="detail.retry"
+      @update-tab="changeRecordTab"
+      @retry-detail="detail.retry"
+      @retry-diagnostics="diagnostics.retry"
     />
   </div>
 </template>
@@ -50,17 +56,21 @@ import { useI18n } from "vue-i18n";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
 import * as recordService from "@/services/records";
+import RecordDetailDrawer from "./components/RecordDetailDrawer.vue";
 import RecordFilters from "./components/RecordFilters.vue";
-import RecordOverviewDrawer from "./components/RecordOverviewDrawer.vue";
 import RecordTable from "./components/RecordTable.vue";
 import { useRecordDetail } from "./composables/useRecordDetail";
+import { useRecordDiagnostics } from "./composables/useRecordDiagnostics";
 import { useRecordList } from "./composables/useRecordList";
 import {
   DEFAULT_RECORD_FILTERS,
   buildClosedRecordQuery,
   buildOpenRecordLocation,
+  buildRecordTabQuery,
   mergeRecordFiltersIntoQuery,
   parseRecordRouteState,
+  recordTabRequiresDiagnostics,
+  type RecordTab,
 } from "./composables/useRecordQuery";
 import type { RecordFilters as RecordFilterState } from "./types";
 
@@ -71,6 +81,7 @@ const listScrollElement = ref<HTMLElement | null>(null);
 const filterPanelOpen = ref(false);
 const advancedFiltersOpen = ref(false);
 const selectedRequestId = ref("");
+const activeRecordTab = ref<RecordTab>("overview");
 const ready = ref(false);
 const draftFilters = reactive<RecordFilterState>({ ...DEFAULT_RECORD_FILTERS });
 
@@ -87,6 +98,7 @@ const {
   store,
 } = list;
 const detail = useRecordDetail(t, recordService);
+const diagnostics = useRecordDiagnostics(t, recordService);
 
 const restoreScroll = async () => {
   await nextTick();
@@ -113,18 +125,28 @@ const applyRouteState = async () => {
   Object.assign(draftFilters, parsed.filters);
   const previousRequestId = selectedRequestId.value;
   selectedRequestId.value = parsed.selectedRequestId;
+  activeRecordTab.value = parsed.recordTab;
   let detailRequest: Promise<void> | undefined;
+  let diagnosticsRequest: Promise<void> | undefined;
   if (parsed.selectedRequestId && parsed.selectedRequestId !== previousRequestId) {
+    diagnostics.reset();
     detailRequest = detail.load(parsed.selectedRequestId);
   } else if (!parsed.selectedRequestId && previousRequestId) {
     detail.reset();
+    diagnostics.reset();
     await restoreScroll();
+  }
+  if (
+    parsed.selectedRequestId &&
+    recordTabRequiresDiagnostics(parsed.recordTab)
+  ) {
+    diagnosticsRequest = diagnostics.load(parsed.selectedRequestId);
   }
 
   const listRequest = !matchesCache(parsed.filters, parsed.cursor, parsed.limit)
     ? loadFirst(parsed.filters, parsed.cursor, parsed.limit)
     : undefined;
-  await Promise.all([detailRequest, listRequest]);
+  await Promise.all([detailRequest, diagnosticsRequest, listRequest]);
 };
 
 const updateDraftFilter = (key: keyof RecordFilterState, value: string) => {
@@ -154,6 +176,7 @@ const openRecord = async (requestId: string) => {
 };
 
 const closeRecord = async () => {
+  diagnostics.reset();
   const historyState = (globalThis.history?.state || {}) as Record<string, unknown>;
   if (historyState.requestRecordDrawerFromList === true) {
     router.back();
@@ -161,6 +184,11 @@ const closeRecord = async () => {
   }
   await router.replace({ query: buildClosedRecordQuery(route.query) });
   await restoreScroll();
+};
+
+const changeRecordTab = async (tab: RecordTab) => {
+  if (tab === activeRecordTab.value) return;
+  await router.replace({ query: buildRecordTabQuery(route.query, tab) });
 };
 
 const retryList = () => {

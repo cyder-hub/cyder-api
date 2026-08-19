@@ -229,6 +229,13 @@ pub enum RequestPatchExplainStatus {
     Dormant,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub enum RequestPatchTargetRelation {
+    Equal,
+    LowerAncestorOfHigher,
+    LowerDescendantOfHigher,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheRequestPatchRule {
     pub id: i64,
@@ -302,21 +309,27 @@ impl From<CacheResolvedRequestPatch> for RuntimeResolvedRequestPatch {
 pub struct RuntimeRequestPatchConflict {
     pub placement: RequestPatchPlacement,
     pub lower_priority_source: RequestPatchSource,
+    pub lower_priority_rule_id: i64,
     pub higher_priority_source: RequestPatchSource,
+    pub higher_priority_rule_id: i64,
     pub lower_priority_target: String,
     pub higher_priority_target: String,
+    pub target_relation: RequestPatchTargetRelation,
     pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheRequestPatchConflict {
     pub lower_priority_variant_id: i64,
+    pub lower_priority_rule_id: i64,
     pub higher_priority_variant_id: i64,
+    pub higher_priority_rule_id: i64,
     pub lower_priority_origin: RequestPatchVariantOrigin,
     pub higher_priority_origin: RequestPatchVariantOrigin,
     pub placement: RequestPatchPlacement,
     pub lower_priority_target: String,
     pub higher_priority_target: String,
+    pub target_relation: RequestPatchTargetRelation,
     pub reason: String,
 }
 

@@ -6,10 +6,16 @@ use reqwest::header::AUTHORIZATION;
 use super::{ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, error::ProxyLogLevel};
 use crate::{
     database::api_key::{ApiKey, hash_api_key},
-    service::app_state::{AppState, AppStoreError},
-    service::cache::types::{CacheApiKey, CacheModel, CacheProvider},
-    service::runtime::{ApiKeyGovernanceAdmissionError, ApiKeyRequestLease},
-    utils::acl::ACL_EVALUATOR,
+    service::{
+        app_state::{AppState, AppStoreError},
+        cache::types::{CacheApiKey, CacheModel, CacheProvider},
+        request_evidence::{
+            DiagnosticDetailV1, GovernanceDimensionV1, GovernanceFailedDetailV1,
+            GovernanceFailureKindV1, GovernanceRejectedDetailV1, RequestEvidenceHandle,
+        },
+        runtime::{ApiKeyGovernanceAdmissionError, ApiKeyRequestLease},
+    },
+    utils::acl::{ACL_EVALUATOR, AclDecision},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,45 +197,155 @@ pub(crate) fn evaluate_access_control(
     api_key: &CacheApiKey,
     provider: &CacheProvider,
     model: &CacheModel,
-) -> Result<(), String> {
-    ACL_EVALUATOR
-        .authorize(
-            &api_key.name,
-            &api_key.default_action,
-            &api_key.acl_rules,
-            provider.id,
-            model.id,
-        )
-        .map(|_| ())
+) -> AclDecision {
+    ACL_EVALUATOR.evaluate(
+        &api_key.name,
+        &api_key.default_action,
+        &api_key.acl_rules,
+        provider.id,
+        model.id,
+    )
 }
 
-pub async fn check_access_control(
-    api_key: &CacheApiKey,
-    provider: &CacheProvider,
-    model: &CacheModel,
-    _app_state: &Arc<AppState>,
-) -> Result<(), ProxyError> {
-    if let Err(reason) = evaluate_access_control(api_key, provider, model) {
-        return Err(governance_error(
-            ProxyErrorCode::PermissionError,
-            format!("Access denied by api key access control: {}", reason,),
-        ));
-    }
-
-    Ok(())
-}
-
+#[cfg(test)]
 pub async fn admit_api_key_request(
     app_state: &Arc<AppState>,
     api_key: &CacheApiKey,
+) -> Result<Option<ApiKeyRequestLease>, ProxyError> {
+    app_state
+        .api_key_governance
+        .try_begin_api_key_request(api_key)
+        .await
+        .map_err(|error| api_key_governance_error_to_proxy_error(api_key, error))
+}
+
+pub async fn admit_api_key_request_with_evidence(
+    app_state: &Arc<AppState>,
+    api_key: &CacheApiKey,
+    evidence: &RequestEvidenceHandle,
 ) -> Result<Option<ApiKeyRequestLease>, ProxyError> {
     match app_state
         .api_key_governance
         .try_begin_api_key_request(api_key)
         .await
     {
-        Ok(guard) => Ok(guard),
-        Err(error) => Err(api_key_governance_error_to_proxy_error(api_key, error)),
+        Ok(guard) => {
+            record_governance_diagnostic(evidence, DiagnosticDetailV1::GovernanceAdmitted);
+            Ok(guard)
+        }
+        Err(error) => {
+            record_governance_diagnostic(evidence, governance_diagnostic_detail(&error));
+            Err(api_key_governance_error_to_proxy_error(api_key, error))
+        }
+    }
+}
+
+fn duration_millis_saturated(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
+fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> DiagnosticDetailV1 {
+    let rejected = match error {
+        ApiKeyGovernanceAdmissionError::Internal(_) => {
+            return DiagnosticDetailV1::GovernanceFailed(GovernanceFailedDetailV1 {
+                failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
+            });
+        }
+        ApiKeyGovernanceAdmissionError::RateLimited {
+            limit,
+            current,
+            retry_after,
+        } => GovernanceRejectedDetailV1 {
+            dimension: GovernanceDimensionV1::Rpm,
+            limit: i64::from(*limit),
+            observed: i64::from(*current),
+            currency: None,
+            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
+        },
+        ApiKeyGovernanceAdmissionError::ConcurrencyLimited { limit, current } => {
+            GovernanceRejectedDetailV1 {
+                dimension: GovernanceDimensionV1::Concurrency,
+                limit: i64::from(*limit),
+                observed: i64::from(*current),
+                currency: None,
+                retry_after_ms: None,
+            }
+        }
+        ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded {
+            limit,
+            current,
+            retry_after,
+        } => GovernanceRejectedDetailV1 {
+            dimension: GovernanceDimensionV1::DailyRequests,
+            limit: *limit,
+            observed: *current,
+            currency: None,
+            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
+        },
+        ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
+            limit,
+            current,
+            retry_after,
+        } => GovernanceRejectedDetailV1 {
+            dimension: GovernanceDimensionV1::DailyTokens,
+            limit: *limit,
+            observed: *current,
+            currency: None,
+            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
+        },
+        ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
+            limit,
+            current,
+            retry_after,
+        } => GovernanceRejectedDetailV1 {
+            dimension: GovernanceDimensionV1::MonthlyTokens,
+            limit: *limit,
+            observed: *current,
+            currency: None,
+            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
+        },
+        ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
+            currency,
+            limit_nanos,
+            current_nanos,
+            retry_after,
+        } => GovernanceRejectedDetailV1 {
+            dimension: GovernanceDimensionV1::DailyBudget,
+            limit: *limit_nanos,
+            observed: *current_nanos,
+            currency: Some(currency.trim().to_ascii_uppercase()),
+            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
+        },
+        ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
+            currency,
+            limit_nanos,
+            current_nanos,
+            retry_after,
+        } => GovernanceRejectedDetailV1 {
+            dimension: GovernanceDimensionV1::MonthlyBudget,
+            limit: *limit_nanos,
+            observed: *current_nanos,
+            currency: Some(currency.trim().to_ascii_uppercase()),
+            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
+        },
+    };
+    DiagnosticDetailV1::GovernanceRejected(rejected)
+}
+
+fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV1) {
+    let kind = detail.kind().as_str();
+    match evidence.record_diagnostic(ExecutionStage::Governance, detail) {
+        Ok(true) => {}
+        Ok(false) => crate::warn_event!(
+            "persistence.request_diagnostic_not_recorded",
+            event_kind = kind,
+            reason = "collector_rejected_or_full",
+        ),
+        Err(error) => crate::error_event!(
+            "persistence.request_diagnostic_invalid",
+            event_kind = kind,
+            error = error.to_string(),
+        ),
     }
 }
 
@@ -486,8 +602,8 @@ fn classify_inactive_api_key_row(row: &ApiKey) -> Result<(), ProxyError> {
 mod tests {
     use super::{
         ApiKeyPosition, ProxyErrorCode, api_key_governance_error_to_proxy_error,
-        check_system_api_key, classify_inactive_api_key_row, governance_error,
-        parse_anthropic_api_key_from_headers,
+        check_system_api_key, classify_inactive_api_key_row, governance_diagnostic_detail,
+        governance_error, parse_anthropic_api_key_from_headers,
     };
     use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
     use chrono::Utc;
@@ -496,11 +612,17 @@ mod tests {
     use crate::config::SecretEncryptionConfig;
     use crate::database::TestDatabase;
     use crate::database::api_key::{ApiKey, CreateApiKeyPayload};
-    use crate::schema::enum_def::Action;
+    use crate::schema::enum_def::{Action, ExecutionStage};
     use crate::service::admin::AdminServices;
     use crate::service::app_state::create_test_app_state;
     use crate::service::secret_encryption::SecretEncryptionService;
-    use crate::service::{cache::types::CacheApiKey, runtime::ApiKeyGovernanceAdmissionError};
+    use crate::service::{
+        cache::types::CacheApiKey,
+        request_evidence::{
+            DiagnosticCollectorV1, DiagnosticDetailV1, GovernanceDimensionV1, RequestRecordId,
+        },
+        runtime::ApiKeyGovernanceAdmissionError,
+    };
 
     fn governance_cache_api_key() -> CacheApiKey {
         CacheApiKey {
@@ -589,6 +711,142 @@ mod tests {
             None,
             "ACL rejection is a configuration fact, not a recovery timer"
         );
+    }
+
+    #[test]
+    fn governance_diagnostic_mapping_covers_all_dimensions_without_message_parsing() {
+        let retry = Duration::from_millis(1_500);
+        let cases = [
+            (
+                ApiKeyGovernanceAdmissionError::RateLimited {
+                    limit: 10,
+                    current: 11,
+                    retry_after: retry,
+                },
+                GovernanceDimensionV1::Rpm,
+                10,
+                11,
+                None,
+                Some(1_500),
+            ),
+            (
+                ApiKeyGovernanceAdmissionError::ConcurrencyLimited {
+                    limit: 2,
+                    current: 2,
+                },
+                GovernanceDimensionV1::Concurrency,
+                2,
+                2,
+                None,
+                None,
+            ),
+            (
+                ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded {
+                    limit: 100,
+                    current: 100,
+                    retry_after: retry,
+                },
+                GovernanceDimensionV1::DailyRequests,
+                100,
+                100,
+                None,
+                Some(1_500),
+            ),
+            (
+                ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
+                    limit: 200,
+                    current: 201,
+                    retry_after: retry,
+                },
+                GovernanceDimensionV1::DailyTokens,
+                200,
+                201,
+                None,
+                Some(1_500),
+            ),
+            (
+                ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
+                    limit: 300,
+                    current: 301,
+                    retry_after: retry,
+                },
+                GovernanceDimensionV1::MonthlyTokens,
+                300,
+                301,
+                None,
+                Some(1_500),
+            ),
+            (
+                ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
+                    currency: " usd ".to_string(),
+                    limit_nanos: 400,
+                    current_nanos: 401,
+                    retry_after: retry,
+                },
+                GovernanceDimensionV1::DailyBudget,
+                400,
+                401,
+                Some("USD"),
+                Some(1_500),
+            ),
+            (
+                ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
+                    currency: "eur".to_string(),
+                    limit_nanos: 500,
+                    current_nanos: 501,
+                    retry_after: retry,
+                },
+                GovernanceDimensionV1::MonthlyBudget,
+                500,
+                501,
+                Some("EUR"),
+                Some(1_500),
+            ),
+        ];
+
+        for (error, dimension, limit, observed, currency, retry_after_ms) in cases {
+            let mapped = governance_diagnostic_detail(&error);
+            let mut collector = DiagnosticCollectorV1::new(
+                RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
+                    .expect("test request ID should be valid"),
+            );
+            assert!(
+                collector
+                    .try_record(ExecutionStage::Governance, 0, mapped.clone())
+                    .expect("mapped governance detail should satisfy the sealed contract")
+            );
+            let DiagnosticDetailV1::GovernanceRejected(detail) = mapped else {
+                panic!("admission rejection must map to GovernanceRejected")
+            };
+            assert_eq!(detail.dimension, dimension);
+            assert_eq!(detail.limit, limit);
+            assert_eq!(detail.observed, observed);
+            assert_eq!(detail.currency.as_deref(), currency);
+            assert_eq!(detail.retry_after_ms, retry_after_ms);
+        }
+    }
+
+    #[test]
+    fn governance_internal_failure_maps_to_stable_kind_without_raw_message() {
+        const PRIVATE_MESSAGE: &str = "redis://secret@example.invalid/private";
+        let detail = governance_diagnostic_detail(&ApiKeyGovernanceAdmissionError::Internal(
+            PRIVATE_MESSAGE.to_string(),
+        ));
+        let mut collector = DiagnosticCollectorV1::new(
+            RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
+                .expect("test request ID should be valid"),
+        );
+        assert!(
+            collector
+                .try_record(ExecutionStage::Governance, 0, detail.clone())
+                .expect("mapped governance failure should satisfy the sealed contract")
+        );
+
+        assert!(matches!(detail, DiagnosticDetailV1::GovernanceFailed(_)));
+        let serialized =
+            serde_json::to_string(&detail).expect("diagnostic detail should serialize");
+        assert!(!serialized.contains(PRIVATE_MESSAGE));
+        assert!(serialized.contains("RUNTIME_STATE_UNAVAILABLE"));
     }
 
     #[test]

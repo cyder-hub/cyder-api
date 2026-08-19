@@ -30,6 +30,28 @@ impl SourceSelectionReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceSelectionMode {
+    InheritAll,
+    Explicit,
+}
+
+impl SourceSelectionMode {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::InheritAll => "inherit_all",
+            Self::Explicit => "explicit",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSelectionCounts {
+    pub total_count: u32,
+    pub eligible_count: u32,
+    pub protocol_match_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceSelectionFailure {
     InvalidModeBindingState,
     BindingProviderMismatch,
@@ -73,19 +95,33 @@ pub struct SourceSelectionTraceEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSelectionError {
     pub failure: SourceSelectionFailure,
+    pub mode: Option<SourceSelectionMode>,
+    pub counts: SourceSelectionCounts,
     pub trace: Vec<SourceSelectionTraceEntry>,
 }
 
 impl SourceSelectionError {
-    fn new(failure: SourceSelectionFailure, trace: Vec<SourceSelectionTraceEntry>) -> Self {
-        Self { failure, trace }
+    fn new(
+        failure: SourceSelectionFailure,
+        mode: Option<SourceSelectionMode>,
+        counts: SourceSelectionCounts,
+        trace: Vec<SourceSelectionTraceEntry>,
+    ) -> Self {
+        Self {
+            failure,
+            mode,
+            counts,
+            trace,
+        }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceSelection {
     pub source: CacheUpstreamSource,
+    pub mode: SourceSelectionMode,
     pub reason: SourceSelectionReason,
+    pub counts: SourceSelectionCounts,
     pub transform_required: bool,
     pub trace: Vec<SourceSelectionTraceEntry>,
 }
@@ -123,32 +159,51 @@ pub fn select_source_with_sources(
     sources: &[CacheUpstreamSource],
 ) -> Result<SourceSelection, SourceSelectionError> {
     let mut trace = Vec::new();
+    let desired_family = downstream_wire_family(downstream_protocol);
+    let inventory_counts = source_selection_counts(sources.iter(), desired_family);
+    let mode = match model.source_selection_mode.as_str() {
+        "INHERIT_ALL" => Some(SourceSelectionMode::InheritAll),
+        "EXPLICIT" => Some(SourceSelectionMode::Explicit),
+        _ => None,
+    };
 
     if model.provider_id != provider.id {
         return Err(SourceSelectionError::new(
             SourceSelectionFailure::BindingProviderMismatch,
+            mode,
+            inventory_counts,
             trace,
         ));
     }
 
-    let mode = model.source_selection_mode.as_str();
-    if mode != "INHERIT_ALL" && mode != "EXPLICIT" {
+    let Some(mode) = mode else {
         return Err(SourceSelectionError::new(
             SourceSelectionFailure::InvalidModeBindingState,
+            None,
+            inventory_counts,
+            trace,
+        ));
+    };
+
+    if let Err(failure) = validate_source_inventory(sources) {
+        return Err(SourceSelectionError::new(
+            failure,
+            Some(mode),
+            inventory_counts,
             trace,
         ));
     }
-
-    validate_source_inventory(sources, &mut trace)?;
     let source_by_id = sources
         .iter()
         .map(|source| (source.id, source))
         .collect::<HashMap<_, _>>();
 
-    let declared = if mode == "INHERIT_ALL" {
+    let declared = if mode == SourceSelectionMode::InheritAll {
         if !model.source_bindings.is_empty() {
             return Err(SourceSelectionError::new(
                 SourceSelectionFailure::InvalidModeBindingState,
+                Some(mode),
+                inventory_counts,
                 trace,
             ));
         }
@@ -161,6 +216,8 @@ pub fn select_source_with_sources(
             });
             return Err(SourceSelectionError::new(
                 SourceSelectionFailure::ExplicitEmpty,
+                Some(mode),
+                SourceSelectionCounts::default(),
                 trace,
             ));
         }
@@ -172,6 +229,8 @@ pub fn select_source_with_sources(
             if !binding_ids.insert(binding.source_id) {
                 return Err(SourceSelectionError::new(
                     SourceSelectionFailure::DuplicateSource,
+                    Some(mode),
+                    source_selection_counts(declared.iter().copied(), desired_family),
                     trace,
                 ));
             }
@@ -181,6 +240,8 @@ pub fn select_source_with_sources(
             let Some(source) = source_by_id.get(&binding.source_id).copied() else {
                 return Err(SourceSelectionError::new(
                     SourceSelectionFailure::BindingSourceMissing,
+                    Some(mode),
+                    source_selection_counts(declared.iter().copied(), desired_family),
                     trace,
                 ));
             };
@@ -189,6 +250,8 @@ pub fn select_source_with_sources(
         if default_count > 1 {
             return Err(SourceSelectionError::new(
                 SourceSelectionFailure::DuplicateDefault,
+                Some(mode),
+                source_selection_counts(declared.iter().copied(), desired_family),
                 trace,
             ));
         }
@@ -197,11 +260,10 @@ pub fn select_source_with_sources(
 
     let declared_ids = declared.iter().map(|source| source.id).collect::<Vec<_>>();
     trace.push(SourceSelectionTraceEntry {
-        key: format!("declared_{}", mode.to_ascii_lowercase()),
+        key: format!("declared_{}", mode.as_key()),
         source_ids: declared_ids,
     });
 
-    let desired_family = downstream_wire_family(downstream_protocol);
     let enabled = declared
         .iter()
         .filter(|source| source.is_enabled)
@@ -212,6 +274,7 @@ pub fn select_source_with_sources(
         .filter(|source| upstream_wire_family(source) == desired_family)
         .copied()
         .collect::<Vec<_>>();
+    let counts = source_selection_counts(declared.iter().copied(), desired_family);
 
     if let [source] = exact.as_slice() {
         trace.push(SourceSelectionTraceEntry {
@@ -220,13 +283,17 @@ pub fn select_source_with_sources(
         });
         return Ok(selection(
             source,
+            mode,
             SourceSelectionReason::ProtocolMatch,
+            counts,
             trace,
         ));
     }
     if exact.len() > 1 {
         return Err(SourceSelectionError::new(
             SourceSelectionFailure::InvalidModeBindingState,
+            Some(mode),
+            counts,
             trace,
         ));
     }
@@ -243,7 +310,7 @@ pub fn select_source_with_sources(
         });
     }
 
-    if mode == "INHERIT_ALL" {
+    if mode == SourceSelectionMode::InheritAll {
         let defaults = declared
             .iter()
             .filter(|source| source.is_default)
@@ -251,9 +318,11 @@ pub fn select_source_with_sources(
             .collect::<Vec<_>>();
         return select_default(
             defaults,
+            mode,
             SourceSelectionReason::ProviderDefaultTransform,
             SourceSelectionFailure::ProviderDefaultMissing,
             SourceSelectionFailure::ProviderDefaultUnavailable,
+            counts,
             trace,
         );
     }
@@ -273,6 +342,8 @@ pub fn select_source_with_sources(
         });
         return Err(SourceSelectionError::new(
             SourceSelectionFailure::ModelDefaultMissing,
+            Some(mode),
+            counts,
             trace,
         ));
     }
@@ -282,26 +353,24 @@ pub fn select_source_with_sources(
         .collect::<Vec<_>>();
     select_default(
         defaults,
+        mode,
         SourceSelectionReason::ModelDefaultTransform,
         SourceSelectionFailure::ModelDefaultMissing,
         SourceSelectionFailure::ModelDefaultUnavailable,
+        counts,
         trace,
     )
 }
 
 fn validate_source_inventory(
     sources: &[CacheUpstreamSource],
-    trace: &mut Vec<SourceSelectionTraceEntry>,
-) -> Result<(), SourceSelectionError> {
+) -> Result<(), SourceSelectionFailure> {
     let mut ids = HashSet::new();
     let mut family_counts = HashMap::<UpstreamProtocol, usize>::new();
     let mut default_count = 0usize;
     for source in sources {
         if !ids.insert(source.id) {
-            return Err(SourceSelectionError::new(
-                SourceSelectionFailure::DuplicateSource,
-                trace.clone(),
-            ));
+            return Err(SourceSelectionFailure::DuplicateSource);
         }
         *family_counts
             .entry(upstream_wire_family(source))
@@ -311,25 +380,21 @@ fn validate_source_inventory(
         }
     }
     if family_counts.values().any(|count| *count > 1) {
-        return Err(SourceSelectionError::new(
-            SourceSelectionFailure::InvalidModeBindingState,
-            trace.clone(),
-        ));
+        return Err(SourceSelectionFailure::InvalidModeBindingState);
     }
     if default_count > 1 {
-        return Err(SourceSelectionError::new(
-            SourceSelectionFailure::DuplicateDefault,
-            trace.clone(),
-        ));
+        return Err(SourceSelectionFailure::DuplicateDefault);
     }
     Ok(())
 }
 
 fn select_default(
     defaults: Vec<&CacheUpstreamSource>,
+    mode: SourceSelectionMode,
     reason: SourceSelectionReason,
     missing_failure: SourceSelectionFailure,
     unavailable_failure: SourceSelectionFailure,
+    counts: SourceSelectionCounts,
     mut trace: Vec<SourceSelectionTraceEntry>,
 ) -> Result<SourceSelection, SourceSelectionError> {
     match defaults.as_slice() {
@@ -338,35 +403,72 @@ fn select_default(
                 key: reason.as_key().to_string(),
                 source_ids: vec![source.id],
             });
-            Ok(selection(source, reason, trace))
+            Ok(selection(source, mode, reason, counts, trace))
         }
         [] => {
             trace.push(SourceSelectionTraceEntry {
                 key: missing_failure.as_key().to_string(),
                 source_ids: Vec::new(),
             });
-            Err(SourceSelectionError::new(missing_failure, trace))
+            Err(SourceSelectionError::new(
+                missing_failure,
+                Some(mode),
+                counts,
+                trace,
+            ))
         }
         sources => {
             trace.push(SourceSelectionTraceEntry {
                 key: unavailable_failure.as_key().to_string(),
                 source_ids: sources.iter().map(|source| source.id).collect(),
             });
-            Err(SourceSelectionError::new(unavailable_failure, trace))
+            Err(SourceSelectionError::new(
+                unavailable_failure,
+                Some(mode),
+                counts,
+                trace,
+            ))
         }
     }
 }
 
 fn selection(
     source: &CacheUpstreamSource,
+    mode: SourceSelectionMode,
     reason: SourceSelectionReason,
+    counts: SourceSelectionCounts,
     trace: Vec<SourceSelectionTraceEntry>,
 ) -> SourceSelection {
     SourceSelection {
         source: source.clone(),
+        mode,
         reason,
+        counts,
         transform_required: reason.transform_required(),
         trace,
+    }
+}
+
+fn source_selection_counts<'a>(
+    sources: impl IntoIterator<Item = &'a CacheUpstreamSource>,
+    desired_family: UpstreamProtocol,
+) -> SourceSelectionCounts {
+    let mut total_count = 0_usize;
+    let mut eligible_count = 0_usize;
+    let mut protocol_match_count = 0_usize;
+    for source in sources {
+        total_count = total_count.saturating_add(1);
+        if source.is_enabled {
+            eligible_count = eligible_count.saturating_add(1);
+            if upstream_wire_family(source) == desired_family {
+                protocol_match_count = protocol_match_count.saturating_add(1);
+            }
+        }
+    }
+    SourceSelectionCounts {
+        total_count: u32::try_from(total_count).unwrap_or(u32::MAX),
+        eligible_count: u32::try_from(eligible_count).unwrap_or(u32::MAX),
+        protocol_match_count: u32::try_from(protocol_match_count).unwrap_or(u32::MAX),
     }
 }
 
@@ -449,7 +551,16 @@ mod tests {
         )
         .expect("exact source should be selected");
         assert_eq!(selected.source.id, 2);
+        assert_eq!(selected.mode, SourceSelectionMode::InheritAll);
         assert_eq!(selected.reason, SourceSelectionReason::ProtocolMatch);
+        assert_eq!(
+            selected.counts,
+            SourceSelectionCounts {
+                total_count: 2,
+                eligible_count: 2,
+                protocol_match_count: 1,
+            }
+        );
     }
 
     #[test]
@@ -471,6 +582,15 @@ mod tests {
             selected.failure,
             SourceSelectionFailure::ModelDefaultUnavailable
         );
+        assert_eq!(selected.mode, Some(SourceSelectionMode::Explicit));
+        assert_eq!(
+            selected.counts,
+            SourceSelectionCounts {
+                total_count: 2,
+                eligible_count: 1,
+                protocol_match_count: 0,
+            }
+        );
     }
 
     #[test]
@@ -483,6 +603,8 @@ mod tests {
         )
         .expect_err("explicit empty must be rejected");
         assert_eq!(empty.failure, SourceSelectionFailure::ExplicitEmpty);
+        assert_eq!(empty.mode, Some(SourceSelectionMode::Explicit));
+        assert_eq!(empty.counts, SourceSelectionCounts::default());
 
         let singleton = select_source(
             &provider,
@@ -493,6 +615,14 @@ mod tests {
         assert_eq!(
             singleton.failure,
             SourceSelectionFailure::ModelDefaultMissing
+        );
+        assert_eq!(
+            singleton.counts,
+            SourceSelectionCounts {
+                total_count: 1,
+                eligible_count: 1,
+                protocol_match_count: 0,
+            }
         );
     }
 
@@ -620,6 +750,8 @@ mod tests {
             invalid_mode.failure,
             SourceSelectionFailure::InvalidModeBindingState
         );
+        assert_eq!(invalid_mode.mode, None);
+        assert_eq!(invalid_mode.counts.total_count, 1);
 
         let duplicate_default = select_source(
             &provider(vec![

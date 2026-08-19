@@ -14,5 +14,6 @@ pub use backend::{
 };
 pub use provider_key_selection::{
     GroupItemSelectionStrategy, MemoryProviderKeyCursorStore, ProviderKeyCursorStore,
-    ProviderKeySelector, RedisProviderKeyCursorStore,
+    ProviderKeySelectionFailure, ProviderKeySelectionOutcome, ProviderKeySelector,
+    RedisProviderKeyCursorStore,
 };

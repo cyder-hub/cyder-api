@@ -1,6 +1,7 @@
 import { request } from "./http";
 import { buildRecordListQuery } from "./query";
 import type {
+  RequestDiagnosticTimeline,
   RequestRecordDetail,
   RequestRecordListPage,
   RequestRecordListParams,
@@ -20,5 +21,13 @@ export function getRequestRecordDetail(
 ): Promise<RequestRecordDetail> {
   return request.get(
     `/ai/manager/api/request-records/${encodeURIComponent(requestId)}`,
+  );
+}
+
+export function getRequestRecordDiagnostics(
+  requestId: string,
+): Promise<RequestDiagnosticTimeline> {
+  return request.get(
+    `/ai/manager/api/request-records/${encodeURIComponent(requestId)}/diagnostics`,
   );
 }

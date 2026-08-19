@@ -317,7 +317,179 @@ diesel::table! {
         request_record_id -> Int8,
         schema_version -> Int4,
         content_sha256 -> Text,
+        diagnostic_event_count -> Int4,
         persisted_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::ExecutionStageMapping;
+    use diesel::sql_types::{Bool, Int4, Int8, Text};
+
+    request_diagnostic_event (event_id) {
+        event_id -> Int8,
+        request_id -> Text,
+        request_record_id -> Int8,
+        sequence -> Int4,
+        scope -> Text,
+        stage -> ExecutionStageMapping,
+        kind -> Text,
+        event_schema_version -> Int4,
+        occurred_after_ms -> Int8,
+        summary -> Text,
+        summary_truncated -> Bool,
+        summary_original_bytes -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::DownstreamProtocolMapping;
+    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+
+    request_diagnostic_source (event_id) {
+        event_id -> Int8,
+        selected -> Bool,
+        selection_mode -> Text,
+        downstream_protocol -> DownstreamProtocolMapping,
+        selection_reason -> Nullable<Text>,
+        selection_failure -> Nullable<Text>,
+        source_id -> Nullable<Int8>,
+        total_count -> Int8,
+        eligible_count -> Int8,
+        protocol_match_count -> Int8,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+
+    request_diagnostic_acl (event_id) {
+        event_id -> Int8,
+        allowed -> Bool,
+        decision_origin -> Text,
+        effect -> Text,
+        rule_id -> Nullable<Int8>,
+        rule_scope -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Nullable, Text};
+
+    request_diagnostic_governance (event_id) {
+        event_id -> Int8,
+        decision -> Text,
+        dimension -> Nullable<Text>,
+        limit_value -> Nullable<Int8>,
+        observed_value -> Nullable<Int8>,
+        currency -> Nullable<Text>,
+        retry_after_ms -> Nullable<Int8>,
+        failure_kind -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+
+    request_diagnostic_provider_key (event_id) {
+        event_id -> Int8,
+        selected -> Bool,
+        strategy -> Text,
+        eligible_count -> Int8,
+        provider_key_id -> Nullable<Int8>,
+        failure_kind -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+
+    request_diagnostic_patch_evaluation (event_id) {
+        event_id -> Int8,
+        source_id -> Int8,
+        model_id -> Nullable<Int8>,
+        suffix -> Nullable<Text>,
+        suffix_truncated -> Nullable<Bool>,
+        suffix_original_bytes -> Nullable<Int8>,
+        executable -> Bool,
+        relevant_layer_count -> Int8,
+        applied_count -> Int8,
+        overridden_count -> Int8,
+        conflict_count -> Int8,
+        failure_kind -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Bool, Int8, Text};
+
+    request_diagnostic_patch_layer (event_id) {
+        event_id -> Int8,
+        variant_id -> Int8,
+        origin -> Text,
+        status -> Text,
+        rule_count -> Int8,
+        enabled -> Bool,
+        tombstone -> Bool,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::RequestPatchOperationMapping;
+    use crate::schema::enum_def::RequestPatchPlacementMapping;
+    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+
+    request_diagnostic_patch_rule (event_id) {
+        event_id -> Int8,
+        disposition -> Text,
+        variant_id -> Int8,
+        rule_id -> Int8,
+        origin -> Text,
+        placement -> RequestPatchPlacementMapping,
+        target -> Text,
+        target_truncated -> Bool,
+        target_original_bytes -> Int8,
+        action -> RequestPatchOperationMapping,
+        application_order -> Nullable<Int8>,
+        effective_rule_id -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::RequestPatchPlacementMapping;
+    use diesel::sql_types::{Bool, Int8, Text};
+
+    request_diagnostic_patch_conflict (event_id) {
+        event_id -> Int8,
+        lower_variant_id -> Int8,
+        lower_rule_id -> Int8,
+        lower_origin -> Text,
+        higher_variant_id -> Int8,
+        higher_rule_id -> Int8,
+        higher_origin -> Text,
+        placement -> RequestPatchPlacementMapping,
+        lower_target -> Text,
+        lower_target_truncated -> Bool,
+        lower_target_original_bytes -> Int8,
+        higher_target -> Text,
+        higher_target_truncated -> Bool,
+        higher_target_original_bytes -> Int8,
+        target_relation -> Text,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::Int8;
+
+    request_diagnostic_truncation (event_id) {
+        event_id -> Int8,
+        event_limit -> Int8,
+        observed -> Int8,
+        recorded -> Int8,
+        omitted -> Int8,
+        omitted_applied -> Int8,
+        omitted_overridden -> Int8,
+        omitted_conflict -> Int8,
     }
 }
 
@@ -501,6 +673,16 @@ diesel::joinable!(model_source_binding -> upstream_source (source_id));
 diesel::joinable!(manager_totp_recovery_code -> manager_credential (manager_id));
 diesel::joinable!(metric_ingested_request_record -> request_record (request_record_id));
 diesel::joinable!(provider_api_key -> provider (provider_id));
+diesel::joinable!(request_diagnostic_acl -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_event -> request_record (request_record_id));
+diesel::joinable!(request_diagnostic_governance -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_patch_conflict -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_patch_evaluation -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_patch_layer -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_patch_rule -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_provider_key -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_source -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_truncation -> request_diagnostic_event (event_id));
 diesel::joinable!(request_patch_rule -> request_patch_variant (variant_id));
 diesel::joinable!(request_patch_variant -> model (model_id));
 diesel::joinable!(request_patch_variant -> upstream_source (source_id));
@@ -525,6 +707,16 @@ diesel::allow_tables_to_appear_in_same_query!(
     model_source_binding,
     provider,
     provider_api_key,
+    request_diagnostic_acl,
+    request_diagnostic_event,
+    request_diagnostic_governance,
+    request_diagnostic_patch_conflict,
+    request_diagnostic_patch_evaluation,
+    request_diagnostic_patch_layer,
+    request_diagnostic_patch_rule,
+    request_diagnostic_provider_key,
+    request_diagnostic_source,
+    request_diagnostic_truncation,
     request_patch_variant,
     request_evidence_envelope_receipt,
     request_record,

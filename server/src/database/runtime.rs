@@ -798,6 +798,86 @@ fn now_ms() -> i64 {
 }
 
 macro_rules! db_execute {
+    (
+        $connection:ident as $conn:ident,
+        models($postgres_models:ident, $sqlite_models:ident),
+        $block:block
+    ) => {{
+        match $connection {
+            $crate::database::runtime::RuntimeConnection::Postgres($conn) => {
+                #[allow(unused_imports)]
+                use _postgres_model::*;
+                #[allow(unused_imports)]
+                use diesel::prelude::*;
+                #[allow(unused_imports)]
+                use $crate::database::_postgres_schema::*;
+                #[allow(unused_imports)]
+                use $postgres_models::*;
+                $block
+            }
+            $crate::database::runtime::RuntimeConnection::Sqlite($conn) => {
+                #[allow(unused_imports)]
+                use _sqlite_model::*;
+                #[allow(unused_imports)]
+                use diesel::prelude::*;
+                #[allow(unused_imports)]
+                use $crate::database::_sqlite_schema::*;
+                #[allow(unused_imports)]
+                use $sqlite_models::*;
+                $block
+            }
+        }
+    }};
+    (
+        $connection:ident as $conn:ident,
+        models($postgres_models:ident, $sqlite_models:ident),
+        insert_rows($insert_rows:ident),
+        $block:block
+    ) => {{
+        match $connection {
+            $crate::database::runtime::RuntimeConnection::Postgres($conn) => {
+                #[allow(unused_imports)]
+                use _postgres_model::*;
+                #[allow(unused_imports)]
+                use diesel::prelude::*;
+                #[allow(unused_imports)]
+                use $crate::database::_postgres_schema::*;
+                #[allow(unused_imports)]
+                use $postgres_models::*;
+                macro_rules! $insert_rows {
+                    ($insert_connection:expr, $table:expr, $rows:expr) => {{
+                        let query = diesel::insert_into($table).values($rows);
+                        diesel_async::RunQueryDsl::execute(query, $insert_connection).await?
+                    }};
+                }
+                $block
+            }
+            $crate::database::runtime::RuntimeConnection::Sqlite($conn) => {
+                #[allow(unused_imports)]
+                use _sqlite_model::*;
+                #[allow(unused_imports)]
+                use diesel::prelude::*;
+                #[allow(unused_imports)]
+                use $crate::database::_sqlite_schema::*;
+                #[allow(unused_imports)]
+                use $sqlite_models::*;
+                macro_rules! $insert_rows {
+                    ($insert_connection:expr, $table:expr, $rows:expr) => {{
+                        let mut inserted = 0_usize;
+                        for row in $rows {
+                            let query = diesel::insert_into($table).values(row);
+                            inserted = inserted.saturating_add(
+                                diesel_async::RunQueryDsl::execute(query, $insert_connection)
+                                    .await?,
+                            );
+                        }
+                        inserted
+                    }};
+                }
+                $block
+            }
+        }
+    }};
     ($connection:ident as $conn:ident, no_models, $block:block) => {{
         match $connection {
             $crate::database::runtime::RuntimeConnection::Postgres($conn) => {

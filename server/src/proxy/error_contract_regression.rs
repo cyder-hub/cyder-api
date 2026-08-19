@@ -20,7 +20,7 @@ use super::{
 use crate::{
     config::ClientIdentityConfig,
     controller::handle_404,
-    database::api_key::UpdateApiKeyMetadataPayload,
+    database::{api_key::UpdateApiKeyMetadataPayload, request_record::RequestRecordRepository},
     ingress::client_identity::ClientIdentityResolver,
     schema::enum_def::{DownstreamProtocol, RequestRecordStatus},
     service::{
@@ -686,6 +686,43 @@ fn retry_after_uses_exact_producer_facts() {
                 record.status == RequestRecordStatus::Error
                     && record.error_code.as_deref() == Some("rate_limit_error")
             }));
+            let admitted_record = records
+                .iter()
+                .find(|record| record.status == RequestRecordStatus::Success)
+                .expect("one request should be admitted");
+            let admitted_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &admitted_record.request_id,
+            )
+            .await
+            .expect("admitted governance diagnostics should persist");
+            assert_eq!(admitted_diagnostics.governance.len(), 1);
+            assert_eq!(admitted_diagnostics.governance[0].decision, "ADMITTED");
+            assert!(admitted_diagnostics.governance[0].dimension.is_none());
+            assert!(admitted_diagnostics.governance[0].limit_value.is_none());
+            assert!(admitted_diagnostics.governance[0].observed_value.is_none());
+            assert!(admitted_diagnostics.governance[0].currency.is_none());
+            assert!(admitted_diagnostics.governance[0].retry_after_ms.is_none());
+
+            let rejected_record = records
+                .iter()
+                .find(|record| record.error_code.as_deref() == Some("rate_limit_error"))
+                .expect("one request should be rate limited");
+            let rejected_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database,
+                &rejected_record.request_id,
+            )
+            .await
+            .expect("rejected governance diagnostics should persist");
+            assert_eq!(rejected_diagnostics.governance.len(), 1);
+            let governance = &rejected_diagnostics.governance[0];
+            assert_eq!(governance.decision, "REJECTED");
+            assert_eq!(governance.dimension.as_deref(), Some("RPM"));
+            assert_eq!(governance.limit_value, Some(1));
+            assert_eq!(governance.observed_value, Some(1));
+            assert!(governance.currency.is_none());
+            assert!(governance.retry_after_ms.is_some_and(|value| value > 0));
+            assert!(governance.failure_kind.is_none());
             upstream.shutdown().await;
         });
     }

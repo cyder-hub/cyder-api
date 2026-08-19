@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::{
     proxy::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
-        auth::{admit_api_key_request, check_access_control},
+        auth::admit_api_key_request_with_evidence,
         cancellation::ProxyCancellationContext,
         logging::{TransformLogStage, log_transform_failure, log_transform_summary},
         request_context::ProxyRequestContext,
@@ -21,23 +21,30 @@ use crate::{
                 materialize_generation_request, materialize_utility_request,
                 preflight_generation_request,
             },
-            request_patch::resolve_runtime_request_patch_trace,
+            request_patch::{
+                record_runtime_request_patch_diagnostics, resolve_runtime_request_patch_trace,
+            },
             route_resolver::ExecutionPlan,
             transport::send_materialized_request,
         },
         util::get_cost_catalog_version,
         utility::{UtilityOperation, UtilityResponseKind, validate_utility_target},
     },
-    schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProtocol},
+    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
         app_state::AppState,
         cache::types::CacheApiKey,
         provider_credential::{
-            ProviderCredentialError, materialize_selected_provider_credential,
-            select_provider_credential,
+            ProviderCredentialError, ProviderCredentialSelectionOutcome,
+            materialize_selected_provider_credential, select_provider_credential,
         },
         provider_http::normalize_provider_base_url,
-        request_evidence::{ProviderKeySnapshot, normalize_url},
+        request_evidence::{
+            DiagnosticDetailV1, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
+            ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, ProviderKeySnapshot,
+            RequestEvidenceHandle, normalize_url,
+        },
+        runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
         upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
     },
 };
@@ -53,15 +60,6 @@ pub(in crate::proxy) enum RequestExecutionKind {
         operation: UtilityOperation,
         data: Value,
     },
-}
-
-impl RequestExecutionKind {
-    fn required_model_kind(&self) -> ModelKind {
-        match self {
-            Self::Generation { .. } => ModelKind::Chat,
-            Self::Utility { operation, .. } => operation.required_model_kind(),
-        }
-    }
 }
 
 pub(in crate::proxy) struct RequestExecutionInput {
@@ -102,6 +100,52 @@ fn provider_credential_proxy_error(error: ProviderCredentialError) -> ProxyError
     )
 }
 
+fn provider_key_selection_strategy(
+    strategy: GroupItemSelectionStrategy,
+) -> ProviderKeySelectionStrategyV1 {
+    match strategy {
+        GroupItemSelectionStrategy::Queue => ProviderKeySelectionStrategyV1::Queue,
+        GroupItemSelectionStrategy::Random => ProviderKeySelectionStrategyV1::Random,
+    }
+}
+
+fn provider_key_selection_failure(
+    failure: ProviderKeySelectionFailure,
+) -> ProviderKeySelectionFailureV1 {
+    match failure {
+        ProviderKeySelectionFailure::NoEnabledKey => ProviderKeySelectionFailureV1::NoEnabledKey,
+        ProviderKeySelectionFailure::RuntimeStateUnavailable => {
+            ProviderKeySelectionFailureV1::RuntimeStateUnavailable
+        }
+    }
+}
+
+fn provider_key_selection_error(failure: ProviderKeySelectionFailure) -> ProviderCredentialError {
+    match failure {
+        ProviderKeySelectionFailure::NoEnabledKey => ProviderCredentialError::NoEnabledCredential,
+        ProviderKeySelectionFailure::RuntimeStateUnavailable => {
+            ProviderCredentialError::RuntimeStateUnavailable
+        }
+    }
+}
+
+fn record_provider_key_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV1) {
+    let kind = detail.kind().as_str();
+    match evidence.record_diagnostic(ExecutionStage::Materialize, detail) {
+        Ok(true) => {}
+        Ok(false) => crate::warn_event!(
+            "persistence.request_diagnostic_not_recorded",
+            event_kind = kind,
+            reason = "collector_rejected_or_full",
+        ),
+        Err(error) => crate::error_event!(
+            "persistence.request_diagnostic_invalid",
+            event_kind = kind,
+            error = error.to_string(),
+        ),
+    }
+}
+
 fn source_operation_proxy_error(
     operation: UpstreamOperation,
     error: SourceOperationError,
@@ -126,20 +170,6 @@ fn source_operation_proxy_error(
     ProxyError::gateway(
         code,
         stage,
-        ResponseVisibility::NotVisible,
-        Some(message.clone()),
-        message,
-    )
-}
-
-fn model_kind_proxy_error(actual: ModelKind, required: ModelKind) -> ProxyError {
-    let message = format!(
-        "Model kind {:?} cannot execute an operation that requires {:?}.",
-        actual, required
-    );
-    ProxyError::gateway(
-        ProxyErrorCode::UnsupportedCapabilityError,
-        ExecutionStage::Capability,
         ResponseVisibility::NotVisible,
         Some(message.clone()),
         message,
@@ -199,23 +229,7 @@ pub(in crate::proxy) async fn execute_request(
         selection_reason: target.selection_reason,
     });
 
-    if let Err(error) =
-        check_access_control(&api_key, &target.provider, &target.model, &app_state).await
-    {
-        return fail_before_send(&app_state, evidence_context, error).await;
-    }
-
     cancellation.set_stage(ExecutionStage::Capability);
-    let required_model_kind = kind.required_model_kind();
-    if target.model.model_kind != required_model_kind {
-        return fail_before_send(
-            &app_state,
-            evidence_context,
-            model_kind_proxy_error(target.model.model_kind, required_model_kind),
-        )
-        .await;
-    }
-
     if let RequestExecutionKind::Utility { operation, .. } = &kind {
         if operation.response_kind() == UtilityResponseKind::GeminiCountTokens {
             evidence_context.cost_catalog_id = None;
@@ -360,6 +374,15 @@ pub(in crate::proxy) async fn execute_request(
             request_patch_trace.explain.len() >= request_patch_trace.applied_rules.len(),
             "frozen Request Patch explain snapshot must cover applied Rules"
         );
+        if let Err(error) = record_runtime_request_patch_diagnostics(
+            &request_patch_trace,
+            &evidence_context.evidence,
+        ) {
+            crate::error_event!(
+                "persistence.request_patch_diagnostics_invalid",
+                error = error.to_string(),
+            );
+        }
         if let Some(error) = request_patch_trace
             .execution_error(&target.provider.provider_key, &target.model.model_name)
         {
@@ -451,10 +474,13 @@ pub(in crate::proxy) async fn execute_request(
     } else {
         get_cost_catalog_version(&target.model, &app_state).await
     };
-    let request_lease = match admit_api_key_request(&app_state, &api_key).await {
-        Ok(lease) => lease,
-        Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
-    };
+    let request_lease =
+        match admit_api_key_request_with_evidence(&app_state, &api_key, &evidence_context.evidence)
+            .await
+        {
+            Ok(lease) => lease,
+            Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
+        };
     let mut request_lease = ApiKeyRequestLeaseFinalizer::new(
         &app_state,
         request_lease,
@@ -465,7 +491,40 @@ pub(in crate::proxy) async fn execute_request(
         match select_provider_credential(&target.provider, &target.upstream_source, &app_state)
             .await
         {
-            Ok(credential) => credential,
+            Ok(ProviderCredentialSelectionOutcome::Selected(credential)) => {
+                record_provider_key_diagnostic(
+                    &evidence_context.evidence,
+                    DiagnosticDetailV1::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                        strategy: provider_key_selection_strategy(credential.selection_strategy()),
+                        eligible_count: credential.eligible_count(),
+                        provider_key_id: credential.key_id(),
+                    }),
+                );
+                credential
+            }
+            Ok(ProviderCredentialSelectionOutcome::Failed {
+                strategy,
+                eligible_count,
+                failure,
+            }) => {
+                record_provider_key_diagnostic(
+                    &evidence_context.evidence,
+                    DiagnosticDetailV1::ProviderKeySelectionFailed(
+                        ProviderKeySelectionFailedDetailV1 {
+                            strategy: provider_key_selection_strategy(strategy),
+                            eligible_count,
+                            failure: provider_key_selection_failure(failure),
+                        },
+                    ),
+                );
+                request_lease.release().await;
+                return fail_before_send(
+                    &app_state,
+                    evidence_context,
+                    provider_credential_proxy_error(provider_key_selection_error(failure)),
+                )
+                .await;
+            }
             Err(error) => {
                 request_lease.release().await;
                 return fail_before_send(
@@ -553,10 +612,17 @@ pub(in crate::proxy) async fn execute_request(
 
 #[cfg(test)]
 mod tests {
-    use super::provider_credential_proxy_error;
+    use super::{
+        provider_credential_proxy_error, provider_key_selection_error,
+        provider_key_selection_failure, provider_key_selection_strategy,
+    };
     use crate::{
         proxy::{ExecutionStage, ProxyErrorCode},
-        service::provider_credential::ProviderCredentialError,
+        service::{
+            provider_credential::ProviderCredentialError,
+            request_evidence::{ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1},
+            runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
+        },
     };
 
     #[test]
@@ -582,5 +648,33 @@ mod tests {
             assert_eq!(error.code(), ProxyErrorCode::ProviderConfigurationError);
             assert_eq!(error.stage(), ExecutionStage::Governance);
         }
+    }
+
+    #[test]
+    fn provider_key_selection_facts_map_exhaustively_without_message_parsing() {
+        assert_eq!(
+            provider_key_selection_strategy(GroupItemSelectionStrategy::Queue),
+            ProviderKeySelectionStrategyV1::Queue
+        );
+        assert_eq!(
+            provider_key_selection_strategy(GroupItemSelectionStrategy::Random),
+            ProviderKeySelectionStrategyV1::Random
+        );
+        assert_eq!(
+            provider_key_selection_failure(ProviderKeySelectionFailure::NoEnabledKey),
+            ProviderKeySelectionFailureV1::NoEnabledKey
+        );
+        assert_eq!(
+            provider_key_selection_error(ProviderKeySelectionFailure::NoEnabledKey),
+            ProviderCredentialError::NoEnabledCredential
+        );
+        assert_eq!(
+            provider_key_selection_failure(ProviderKeySelectionFailure::RuntimeStateUnavailable),
+            ProviderKeySelectionFailureV1::RuntimeStateUnavailable
+        );
+        assert_eq!(
+            provider_key_selection_error(ProviderKeySelectionFailure::RuntimeStateUnavailable),
+            ProviderCredentialError::RuntimeStateUnavailable
+        );
     }
 }

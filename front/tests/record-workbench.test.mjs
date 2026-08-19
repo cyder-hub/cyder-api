@@ -11,8 +11,10 @@ import {
   buildClosedRecordQuery,
   buildOpenRecordLocation,
   buildRecordListParams,
+  buildRecordTabQuery,
   mergeRecordFiltersIntoQuery,
   parseRecordRouteState,
+  recordTabRequiresDiagnostics,
 } from "../src/pages/record/composables/useRecordQuery.ts";
 
 const ROOT = new URL("../", import.meta.url);
@@ -71,10 +73,32 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
   assert.deepEqual(buildClosedRecordQuery(open.query), query);
   assert.equal(parseRecordRouteState({ request_id: "direct" }).recordTab, "overview");
   assert.equal(
+    parseRecordRouteState({ request_id: "direct", record_tab: "timeline" })
+      .recordTab,
+    "timeline",
+  );
+  assert.equal(
+    parseRecordRouteState({ request_id: "direct", record_tab: "patch" })
+      .recordTab,
+    "patch",
+  );
+  assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "payload" })
       .invalidRecordTab,
     true,
   );
+  assert.equal(
+    parseRecordRouteState({ record_tab: "timeline" }).invalidRecordTab,
+    true,
+  );
+  assert.deepEqual(
+    buildRecordTabQuery(open.query, "timeline"),
+    { ...open.query, record_tab: "timeline" },
+  );
+  assert.deepEqual(buildRecordTabQuery(query, "patch"), query);
+  assert.equal(recordTabRequiresDiagnostics("overview"), false);
+  assert.equal(recordTabRequiresDiagnostics("timeline"), true);
+  assert.equal(recordTabRequiresDiagnostics("patch"), true);
 });
 
 test("filter application resets cursor while preserving unrelated route state", () => {
@@ -200,10 +224,11 @@ test("Drawer close requests are one-shot until a new open cycle", () => {
   assert.equal(closeCount, 2);
 });
 
-test("Record page implements push/back/replace restoration and responsive Overview-only Drawer", async () => {
-  const [page, drawer] = await Promise.all([
+test("Record page implements push/back/replace restoration and the responsive three-tab Drawer", async () => {
+  const [page, drawer, overview] = await Promise.all([
     readSource("src/pages/record/RecordPage.vue"),
-    readSource("src/pages/record/components/RecordOverviewDrawer.vue"),
+    readSource("src/pages/record/components/RecordDetailDrawer.vue"),
+    readSource("src/pages/record/components/RecordOverviewPanel.vue"),
   ]);
   assert.match(page, /router\.push\(buildOpenRecordLocation/);
   assert.match(page, /requestRecordDrawerFromList === true[\s\S]*router\.back\(\)/);
@@ -215,12 +240,16 @@ test("Record page implements push/back/replace restoration and responsive Overvi
   assert.match(drawer, /100dvh/);
   assert.match(drawer, /@update:open="handleOpenChange"/);
   assert.match(drawer, /@click="requestClose"/);
-  assert.match(drawer, /sectionProps\.fields\.map\(\(field\) =>/);
-  assert.doesNotMatch(drawer, /\(\) =>\s*sectionProps\.fields\?\.map/);
-  assert.doesNotMatch(drawer, /Timeline|Payload|record_tab/);
+  assert.match(drawer, /TabsTrigger value="overview"/);
+  assert.match(drawer, /TabsTrigger value="timeline"/);
+  assert.match(drawer, /TabsTrigger value="patch"/);
+  assert.doesNotMatch(drawer, /payload/i);
+  assert.match(overview, /sectionProps\.fields\.map\(\(detailField\) =>/);
+  assert.doesNotMatch(overview, /\(\) =>\s*sectionProps\.fields\?\.map/);
+  assert.doesNotMatch(overview, /Timeline|Payload|record_tab/);
 });
 
-test("stage-aware and mobile Drawer keys exist in every locale", async () => {
+test("stage-aware and three-tab Drawer keys exist in every locale", async () => {
   const locales = await Promise.all(
     ["en", "zh"].map((locale) =>
       readSource(`src/i18n/locales/${locale}/messages.json`).then(JSON.parse),
@@ -230,6 +259,12 @@ test("stage-aware and mobile Drawer keys exist in every locale", async () => {
     assert.ok(messages.recordPage.cursor.continue);
     assert.ok(messages.recordPage.detail.sections.identity);
     assert.ok(messages.recordPage.detail.sections.cost);
+    assert.ok(messages.recordPage.detail.tabs.overview);
+    assert.ok(messages.recordPage.detail.tabs.timeline);
+    assert.ok(messages.recordPage.detail.tabs.patch);
+    assert.ok(messages.recordPage.diagnostics.lifecycle.synthesized);
+    assert.ok(messages.recordPage.diagnostics.decisions.emptyTitle);
+    assert.ok(messages.recordPage.diagnostics.patch.emptyTitle);
     assert.ok(messages.recordPage.value.notFormedAtStage);
     assert.ok(messages.recordPage.value.unavailable);
   }

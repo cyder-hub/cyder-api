@@ -3,15 +3,48 @@ use crate::service::cache::types::CacheApiKeyAclRule;
 
 pub struct AclEvaluator;
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum AclDecisionOrigin {
+    Rule { rule_id: i64, scope: RuleScope },
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AclDecision {
+    pub effect: Action,
+    pub origin: AclDecisionOrigin,
+}
+
+impl AclDecision {
+    pub fn is_allowed(&self) -> bool {
+        self.effect == Action::Allow
+    }
+
+    pub fn denial_reason(&self, label: &str) -> Option<String> {
+        if self.is_allowed() {
+            return None;
+        }
+        Some(match &self.origin {
+            AclDecisionOrigin::Rule { rule_id, scope } => format!(
+                "request denied by ACL rule (ID: {rule_id}, ApiKey: '{label}', Scope: {scope:?}, Type: {:?})",
+                self.effect
+            ),
+            AclDecisionOrigin::Default => {
+                format!("request denied by default api key ACL action from '{label}'")
+            }
+        })
+    }
+}
+
 impl AclEvaluator {
-    pub fn authorize(
+    pub fn evaluate(
         &self,
         label: &str,
         default_action: &Action,
         rules: &[CacheApiKeyAclRule],
         provider_id: i64,
         model_id: i64,
-    ) -> Result<(), String> {
+    ) -> AclDecision {
         for rule in rules.iter().filter(|rule| rule.is_enabled) {
             let rule_matches = match rule.scope {
                 RuleScope::Model => match rule.model_id {
@@ -45,7 +78,15 @@ impl AclEvaluator {
             }
 
             match rule.effect {
-                Action::Allow => return Ok(()),
+                Action::Allow => {
+                    return AclDecision {
+                        effect: Action::Allow,
+                        origin: AclDecisionOrigin::Rule {
+                            rule_id: rule.id,
+                            scope: rule.scope.clone(),
+                        },
+                    };
+                }
                 Action::Deny => {
                     crate::debug_event!(
                         "acl.request_denied",
@@ -55,16 +96,22 @@ impl AclEvaluator {
                         provider_id = provider_id,
                         model_id = model_id,
                     );
-                    return Err(format!(
-                        "request denied by ACL rule (ID: {}, ApiKey: '{}', Scope: {:?}, Type: {:?})",
-                        rule.id, label, rule.scope, rule.effect
-                    ));
+                    return AclDecision {
+                        effect: Action::Deny,
+                        origin: AclDecisionOrigin::Rule {
+                            rule_id: rule.id,
+                            scope: rule.scope.clone(),
+                        },
+                    };
                 }
             }
         }
 
         match default_action {
-            Action::Allow => Ok(()),
+            Action::Allow => AclDecision {
+                effect: Action::Allow,
+                origin: AclDecisionOrigin::Default,
+            },
             Action::Deny => {
                 crate::debug_event!(
                     "acl.default_deny",
@@ -72,10 +119,10 @@ impl AclEvaluator {
                     provider_id = provider_id,
                     model_id = model_id,
                 );
-                Err(format!(
-                    "request denied by default api key ACL action from '{}'",
-                    label
-                ))
+                AclDecision {
+                    effect: Action::Deny,
+                    origin: AclDecisionOrigin::Default,
+                }
             }
         }
     }
@@ -85,7 +132,7 @@ pub static ACL_EVALUATOR: AclEvaluator = AclEvaluator;
 
 #[cfg(test)]
 mod tests {
-    use super::AclEvaluator;
+    use super::{AclDecisionOrigin, AclEvaluator};
     use crate::schema::enum_def::{Action, RuleScope};
     use crate::service::cache::types::CacheApiKeyAclRule;
 
@@ -134,9 +181,17 @@ mod tests {
             ),
         ];
 
-        let result = evaluator.authorize("test", &Action::Deny, &rules, 1, 11);
+        let result = evaluator.evaluate("test", &Action::Deny, &rules, 1, 11);
 
-        assert!(result.is_ok());
+        assert!(result.is_allowed());
+        assert_eq!(result.effect, Action::Allow);
+        assert_eq!(
+            result.origin,
+            AclDecisionOrigin::Rule {
+                rule_id: 2,
+                scope: RuleScope::Model,
+            }
+        );
     }
 
     #[test]
@@ -152,9 +207,22 @@ mod tests {
             true,
         )];
 
-        let result = evaluator.authorize("test", &Action::Allow, &rules, 1, 999);
+        let result = evaluator.evaluate("test", &Action::Allow, &rules, 1, 999);
 
-        assert!(result.is_err());
+        assert!(!result.is_allowed());
+        assert_eq!(result.effect, Action::Deny);
+        assert_eq!(
+            result.origin,
+            AclDecisionOrigin::Rule {
+                rule_id: 1,
+                scope: RuleScope::Provider,
+            }
+        );
+        assert!(
+            result
+                .denial_reason("test")
+                .is_some_and(|reason| reason.contains("ID: 1"))
+        );
     }
 
     #[test]
@@ -170,16 +238,19 @@ mod tests {
             true,
         )];
 
-        assert!(
-            evaluator
-                .authorize("test", &Action::Deny, &rules, 1, 11)
-                .is_ok()
+        let matching = evaluator.evaluate("test", &Action::Deny, &rules, 1, 11);
+        assert!(matching.is_allowed());
+        assert_eq!(
+            matching.origin,
+            AclDecisionOrigin::Rule {
+                rule_id: 1,
+                scope: RuleScope::Model,
+            }
         );
-        assert!(
-            evaluator
-                .authorize("test", &Action::Deny, &rules, 1, 12)
-                .is_err()
-        );
+
+        let fallback = evaluator.evaluate("test", &Action::Deny, &rules, 1, 12);
+        assert!(!fallback.is_allowed());
+        assert_eq!(fallback.origin, AclDecisionOrigin::Default);
     }
 
     #[test]
@@ -198,8 +269,34 @@ mod tests {
             rule(2, Action::Allow, RuleScope::Model, Some(1), None, 2, true),
         ];
 
-        let result = evaluator.authorize("test", &Action::Deny, &rules, 1, 11);
+        let result = evaluator.evaluate("test", &Action::Deny, &rules, 1, 11);
 
-        assert!(result.is_err());
+        assert!(!result.is_allowed());
+        assert_eq!(result.origin, AclDecisionOrigin::Default);
+        assert_eq!(
+            result.denial_reason("test").as_deref(),
+            Some("request denied by default api key ACL action from 'test'")
+        );
+    }
+
+    #[test]
+    fn unmatched_rules_preserve_typed_default_allow() {
+        let evaluator = AclEvaluator;
+        let rules = vec![rule(
+            1,
+            Action::Deny,
+            RuleScope::Provider,
+            Some(99),
+            None,
+            1,
+            true,
+        )];
+
+        let result = evaluator.evaluate("test", &Action::Allow, &rules, 1, 11);
+
+        assert!(result.is_allowed());
+        assert_eq!(result.effect, Action::Allow);
+        assert_eq!(result.origin, AclDecisionOrigin::Default);
+        assert_eq!(result.denial_reason("test"), None);
     }
 }

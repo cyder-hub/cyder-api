@@ -646,6 +646,7 @@ fn assert_sqlite_request_record_schema(connection: &mut diesel::SqliteConnection
          WHERE type = 'index' AND tbl_name = 'request_record'
            AND name IN (
                'idx_request_record_received_keyset',
+               'idx_request_record_client_request_time',
                'idx_request_record_api_key_time',
                'idx_request_record_provider_time',
                'idx_request_record_model_time',
@@ -660,7 +661,20 @@ fn assert_sqlite_request_record_schema(connection: &mut diesel::SqliteConnection
     .get_result::<CountRow>(connection)
     .expect("SQLite RequestRecord indexes should query")
     .count;
-    assert_eq!(expected_indexes, 10);
+    assert_eq!(expected_indexes, 11);
+
+    let client_request_keyset_index = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM sqlite_master
+         WHERE type = 'index' AND tbl_name = 'request_record'
+           AND name = 'idx_request_record_client_request_time'
+           AND sql LIKE '%(client_request_id, received_at DESC, record_id DESC)%'
+           AND sql LIKE '%WHERE client_request_id IS NOT NULL%'",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("SQLite client Request ID keyset index should query")
+    .count;
+    assert_eq!(client_request_keyset_index, 1);
+
     let request_record_indexes = diesel::sql_query(
         "SELECT COUNT(*) AS count FROM sqlite_master
          WHERE type = 'index' AND tbl_name = 'request_record'
@@ -670,7 +684,7 @@ fn assert_sqlite_request_record_schema(connection: &mut diesel::SqliteConnection
     .expect("SQLite RequestRecord index inventory should query")
     .count;
     assert_eq!(
-        request_record_indexes, 10,
+        request_record_indexes, 11,
         "SQLite must not add a compound index for every filter combination"
     );
 }
@@ -726,6 +740,19 @@ fn assert_postgres_request_record_schema(connection: &mut PgConnection) {
     .count;
     assert_eq!(immutable_trigger, 1);
 
+    let client_request_keyset_index = diesel::sql_query(
+        "SELECT COUNT(*) AS count FROM pg_indexes
+         WHERE schemaname = current_schema()
+           AND tablename = 'request_record'
+           AND indexname = 'idx_request_record_client_request_time'
+           AND indexdef LIKE '%(client_request_id, received_at DESC, record_id DESC)%'
+           AND indexdef LIKE '%WHERE (client_request_id IS NOT NULL)%'",
+    )
+    .get_result::<CountRow>(connection)
+    .expect("PostgreSQL client Request ID keyset index should query")
+    .count;
+    assert_eq!(client_request_keyset_index, 1);
+
     let request_record_indexes = diesel::sql_query(
         "SELECT COUNT(*) AS count FROM pg_indexes
          WHERE schemaname = current_schema()
@@ -736,7 +763,7 @@ fn assert_postgres_request_record_schema(connection: &mut PgConnection) {
     .expect("PostgreSQL RequestRecord index inventory should query")
     .count;
     assert_eq!(
-        request_record_indexes, 10,
+        request_record_indexes, 11,
         "PostgreSQL must not add a compound index for every filter combination"
     );
 }

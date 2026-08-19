@@ -11,6 +11,12 @@ DELETE FROM api_key_rollup_daily;
 DELETE FROM api_key_rollup_monthly;
 DELETE FROM request_record;
 
+-- Preserve exact client correlation plus the list's keyset order for databases
+-- that applied R4.1 before this index was part of its clean-install schema.
+CREATE INDEX IF NOT EXISTS idx_request_record_client_request_time
+    ON request_record (client_request_id, received_at DESC, record_id DESC)
+    WHERE client_request_id IS NOT NULL;
+
 CREATE TABLE request_diagnostic_event (
     event_id BIGSERIAL PRIMARY KEY,
     request_id TEXT NOT NULL

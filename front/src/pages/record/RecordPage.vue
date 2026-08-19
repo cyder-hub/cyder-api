@@ -63,12 +63,14 @@ import { useRecordDetail } from "./composables/useRecordDetail";
 import { useRecordDiagnostics } from "./composables/useRecordDiagnostics";
 import { useRecordList } from "./composables/useRecordList";
 import {
+  DEFAULT_RECORD_LIMIT,
   DEFAULT_RECORD_FILTERS,
   buildClosedRecordQuery,
   buildOpenRecordLocation,
   buildRecordTabQuery,
   mergeRecordFiltersIntoQuery,
   parseRecordRouteState,
+  recordListRouteMatches,
   recordTabRequiresDiagnostics,
   type RecordTab,
 } from "./composables/useRecordQuery";
@@ -120,7 +122,7 @@ const normalizeInvalidTab = async () => {
   await router.replace({ query });
 };
 
-const applyRouteState = async () => {
+const applyRouteState = async ({ forceListRefresh = false } = {}) => {
   const parsed = parseRecordRouteState(route.query);
   Object.assign(draftFilters, parsed.filters);
   const previousRequestId = selectedRequestId.value;
@@ -143,9 +145,10 @@ const applyRouteState = async () => {
     diagnosticsRequest = diagnostics.load(parsed.selectedRequestId);
   }
 
-  const listRequest = !matchesCache(parsed.filters, parsed.cursor, parsed.limit)
-    ? loadFirst(parsed.filters, parsed.cursor, parsed.limit)
-    : undefined;
+  const listRequest =
+    forceListRefresh || !matchesCache(parsed.filters, parsed.cursor, parsed.limit)
+      ? loadFirst(parsed.filters, parsed.cursor, parsed.limit)
+      : undefined;
   await Promise.all([detailRequest, diagnosticsRequest, listRequest]);
 };
 
@@ -153,18 +156,25 @@ const updateDraftFilter = (key: keyof RecordFilterState, value: string) => {
   draftFilters[key] = value as never;
 };
 
-const applyFilters = async () => {
-  filterPanelOpen.value = false;
+const replaceListFilters = async () => {
+  const refreshUnchangedQuery = recordListRouteMatches(route.query, draftFilters);
   const query = mergeRecordFiltersIntoQuery(route.query, draftFilters);
   await router.replace({ query });
+  if (refreshUnchangedQuery) {
+    await loadFirst(draftFilters, "", DEFAULT_RECORD_LIMIT);
+  }
+};
+
+const applyFilters = async () => {
+  filterPanelOpen.value = false;
+  await replaceListFilters();
 };
 
 const resetFilters = async () => {
   Object.assign(draftFilters, DEFAULT_RECORD_FILTERS);
   advancedFiltersOpen.value = false;
   filterPanelOpen.value = false;
-  const query = mergeRecordFiltersIntoQuery(route.query, draftFilters);
-  await router.replace({ query });
+  await replaceListFilters();
 };
 
 const openRecord = async (requestId: string) => {
@@ -207,7 +217,7 @@ watch(
 
 onMounted(async () => {
   await normalizeInvalidTab();
-  await applyRouteState();
+  await applyRouteState({ forceListRefresh: true });
   ready.value = true;
   await restoreScroll();
 });

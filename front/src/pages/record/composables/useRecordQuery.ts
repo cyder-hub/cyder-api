@@ -300,6 +300,19 @@ export const recordFilterSignature = (
   limit = DEFAULT_RECORD_LIMIT,
 ) => JSON.stringify(buildRecordListParams(filters, initialCursor, limit));
 
+export const recordListRouteMatches = (
+  query: LocationQuery,
+  filters: RecordFilters,
+  initialCursor = "",
+  limit = DEFAULT_RECORD_LIMIT,
+) => {
+  const parsed = parseRecordRouteState(query);
+  return (
+    recordFilterSignature(parsed.filters, parsed.cursor, parsed.limit) ===
+    recordFilterSignature(filters, initialCursor, limit)
+  );
+};
+
 export const mergeRecordFiltersIntoQuery = (
   current: LocationQuery,
   filters: RecordFilters,

@@ -14,6 +14,7 @@ import {
   buildRecordTabQuery,
   mergeRecordFiltersIntoQuery,
   parseRecordRouteState,
+  recordListRouteMatches,
   recordTabRequiresDiagnostics,
 } from "../src/pages/record/composables/useRecordQuery.ts";
 
@@ -112,6 +113,22 @@ test("filter application resets cursor while preserving unrelated route state", 
   assert.equal(query.status, "ERROR");
   assert.equal(query.request_id, "drawer");
   assert.equal(query.unrelated, "kept");
+});
+
+test("record list route matching distinguishes a true no-op filter apply", () => {
+  const filters = { ...DEFAULT_RECORD_FILTERS, status: "ERROR" };
+  assert.equal(recordListRouteMatches({ status: "ERROR" }, filters), true);
+  assert.equal(
+    recordListRouteMatches({ status: "ERROR", cursor: "older" }, filters),
+    false,
+  );
+  assert.equal(
+    recordListRouteMatches(
+      { status: "SUCCESS" },
+      { ...DEFAULT_RECORD_FILTERS, status: "ERROR" },
+    ),
+    false,
+  );
 });
 
 test("list loading appends by opaque cursor and restarts on filter change", async () => {
@@ -233,6 +250,14 @@ test("Record page implements push/back/replace restoration and the responsive th
   assert.match(page, /router\.push\(buildOpenRecordLocation/);
   assert.match(page, /requestRecordDrawerFromList === true[\s\S]*router\.back\(\)/);
   assert.match(page, /router\.replace\(\{ query: buildClosedRecordQuery/);
+  assert.match(
+    page,
+    /forceListRefresh \|\| !matchesCache[\s\S]*applyRouteState\(\{ forceListRefresh: true \}\)/,
+  );
+  assert.match(
+    page,
+    /recordListRouteMatches\(route\.query, draftFilters\)[\s\S]*router\.replace\(\{ query \}\)[\s\S]*if \(refreshUnchangedQuery\)[\s\S]*loadFirst/,
+  );
   assert.match(page, /nextTick\(\)[\s\S]*scrollTo/);
   assert.match(page, /store\.scrollPosition/);
   assert.match(drawer, /useMediaQuery\("\(min-width: 768px\)"\)/);

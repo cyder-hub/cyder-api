@@ -64,6 +64,34 @@ fn count_postgres(connection: &mut PgConnection, query: &str) -> i64 {
         .count
 }
 
+fn assert_sqlite_client_request_keyset_index(connection: &mut SqliteConnection) {
+    assert_eq!(
+        count_sqlite(
+            connection,
+            "SELECT COUNT(*) AS count FROM sqlite_master
+             WHERE type = 'index'
+               AND tbl_name = 'request_record'
+               AND name = 'idx_request_record_client_request_time'",
+        ),
+        1,
+        "SQLite R4.3 must preserve or backfill the client Request ID keyset index"
+    );
+}
+
+fn assert_postgres_client_request_keyset_index(connection: &mut PgConnection) {
+    assert_eq!(
+        count_postgres(
+            connection,
+            "SELECT COUNT(*) AS count FROM pg_indexes
+             WHERE schemaname = current_schema()
+               AND tablename = 'request_record'
+               AND indexname = 'idx_request_record_client_request_time'",
+        ),
+        1,
+        "PostgreSQL R4.3 must preserve or backfill the client Request ID keyset index"
+    );
+}
+
 fn migrate_sqlite_to_before_r43(connection: &mut SqliteConnection) -> Box<dyn Migration<Sqlite>> {
     connection
         .run_pending_migrations(SQLITE_CLEAN_BASELINE_MIGRATIONS)
@@ -620,14 +648,19 @@ fn sqlite_r43_clean_populated_constraints_cascade_and_up_down_up_are_exact() {
     let (_clean_temp, mut clean) = open_test_sqlite_connection("r43-clean.sqlite");
     super::run_sqlite_migrations(&mut clean).expect("clean SQLite R4.3 chain should run");
     assert_sqlite_schema(&mut clean);
+    assert_sqlite_client_request_keyset_index(&mut clean);
 
     let (_temp_dir, mut connection) = open_test_sqlite_connection("r43-populated.sqlite");
     let r43 = migrate_sqlite_to_before_r43(&mut connection);
+    connection
+        .batch_execute("DROP INDEX idx_request_record_client_request_time")
+        .expect("SQLite fixture should simulate an R4.1 database without the new index");
     seed_sqlite_r42_state(&mut connection);
     connection
         .run_migration(r43.as_ref())
         .expect("R4.3 SQLite migration should run");
     assert_sqlite_schema(&mut connection);
+    assert_sqlite_client_request_keyset_index(&mut connection);
     assert_configuration_preserved_sqlite(&mut connection);
     assert_cleared_sqlite(&mut connection);
 
@@ -659,6 +692,7 @@ fn sqlite_r43_clean_populated_constraints_cascade_and_up_down_up_are_exact() {
         .run_pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("R4.3 SQLite re-upgrade should run");
     assert_sqlite_schema(&mut connection);
+    assert_sqlite_client_request_keyset_index(&mut connection);
     assert_cleared_sqlite(&mut connection);
     assert_configuration_preserved_sqlite(&mut connection);
 }
@@ -760,16 +794,21 @@ fn postgres_r43_clean_populated_constraints_cascade_rollback_and_up_down_up_are_
         run_postgres_migrations(&mut connection)
             .expect("clean PostgreSQL baseline plus R4.3 should run");
         assert_postgres_schema(&mut connection);
+        assert_postgres_client_request_keyset_index(&mut connection);
 
         connection
             .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
             .expect("PostgreSQL populated phase should reset");
         let r43 = migrate_postgres_to_before_r43(&mut connection);
+        connection
+            .batch_execute("DROP INDEX idx_request_record_client_request_time")
+            .expect("PostgreSQL fixture should simulate an R4.1 database without the new index");
         seed_postgres_r42_state(&mut connection);
         connection
             .run_migration(r43.as_ref())
             .expect("R4.3 PostgreSQL migration should run");
         assert_postgres_schema(&mut connection);
+        assert_postgres_client_request_keyset_index(&mut connection);
         assert_configuration_preserved_postgres(&mut connection);
         assert_cleared_postgres(&mut connection);
         insert_record_and_diagnostics(&mut connection);
@@ -802,6 +841,7 @@ fn postgres_r43_clean_populated_constraints_cascade_rollback_and_up_down_up_are_
             .run_pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
             .expect("R4.3 PostgreSQL re-upgrade should run");
         assert_postgres_schema(&mut connection);
+        assert_postgres_client_request_keyset_index(&mut connection);
         assert_cleared_postgres(&mut connection);
         assert_configuration_preserved_postgres(&mut connection);
 

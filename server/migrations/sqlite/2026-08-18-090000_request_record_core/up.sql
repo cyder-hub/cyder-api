@@ -424,6 +424,9 @@ END;
 
 CREATE INDEX idx_request_record_received_keyset
     ON request_record (received_at DESC, record_id DESC);
+CREATE INDEX idx_request_record_client_request_time
+    ON request_record (client_request_id, received_at DESC, record_id DESC)
+    WHERE client_request_id IS NOT NULL;
 CREATE INDEX idx_request_record_api_key_time
     ON request_record (api_key_id, received_at DESC, record_id DESC);
 CREATE INDEX idx_request_record_provider_time

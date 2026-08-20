@@ -164,6 +164,28 @@ impl RequestStreamMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum)]
+#[db_enum(pg_type = "actual_response_mode_enum")]
+#[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ActualResponseMode {
+    NotFormed,
+    NonStreaming,
+    Streaming,
+}
+
+impl ActualResponseMode {
+    pub const ALL: [Self; 3] = [Self::NotFormed, Self::NonStreaming, Self::Streaming];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFormed => "NOT_FORMED",
+            Self::NonStreaming => "NON_STREAMING",
+            Self::Streaming => "STREAMING",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum)]
 #[db_enum(pg_type = "execution_stage_enum")]
 #[db_enum(value_style = "snake_case")]
 #[serde(rename_all = "snake_case")]

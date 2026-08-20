@@ -17,10 +17,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ArtifactCaptureCompletion, ArtifactCaptureHandle, ArtifactCaptureRequestPartsV1,
-    ArtifactCaptureRequestV1, ArtifactFailureCodeV1, ArtifactInitialManifestV1,
+    ArtifactCaptureCompletion, ArtifactCaptureHandle, ArtifactCaptureRequestPartsV2,
+    ArtifactCaptureRequestV2, ArtifactFailureCodeV2, ArtifactInitialManifestV2,
     ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot, ArtifactStore,
-    CompleteArtifactManifestInputV1, FailedArtifactManifestInputV1,
+    CompleteArtifactManifestInputV2, FailedArtifactManifestInputV2,
     local::{
         LocalArtifactRoot, LocalArtifactWriteError, LocalArtifactWriteSuccess,
         LocalFilesystemCapacity,
@@ -100,8 +100,25 @@ impl ArtifactWriter {
     }
 
     #[cfg(test)]
-    pub(crate) fn capture(&self, request: ArtifactCaptureRequestV1) -> ArtifactCaptureHandle {
-        self.capture_inner(request)
+    pub(crate) fn capture(&self, request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
+        self.capture_inner(request, None)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn try_reserve_plaintext(
+        &self,
+        plaintext_bytes: usize,
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
+        self.shared.try_reserve_plaintext(plaintext_bytes)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn capture_with_plaintext_reservation(
+        &self,
+        request: ArtifactCaptureRequestV2,
+        reservation: ArtifactPlaintextReservation,
+    ) -> ArtifactCaptureHandle {
+        self.capture_inner(request, Some(reservation))
     }
 
     pub(crate) fn runtime_snapshot(&self) -> ArtifactRuntimeSnapshot {
@@ -111,7 +128,7 @@ impl ArtifactWriter {
     pub(crate) fn owns_artifact(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV1,
+        artifact_kind: super::ArtifactKindV2,
     ) -> bool {
         self.shared.owns_artifact(request_id, artifact_kind)
     }
@@ -159,7 +176,11 @@ impl ArtifactWriter {
         self.shared.mark_closed();
     }
 
-    fn capture_inner(&self, request: ArtifactCaptureRequestV1) -> ArtifactCaptureHandle {
+    fn capture_inner(
+        &self,
+        request: ArtifactCaptureRequestV2,
+        plaintext_reservation: Option<ArtifactPlaintextReservation>,
+    ) -> ArtifactCaptureHandle {
         let parts = request.into_parts();
         let metadata = CaptureMetadata::from_parts(&parts);
         let Some(sender) = self
@@ -169,29 +190,51 @@ impl ArtifactWriter {
             .as_ref()
             .cloned()
         else {
-            return self.ready_failure(metadata, ArtifactFailureCodeV1::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCodeV2::WriterUnavailable);
         };
 
         if !self.shared.is_accepting() {
-            return self.ready_failure(metadata, ArtifactFailureCodeV1::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCodeV2::WriterUnavailable);
         }
 
         let item_permit = match Arc::clone(&self.shared.item_capacity).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV1::ItemCapacityExhausted);
+                return self.ready_failure(metadata, ArtifactFailureCodeV2::ItemCapacityExhausted);
             }
         };
         let disk_reservation = match gzip_worst_case_reservation(parts.body.len()) {
             Some(value) => value,
             None => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV1::DiskReserveExhausted);
+                return self.ready_failure(metadata, ArtifactFailureCodeV2::DiskReserveExhausted);
             }
         };
-        let reservation = match self
-            .shared
-            .reserve_plaintext_and_disk(parts.body.len(), disk_reservation)
-        {
+        let mut plaintext_reservation = match plaintext_reservation {
+            Some(reservation) => reservation,
+            None => match self.shared.try_reserve_plaintext(parts.body.len()) {
+                Ok(reservation) => reservation,
+                Err(code) => return self.ready_failure(metadata, code),
+            },
+        };
+        if let Err(error) = plaintext_reservation.shrink_to(parts.body.len()) {
+            let code = match error {
+                ArtifactPlaintextReservationError::CannotGrow => {
+                    ArtifactFailureCodeV2::ByteCapacityExhausted
+                }
+                ArtifactPlaintextReservationError::AlreadyTransferred
+                | ArtifactPlaintextReservationError::DifferentWriter => {
+                    ArtifactFailureCodeV2::WriterUnavailable
+                }
+            };
+            return self.ready_failure(metadata, code);
+        }
+        let plaintext_reservation = match plaintext_reservation.transfer_to(&self.shared) {
+            Ok(reservation) => reservation,
+            Err(_) => {
+                return self.ready_failure(metadata, ArtifactFailureCodeV2::WriterUnavailable);
+            }
+        };
+        let disk_reservation = match self.shared.try_reserve_disk(disk_reservation) {
             Ok(reservation) => reservation,
             Err(code) => return self.ready_failure(metadata, code),
         };
@@ -201,7 +244,7 @@ impl ArtifactWriter {
             metadata.request_id.clone(),
             metadata.artifact_kind,
         );
-        let fallback = metadata.failed_manifest(ArtifactFailureCodeV1::WriterUnavailable);
+        let fallback = metadata.failed_manifest(ArtifactFailureCodeV2::WriterUnavailable);
         let (completion, handle) =
             ArtifactCaptureHandle::pending_owned(fallback, ownership.clone());
         let submission = ArtifactSubmission {
@@ -210,7 +253,8 @@ impl ArtifactWriter {
             completion,
             deadline: tokio::time::Instant::now() + self.completion_timeout,
             _ownership: ownership,
-            _reservation: reservation,
+            _plaintext_reservation: plaintext_reservation,
+            _disk_reservation: disk_reservation,
             _queue: queue,
         };
 
@@ -219,10 +263,10 @@ impl ArtifactWriter {
             Err(error) => {
                 let (code, submission) = match error {
                     mpsc::error::TrySendError::Closed(submission) => {
-                        (ArtifactFailureCodeV1::WriterUnavailable, submission)
+                        (ArtifactFailureCodeV2::WriterUnavailable, submission)
                     }
                     mpsc::error::TrySendError::Full(submission) => {
-                        (ArtifactFailureCodeV1::ItemCapacityExhausted, submission)
+                        (ArtifactFailureCodeV2::ItemCapacityExhausted, submission)
                     }
                 };
                 self.shared.record_failure(code);
@@ -235,7 +279,7 @@ impl ArtifactWriter {
     fn ready_failure(
         &self,
         metadata: CaptureMetadata,
-        code: ArtifactFailureCodeV1,
+        code: ArtifactFailureCodeV2,
     ) -> ArtifactCaptureHandle {
         self.shared.record_failure(code);
         ArtifactCaptureHandle::ready(metadata.failed_manifest(code))
@@ -243,8 +287,23 @@ impl ArtifactWriter {
 }
 
 impl ArtifactStore for ArtifactWriter {
-    fn capture(&self, request: ArtifactCaptureRequestV1) -> ArtifactCaptureHandle {
-        self.capture_inner(request)
+    fn try_reserve_plaintext(
+        &self,
+        plaintext_bytes: usize,
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
+        ArtifactWriter::try_reserve_plaintext(self, plaintext_bytes)
+    }
+
+    fn capture(&self, request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
+        self.capture_inner(request, None)
+    }
+
+    fn capture_with_plaintext_reservation(
+        &self,
+        request: ArtifactCaptureRequestV2,
+        reservation: ArtifactPlaintextReservation,
+    ) -> ArtifactCaptureHandle {
+        ArtifactWriter::capture_with_plaintext_reservation(self, request, reservation)
     }
 }
 
@@ -379,8 +438,8 @@ async fn run_dispatcher(
             () = force_shutdown.cancelled() => {
                 receiver.close();
                 while let Ok(submission) = receiver.try_recv() {
-                    shared.record_failure(ArtifactFailureCodeV1::ShutdownInterrupted);
-                    submission.complete_failed(ArtifactFailureCodeV1::ShutdownInterrupted);
+                    shared.record_failure(ArtifactFailureCodeV2::ShutdownInterrupted);
+                    submission.complete_failed(ArtifactFailureCodeV2::ShutdownInterrupted);
                 }
                 while tasks.join_next().await.is_some() {}
                 break;
@@ -399,20 +458,20 @@ async fn run_dispatcher(
                 let permit = tokio::select! {
                     biased;
                     () = force_shutdown.cancelled() => {
-                        shared.record_failure(ArtifactFailureCodeV1::ShutdownInterrupted);
-                        submission.complete_failed(ArtifactFailureCodeV1::ShutdownInterrupted);
+                        shared.record_failure(ArtifactFailureCodeV2::ShutdownInterrupted);
+                        submission.complete_failed(ArtifactFailureCodeV2::ShutdownInterrupted);
                         continue;
                     }
                     () = tokio::time::sleep_until(deadline) => {
-                        shared.record_failure(ArtifactFailureCodeV1::CompletionTimeout);
-                        submission.complete_failed(ArtifactFailureCodeV1::CompletionTimeout);
+                        shared.record_failure(ArtifactFailureCodeV2::CompletionTimeout);
+                        submission.complete_failed(ArtifactFailureCodeV2::CompletionTimeout);
                         continue;
                     }
                     permit = Arc::clone(&worker_capacity).acquire_owned() => permit,
                 };
                 let Ok(permit) = permit else {
-                    shared.record_failure(ArtifactFailureCodeV1::WriterUnavailable);
-                    submission.complete_failed(ArtifactFailureCodeV1::WriterUnavailable);
+                    shared.record_failure(ArtifactFailureCodeV2::WriterUnavailable);
+                    submission.complete_failed(ArtifactFailureCodeV2::WriterUnavailable);
                     continue;
                 };
                 tasks.spawn(run_submission(
@@ -445,7 +504,8 @@ async fn run_submission(
         completion,
         deadline,
         _ownership: ownership,
-        _reservation: reservation,
+        _plaintext_reservation: plaintext_reservation,
+        _disk_reservation: disk_reservation,
         _queue: queue,
     } = submission;
     drop(queue);
@@ -454,7 +514,8 @@ async fn run_submission(
     let worker_shared = Arc::clone(&shared);
     let worker = blocking_executor.submit(move || {
         let _worker_permit = worker_permit;
-        let _reservation = reservation;
+        let _plaintext_reservation = plaintext_reservation;
+        let _disk_reservation = disk_reservation;
         let _in_flight = in_flight;
         let _ownership = ownership;
         #[cfg(test)]
@@ -463,15 +524,15 @@ async fn run_submission(
     });
 
     let Ok(mut worker) = worker else {
-        shared.record_failure(ArtifactFailureCodeV1::WriterUnavailable);
+        shared.record_failure(ArtifactFailureCodeV2::WriterUnavailable);
         shared.mark_degraded();
         let _ =
-            completion.complete(metadata.failed_manifest(ArtifactFailureCodeV1::WriterUnavailable));
+            completion.complete(metadata.failed_manifest(ArtifactFailureCodeV2::WriterUnavailable));
         return;
     };
 
     enum CompletionResult {
-        Worker(Result<LocalArtifactWriteSuccess, ArtifactFailureCodeV1>),
+        Worker(Result<LocalArtifactWriteSuccess, ArtifactFailureCodeV2>),
         WorkerPanicked,
         Timeout,
         Shutdown,
@@ -497,18 +558,18 @@ async fn run_submission(
             metadata.failed_manifest(code)
         }
         CompletionResult::WorkerPanicked => {
-            shared.record_failure(ArtifactFailureCodeV1::WriterUnavailable);
+            shared.record_failure(ArtifactFailureCodeV2::WriterUnavailable);
             shared.mark_degraded();
-            metadata.failed_manifest(ArtifactFailureCodeV1::WriterUnavailable)
+            metadata.failed_manifest(ArtifactFailureCodeV2::WriterUnavailable)
         }
         CompletionResult::Timeout => {
-            shared.record_failure(ArtifactFailureCodeV1::CompletionTimeout);
+            shared.record_failure(ArtifactFailureCodeV2::CompletionTimeout);
             shared.mark_degraded();
-            metadata.failed_manifest(ArtifactFailureCodeV1::CompletionTimeout)
+            metadata.failed_manifest(ArtifactFailureCodeV2::CompletionTimeout)
         }
         CompletionResult::Shutdown => {
-            shared.record_failure(ArtifactFailureCodeV1::ShutdownInterrupted);
-            metadata.failed_manifest(ArtifactFailureCodeV1::ShutdownInterrupted)
+            shared.record_failure(ArtifactFailureCodeV2::ShutdownInterrupted);
+            metadata.failed_manifest(ArtifactFailureCodeV2::ShutdownInterrupted)
         }
     };
     let _ = completion.complete(manifest);
@@ -519,10 +580,10 @@ fn execute_blocking_write(
     shared: Arc<ArtifactWriterShared>,
     metadata: CaptureMetadata,
     body: Bytes,
-) -> Result<LocalArtifactWriteSuccess, ArtifactFailureCodeV1> {
+) -> Result<LocalArtifactWriteSuccess, ArtifactFailureCodeV2> {
     let capacity = root.filesystem_capacity().map_err(|_| {
         shared.mark_degraded();
-        ArtifactFailureCodeV1::WriterUnavailable
+        ArtifactFailureCodeV2::WriterUnavailable
     })?;
     shared.validate_worker_probe(capacity)?;
     let nonce = super::local::ArtifactStagingNonceV1::from_bytes(rand::rng().random());
@@ -530,37 +591,37 @@ fn execute_blocking_write(
         .map_err(map_local_write_error)
 }
 
-fn map_local_write_error(error: LocalArtifactWriteError) -> ArtifactFailureCodeV1 {
+fn map_local_write_error(error: LocalArtifactWriteError) -> ArtifactFailureCodeV2 {
     match error {
-        LocalArtifactWriteError::Compression => ArtifactFailureCodeV1::CompressionFailed,
-        LocalArtifactWriteError::ObjectConflict => ArtifactFailureCodeV1::ObjectConflict,
+        LocalArtifactWriteError::Compression => ArtifactFailureCodeV2::CompressionFailed,
+        LocalArtifactWriteError::ObjectConflict => ArtifactFailureCodeV2::ObjectConflict,
         LocalArtifactWriteError::Finalize(_)
         | LocalArtifactWriteError::InspectExisting(_)
         | LocalArtifactWriteError::InspectExistingIo { .. }
         | LocalArtifactWriteError::InspectExistingChanged => {
-            ArtifactFailureCodeV1::ObjectFinalizeFailed
+            ArtifactFailureCodeV2::ObjectFinalizeFailed
         }
         LocalArtifactWriteError::Create(_)
         | LocalArtifactWriteError::Write
         | LocalArtifactWriteError::SyncFile(_)
-        | LocalArtifactWriteError::SizeOverflow => ArtifactFailureCodeV1::ObjectWriteFailed,
+        | LocalArtifactWriteError::SizeOverflow => ArtifactFailureCodeV2::ObjectWriteFailed,
         #[cfg(test)]
-        LocalArtifactWriteError::Injected { .. } => ArtifactFailureCodeV1::ObjectWriteFailed,
+        LocalArtifactWriteError::Injected { .. } => ArtifactFailureCodeV2::ObjectWriteFailed,
     }
 }
 
 #[derive(Clone)]
 struct CaptureMetadata {
     request_id: RequestRecordId,
-    artifact_kind: super::ArtifactKindV1,
-    content_type: super::ArtifactContentTypeV1,
-    content_encoding: super::ArtifactContentEncodingV1,
+    artifact_kind: super::ArtifactKindV2,
+    content_type: super::ArtifactContentTypeV2,
+    content_encoding: super::ArtifactContentEncodingV2,
     original_size_bytes: i64,
     captured_at: i64,
 }
 
 impl CaptureMetadata {
-    fn from_parts(parts: &ArtifactCaptureRequestPartsV1) -> Self {
+    fn from_parts(parts: &ArtifactCaptureRequestPartsV2) -> Self {
         Self {
             request_id: parts.request_id.clone(),
             artifact_kind: parts.artifact_kind,
@@ -571,8 +632,8 @@ impl CaptureMetadata {
         }
     }
 
-    fn failed_manifest(&self, failure_code: ArtifactFailureCodeV1) -> ArtifactInitialManifestV1 {
-        ArtifactInitialManifestV1::try_failed(FailedArtifactManifestInputV1 {
+    fn failed_manifest(&self, failure_code: ArtifactFailureCodeV2) -> ArtifactInitialManifestV2 {
+        ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
             request_id: self.request_id.clone(),
             artifact_kind: self.artifact_kind,
             failure_code,
@@ -584,8 +645,8 @@ impl CaptureMetadata {
         .expect("validated capture metadata must create a failed Artifact manifest")
     }
 
-    fn complete_manifest(&self, success: LocalArtifactWriteSuccess) -> ArtifactInitialManifestV1 {
-        ArtifactInitialManifestV1::try_complete(CompleteArtifactManifestInputV1 {
+    fn complete_manifest(&self, success: LocalArtifactWriteSuccess) -> ArtifactInitialManifestV2 {
+        ArtifactInitialManifestV2::try_complete(CompleteArtifactManifestInputV2 {
             request_id: self.request_id.clone(),
             artifact_kind: self.artifact_kind,
             content_type: self.content_type,
@@ -607,7 +668,8 @@ struct ArtifactSubmission {
     completion: ArtifactCaptureCompletion,
     deadline: tokio::time::Instant,
     _ownership: ArtifactOwnershipGuard,
-    _reservation: PlaintextDiskReservation,
+    _plaintext_reservation: ArtifactPlaintextTransfer,
+    _disk_reservation: ArtifactDiskReservation,
     _queue: QueueReservation,
 }
 
@@ -617,14 +679,14 @@ pub(crate) struct ArtifactOwnershipGuard(Arc<ArtifactOwnershipLease>);
 struct ArtifactOwnershipLease {
     shared: Arc<ArtifactWriterShared>,
     request_id: RequestRecordId,
-    artifact_kind: super::ArtifactKindV1,
+    artifact_kind: super::ArtifactKindV2,
 }
 
 impl ArtifactOwnershipGuard {
     fn new(
         shared: Arc<ArtifactWriterShared>,
         request_id: RequestRecordId,
-        artifact_kind: super::ArtifactKindV1,
+        artifact_kind: super::ArtifactKindV2,
     ) -> Self {
         shared.mark_artifact_owned(&request_id, artifact_kind);
         Self(Arc::new(ArtifactOwnershipLease {
@@ -637,7 +699,7 @@ impl ArtifactOwnershipGuard {
     pub(crate) fn matches(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV1,
+        artifact_kind: super::ArtifactKindV2,
     ) -> bool {
         self.0.request_id == *request_id && self.0.artifact_kind == artifact_kind
     }
@@ -669,7 +731,7 @@ impl Drop for ArtifactOwnershipLease {
 }
 
 impl ArtifactSubmission {
-    fn complete_failed(self, code: ArtifactFailureCodeV1) {
+    fn complete_failed(self, code: ArtifactFailureCodeV2) {
         let manifest = self.metadata.failed_manifest(code);
         let _ = self.completion.complete(manifest);
     }
@@ -696,16 +758,102 @@ impl Drop for QueueReservation {
     }
 }
 
-struct PlaintextDiskReservation {
+pub(crate) struct ArtifactPlaintextReservation {
+    shared: Option<Arc<ArtifactWriterShared>>,
+    plaintext_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArtifactPlaintextReservationError {
+    AlreadyTransferred,
+    CannotGrow,
+    DifferentWriter,
+}
+
+impl ArtifactPlaintextReservation {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn reserved_bytes(&self) -> usize {
+        self.plaintext_bytes
+    }
+
+    pub(crate) fn shrink_to(
+        &mut self,
+        plaintext_bytes: usize,
+    ) -> Result<(), ArtifactPlaintextReservationError> {
+        let Some(shared) = self.shared.as_ref() else {
+            return Err(ArtifactPlaintextReservationError::AlreadyTransferred);
+        };
+        if plaintext_bytes > self.plaintext_bytes {
+            return Err(ArtifactPlaintextReservationError::CannotGrow);
+        }
+        let released = self.plaintext_bytes - plaintext_bytes;
+        if released > 0 {
+            shared.release_plaintext(released);
+            self.plaintext_bytes = plaintext_bytes;
+        }
+        Ok(())
+    }
+
+    fn transfer_to(
+        &mut self,
+        expected_shared: &Arc<ArtifactWriterShared>,
+    ) -> Result<ArtifactPlaintextTransfer, ArtifactPlaintextReservationError> {
+        let Some(shared) = self.shared.as_ref() else {
+            return Err(ArtifactPlaintextReservationError::AlreadyTransferred);
+        };
+        if !Arc::ptr_eq(shared, expected_shared) {
+            return Err(ArtifactPlaintextReservationError::DifferentWriter);
+        }
+        let shared = self
+            .shared
+            .take()
+            .expect("checked Artifact plaintext reservation must remain active");
+        let plaintext_bytes = std::mem::take(&mut self.plaintext_bytes);
+        Ok(ArtifactPlaintextTransfer {
+            shared,
+            plaintext_bytes,
+        })
+    }
+}
+
+impl fmt::Debug for ArtifactPlaintextReservation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ArtifactPlaintextReservation")
+            .field("reserved_bytes", &self.plaintext_bytes)
+            .field("transferred", &self.shared.is_none())
+            .finish()
+    }
+}
+
+impl Drop for ArtifactPlaintextReservation {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            shared.release_plaintext(self.plaintext_bytes);
+            self.plaintext_bytes = 0;
+        }
+    }
+}
+
+struct ArtifactPlaintextTransfer {
     shared: Arc<ArtifactWriterShared>,
     plaintext_bytes: usize,
+}
+
+impl Drop for ArtifactPlaintextTransfer {
+    fn drop(&mut self) {
+        self.shared.release_plaintext(self.plaintext_bytes);
+    }
+}
+
+struct ArtifactDiskReservation {
+    shared: Arc<ArtifactWriterShared>,
     disk_bytes: u64,
 }
 
-impl Drop for PlaintextDiskReservation {
+impl Drop for ArtifactDiskReservation {
     fn drop(&mut self) {
-        self.shared
-            .release_plaintext_and_disk(self.plaintext_bytes, self.disk_bytes);
+        self.shared.release_disk(self.disk_bytes);
     }
 }
 
@@ -745,10 +893,10 @@ struct ArtifactWriterRuntimeState {
     buffered_plaintext_high_water: usize,
     in_flight: usize,
     in_flight_high_water: usize,
-    owned_artifacts: HashMap<(RequestRecordId, super::ArtifactKindV1), usize>,
+    owned_artifacts: HashMap<(RequestRecordId, super::ArtifactKindV2), usize>,
     success_total: u64,
     failure_total: u64,
-    failures_by_reason: BTreeMap<ArtifactFailureCodeV1, u64>,
+    failures_by_reason: BTreeMap<ArtifactFailureCodeV2, u64>,
     disk_reserved_bytes: u64,
     disk_reserved_high_water: u64,
     disk_free_threshold_bytes: u64,
@@ -870,46 +1018,61 @@ impl ArtifactWriterShared {
             .accepting
     }
 
-    fn reserve_plaintext_and_disk(
+    fn try_reserve_plaintext(
         self: &Arc<Self>,
         plaintext_bytes: usize,
-        disk_bytes: u64,
-    ) -> Result<PlaintextDiskReservation, ArtifactFailureCodeV1> {
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
         let mut state = self
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
         if !state.accepting {
-            return Err(ArtifactFailureCodeV1::WriterUnavailable);
+            return Err(ArtifactFailureCodeV2::WriterUnavailable);
         }
         let buffered = state
             .buffered_plaintext_bytes
             .checked_add(plaintext_bytes)
-            .ok_or(ArtifactFailureCodeV1::ByteCapacityExhausted)?;
+            .ok_or(ArtifactFailureCodeV2::ByteCapacityExhausted)?;
         if buffered > self.max_buffered_plaintext_bytes {
-            return Err(ArtifactFailureCodeV1::ByteCapacityExhausted);
+            return Err(ArtifactFailureCodeV2::ByteCapacityExhausted);
+        }
+        state.buffered_plaintext_bytes = buffered;
+        state.buffered_plaintext_high_water = state.buffered_plaintext_high_water.max(buffered);
+        Ok(ArtifactPlaintextReservation {
+            shared: Some(Arc::clone(self)),
+            plaintext_bytes,
+        })
+    }
+
+    fn try_reserve_disk(
+        self: &Arc<Self>,
+        disk_bytes: u64,
+    ) -> Result<ArtifactDiskReservation, ArtifactFailureCodeV2> {
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
+        if !state.accepting {
+            return Err(ArtifactFailureCodeV2::WriterUnavailable);
         }
         let reserved = state
             .disk_reserved_bytes
             .checked_add(disk_bytes)
-            .ok_or(ArtifactFailureCodeV1::DiskReserveExhausted)?;
+            .ok_or(ArtifactFailureCodeV2::DiskReserveExhausted)?;
         let capacity = state
             .filesystem_capacity
-            .ok_or(ArtifactFailureCodeV1::WriterUnavailable)?;
+            .ok_or(ArtifactFailureCodeV2::WriterUnavailable)?;
         if capacity
             .free_bytes
             .checked_sub(reserved)
             .is_none_or(|remaining| remaining < state.disk_free_threshold_bytes)
         {
-            return Err(ArtifactFailureCodeV1::DiskReserveExhausted);
+            return Err(ArtifactFailureCodeV2::DiskReserveExhausted);
         }
-        state.buffered_plaintext_bytes = buffered;
-        state.buffered_plaintext_high_water = state.buffered_plaintext_high_water.max(buffered);
         state.disk_reserved_bytes = reserved;
         state.disk_reserved_high_water = state.disk_reserved_high_water.max(reserved);
-        Ok(PlaintextDiskReservation {
+        Ok(ArtifactDiskReservation {
             shared: Arc::clone(self),
-            plaintext_bytes,
             disk_bytes,
         })
     }
@@ -917,7 +1080,7 @@ impl ArtifactWriterShared {
     fn validate_worker_probe(
         &self,
         capacity: LocalFilesystemCapacity,
-    ) -> Result<(), ArtifactFailureCodeV1> {
+    ) -> Result<(), ArtifactFailureCodeV2> {
         let mut state = self
             .state
             .lock()
@@ -927,7 +1090,7 @@ impl ArtifactWriterShared {
             self.min_free_bytes,
             self.min_free_percent,
         )
-        .ok_or(ArtifactFailureCodeV1::DiskReserveExhausted)?;
+        .ok_or(ArtifactFailureCodeV2::DiskReserveExhausted)?;
         state.filesystem_capacity = Some(capacity);
         state.disk_free_threshold_bytes = threshold;
         if capacity
@@ -938,12 +1101,12 @@ impl ArtifactWriterShared {
             state.lifecycle = ArtifactRuntimeLifecycle::Degraded;
             state.accepting = false;
             state.last_error_at = Some(now_millis());
-            return Err(ArtifactFailureCodeV1::DiskReserveExhausted);
+            return Err(ArtifactFailureCodeV2::DiskReserveExhausted);
         }
         Ok(())
     }
 
-    fn release_plaintext_and_disk(&self, plaintext_bytes: usize, disk_bytes: u64) {
+    fn release_plaintext(&self, plaintext_bytes: usize) {
         let mut state = self
             .state
             .lock()
@@ -952,6 +1115,13 @@ impl ArtifactWriterShared {
             .buffered_plaintext_bytes
             .checked_sub(plaintext_bytes)
             .expect("Artifact plaintext reservation underflow");
+    }
+
+    fn release_disk(&self, disk_bytes: u64) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
         state.disk_reserved_bytes = state
             .disk_reserved_bytes
             .checked_sub(disk_bytes)
@@ -1001,7 +1171,7 @@ impl ArtifactWriterShared {
     fn mark_artifact_owned(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV1,
+        artifact_kind: super::ArtifactKindV2,
     ) {
         let mut state = self
             .state
@@ -1016,7 +1186,7 @@ impl ArtifactWriterShared {
     fn release_artifact_owned(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV1,
+        artifact_kind: super::ArtifactKindV2,
     ) {
         let mut state = self
             .state
@@ -1038,7 +1208,7 @@ impl ArtifactWriterShared {
     fn owns_artifact(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV1,
+        artifact_kind: super::ArtifactKindV2,
     ) -> bool {
         self.state
             .lock()
@@ -1056,7 +1226,7 @@ impl ArtifactWriterShared {
         state.last_success_at = Some(now_millis());
     }
 
-    fn record_failure(&self, code: ArtifactFailureCodeV1) {
+    fn record_failure(&self, code: ArtifactFailureCodeV2) {
         let mut state = self
             .state
             .lock()
@@ -1209,16 +1379,16 @@ pub(crate) struct ArtifactReconcileTick {
     pub(crate) errors: u64,
 }
 
-fn is_storage_degrading_failure(code: ArtifactFailureCodeV1) -> bool {
+fn is_storage_degrading_failure(code: ArtifactFailureCodeV2) -> bool {
     matches!(
         code,
-        ArtifactFailureCodeV1::DiskReserveExhausted
-            | ArtifactFailureCodeV1::WriterUnavailable
-            | ArtifactFailureCodeV1::CompressionFailed
-            | ArtifactFailureCodeV1::ObjectWriteFailed
-            | ArtifactFailureCodeV1::ObjectFinalizeFailed
-            | ArtifactFailureCodeV1::ObjectConflict
-            | ArtifactFailureCodeV1::CompletionTimeout
+        ArtifactFailureCodeV2::DiskReserveExhausted
+            | ArtifactFailureCodeV2::WriterUnavailable
+            | ArtifactFailureCodeV2::CompressionFailed
+            | ArtifactFailureCodeV2::ObjectWriteFailed
+            | ArtifactFailureCodeV2::ObjectFinalizeFailed
+            | ArtifactFailureCodeV2::ObjectConflict
+            | ArtifactFailureCodeV2::CompletionTimeout
     )
 }
 
@@ -1278,7 +1448,7 @@ mod tests {
 
     use super::*;
     use crate::service::artifact::{
-        ArtifactCaptureOutcomeV1, ArtifactContentEncodingV1, ArtifactContentTypeV1, ArtifactKindV1,
+        ArtifactCaptureOutcomeV2, ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactKindV2,
         local::LocalArtifactRootPolicy,
     };
 
@@ -1322,12 +1492,12 @@ mod tests {
         (temp, root)
     }
 
-    fn request(index: usize, body: Bytes) -> ArtifactCaptureRequestV1 {
-        ArtifactCaptureRequestV1::try_new(
+    fn request(index: usize, body: Bytes) -> ArtifactCaptureRequestV2 {
+        ArtifactCaptureRequestV2::try_new(
             REQUEST_IDS[index],
-            ArtifactKindV1::DownstreamRequest,
-            ArtifactContentTypeV1::Json,
-            ArtifactContentEncodingV1::Identity,
+            ArtifactKindV2::DownstreamRequest,
+            ArtifactContentTypeV2::Json,
+            ArtifactContentEncodingV2::Identity,
             body,
             1_724_000_000_000 + index as i64,
         )
@@ -1406,7 +1576,7 @@ mod tests {
         let manifest = writer.capture(capture).resolve().await.unwrap();
         assert_eq!(
             manifest.capture_outcome(),
-            ArtifactCaptureOutcomeV1::Complete
+            ArtifactCaptureOutcomeV2::Complete
         );
         assert_eq!(manifest.original_size_bytes(), Some(retained.len() as i64));
         assert!(manifest.stored_size_bytes().is_some_and(|size| size > 0));
@@ -1428,6 +1598,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plaintext_reservation_is_immediate_exact_shrinkable_and_drop_released() {
+        let (_temp, root) = root_fixture();
+        let mut writer_config = config();
+        writer_config.max_buffered_plaintext_bytes = 10;
+        let writer = ArtifactWriter::start(root, writer_config).await;
+
+        let mut decoded_limit_reservation = writer
+            .try_reserve_plaintext(10)
+            .expect("decoded hard-limit reservation should fit exactly");
+        assert_eq!(decoded_limit_reservation.reserved_bytes(), 10);
+        assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 10);
+        assert_eq!(
+            writer.try_reserve_plaintext(1).unwrap_err(),
+            ArtifactFailureCodeV2::ByteCapacityExhausted
+        );
+
+        decoded_limit_reservation
+            .shrink_to(6)
+            .expect("completed decode should release unused plaintext immediately");
+        assert_eq!(decoded_limit_reservation.reserved_bytes(), 6);
+        assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 6);
+        assert_eq!(
+            decoded_limit_reservation.shrink_to(7),
+            Err(ArtifactPlaintextReservationError::CannotGrow)
+        );
+        drop(decoded_limit_reservation);
+        assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 0);
+        assert_eq!(writer.runtime_snapshot().buffered_plaintext_high_water, 10);
+        let shutdown_reservation = writer.try_reserve_plaintext(4).unwrap();
+        writer.close_and_drain().await;
+        let shutdown_manifest = writer
+            .capture_with_plaintext_reservation(
+                request(0, Bytes::from_static(b"four")),
+                shutdown_reservation,
+            )
+            .resolve()
+            .await
+            .unwrap();
+        assert_eq!(
+            shutdown_manifest.failure_code(),
+            Some(ArtifactFailureCodeV2::WriterUnavailable)
+        );
+        assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn plaintext_reservation_transfers_to_capture_without_double_counting() {
+        let (_temp, root) = root_fixture();
+        let hook = Arc::new(BlockingHook::new());
+        let mut writer_config = config();
+        writer_config.max_buffered_plaintext_bytes = 10;
+        let writer = ArtifactWriter::start_inner(root, writer_config, hook.clone()).await;
+        let mut reservation = writer
+            .try_reserve_plaintext(10)
+            .expect("decoded hard-limit reservation should fit");
+        reservation
+            .shrink_to(8)
+            .expect("actual decoded size should shrink the reservation");
+
+        let handle = writer.capture_with_plaintext_reservation(
+            request(0, Bytes::from_static(b"12345678")),
+            reservation,
+        );
+        hook.wait_started().await;
+        let snapshot = writer.runtime_snapshot();
+        assert_eq!(snapshot.buffered_plaintext_bytes, 8);
+        assert_eq!(snapshot.buffered_plaintext_high_water, 10);
+
+        hook.release();
+        assert_eq!(
+            handle.resolve().await.unwrap().capture_outcome(),
+            ArtifactCaptureOutcomeV2::Complete
+        );
+        wait_until(|| writer.runtime_snapshot().buffered_plaintext_bytes == 0).await;
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn plaintext_reservation_rejects_double_transfer_and_cross_writer_transfer() {
+        let (_first_temp, first_root) = root_fixture();
+        let first = ArtifactWriter::start(first_root, config()).await;
+        let mut reservation = first.try_reserve_plaintext(4).unwrap();
+        let transfer = reservation
+            .transfer_to(&first.shared)
+            .expect("first transfer should succeed");
+        assert!(matches!(
+            reservation.transfer_to(&first.shared),
+            Err(ArtifactPlaintextReservationError::AlreadyTransferred)
+        ));
+        drop(transfer);
+        assert_eq!(first.runtime_snapshot().buffered_plaintext_bytes, 0);
+
+        let (_second_temp, second_root) = root_fixture();
+        let second = ArtifactWriter::start(second_root, config()).await;
+        let reservation = first.try_reserve_plaintext(4).unwrap();
+        let manifest = second
+            .capture_with_plaintext_reservation(
+                request(1, Bytes::from_static(b"four")),
+                reservation,
+            )
+            .resolve()
+            .await
+            .unwrap();
+        assert_eq!(
+            manifest.failure_code(),
+            Some(ArtifactFailureCodeV2::WriterUnavailable)
+        );
+        assert_eq!(first.runtime_snapshot().buffered_plaintext_bytes, 0);
+        assert_eq!(second.runtime_snapshot().buffered_plaintext_bytes, 0);
+        first.close_and_drain().await;
+        second.close_and_drain().await;
+    }
+
+    #[tokio::test]
     async fn item_and_plaintext_admission_are_immediate_bounded_and_raii_released() {
         let (_temp, root) = root_fixture();
         let hook = Arc::new(BlockingHook::new());
@@ -1439,21 +1723,26 @@ mod tests {
         let first = writer.capture(request(0, Bytes::from_static(b"12345678")));
         hook.wait_started().await;
         let second = writer.capture(request(1, Bytes::from_static(b"x")));
-        let item_rejected = writer.capture(request(2, Bytes::from_static(b"y")));
+        let external_reservation = writer.try_reserve_plaintext(1).unwrap();
+        let item_rejected = writer.capture_with_plaintext_reservation(
+            request(2, Bytes::from_static(b"y")),
+            external_reservation,
+        );
         let item_manifest = item_rejected.resolve().await.unwrap();
         assert_eq!(
             item_manifest.failure_code(),
-            Some(ArtifactFailureCodeV1::ItemCapacityExhausted)
+            Some(ArtifactFailureCodeV2::ItemCapacityExhausted)
         );
+        assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 9);
 
         hook.release();
         assert_eq!(
             first.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV1::Complete
+            ArtifactCaptureOutcomeV2::Complete
         );
         assert_eq!(
             second.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV1::Complete
+            ArtifactCaptureOutcomeV2::Complete
         );
         wait_until(|| writer.runtime_snapshot().buffered_plaintext_bytes == 0).await;
         writer.close_and_drain().await;
@@ -1469,7 +1758,7 @@ mod tests {
         let byte_rejected = writer.capture(request(4, Bytes::from_static(b"12345678")));
         assert_eq!(
             byte_rejected.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV1::ByteCapacityExhausted)
+            Some(ArtifactFailureCodeV2::ByteCapacityExhausted)
         );
         hook.release();
         let _ = first.resolve().await.unwrap();
@@ -1490,7 +1779,7 @@ mod tests {
         let rejected = writer.capture(request(0, Bytes::from(vec![1_u8; 100])));
         assert_eq!(
             rejected.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV1::DiskReserveExhausted)
+            Some(ArtifactFailureCodeV2::DiskReserveExhausted)
         );
         assert!(!writer.runtime_snapshot().accepting);
 
@@ -1499,7 +1788,7 @@ mod tests {
         let recovered = writer.capture(request(1, Bytes::from_static(b"new request")));
         assert_eq!(
             recovered.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV1::Complete
+            ArtifactCaptureOutcomeV2::Complete
         );
         assert!(writer.runtime_snapshot().last_recovery_at.is_some());
         writer.close_and_drain().await;
@@ -1522,7 +1811,7 @@ mod tests {
         let rejected = writer.capture(request(2, Bytes::from(vec![3_u8; 100])));
         assert_eq!(
             rejected.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV1::DiskReserveExhausted)
+            Some(ArtifactFailureCodeV2::DiskReserveExhausted)
         );
         let snapshot = writer.runtime_snapshot();
         assert_eq!(snapshot.disk_reserved_bytes, 264);
@@ -1532,11 +1821,11 @@ mod tests {
         hook.release();
         assert_eq!(
             first.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV1::Complete
+            ArtifactCaptureOutcomeV2::Complete
         );
         assert_eq!(
             second.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV1::Complete
+            ArtifactCaptureOutcomeV2::Complete
         );
         wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
         writer.close_and_drain().await;
@@ -1558,7 +1847,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV1::WriterUnavailable)
+            Some(ArtifactFailureCodeV2::WriterUnavailable)
         );
         writer.close_and_drain().await;
     }
@@ -1578,7 +1867,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first.object_sha256(), reused.object_sha256());
-        assert_eq!(reused.capture_outcome(), ArtifactCaptureOutcomeV1::Complete);
+        assert_eq!(reused.capture_outcome(), ArtifactCaptureOutcomeV2::Complete);
 
         let conflict = writer
             .capture(request(0, Bytes::from_static(b"changed")))
@@ -1587,7 +1876,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             conflict.failure_code(),
-            Some(ArtifactFailureCodeV1::ObjectConflict)
+            Some(ArtifactFailureCodeV2::ObjectConflict)
         );
         wait_until(|| {
             let snapshot = writer.runtime_snapshot();
@@ -1616,11 +1905,11 @@ mod tests {
         let manifest = handle.resolve().await.unwrap();
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV1::CompletionTimeout)
+            Some(ArtifactFailureCodeV2::CompletionTimeout)
         );
         assert_eq!(
             queued.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV1::CompletionTimeout),
+            Some(ArtifactFailureCodeV2::CompletionTimeout),
             "completion timeout starts at admission, not worker start"
         );
         hook.release();
@@ -1647,7 +1936,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV1::WriterUnavailable)
+            Some(ArtifactFailureCodeV2::WriterUnavailable)
         );
         wait_until(|| {
             let snapshot = writer.runtime_snapshot();
@@ -1680,11 +1969,11 @@ mod tests {
         shutdown.await.unwrap();
         assert_eq!(
             running.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV1::ShutdownInterrupted)
+            Some(ArtifactFailureCodeV2::ShutdownInterrupted)
         );
         assert_eq!(
             queued.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV1::ShutdownInterrupted)
+            Some(ArtifactFailureCodeV2::ShutdownInterrupted)
         );
         hook.release();
         wait_until(|| {

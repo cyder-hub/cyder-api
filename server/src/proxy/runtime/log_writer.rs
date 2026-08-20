@@ -624,6 +624,10 @@ mod tests {
             ),
         )
         .expect("first queue filler should construct");
+        assert!(first.record_actual_response(
+            crate::schema::enum_def::ActualResponseMode::NonStreaming,
+            Some(200),
+        ));
         assert_eq!(
             first
                 .finish_success_async(ResponseVisibility::HeadersCommitted)
@@ -641,6 +645,10 @@ mod tests {
             ),
         )
         .expect("second queue filler should construct");
+        assert!(second.record_actual_response(
+            crate::schema::enum_def::ActualResponseMode::NonStreaming,
+            Some(200),
+        ));
         assert_eq!(
             second
                 .finish_success_async(ResponseVisibility::HeadersCommitted)
@@ -735,6 +743,10 @@ mod tests {
             }),
             Some(normalization),
         );
+        assert!(evidence.record_actual_response(
+            crate::schema::enum_def::ActualResponseMode::NonStreaming,
+            Some(200),
+        ));
 
         let completion = {
             let app_state = Arc::clone(&app_state);

@@ -13,7 +13,7 @@ use super::{
     ArtifactStagingNonceV1, LocalArtifactFileError, LocalArtifactFinalization, LocalArtifactRoot,
     LocalFinalObjectKeyV1, LocalStagingKeyV1,
 };
-use crate::service::{artifact::ArtifactKindV1, request_evidence::RequestRecordId};
+use crate::service::{artifact::ArtifactKindV2, request_evidence::RequestRecordId};
 
 const GZIP_LEVEL: u32 = 6;
 const GZIP_OS_UNKNOWN: u8 = 255;
@@ -58,7 +58,7 @@ impl LocalArtifactRoot {
     pub(crate) fn write_artifact(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV1,
+        artifact_kind: ArtifactKindV2,
         body: &Bytes,
         nonce: ArtifactStagingNonceV1,
     ) -> Result<LocalArtifactWriteSuccess, LocalArtifactWriteError> {
@@ -68,7 +68,7 @@ impl LocalArtifactRoot {
     fn write_artifact_observed<O: LocalArtifactWriteObserver>(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV1,
+        artifact_kind: ArtifactKindV2,
         body: &Bytes,
         nonce: ArtifactStagingNonceV1,
         observer: &O,
@@ -367,9 +367,9 @@ mod tests {
 
         for (index, body) in bodies.into_iter().enumerate() {
             let kind = if index == 1 {
-                ArtifactKindV1::UpstreamRequest
+                ArtifactKindV2::UpstreamRequest
             } else {
-                ArtifactKindV1::DownstreamRequest
+                ArtifactKindV2::DownstreamRequest
             };
             let result = root
                 .write_artifact(request_id_at(index), kind, &body, nonce(index as u8 + 1))
@@ -407,13 +407,41 @@ mod tests {
     }
 
     #[test]
+    fn all_four_kinds_write_distinct_safe_v1_objects() {
+        let (_temp, root, root_path) = root_fixture();
+        let request_id = request_id();
+        let mut object_keys = std::collections::HashSet::new();
+
+        for (index, kind) in ArtifactKindV2::ALL.into_iter().enumerate() {
+            let body = Bytes::from(format!("stage-{index}"));
+            let result = root
+                .write_artifact(request_id.clone(), kind, &body, nonce(index as u8 + 10))
+                .expect("each schema v2 kind should use the shared Local writer");
+            assert!(object_keys.insert(result.final_key.object_key().as_str().to_string()));
+            assert!(
+                result
+                    .final_key
+                    .object_key()
+                    .as_str()
+                    .ends_with(&format!("{}.body.gz", kind.file_token()))
+            );
+            assert!(
+                root_path
+                    .join(result.final_key.object_key().as_str())
+                    .is_file()
+            );
+        }
+        assert_eq!(object_keys.len(), 4);
+    }
+
+    #[test]
     fn identical_final_is_reused_and_conflicting_final_preserves_both_objects() {
         let (_temp, root, root_path) = root_fixture();
         let body = Bytes::from_static(b"same body");
         let first = root
             .write_artifact(
                 request_id(),
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
                 &body,
                 nonce(1),
             )
@@ -421,7 +449,7 @@ mod tests {
         let reused = root
             .write_artifact(
                 request_id(),
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
                 &body,
                 nonce(2),
             )
@@ -431,7 +459,7 @@ mod tests {
 
         let conflict = root.write_artifact(
             request_id(),
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
             &Bytes::from_static(b"different body"),
             nonce(3),
         );
@@ -499,7 +527,7 @@ mod tests {
             };
             let result = root.write_artifact_observed(
                 request_id(),
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
                 &Bytes::from_static(b"body"),
                 nonce(index as u8),
                 &observer,
@@ -510,7 +538,7 @@ mod tests {
             ));
             assert!(observer.observed.load(Ordering::SeqCst));
             let final_path = root_path.join(
-                LocalFinalObjectKeyV1::for_request(request_id(), ArtifactKindV1::DownstreamRequest)
+                LocalFinalObjectKeyV1::for_request(request_id(), ArtifactKindV2::DownstreamRequest)
                     .object_key()
                     .as_str(),
             );

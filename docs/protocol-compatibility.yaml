@@ -243,6 +243,62 @@ evidence:
     kind: test
     reference: "cargo run -p cyder-api --bin log_lint"
     summary: "Scans backend structured logs for raw request payload patterns, request Body hashes, Artifact content/object hashes, and Local object locators while retaining only low-cardinality operational facts."
+  - id: r4-6-artifact-config
+    kind: test
+    reference: "config::loader::tests::request_artifact_plaintext_budget_covers_request_and_decoded_response_limits"
+    summary: "Pins the shared Artifact plaintext budget to at least the greater of the downstream request and decoded finite-response hard limits."
+  - id: r4-6-sqlite-migration
+    kind: test
+    reference: "database::r4_6_migration_tests::sqlite_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"
+    summary: "Executes the SQLite R4.6 destructive boundary across clean/populated upgrade, four Artifact kinds, actual response facts, V5 receipt constraints, cascade, rollback, and Up/Down/Up."
+  - id: r4-6-postgres-migration
+    kind: test
+    reference: "database::r4_6_migration_tests::postgres_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"
+    summary: "Executes the equivalent R4.6 migration and constraint contract against real PostgreSQL 17."
+  - id: r4-6-envelope-artifact-transaction
+    kind: test
+    reference: "database::request_record::tests::postgres_v5_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins Envelope V5, actual response facts, Event V2, zero-to-four Artifact manifests, and receipt v5 to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races."
+  - id: r4-6-plaintext-reservation
+    kind: test
+    reference: "service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting"
+    summary: "Proves the shared no-wait plaintext reservation transfers into response capture without double accounting and releases at terminal completion."
+  - id: r4-6-four-wire-response-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell"
+    summary: "Executes all sixteen downstream-to-upstream generation wire cells with four canonical Artifacts and proves equal response hashes only for byte-identical same-wire output."
+  - id: r4-6-actual-sse-boundary
+    kind: test
+    reference: "proxy::direct_execution_regression::non_stream_request_with_actual_sse_records_streaming_without_response_artifacts"
+    summary: "Proves actual SSE, rather than request intent, records STREAMING status and produces no R4.6 response Artifact."
+  - id: r4-6-four-protocol-finite-error
+    kind: test
+    reference: "proxy::direct_execution_regression::four_public_protocols_capture_finite_gateway_decode_errors_once"
+    summary: "Exercises finite gzip decode failures through all four public protocols with typed failed UpstreamResponse, complete final DownstreamResponse, one terminal, and released resources."
+  - id: r4-6-actual-transform-context
+    kind: test
+    reference: "controller::request_record::tests::http_diagnostics_ignores_stream_request_intent_for_finite_actual_response"
+    summary: "Pins Manager Transform diagnostics to actual finite response mode instead of the caller's streaming intent."
+  - id: r4-6-manager-artifact-v2
+    kind: test
+    reference: "controller::request_record::tests::artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_body"
+    summary: "Executes schema-v2 Manager metadata with actual response facts, zero-to-four canonical typed entries, and no object locator or Body disclosure."
+  - id: r4-6-manager-content-precedence
+    kind: test
+    reference: "controller::request_record::tests::artifact_content_maps_all_preflight_failures_to_numeric_safe_errors"
+    summary: "Executes four-kind content preflight across COMPLETE, FAILED, streaming-unavailable, finite-evidence inconsistency, not formed, missing, corrupt, and unavailable storage with numeric safe errors."
+  - id: r4-6-manager-openapi
+    kind: test
+    reference: "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts"
+    summary: "Pins the living Manager OpenAPI to Artifact schema v2, four kind paths, actual response facts, safe filenames, and numeric errors 1301 through 1311."
+  - id: r4-6-record-payload-workbench
+    kind: test
+    reference: "node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs"
+    summary: "Executes the four-stage, two-pair Payload workbench with COMPLETE-only metadata hash comparison, actual-mode empty states, independent lazy actions, cancellation, and bounded Manager auth recovery."
+  - id: r4-6-response-artifact-log-security
+    kind: test
+    reference: "cargo run -p cyder-api --bin log_lint"
+    summary: "Scans backend structured logs for raw request/response payloads, request/response Body hashes, Artifact hashes, and object locators while allowing only low-cardinality operational response facts."
   - id: r3-9-primary-source-aggregate
     kind: test
     reference: "database::provider::tests::provider_aggregate_reads_fail_closed_for_missing_or_ambiguous_source"
@@ -931,11 +987,11 @@ transform_runtime_contract:
     payload_free: true
     public_extensions: false
   persistence:
-    enabled: false
-    owner: R4.6
+    enabled: true
+    owner: R4.4
   advanced_cell_owners: []
   final_matrix_owner: R3.21
-  evidence: [r3-15-transform-quality-contract, r3-15-transform-payload-free-contract, r3-15-same-wire-passthrough, r3-15-minor-loss-runtime, r3-15-four-protocol-stream-failure, r3-15-target-stream-failure]
+  evidence: [r3-15-transform-quality-contract, r3-15-transform-payload-free-contract, r3-15-same-wire-passthrough, r3-15-minor-loss-runtime, r3-15-four-protocol-stream-failure, r3-15-target-stream-failure, r4-4-non-stream-transform-runtime]
 
 upstream_source_contract:
   owner: R3.12

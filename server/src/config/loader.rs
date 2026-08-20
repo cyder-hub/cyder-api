@@ -701,7 +701,7 @@ mod tests {
     #[test]
     fn request_artifact_custom_yaml_is_exact_and_has_no_storage_switch_aliases() {
         let config = load_user_yaml(
-            "max_body_size: 1048576\nrequest_artifact:\n  local_root: /srv/cyder-artifacts\n  queue_capacity: 65536\n  worker_concurrency: 32\n  max_buffered_plaintext_bytes: 1048576\n  completion_timeout_seconds: 3600\n  shutdown_drain_timeout_seconds: 3600\n  orphan_grace_seconds: 604800\n  reconcile_interval_seconds: 3600\n  reconcile_batch_size: 4096\n  min_free_bytes: 1\n  min_free_percent: 50\n  backend: S3\n  enabled: false\n  retry_attempts: 99\n",
+            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 1048576\nrequest_artifact:\n  local_root: /srv/cyder-artifacts\n  queue_capacity: 65536\n  worker_concurrency: 32\n  max_buffered_plaintext_bytes: 1048576\n  completion_timeout_seconds: 3600\n  shutdown_drain_timeout_seconds: 3600\n  orphan_grace_seconds: 604800\n  reconcile_interval_seconds: 3600\n  reconcile_batch_size: 4096\n  min_free_bytes: 1\n  min_free_percent: 50\n  backend: S3\n  enabled: false\n  retry_attempts: 99\n",
         )
         .expect("inclusive request Artifact boundaries should load");
         let artifact = config.request_artifact;
@@ -762,6 +762,29 @@ mod tests {
                 "unexpected error for {yaml:?}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn request_artifact_plaintext_budget_covers_request_and_decoded_response_limits() {
+        let exact = load_user_yaml(
+            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 2097152\nrequest_artifact:\n  max_buffered_plaintext_bytes: 2097152\n",
+        )
+        .expect("shared plaintext budget should accept the larger decoded response limit");
+        assert_eq!(
+            exact.request_artifact.max_buffered_plaintext_bytes,
+            exact
+                .proxy_request
+                .non_stream_response
+                .decoded_body_limit_bytes
+        );
+
+        let error = load_user_yaml(
+            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 2097152\nrequest_artifact:\n  max_buffered_plaintext_bytes: 2097151\n",
+        )
+        .expect_err("shared plaintext budget below the decoded response limit must fail startup");
+        assert!(error.to_string().contains(
+            "request_artifact.max_buffered_plaintext_bytes must be >= max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes)"
+        ));
     }
 
     #[test]

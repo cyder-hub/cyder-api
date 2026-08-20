@@ -12,6 +12,7 @@ use super::{
     models::execute_models_listing,
     request::{ParsedProxyRequest, parse_json_request},
     request_context::{ProxyRequestContext, ProxyRouteMetadata},
+    response_materializer::{DownstreamArtifactApplicability, materialize_error_response},
     runtime::{
         log_writer::{finish_request_evidence_error, finish_request_evidence_error_async},
         route_resolver::{ExecutionPlan, ExecutionPlanBuildError, build_execution_plan},
@@ -20,10 +21,12 @@ use super::{
 };
 use crate::{
     ingress::client_identity::ClientIdentity,
-    schema::enum_def::{DownstreamProtocol, ModelKind, RequestOperation, RequestStreamMode},
+    schema::enum_def::{
+        ActualResponseMode, DownstreamProtocol, ModelKind, RequestOperation, RequestStreamMode,
+    },
     service::{
         app_state::AppState,
-        artifact::ArtifactKindV1,
+        artifact::ArtifactKindV2,
         cache::types::CacheApiKey,
         request_evidence::{
             ApiKeySnapshot, RequestEvidenceHandle, RequestEvidenceStart, normalize_url,
@@ -380,6 +383,7 @@ impl OperationAdapter {
             evidence.clone(),
             context.request_context.response_visibility.clone(),
         );
+        let context_app_state = Arc::clone(&context.app_state);
         let terminal_request_context = Arc::clone(&context.request_context);
         let result = match self.operation {
             ProxyOperation::Generation(operation) => {
@@ -398,20 +402,49 @@ impl OperationAdapter {
                 .await
             }
         };
-        match &result {
-            Ok(_) if is_models => {
+        let result = match result {
+            Ok(response) if is_models => {
+                if !evidence.record_actual_response(
+                    ActualResponseMode::NonStreaming,
+                    Some(response.status().as_u16()),
+                ) {
+                    crate::error_event!(
+                        "persistence.actual_response_not_recorded",
+                        actual_response_mode = ActualResponseMode::NonStreaming.as_str(),
+                        reason = "duplicate_conflict_or_terminal",
+                    );
+                }
                 terminal_request_context
                     .response_visibility
                     .advance_to(ResponseVisibility::HeadersCommitted);
                 evidence
                     .finish_success_async(ResponseVisibility::HeadersCommitted)
                     .await;
+                Ok(response)
             }
-            Err(error) => {
-                finish_request_evidence_error_async(&evidence, error).await;
+            Err(error) if !evidence.is_terminal() => {
+                let artifact_applicability = if is_models {
+                    DownstreamArtifactApplicability::NotApplicable
+                } else {
+                    DownstreamArtifactApplicability::Applicable
+                };
+                let materialized = materialize_error_response(
+                    context_app_state.artifact_writer.as_ref(),
+                    &evidence,
+                    &terminal_request_context.request_id,
+                    route_metadata.downstream_protocol,
+                    artifact_applicability,
+                    &error,
+                );
+                let terminal_error = materialized.terminal_error.unwrap_or_else(|| error.clone());
+                finish_request_evidence_error_async(&evidence, &terminal_error).await;
+                match materialized.response {
+                    Some(response) => Ok(response),
+                    None => Err(terminal_error),
+                }
             }
-            Ok(_) => {}
-        }
+            result => result,
+        };
         drop_finalizer.disarm();
         result
     }
@@ -582,10 +615,10 @@ async fn parse_downstream_request(
     )
     .await?;
     let (parsed, artifact_capture) = outcome.into_parts();
-    if !evidence.record_artifact_capture(ArtifactKindV1::DownstreamRequest, artifact_capture) {
+    if !evidence.record_artifact_capture(ArtifactKindV2::DownstreamRequest, artifact_capture) {
         crate::error_event!(
             "artifact.capture_slot_rejected",
-            artifact_kind = ArtifactKindV1::DownstreamRequest.as_str(),
+            artifact_kind = ArtifactKindV2::DownstreamRequest.as_str(),
         );
     }
     parsed
@@ -683,7 +716,8 @@ mod tests {
             ResponseVisibilityTracker,
         },
         schema::enum_def::{
-            DownstreamProtocol, RequestOperation, RequestRecordStatus, RequestStreamMode,
+            ActualResponseMode, DownstreamProtocol, RequestOperation, RequestRecordStatus,
+            RequestStreamMode,
         },
         service::request_evidence::{
             ApiKeySnapshot, EvidenceWriter, RequestEvidenceHandle, RequestEvidenceStart,
@@ -822,6 +856,14 @@ mod tests {
         assert_eq!(row.terminal_stage, ExecutionStage::Governance);
         assert_eq!(row.visibility, ResponseVisibility::NotVisible);
         assert_eq!(row.error_code.as_deref(), Some("client_cancelled_error"));
+        assert_eq!(row.actual_response_mode, ActualResponseMode::NotFormed);
+        assert_eq!(row.downstream_http_status, None);
+        assert!(
+            RequestRecordRepository::get_artifacts_by_request_id(&database, request_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         writer.close_and_drain().await;
     }
 }

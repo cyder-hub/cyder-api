@@ -1,6 +1,9 @@
 use axum::{
     body::Bytes,
-    http::{HeaderMap, StatusCode, header::CONTENT_TYPE, response::Builder as HttpResponseBuilder},
+    http::{
+        HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE,
+        response::Builder as HttpResponseBuilder,
+    },
     response::Response,
 };
 use serde_json::Value;
@@ -30,10 +33,24 @@ pub(super) fn build_response_builder(
     response_headers: &HeaderMap,
 ) -> HttpResponseBuilder {
     let mut response_builder = Response::builder().status(status_code);
-    if let Some(content_type) = response_content_type(response_headers) {
-        response_builder = response_builder.header(CONTENT_TYPE, content_type);
+    for (name, value) in build_response_headers(response_headers) {
+        if let Some(name) = name {
+            response_builder = response_builder.header(name, value);
+        }
     }
     response_builder
+}
+
+pub(super) fn build_response_headers(response_headers: &HeaderMap) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let Some(content_type) = response_content_type(response_headers) {
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_str(&content_type)
+                .expect("normalized content type must be a valid header value"),
+        );
+    }
+    headers
 }
 
 pub(crate) fn process_success_response_body(

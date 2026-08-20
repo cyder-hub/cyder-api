@@ -21,8 +21,8 @@ use crate::{
         check_system_api_key,
     },
     schema::enum_def::{
-        Action, DownstreamProtocol, ModelKind, ProviderApiKeyMode, RequestOperation,
-        RequestStreamMode, UpstreamProfileType, UpstreamProtocol,
+        Action, ActualResponseMode, DownstreamProtocol, ModelKind, ProviderApiKeyMode,
+        RequestOperation, RequestStreamMode, UpstreamProfileType, UpstreamProtocol,
     },
     service::{
         app_state::create_test_app_state,
@@ -503,6 +503,8 @@ async fn r3_22_postgres_async_boundary() {
             request_url: normalize_url("https://example.test/v1/chat/completions"),
             http_status: Some(200),
         }),
+        actual_response_mode: ActualResponseMode::NonStreaming,
+        downstream_http_status: Some(200),
         outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
         timing: RequestTiming::try_new(RequestTimingInput {
             received_at: request_context.received_at_ms,

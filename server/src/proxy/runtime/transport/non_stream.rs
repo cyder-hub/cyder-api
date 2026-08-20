@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use axum::{body::Body, http::header::CONTENT_TYPE};
+use axum::http::header::CONTENT_TYPE;
 use chrono::Utc;
 
 use super::{
     ProxyRequestFailure, ProxyRequestOutcome, ProxyResponseMode,
     client::{capture_error_response_with_deadline, read_complete_response_with_cancellation},
-    response::{build_response_builder, process_success_response_body, response_content_type},
+    response::{build_response_headers, process_success_response_body, response_content_type},
 };
 use crate::{
     config::{NonStreamResponseConfig, ProxyTimeoutConfig},
@@ -18,18 +18,24 @@ use crate::{
             RequestEvidenceContext, RequestEvidenceStatus, log_transform_failure,
             log_transform_summary, log_upstream_usage_missing, log_usage_normalization_warnings,
         },
+        response_materializer::{
+            DownstreamArtifactApplicability, MaterializedHttpResponse, materialize_ready_response,
+        },
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{apply_final_error_fact, finalize_non_streaming_evidence_context},
         },
-        util::{
-            json_top_level_field_count_from_bytes, parse_utility_usage_normalization, sha256_hex,
-        },
+        util::{json_top_level_field_count_from_bytes, parse_utility_usage_normalization},
         utility::{UtilityResponseKind, observe_gemini_count_tokens_response},
     },
     service::{
+        artifact::{
+            ArtifactCaptureHandle, ArtifactCaptureRequestV2, ArtifactContentEncodingV2,
+            ArtifactContentTypeV2, ArtifactFailureCodeV2, ArtifactKindV2,
+            ArtifactPlaintextReservation, ArtifactStore, FailedArtifactManifestInputV2,
+        },
         cache::types::CacheCostCatalogVersion,
-        request_evidence::TransformSegmentV2,
+        request_evidence::{RequestEvidenceHandle, RequestRecordId, TransformSegmentV2},
         transform::{
             ResponseApplicationOutcome, TransformAction, TransformDiagnosticCollector,
             TransformDiagnosticFact, TransformFailure, TransformOutcomeKind,
@@ -37,10 +43,89 @@ use crate::{
             TransformSemanticUnit, diagnostics::upstream_usage_missing_summary,
             protocols_share_wire_format,
         },
-        upstream_response::parse_content_encoding,
+        upstream_response::{
+            UpstreamResponseArtifactBody, normalize_content_type, parse_content_encoding,
+        },
     },
 };
 use tokio::sync::Mutex as TokioMutex;
+
+fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> ArtifactContentTypeV2 {
+    let normalized = normalize_content_type(headers);
+    ArtifactContentTypeV2::classify(
+        normalized
+            .as_ref()
+            .map(|content_type| content_type.value.as_str()),
+    )
+}
+
+fn ready_failed_upstream_response_capture(
+    request_id: &str,
+    content_type: ArtifactContentTypeV2,
+    failure_code: ArtifactFailureCodeV2,
+    original_size_bytes: Option<i64>,
+) -> ArtifactCaptureHandle {
+    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV2 {
+        request_id: RequestRecordId::parse(request_id)
+            .expect("authenticated proxy request id must remain valid"),
+        artifact_kind: ArtifactKindV2::UpstreamResponse,
+        failure_code,
+        content_type,
+        content_encoding: ArtifactContentEncodingV2::Identity,
+        original_size_bytes,
+        captured_at: Utc::now().timestamp_millis().max(0),
+    })
+    .expect("typed upstream response failure must form an Artifact manifest")
+}
+
+fn complete_upstream_response_capture(
+    artifact_store: &dyn ArtifactStore,
+    request_id: &str,
+    content_type: ArtifactContentTypeV2,
+    bytes: bytes::Bytes,
+    plaintext_reservation: Option<ArtifactPlaintextReservation>,
+) -> ArtifactCaptureHandle {
+    let original_size_bytes = i64::try_from(bytes.len()).ok();
+    let request = ArtifactCaptureRequestV2::try_new(
+        request_id,
+        ArtifactKindV2::UpstreamResponse,
+        content_type,
+        ArtifactContentEncodingV2::Identity,
+        bytes,
+        Utc::now().timestamp_millis().max(0),
+    );
+    let Ok(request) = request else {
+        crate::error_event!(
+            "artifact.upstream_response_capture_contract_invalid",
+            failure_code = ArtifactFailureCodeV2::WriterUnavailable.as_str(),
+        );
+        return ready_failed_upstream_response_capture(
+            request_id,
+            content_type,
+            ArtifactFailureCodeV2::WriterUnavailable,
+            original_size_bytes,
+        );
+    };
+    match plaintext_reservation {
+        Some(reservation) => {
+            artifact_store.capture_with_plaintext_reservation(request, reservation)
+        }
+        None => artifact_store.capture(request),
+    }
+}
+
+fn record_upstream_response_capture(
+    evidence: &RequestEvidenceHandle,
+    capture: ArtifactCaptureHandle,
+) {
+    if !evidence.record_artifact_capture(ArtifactKindV2::UpstreamResponse, capture) {
+        crate::warn_event!(
+            "artifact.upstream_response_capture_not_recorded",
+            artifact_kind = ArtifactKindV2::UpstreamResponse.as_str(),
+            reason = "duplicate_or_terminal",
+        );
+    }
+}
 
 fn record_non_stream_response_transform_diagnostics(
     context: &RequestEvidenceContext,
@@ -76,6 +161,7 @@ fn record_non_stream_response_transform_diagnostics(
 pub(super) async fn handle_non_streaming_response(
     cancellation: &ProxyCancellationContext,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
+    artifact_store: &dyn ArtifactStore,
     model_str: String,
     response: reqwest::Response,
     url: &str,
@@ -89,6 +175,7 @@ pub(super) async fn handle_non_streaming_response(
 ) -> Result<ProxyRequestOutcome, ProxyRequestFailure> {
     let status_code = response.status();
     let response_headers = response.headers().clone();
+    let artifact_content_type = upstream_response_content_type(&response_headers);
     let (request_id, log_id) = {
         let context = evidence_context.lock().await;
         (context.request_id.clone(), context.id)
@@ -105,7 +192,7 @@ pub(super) async fn handle_non_streaming_response(
         content_type = response_content_type(&response_headers),
         content_encoding = content_encoding,
     );
-    let response_builder = build_response_builder(status_code, &response_headers);
+    let downstream_response_headers = build_response_headers(&response_headers);
 
     let body = if status_code.is_success() {
         read_complete_response_with_cancellation(
@@ -123,17 +210,28 @@ pub(super) async fn handle_non_streaming_response(
             proxy_timeouts,
             non_stream_response_limits,
             upstream_error_body_limit_bytes,
+            artifact_store,
         )
         .await
         .map(NonStreamResponseBody::Captured)
     };
     let body = match body {
         Ok(body) => body,
-        Err(proxy_error) => {
+        Err(read_failure) => {
+            let proxy_error = read_failure.error;
             cancellation.try_terminate_error(&proxy_error);
             let completed_at = Utc::now().timestamp_millis();
 
             let mut context = evidence_context.lock().await;
+            record_upstream_response_capture(
+                &context.evidence,
+                ready_failed_upstream_response_capture(
+                    request_id.as_str(),
+                    artifact_content_type,
+                    read_failure.artifact_failure_code,
+                    None,
+                ),
+            );
             context.request_url = Some(url.to_string());
             context.llm_status = Some(status_code);
             context.completed_at = Some(completed_at);
@@ -148,6 +246,7 @@ pub(super) async fn handle_non_streaming_response(
             return Err(ProxyRequestFailure {
                 error: proxy_error,
                 evidence_context: context.clone(),
+                final_response_attempted: false,
             });
         }
     };
@@ -166,6 +265,19 @@ pub(super) async fn handle_non_streaming_response(
             decoded_response_body_bytes = complete_body.decoded_bytes,
             content_encoding = complete_body.encoding.as_str(),
         );
+        {
+            let context = evidence_context.lock().await;
+            record_upstream_response_capture(
+                &context.evidence,
+                complete_upstream_response_capture(
+                    artifact_store,
+                    request_id.as_str(),
+                    artifact_content_type,
+                    decompressed_body.clone(),
+                    None,
+                ),
+            );
+        }
         let is_generation_response = matches!(response_mode, ProxyResponseMode::Generation { .. });
         let mut utility_observation_degraded = false;
         let transformed = match response_mode {
@@ -258,6 +370,7 @@ pub(super) async fn handle_non_streaming_response(
                 return Err(ProxyRequestFailure {
                     error: proxy_error,
                     evidence_context: context.clone(),
+                    final_response_attempted: false,
                 });
             }
         };
@@ -362,16 +475,21 @@ pub(super) async fn handle_non_streaming_response(
             );
         }
 
-        let response = match response_builder.body(Body::from(final_body)) {
-            Ok(response) => response,
-            Err(error) => {
-                let proxy_error = ProxyError::gateway(
-                    ProxyErrorCode::DownstreamSendError,
-                    ExecutionStage::DownstreamSend,
-                    response_visibility.current(),
-                    None,
-                    format!("Failed to build non-streaming downstream response: {error}"),
-                );
+        let materialized = materialize_ready_response(
+            artifact_store,
+            &context.evidence,
+            &context.request_id,
+            response_mode.protocols().0,
+            response_visibility.current(),
+            DownstreamArtifactApplicability::Applicable,
+            MaterializedHttpResponse::new(status_code, downstream_response_headers, final_body),
+        );
+        let response = match materialized.response {
+            Some(response) => response,
+            None => {
+                let proxy_error = materialized
+                    .terminal_error
+                    .expect("failed final response materialization must carry a typed error");
                 context.overall_status = RequestEvidenceStatus::Error;
                 apply_final_error_fact(&mut context, &proxy_error);
                 cancellation.try_terminate_error(&proxy_error);
@@ -379,6 +497,7 @@ pub(super) async fn handle_non_streaming_response(
                 return Err(ProxyRequestFailure {
                     error: proxy_error,
                     evidence_context: context.clone(),
+                    final_response_attempted: true,
                 });
             }
         };
@@ -398,7 +517,29 @@ pub(super) async fn handle_non_streaming_response(
         let disclosure_truncated = captured_body.truncated;
         let hard_limit = captured_body.hard_limit_reached.map(|limit| limit.as_str());
         let decompressed_body = captured_body.captured;
+        let artifact_capture = match captured_body.artifact {
+            UpstreamResponseArtifactBody::Complete {
+                bytes,
+                plaintext_reservation,
+            } => complete_upstream_response_capture(
+                artifact_store,
+                request_id.as_str(),
+                artifact_content_type,
+                bytes,
+                Some(plaintext_reservation),
+            ),
+            UpstreamResponseArtifactBody::Failed {
+                failure_code,
+                original_size_bytes,
+            } => ready_failed_upstream_response_capture(
+                request_id.as_str(),
+                artifact_content_type,
+                failure_code,
+                original_size_bytes,
+            ),
+        };
         let mut context = evidence_context.lock().await;
+        record_upstream_response_capture(&context.evidence, artifact_capture);
         crate::error_event!(
             "proxy.upstream_error_body",
             request_id = &context.request_id,
@@ -410,7 +551,6 @@ pub(super) async fn handle_non_streaming_response(
             response_body_truncated = disclosure_truncated,
             response_body_hard_limit = hard_limit,
             content_encoding = captured_body.encoding.as_str(),
-            response_body_sha256 = sha256_hex(&decompressed_body),
             json_top_level_fields = json_top_level_field_count_from_bytes(&decompressed_body),
             content_type = response_content_type(&response_headers),
         );
@@ -438,6 +578,7 @@ pub(super) async fn handle_non_streaming_response(
         Err(ProxyRequestFailure {
             error: proxy_error,
             evidence_context: context.clone(),
+            final_response_attempted: false,
         })
     }
 }

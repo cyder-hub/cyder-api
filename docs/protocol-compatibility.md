@@ -43,14 +43,14 @@ Unversioned downstream routes are compatibility aliases for the current `/v1` se
 - Loss policy: minor `controlled_loss_with_internal_fact`, major `explicit_reject`, deterministic text downgrade `fixture_backed_controlled_loss`.
 - Header boundary: before commit `downstream_native_error_envelope`; after commit `single_downstream_native_error_terminal_or_body_error`; normal terminal after failure `false`.
 - Diagnostics: visibility `internal_only`, retained fact cap `32`, overflow accounted `true`, payload-free `true`, public extensions `false`.
-- Persistence active in R3.15: `false`; persistence owner `R4.6`; final matrix owner `R3.21`.
+- Transform diagnostics persistence enabled: `true`; persistence owner `R4.4`; final matrix owner `R3.21`.
 
 ### Advanced cell owners
 
 | Upstream protocol | Owner |
 | --- | --- |
 
-Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contract, r3-15-same-wire-passthrough, r3-15-minor-loss-runtime, r3-15-four-protocol-stream-failure, r3-15-target-stream-failure.
+Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contract, r3-15-same-wire-passthrough, r3-15-minor-loss-runtime, r3-15-four-protocol-stream-failure, r3-15-target-stream-failure, r4-4-non-stream-transform-runtime.
 
 ## Upstream Source contract
 
@@ -220,6 +220,20 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `r4-5-manager-artifact-content` | test | `controller::request_record::tests::artifact_content_maps_all_preflight_failures_to_numeric_safe_errors` | Executes request Artifact content preflight across not formed, failed, missing, corrupt, unsupported range/encoding, and unavailable storage with numeric safe errors. |
 | `r4-5-record-payload-workbench` | test | `node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs` | Executes the five-tab Record drawer, lazy two-panel Payload state, exact 2 MiB preview boundary, explicit full download, cancellation, and bounded binary Manager auth recovery. |
 | `r4-5-request-artifact-log-security` | test | `cargo run -p cyder-api --bin log_lint` | Scans backend structured logs for raw request payload patterns, request Body hashes, Artifact content/object hashes, and Local object locators while retaining only low-cardinality operational facts. |
+| `r4-6-artifact-config` | test | `config::loader::tests::request_artifact_plaintext_budget_covers_request_and_decoded_response_limits` | Pins the shared Artifact plaintext budget to at least the greater of the downstream request and decoded finite-response hard limits. |
+| `r4-6-sqlite-migration` | test | `database::r4_6_migration_tests::sqlite_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the SQLite R4.6 destructive boundary across clean/populated upgrade, four Artifact kinds, actual response facts, V5 receipt constraints, cascade, rollback, and Up/Down/Up. |
+| `r4-6-postgres-migration` | test | `database::r4_6_migration_tests::postgres_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the equivalent R4.6 migration and constraint contract against real PostgreSQL 17. |
+| `r4-6-envelope-artifact-transaction` | test | `database::request_record::tests::postgres_v5_persist_envelope_matches_atomic_idempotent_race_contract` | Pins Envelope V5, actual response facts, Event V2, zero-to-four Artifact manifests, and receipt v5 to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races. |
+| `r4-6-plaintext-reservation` | test | `service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting` | Proves the shared no-wait plaintext reservation transfers into response capture without double accounting and releases at terminal completion. |
+| `r4-6-four-wire-response-artifacts` | test | `proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell` | Executes all sixteen downstream-to-upstream generation wire cells with four canonical Artifacts and proves equal response hashes only for byte-identical same-wire output. |
+| `r4-6-actual-sse-boundary` | test | `proxy::direct_execution_regression::non_stream_request_with_actual_sse_records_streaming_without_response_artifacts` | Proves actual SSE, rather than request intent, records STREAMING status and produces no R4.6 response Artifact. |
+| `r4-6-four-protocol-finite-error` | test | `proxy::direct_execution_regression::four_public_protocols_capture_finite_gateway_decode_errors_once` | Exercises finite gzip decode failures through all four public protocols with typed failed UpstreamResponse, complete final DownstreamResponse, one terminal, and released resources. |
+| `r4-6-actual-transform-context` | test | `controller::request_record::tests::http_diagnostics_ignores_stream_request_intent_for_finite_actual_response` | Pins Manager Transform diagnostics to actual finite response mode instead of the caller's streaming intent. |
+| `r4-6-manager-artifact-v2` | test | `controller::request_record::tests::artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_body` | Executes schema-v2 Manager metadata with actual response facts, zero-to-four canonical typed entries, and no object locator or Body disclosure. |
+| `r4-6-manager-content-precedence` | test | `controller::request_record::tests::artifact_content_maps_all_preflight_failures_to_numeric_safe_errors` | Executes four-kind content preflight across COMPLETE, FAILED, streaming-unavailable, finite-evidence inconsistency, not formed, missing, corrupt, and unavailable storage with numeric safe errors. |
+| `r4-6-manager-openapi` | test | `controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts` | Pins the living Manager OpenAPI to Artifact schema v2, four kind paths, actual response facts, safe filenames, and numeric errors 1301 through 1311. |
+| `r4-6-record-payload-workbench` | test | `node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs` | Executes the four-stage, two-pair Payload workbench with COMPLETE-only metadata hash comparison, actual-mode empty states, independent lazy actions, cancellation, and bounded Manager auth recovery. |
+| `r4-6-response-artifact-log-security` | test | `cargo run -p cyder-api --bin log_lint` | Scans backend structured logs for raw request/response payloads, request/response Body hashes, Artifact hashes, and object locators while allowing only low-cardinality operational response facts. |
 | `r3-9-primary-source-aggregate` | test | `database::provider::tests::provider_aggregate_reads_fail_closed_for_missing_or_ambiguous_source` | Pins every readable Logical Provider to exactly one active primary Upstream Source and fails closed for zero or multiple Sources. |
 | `r3-9-source-runtime-evidence` | test | `controller::provider_runtime::tests::snapshot_builds_summary_and_filtered_items_from_one_provider_set` | Pins Provider Runtime aggregation to the selected Source identity, Profile, safe endpoint snapshot, and Source-scoped circuit health. |
 | `representative-fixture-scope` | test | `proxy::direct_execution_regression::direct_execution_regression_fixtures_define_four_complete_protocols` | Proves that the R3.16 baseline evidence contains exactly four public-downstream-to-OpenAI cells. |

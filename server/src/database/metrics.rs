@@ -1036,12 +1036,14 @@ mod tests {
                         record_id, request_id,
                         api_key_id, api_key_name, api_key_prefix, api_key_last4,
                         operation, downstream_protocol, stream_mode, downstream_method,
+                        actual_response_mode, downstream_http_status,
                         status, terminal_stage, visibility,
                         received_at, completed_at, total_duration_ms
                      ) VALUES (
                         {id}, '{request_id}',
                         1, 'metrics key', 'cyde', 'last',
                         'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET',
+                        'NON_STREAMING', 200,
                         'SUCCESS', 'downstream_send', 'headers_committed',
                         1000, 1001, 1
                      );"

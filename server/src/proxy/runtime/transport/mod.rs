@@ -29,6 +29,7 @@ use crate::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
         cancellation::{CancellationDropGuard, ProxyCancellationContext},
         logging::{RequestEvidenceContext, RequestEvidenceStatus},
+        response_materializer::record_streaming_response,
         runtime::api_key_lease::ApiKeyRequestLeaseFinalizer,
     },
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
@@ -88,6 +89,7 @@ pub(in crate::proxy) struct ProxyRequestOutcome {
 pub(in crate::proxy) struct ProxyRequestFailure {
     pub error: ProxyError,
     pub evidence_context: RequestEvidenceContext,
+    pub final_response_attempted: bool,
 }
 
 fn finalize_send_failure_evidence_context(
@@ -163,6 +165,7 @@ pub(in crate::proxy) async fn send_materialized_request(
             return Err(ProxyRequestFailure {
                 error: proxy_error,
                 evidence_context: failure_context,
+                final_response_attempted: false,
             });
         }
     };
@@ -214,6 +217,7 @@ pub(in crate::proxy) async fn send_materialized_request(
             return Err(ProxyRequestFailure {
                 error: proxy_error,
                 evidence_context: context.clone(),
+                final_response_attempted: false,
             });
         }
     };
@@ -254,6 +258,15 @@ pub(in crate::proxy) async fn send_materialized_request(
         .await
         {
             Ok(response) => {
+                let context = evidence_context.lock().await;
+                if !record_streaming_response(&context.evidence, response.status()) {
+                    crate::error_event!(
+                        "persistence.actual_response_not_recorded",
+                        actual_response_mode = "STREAMING",
+                        reason = "duplicate_conflict_or_terminal",
+                    );
+                }
+                drop(context);
                 let evidence_context = evidence_context.lock().await.clone();
                 Ok(ProxyRequestOutcome {
                     response,
@@ -263,12 +276,14 @@ pub(in crate::proxy) async fn send_materialized_request(
             Err(error) => Err(ProxyRequestFailure {
                 error,
                 evidence_context: evidence_context.lock().await.clone(),
+                final_response_attempted: false,
             }),
         }
     } else {
         handle_non_streaming_response(
             &cancellation,
             evidence_context,
+            app_state.artifact_writer.as_ref(),
             model_str,
             response,
             &url,

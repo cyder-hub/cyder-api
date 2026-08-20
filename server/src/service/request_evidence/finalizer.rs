@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::service::artifact::ArtifactCaptureHandle;
 
 use super::{
-    DiagnosticEventV2, EvidenceAdmissionResult, EvidenceEnvelopeV4,
+    DiagnosticEventV2, EvidenceAdmissionResult, EvidenceEnvelopeV5,
     EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission,
     EvidenceWriter, RequestEvidenceFinish, RequestRecord, RequestRecordId,
 };
@@ -38,7 +38,7 @@ impl FrozenRequestEvidence {
         }
 
         let sequence = writer.allocate_submission_sequence();
-        let envelope = match EvidenceEnvelopeV4::try_new(
+        let envelope = match EvidenceEnvelopeV5::try_new(
             self.request_id.clone(),
             self.request_record,
             self.diagnostic_events,

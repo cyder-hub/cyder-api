@@ -577,6 +577,7 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_r319_executable_evidence(&evidence)?;
     validate_r44_executable_evidence(&evidence)?;
     validate_r45_executable_evidence(&evidence)?;
+    validate_r46_executable_evidence(&evidence)?;
     validate_downstream_error_contracts(&matrix.downstream_error_contracts, &evidence)?;
     validate_transform_runtime_contract(&matrix.transform_runtime_contract, &evidence)?;
     validate_upstream_source_contract(&matrix.upstream_source_contract, &evidence)?;
@@ -589,7 +590,7 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     Ok(())
 }
 
-const REQUIRED_TRANSFORM_RUNTIME_EVIDENCE: [(&str, &str); 6] = [
+const REQUIRED_TRANSFORM_RUNTIME_EVIDENCE: [(&str, &str); 7] = [
     (
         "r3-15-transform-quality-contract",
         "service::transform::quality::tests::test_transform_contract_summary_covers_failures_outcomes_and_accounting",
@@ -613,6 +614,10 @@ const REQUIRED_TRANSFORM_RUNTIME_EVIDENCE: [(&str, &str); 6] = [
     (
         "r3-15-target-stream-failure",
         "proxy::direct_execution_regression::cross_wire_target_stream_rejection_emits_one_native_terminal_and_releases_resources",
+    ),
+    (
+        "r4-4-non-stream-transform-runtime",
+        "proxy::direct_execution_regression::cross_wire_non_stream_minor_loss_is_persisted_without_payload",
     ),
 ];
 
@@ -1354,13 +1359,86 @@ fn validate_r45_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Resu
     Ok(())
 }
 
+const REQUIRED_R46_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
+    (
+        "r4-6-artifact-config",
+        "config::loader::tests::request_artifact_plaintext_budget_covers_request_and_decoded_response_limits",
+    ),
+    (
+        "r4-6-sqlite-migration",
+        "database::r4_6_migration_tests::sqlite_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-6-postgres-migration",
+        "database::r4_6_migration_tests::postgres_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-6-envelope-artifact-transaction",
+        "database::request_record::tests::postgres_v5_persist_envelope_matches_atomic_idempotent_race_contract",
+    ),
+    (
+        "r4-6-plaintext-reservation",
+        "service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting",
+    ),
+    (
+        "r4-6-four-wire-response-artifacts",
+        "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell",
+    ),
+    (
+        "r4-6-actual-sse-boundary",
+        "proxy::direct_execution_regression::non_stream_request_with_actual_sse_records_streaming_without_response_artifacts",
+    ),
+    (
+        "r4-6-four-protocol-finite-error",
+        "proxy::direct_execution_regression::four_public_protocols_capture_finite_gateway_decode_errors_once",
+    ),
+    (
+        "r4-6-actual-transform-context",
+        "controller::request_record::tests::http_diagnostics_ignores_stream_request_intent_for_finite_actual_response",
+    ),
+    (
+        "r4-6-manager-artifact-v2",
+        "controller::request_record::tests::artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_body",
+    ),
+    (
+        "r4-6-manager-content-precedence",
+        "controller::request_record::tests::artifact_content_maps_all_preflight_failures_to_numeric_safe_errors",
+    ),
+    (
+        "r4-6-manager-openapi",
+        "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts",
+    ),
+    (
+        "r4-6-record-payload-workbench",
+        "node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs",
+    ),
+    (
+        "r4-6-response-artifact-log-security",
+        "cargo run -p cyder-api --bin log_lint",
+    ),
+];
+
+fn validate_r46_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Result<(), String> {
+    for (id, reference) in REQUIRED_R46_EXECUTABLE_EVIDENCE {
+        let item = evidence
+            .get(id)
+            .ok_or_else(|| format!("R4.6 requires executable evidence '{id}'"))?;
+        if item.kind != EvidenceKind::Test || item.reference != reference {
+            return Err(format!(
+                "R4.6 evidence '{id}' must reference stable automated test '{reference}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_transform_runtime_contract(
     contract: &TransformRuntimeContract,
     evidence: &HashMap<&str, &Evidence>,
 ) -> Result<(), String> {
     if contract != &expected_transform_runtime_contract() {
         return Err(
-            "transform_runtime_contract must pin the R3.15 passthrough, fail-closed, loss, header-boundary, internal-only diagnostic, R4.6 persistence, and R3.21 final-owner contract"
+            "transform_runtime_contract must pin the R3.15 passthrough, fail-closed, loss, header-boundary, internal-only diagnostic, R4.4 persistence, and R3.21 final-owner contract"
                 .to_string(),
         );
     }
@@ -1413,8 +1491,8 @@ fn expected_transform_runtime_contract() -> TransformRuntimeContract {
             public_extensions: false,
         },
         persistence: TransformPersistenceContract {
-            enabled: false,
-            owner: "R4.6".to_string(),
+            enabled: true,
+            owner: "R4.4".to_string(),
         },
         advanced_cell_owners: Vec::new(),
         final_matrix_owner: "R3.21".to_string(),
@@ -2947,7 +3025,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     .unwrap();
     writeln!(
         output,
-        "- Persistence active in R3.15: `{}`; persistence owner `{}`; final matrix owner `{}`.",
+        "- Transform diagnostics persistence enabled: `{}`; persistence owner `{}`; final matrix owner `{}`.",
         transform_contract.persistence.enabled,
         transform_contract.persistence.owner,
         transform_contract.final_matrix_owner
@@ -3960,6 +4038,30 @@ mod tests {
             .reference = "manual-only".to_string();
         assert!(validate_matrix(&matrix).unwrap_err().contains(
             "R4.5 evidence 'r4-5-record-payload-workbench' must reference stable automated test"
+        ));
+    }
+
+    #[test]
+    fn r46_missing_or_renamed_executable_evidence_is_rejected() {
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .retain(|item| item.id != "r4-6-four-wire-response-artifacts");
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("R4.6 requires executable evidence 'r4-6-four-wire-response-artifacts'")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .iter_mut()
+            .find(|item| item.id == "r4-6-record-payload-workbench")
+            .expect("R4.6 Payload workbench evidence")
+            .reference = "manual-only".to_string();
+        assert!(validate_matrix(&matrix).unwrap_err().contains(
+            "R4.6 evidence 'r4-6-record-payload-workbench' must reference stable automated test"
         ));
     }
 

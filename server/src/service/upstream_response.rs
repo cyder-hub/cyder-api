@@ -12,7 +12,11 @@ use reqwest::{
 use thiserror::Error;
 use tokio::time::{Duration, Instant, timeout_at};
 
-use crate::{config::NonStreamResponseConfig, proxy::TimeoutPhase};
+use crate::{
+    config::NonStreamResponseConfig,
+    proxy::TimeoutPhase,
+    service::artifact::{ArtifactFailureCodeV2, ArtifactPlaintextReservation, ArtifactStore},
+};
 
 const MAX_CONTENT_TYPE_BYTES: usize = 256;
 
@@ -137,6 +141,18 @@ pub(crate) struct CapturedErrorBody {
     pub(crate) encoding: UpstreamContentEncoding,
     pub(crate) truncated: bool,
     pub(crate) hard_limit_reached: Option<ResponseBodyLimitKind>,
+    pub(crate) artifact: UpstreamResponseArtifactBody,
+}
+
+pub(crate) enum UpstreamResponseArtifactBody {
+    Complete {
+        bytes: Bytes,
+        plaintext_reservation: ArtifactPlaintextReservation,
+    },
+    Failed {
+        failure_code: ArtifactFailureCodeV2,
+        original_size_bytes: Option<i64>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +208,20 @@ impl UpstreamResponseReadError {
         match self {
             Self::Timeout { phase } => Some(*phase),
             _ => None,
+        }
+    }
+
+    pub(crate) const fn artifact_failure_code(&self) -> ArtifactFailureCodeV2 {
+        match self {
+            Self::InvalidContentEncoding | Self::InvalidGzip => {
+                ArtifactFailureCodeV2::BodyDecodeFailed
+            }
+            Self::RawBodyLimitExceeded { .. } | Self::DecodedBodyLimitExceeded { .. } => {
+                ArtifactFailureCodeV2::BodyLimitExceeded
+            }
+            Self::Timeout { .. } | Self::InvalidContentLength | Self::Transport { .. } => {
+                ArtifactFailureCodeV2::BodyReadFailed
+            }
         }
     }
 }
@@ -268,7 +298,8 @@ where
     F: FnMut(&Bytes, Instant, Instant) + Send,
 {
     let encoding = parse_content_encoding(response.headers())?;
-    if let Some(content_length) = parse_content_length(response.headers())? {
+    let declared_content_length = parse_content_length(response.headers())?;
+    if let Some(content_length) = declared_content_length {
         if content_length > limits.raw_body_limit_bytes {
             return Err(UpstreamResponseReadError::RawBodyLimitExceeded {
                 limit_bytes: limits.raw_body_limit_bytes,
@@ -283,6 +314,8 @@ where
         usize::MAX,
         false,
         encoding,
+        declared_content_length,
+        None,
         read_timeouts,
         &mut observe_chunk,
     )
@@ -298,11 +331,13 @@ pub(crate) async fn capture_error_response_body(
     response: Response,
     limits: &NonStreamResponseConfig,
     disclosure_limit: usize,
+    artifact_store: &dyn ArtifactStore,
 ) -> Result<CapturedErrorBody, UpstreamResponseReadError> {
     capture_error_response_body_with_timeouts(
         response,
         limits,
         disclosure_limit,
+        artifact_store,
         None,
         |_, _, _| {},
     )
@@ -313,6 +348,7 @@ pub(crate) async fn capture_error_response_body_with_timeouts<F>(
     response: Response,
     limits: &NonStreamResponseConfig,
     disclosure_limit: usize,
+    artifact_store: &dyn ArtifactStore,
     read_timeouts: Option<ResponseBodyReadTimeouts>,
     mut observe_chunk: F,
 ) -> Result<CapturedErrorBody, UpstreamResponseReadError>
@@ -320,12 +356,23 @@ where
     F: FnMut(&Bytes, Instant, Instant) + Send,
 {
     let encoding = parse_content_encoding(response.headers())?;
+    let declared_content_length = parse_content_length(response.headers())?;
+    let reservation_bytes = match (encoding, declared_content_length) {
+        (UpstreamContentEncoding::Identity, Some(content_length)) => content_length,
+        _ => limits.decoded_body_limit_bytes,
+    };
+    let artifact_retention = match artifact_store.try_reserve_plaintext(reservation_bytes) {
+        Ok(reservation) => ErrorBodyArtifactRetention::Reserved(reservation),
+        Err(failure_code) => ErrorBodyArtifactRetention::Unavailable(failure_code),
+    };
     match read_response_body(
         response,
         limits,
         disclosure_limit,
         true,
         encoding,
+        declared_content_length,
+        Some(artifact_retention),
         read_timeouts,
         &mut observe_chunk,
     )
@@ -341,16 +388,32 @@ enum ReadBodyOutcome {
     Captured(CapturedErrorBody),
 }
 
+enum ErrorBodyArtifactRetention {
+    Reserved(ArtifactPlaintextReservation),
+    Unavailable(ArtifactFailureCodeV2),
+}
+
 async fn read_response_body(
     response: Response,
     limits: &NonStreamResponseConfig,
     capture_limit: usize,
     capture_mode: bool,
     encoding: UpstreamContentEncoding,
+    declared_content_length: Option<usize>,
+    artifact_retention: Option<ErrorBodyArtifactRetention>,
     read_timeouts: Option<ResponseBodyReadTimeouts>,
     observe_chunk: &mut (dyn FnMut(&Bytes, Instant, Instant) + Send),
 ) -> Result<ReadBodyOutcome, UpstreamResponseReadError> {
-    let collector = DecodedCollector::new(limits.decoded_body_limit_bytes, capture_limit);
+    let retain_complete_artifact = matches!(
+        artifact_retention,
+        Some(ErrorBodyArtifactRetention::Reserved(_))
+    );
+    let collector_capture_limit = if retain_complete_artifact {
+        limits.decoded_body_limit_bytes
+    } else {
+        capture_limit
+    };
+    let collector = DecodedCollector::new(limits.decoded_body_limit_bytes, collector_capture_limit);
     let mut decoder = ResponseDecoder::new(encoding, collector);
     let mut raw_bytes = 0usize;
     let mut stream = response.bytes_stream();
@@ -383,6 +446,12 @@ async fn read_response_body(
             saw_nonempty_chunk = true;
             active_wait_deadline = None;
         }
+        if let Some(declared_content_length) = declared_content_length {
+            let remaining_declared = declared_content_length.saturating_sub(raw_bytes);
+            if chunk.len() > remaining_declared {
+                return Err(UpstreamResponseReadError::InvalidContentLength);
+            }
+        }
         let remaining_raw = limits.raw_body_limit_bytes.saturating_sub(raw_bytes);
         if chunk.len() > remaining_raw {
             if !capture_mode {
@@ -399,6 +468,7 @@ async fn read_response_body(
                             &decoder,
                             raw_bytes.saturating_add(chunk.len()),
                             encoding,
+                            capture_limit,
                             Some(ResponseBodyLimitKind::Decoded),
                         )));
                     }
@@ -411,6 +481,7 @@ async fn read_response_body(
                 &decoder,
                 limits.raw_body_limit_bytes.saturating_add(1),
                 encoding,
+                capture_limit,
                 Some(ResponseBodyLimitKind::Raw),
             )));
         }
@@ -423,6 +494,7 @@ async fn read_response_body(
                     &decoder,
                     raw_bytes,
                     encoding,
+                    capture_limit,
                     Some(ResponseBodyLimitKind::Decoded),
                 )));
             }
@@ -438,16 +510,46 @@ async fn read_response_body(
         }
     }
 
-    match decoder.finish() {
+    let finished = decoder.finish();
+    if let Some(declared_content_length) = declared_content_length
+        && raw_bytes != declared_content_length
+    {
+        return Err(UpstreamResponseReadError::InvalidContentLength);
+    }
+    match finished {
         Ok(collector) => {
             if capture_mode {
+                let decoded_bytes = collector.decoded_bytes;
+                let retained = collector.bytes.freeze();
+                let captured_len = retained.len().min(capture_limit);
+                let captured = retained.slice(..captured_len);
+                let artifact = match artifact_retention
+                    .expect("capture mode must define Artifact retention")
+                {
+                    ErrorBodyArtifactRetention::Reserved(mut reservation) => {
+                        reservation
+                            .shrink_to(decoded_bytes)
+                            .expect("decoded Body cannot exceed its validated reservation");
+                        UpstreamResponseArtifactBody::Complete {
+                            bytes: retained,
+                            plaintext_reservation: reservation,
+                        }
+                    }
+                    ErrorBodyArtifactRetention::Unavailable(failure_code) => {
+                        UpstreamResponseArtifactBody::Failed {
+                            failure_code,
+                            original_size_bytes: i64::try_from(decoded_bytes).ok(),
+                        }
+                    }
+                };
                 Ok(ReadBodyOutcome::Captured(CapturedErrorBody {
-                    truncated: collector.decoded_bytes > capture_limit,
-                    captured: collector.bytes.freeze(),
+                    truncated: decoded_bytes > capture_limit,
+                    captured,
                     raw_bytes,
-                    decoded_bytes: collector.decoded_bytes,
+                    decoded_bytes,
                     encoding,
                     hard_limit_reached: None,
+                    artifact,
                 }))
             } else {
                 let decoded_bytes = collector.decoded_bytes;
@@ -464,6 +566,7 @@ async fn read_response_body(
                 &decoder,
                 raw_bytes,
                 encoding,
+                capture_limit,
                 Some(ResponseBodyLimitKind::Decoded),
             )))
         }
@@ -481,16 +584,22 @@ fn captured_from_decoder(
     decoder: &ResponseDecoder,
     raw_bytes: usize,
     encoding: UpstreamContentEncoding,
+    disclosure_limit: usize,
     hard_limit_reached: Option<ResponseBodyLimitKind>,
 ) -> CapturedErrorBody {
     let collector = decoder.collector();
+    let captured_bytes = collector.bytes.len().min(disclosure_limit);
     CapturedErrorBody {
-        captured: Bytes::copy_from_slice(&collector.bytes),
+        captured: Bytes::copy_from_slice(&collector.bytes[..captured_bytes]),
         raw_bytes,
         decoded_bytes: collector.decoded_bytes,
         encoding,
         truncated: true,
         hard_limit_reached,
+        artifact: UpstreamResponseArtifactBody::Failed {
+            failure_code: ArtifactFailureCodeV2::BodyLimitExceeded,
+            original_size_bytes: None,
+        },
     }
 }
 
@@ -635,7 +744,10 @@ impl ResponseDecoder {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
+    use std::{
+        io::Write as _,
+        sync::{Arc, Mutex},
+    };
 
     use flate2::{Compression, write::GzEncoder};
     use reqwest::header::HeaderValue;
@@ -646,6 +758,44 @@ mod tests {
     };
 
     use super::*;
+    use crate::{
+        config::RequestArtifactConfig,
+        service::artifact::{
+            ArtifactCaptureOutcomeV2, ArtifactCaptureRequestV2, ArtifactContentEncodingV2,
+            ArtifactContentTypeV2, ArtifactKindV2, ArtifactWriter,
+            local::{LocalArtifactRoot, LocalArtifactRootPolicy},
+        },
+    };
+
+    #[derive(Default)]
+    struct RejectingArtifactStore {
+        reservations: Mutex<Vec<usize>>,
+    }
+
+    impl ArtifactStore for RejectingArtifactStore {
+        fn try_reserve_plaintext(
+            &self,
+            plaintext_bytes: usize,
+        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
+            self.reservations.lock().unwrap().push(plaintext_bytes);
+            Err(ArtifactFailureCodeV2::ByteCapacityExhausted)
+        }
+
+        fn capture(
+            &self,
+            _request: crate::service::artifact::ArtifactCaptureRequestV2,
+        ) -> crate::service::artifact::ArtifactCaptureHandle {
+            panic!("response reader must not submit directly to the Artifact Store")
+        }
+
+        fn capture_with_plaintext_reservation(
+            &self,
+            _request: crate::service::artifact::ArtifactCaptureRequestV2,
+            _reservation: ArtifactPlaintextReservation,
+        ) -> crate::service::artifact::ArtifactCaptureHandle {
+            panic!("response reader must transfer capture ownership to the transport")
+        }
+    }
 
     fn limits(raw: usize, decoded: usize) -> NonStreamResponseConfig {
         NonStreamResponseConfig {
@@ -689,9 +839,18 @@ mod tests {
             .unwrap()
     }
 
-    async fn chunked_response(chunks: &[&[u8]]) -> Response {
+    async fn chunked_response(headers: &[(&str, &str)], chunks: &[&[u8]]) -> Response {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let mut wire =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n".to_string();
+        for (name, value) in headers {
+            wire.push_str(name);
+            wire.push_str(": ");
+            wire.push_str(value);
+            wire.push_str("\r\n");
+        }
+        wire.push_str("\r\n");
         let chunks = chunks
             .iter()
             .map(|chunk| chunk.to_vec())
@@ -700,12 +859,7 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0u8; 1024];
             let _ = socket.read(&mut request).await;
-            socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-                )
-                .await
-                .unwrap();
+            socket.write_all(wire.as_bytes()).await.unwrap();
             for chunk in chunks {
                 socket
                     .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
@@ -722,6 +876,56 @@ mod tests {
             .send()
             .await
             .unwrap()
+    }
+
+    async fn response_with_declared_length(declared_length: usize, body: &[u8]) -> Response {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {declared_length}\r\nConnection: close\r\n\r\n"
+        );
+        let body = body.to_vec();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            socket.write_all(wire.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        });
+        reqwest::Client::new()
+            .get(format!("http://{address}/response"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    fn artifact_writer_config(max_buffered_plaintext_bytes: usize) -> RequestArtifactConfig {
+        RequestArtifactConfig {
+            queue_capacity: 4,
+            worker_concurrency: 1,
+            max_buffered_plaintext_bytes,
+            completion_timeout_seconds: 30,
+            shutdown_drain_timeout_seconds: 30,
+            min_free_bytes: 1,
+            min_free_percent: 1,
+            ..RequestArtifactConfig::default()
+        }
+    }
+
+    fn artifact_root_fixture() -> (tempfile::TempDir, Arc<LocalArtifactRoot>) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = Arc::new(
+            LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
+                temp.path().join("artifacts"),
+                temp.path().join("data"),
+                temp.path().join("config"),
+                temp.path().join("db"),
+                temp.path().join("repo"),
+                None,
+            ))
+            .unwrap(),
+        );
+        (temp, root)
     }
 
     async fn hanging_chunked_response(
@@ -862,6 +1066,64 @@ mod tests {
             parse_content_length(&headers),
             Err(UpstreamResponseReadError::InvalidContentLength)
         );
+        headers.insert(CONTENT_LENGTH, HeaderValue::from_static("5,"));
+        assert_eq!(
+            parse_content_length(&headers),
+            Err(UpstreamResponseReadError::InvalidContentLength)
+        );
+        headers.insert(
+            CONTENT_LENGTH,
+            HeaderValue::from_static("184467440737095516160"),
+        );
+        assert_eq!(
+            parse_content_length(&headers),
+            Err(UpstreamResponseReadError::InvalidContentLength)
+        );
+    }
+
+    #[test]
+    fn artifact_failure_mapping_is_stage_exact_and_never_claims_a_body_size() {
+        let cases = [
+            (
+                UpstreamResponseReadError::InvalidContentEncoding,
+                ArtifactFailureCodeV2::BodyDecodeFailed,
+            ),
+            (
+                UpstreamResponseReadError::InvalidGzip,
+                ArtifactFailureCodeV2::BodyDecodeFailed,
+            ),
+            (
+                UpstreamResponseReadError::InvalidContentLength,
+                ArtifactFailureCodeV2::BodyReadFailed,
+            ),
+            (
+                UpstreamResponseReadError::RawBodyLimitExceeded {
+                    limit_bytes: 4,
+                    observed_bytes: 5,
+                },
+                ArtifactFailureCodeV2::BodyLimitExceeded,
+            ),
+            (
+                UpstreamResponseReadError::DecodedBodyLimitExceeded {
+                    limit_bytes: 4,
+                    observed_bytes: 5,
+                },
+                ArtifactFailureCodeV2::BodyLimitExceeded,
+            ),
+            (
+                UpstreamResponseReadError::Timeout {
+                    phase: TimeoutPhase::FirstByte,
+                },
+                ArtifactFailureCodeV2::BodyReadFailed,
+            ),
+            (
+                UpstreamResponseReadError::Transport { kind: "body" },
+                ArtifactFailureCodeV2::BodyReadFailed,
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.artifact_failure_code(), expected, "{error:?}");
+        }
     }
 
     #[tokio::test]
@@ -890,7 +1152,7 @@ mod tests {
     #[tokio::test]
     async fn complete_identity_reads_split_chunked_transport_without_content_length() {
         let body = read_complete_response_body(
-            chunked_response(&[b"a", b"bc", b"def"]).await,
+            chunked_response(&[], &[b"a", b"bc", b"def"]).await,
             &limits(6, 6),
         )
         .await
@@ -899,6 +1161,77 @@ mod tests {
         assert_eq!(body.raw_bytes, 6);
         assert_eq!(body.decoded_bytes, 6);
         assert_eq!(body.encoding, UpstreamContentEncoding::Identity);
+    }
+
+    #[tokio::test]
+    async fn complete_empty_identity_and_gzip_are_exact_application_bodies() {
+        let identity = read_complete_response_body(response(&[], b"").await, &limits(64, 64))
+            .await
+            .unwrap();
+        assert!(identity.bytes.is_empty());
+        assert_eq!(identity.raw_bytes, 0);
+        assert_eq!(identity.decoded_bytes, 0);
+
+        let encoded = gzip(b"");
+        let compressed = read_complete_response_body(
+            response(&[("Content-Encoding", "gzip")], &encoded).await,
+            &limits(64, 64),
+        )
+        .await
+        .unwrap();
+        assert!(compressed.bytes.is_empty());
+        assert_eq!(compressed.raw_bytes, encoded.len());
+        assert_eq!(compressed.decoded_bytes, 0);
+        assert_eq!(compressed.encoding, UpstreamContentEncoding::Gzip);
+    }
+
+    #[tokio::test]
+    async fn declared_body_shortfall_is_a_read_failure_and_has_no_exact_size() {
+        let error = read_complete_response_body(
+            response_with_declared_length(6, b"abc").await,
+            &limits(64, 64),
+        )
+        .await
+        .expect_err("a body shorter than Content-Length must fail closed");
+        assert!(matches!(
+            &error,
+            UpstreamResponseReadError::Transport { .. }
+                | UpstreamResponseReadError::InvalidContentLength
+        ));
+        assert_eq!(
+            error.artifact_failure_code(),
+            ArtifactFailureCodeV2::BodyReadFailed
+        );
+
+        let store = RejectingArtifactStore::default();
+        let capture_error = capture_error_response_body(
+            response_with_declared_length(6, b"abc").await,
+            &limits(64, 64),
+            2,
+            &store,
+        )
+        .await
+        .err()
+        .expect("read failure must override the earlier capacity rejection");
+        assert!(matches!(
+            &capture_error,
+            UpstreamResponseReadError::Transport { .. }
+                | UpstreamResponseReadError::InvalidContentLength
+        ));
+        assert_eq!(
+            capture_error.artifact_failure_code(),
+            ArtifactFailureCodeV2::BodyReadFailed
+        );
+        assert_eq!(*store.reservations.lock().unwrap(), vec![6]);
+
+        let framed = read_complete_response_body(
+            response_with_declared_length(3, b"abcdef").await,
+            &limits(64, 64),
+        )
+        .await
+        .unwrap();
+        assert_eq!(framed.bytes, Bytes::from_static(b"abc"));
+        assert_eq!(framed.raw_bytes, 3);
     }
 
     #[tokio::test]
@@ -1005,15 +1338,199 @@ mod tests {
 
     #[tokio::test]
     async fn error_capture_preserves_prefix_and_reports_hard_limit() {
-        let body =
-            capture_error_response_body(response(&[], b"abcdefghij").await, &limits(5, 8), 3)
-                .await
-                .unwrap();
+        let store = RejectingArtifactStore::default();
+        let body = capture_error_response_body(
+            response(&[], b"abcdefghij").await,
+            &limits(5, 8),
+            3,
+            &store,
+        )
+        .await
+        .unwrap();
         assert_eq!(body.captured, Bytes::from_static(b"abc"));
         assert_eq!(body.raw_bytes, 6);
         assert_eq!(body.decoded_bytes, 5);
         assert_eq!(body.encoding, UpstreamContentEncoding::Identity);
         assert!(body.truncated);
         assert_eq!(body.hard_limit_reached, Some(ResponseBodyLimitKind::Raw));
+        assert!(matches!(
+            body.artifact,
+            UpstreamResponseArtifactBody::Failed {
+                failure_code: ArtifactFailureCodeV2::BodyLimitExceeded,
+                original_size_bytes: None,
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn error_capture_reserves_declared_identity_or_decoded_limit_and_capacity_is_eof_only() {
+        let store = RejectingArtifactStore::default();
+        let known = capture_error_response_body(
+            response(&[], b"abcdefghij").await,
+            &limits(64, 32),
+            3,
+            &store,
+        )
+        .await
+        .unwrap();
+        assert_eq!(known.captured, Bytes::from_static(b"abc"));
+        assert!(known.truncated);
+        assert_eq!(known.hard_limit_reached, None);
+        assert!(matches!(
+            known.artifact,
+            UpstreamResponseArtifactBody::Failed {
+                failure_code: ArtifactFailureCodeV2::ByteCapacityExhausted,
+                original_size_bytes: Some(10),
+            }
+        ));
+
+        let unknown = capture_error_response_body(
+            chunked_response(&[], &[b"abc", b"def"]).await,
+            &limits(64, 32),
+            3,
+            &store,
+        )
+        .await
+        .unwrap();
+        assert_eq!(unknown.captured, Bytes::from_static(b"abc"));
+        assert!(matches!(
+            unknown.artifact,
+            UpstreamResponseArtifactBody::Failed {
+                failure_code: ArtifactFailureCodeV2::ByteCapacityExhausted,
+                original_size_bytes: Some(6),
+            }
+        ));
+
+        let encoded = gzip(b"gzip-body");
+        let compressed = capture_error_response_body(
+            response(&[("Content-Encoding", "gzip")], &encoded).await,
+            &limits(128, 32),
+            4,
+            &store,
+        )
+        .await
+        .unwrap();
+        assert_eq!(compressed.captured, Bytes::from_static(b"gzip"));
+        assert_eq!(compressed.raw_bytes, encoded.len());
+        assert_eq!(compressed.decoded_bytes, 9);
+        assert!(matches!(
+            compressed.artifact,
+            UpstreamResponseArtifactBody::Failed {
+                failure_code: ArtifactFailureCodeV2::ByteCapacityExhausted,
+                original_size_bytes: Some(9),
+            }
+        ));
+
+        assert_eq!(*store.reservations.lock().unwrap(), vec![10, 32, 32]);
+    }
+
+    #[tokio::test]
+    async fn decode_and_decoded_limit_override_capacity_failure() {
+        let store = RejectingArtifactStore::default();
+        let decoded_limit = capture_error_response_body(
+            response(&[("Content-Encoding", "gzip")], &gzip(b"abcdefghij")).await,
+            &limits(128, 5),
+            3,
+            &store,
+        )
+        .await
+        .unwrap();
+        assert_eq!(decoded_limit.captured, Bytes::from_static(b"abc"));
+        assert_eq!(
+            decoded_limit.hard_limit_reached,
+            Some(ResponseBodyLimitKind::Decoded)
+        );
+        assert!(matches!(
+            decoded_limit.artifact,
+            UpstreamResponseArtifactBody::Failed {
+                failure_code: ArtifactFailureCodeV2::BodyLimitExceeded,
+                original_size_bytes: None,
+            }
+        ));
+
+        let invalid_gzip = capture_error_response_body(
+            response(&[("Content-Encoding", "gzip")], b"not-gzip").await,
+            &limits(128, 64),
+            3,
+            &store,
+        )
+        .await
+        .err()
+        .expect("invalid gzip must override Artifact capacity failure");
+        assert_eq!(invalid_gzip, UpstreamResponseReadError::InvalidGzip);
+        assert_eq!(
+            invalid_gzip.artifact_failure_code(),
+            ArtifactFailureCodeV2::BodyDecodeFailed
+        );
+    }
+
+    #[tokio::test]
+    async fn reserved_error_body_shrinks_and_transfers_without_copy_or_double_counting() {
+        let (_temp, root) = artifact_root_fixture();
+        let writer = ArtifactWriter::start(root, artifact_writer_config(32)).await;
+        let empty =
+            capture_error_response_body(response(&[], b"").await, &limits(64, 32), 3, &writer)
+                .await
+                .unwrap();
+        assert!(empty.captured.is_empty());
+        assert_eq!(empty.raw_bytes, 0);
+        assert_eq!(empty.decoded_bytes, 0);
+        let UpstreamResponseArtifactBody::Complete {
+            bytes: empty_bytes,
+            plaintext_reservation: empty_reservation,
+        } = empty.artifact
+        else {
+            panic!("an empty complete body must retain a transferable reservation")
+        };
+        assert!(empty_bytes.is_empty());
+        assert_eq!(empty_reservation.reserved_bytes(), 0);
+        drop(empty_reservation);
+
+        let body = capture_error_response_body(
+            chunked_response(&[], &[b"abcde", b"fghij"]).await,
+            &limits(64, 32),
+            3,
+            &writer,
+        )
+        .await
+        .unwrap();
+        let captured = body.captured;
+        let UpstreamResponseArtifactBody::Complete {
+            bytes,
+            plaintext_reservation,
+        } = body.artifact
+        else {
+            panic!("successful reservation must retain the complete application body")
+        };
+        assert_eq!(captured, Bytes::from_static(b"abc"));
+        assert_eq!(bytes, Bytes::from_static(b"abcdefghij"));
+        assert_eq!(captured.as_ptr(), bytes.as_ptr());
+        assert_eq!(plaintext_reservation.reserved_bytes(), 10);
+        assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 10);
+
+        let capture = ArtifactCaptureRequestV2::try_new(
+            "0f1cc9e5-12f7-45eb-a020-71a0b742fef5",
+            ArtifactKindV2::UpstreamResponse,
+            ArtifactContentTypeV2::Text,
+            ArtifactContentEncodingV2::Identity,
+            bytes,
+            1_724_000_000_000,
+        )
+        .unwrap();
+        let manifest = writer
+            .capture_with_plaintext_reservation(capture, plaintext_reservation)
+            .resolve()
+            .await
+            .unwrap();
+        assert_eq!(
+            manifest.capture_outcome(),
+            ArtifactCaptureOutcomeV2::Complete
+        );
+        assert_eq!(manifest.original_size_bytes(), Some(10));
+        writer.close_and_drain().await;
+        let snapshot = writer.runtime_snapshot();
+        assert_eq!(snapshot.buffered_plaintext_bytes, 0);
+        assert_eq!(snapshot.disk_reserved_bytes, 0);
+        assert_eq!(snapshot.in_flight, 0);
     }
 }

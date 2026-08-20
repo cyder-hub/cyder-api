@@ -64,19 +64,20 @@ use crate::{
     },
     ingress::client_identity::ClientIdentityResolver,
     schema::enum_def::{
-        Action, DownstreamProtocol, ModelKind, ProviderApiKeyMode, RequestOperation,
-        RequestPatchOperation, RequestPatchPlacement, RequestRecordStatus, RequestStreamMode,
-        UpstreamProfileType, UpstreamProtocol,
+        Action, ActualResponseMode, DownstreamProtocol, ModelKind, ProviderApiKeyMode,
+        RequestOperation, RequestPatchOperation, RequestPatchPlacement, RequestRecordStatus,
+        RequestStreamMode, UpstreamProfileType, UpstreamProtocol,
     },
     service::{
         admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
         app_state::{AppState, create_test_app_state},
-        artifact::ArtifactFailureCodeV1,
+        artifact::ArtifactFailureCodeV2,
         infra::AppInfra,
         request_evidence::{
             ApiKeySnapshot, EvidenceGapReason, EvidenceWriter, RequestEvidenceFinish,
-            RequestEvidenceHandle, RequestEvidenceStart, RequestRecordPersistedContext,
-            RequestRecordPersistedSink, RequestRecordPersistedSinkError, normalize_url,
+            RequestEvidenceHandle, RequestEvidenceStart, RequestRecordId,
+            RequestRecordPersistedContext, RequestRecordPersistedSink,
+            RequestRecordPersistedSinkError, normalize_url,
         },
         transform::{StreamTransformer, TransformOutcomeKind, TransformSemanticUnit},
         upstream_profile::upstream_runtime_profile,
@@ -2339,6 +2340,90 @@ async fn wait_for_artifact_success(app_state: &AppState, minimum_success_total: 
     .expect("Artifact writer should complete the expected capture");
 }
 
+async fn assert_stream_response_facts_without_response_artifacts(
+    app_state: &AppState,
+    request_id: &str,
+    expected_status: u16,
+) {
+    wait_for_artifact_success(app_state, 2).await;
+    let record = RequestRecordRepository::get_by_request_id(&app_state.database, request_id)
+        .await
+        .expect("stream response facts should persist");
+    assert_eq!(record.actual_response_mode, ActualResponseMode::Streaming);
+    assert_eq!(
+        record.downstream_http_status,
+        Some(i32::from(expected_status))
+    );
+    let artifacts =
+        RequestRecordRepository::get_artifacts_by_request_id(&app_state.database, request_id)
+            .await
+            .expect("stream request Artifact metadata should query");
+    assert_eq!(artifacts.len(), 2, "SSE must not create response Artifacts");
+    assert_eq!(
+        artifacts[0].initial_manifest.artifact_kind(),
+        crate::service::artifact::ArtifactKindV2::DownstreamRequest
+    );
+    assert_eq!(
+        artifacts[1].initial_manifest.artifact_kind(),
+        crate::service::artifact::ArtifactKindV2::UpstreamRequest
+    );
+    assert_artifact_runtime_released(app_state, request_id).await;
+}
+
+async fn assert_artifact_runtime_released(app_state: &AppState, request_id: &str) {
+    let snapshot = app_state.artifact_writer.runtime_snapshot();
+    assert_eq!(snapshot.queue_depth, 0);
+    assert_eq!(snapshot.buffered_plaintext_bytes, 0);
+    assert_eq!(snapshot.in_flight, 0);
+    assert_eq!(snapshot.disk_reserved_bytes, 0);
+    let request_id = RequestRecordId::parse(request_id).expect("test request id must be valid");
+    for kind in [
+        crate::service::artifact::ArtifactKindV2::DownstreamRequest,
+        crate::service::artifact::ArtifactKindV2::UpstreamRequest,
+        crate::service::artifact::ArtifactKindV2::UpstreamResponse,
+        crate::service::artifact::ArtifactKindV2::DownstreamResponse,
+    ] {
+        assert!(
+            !app_state.artifact_writer.owns_artifact(&request_id, kind),
+            "persisted request must release {kind:?} ownership"
+        );
+    }
+}
+
+async fn assert_upstream_response_artifact_failure(
+    app_state: &AppState,
+    request_id: &str,
+    expected_failure: ArtifactFailureCodeV2,
+) {
+    let artifacts =
+        RequestRecordRepository::get_artifacts_by_request_id(&app_state.database, request_id)
+            .await
+            .expect("response failure Artifact metadata should query");
+    assert_eq!(artifacts.len(), 4);
+    let manifest = &artifacts[2].initial_manifest;
+    assert_eq!(
+        manifest.artifact_kind(),
+        crate::service::artifact::ArtifactKindV2::UpstreamResponse
+    );
+    assert_eq!(
+        manifest.capture_outcome(),
+        crate::service::artifact::ArtifactCaptureOutcomeV2::Failed
+    );
+    assert_eq!(manifest.failure_code(), Some(expected_failure));
+    assert_eq!(manifest.original_size_bytes(), None);
+    assert_eq!(manifest.content_sha256(), None);
+    assert_eq!(manifest.object_sha256(), None);
+    assert_eq!(manifest.object_key(), None);
+    assert_eq!(
+        artifacts[3].initial_manifest.artifact_kind(),
+        crate::service::artifact::ArtifactKindV2::DownstreamResponse
+    );
+    assert_eq!(
+        artifacts[3].initial_manifest.capture_outcome(),
+        crate::service::artifact::ArtifactCaptureOutcomeV2::Complete
+    );
+}
+
 pub(super) fn render_value(value: &Value, requested_model: &str) -> Value {
     match value {
         Value::String(value) if value == "$REQUESTED_MODEL" => {
@@ -3405,15 +3490,15 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("invalid model response");
-            wait_for_artifact_success(&router.app_state, 1).await;
+            wait_for_artifact_success(&router.app_state, 2).await;
             assert_eq!(
                 router
                     .app_state
                     .artifact_writer
                     .runtime_snapshot()
                     .success_total,
-                1,
-                "pre-materialization failure must capture only DownstreamRequest"
+                2,
+                "pre-upstream failure must capture its request and formed error response"
             );
             assert!(!String::from_utf8_lossy(&body).contains(SENTINEL));
             assert_eq!(
@@ -3433,11 +3518,17 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
             )
             .await
             .expect("pre-materialization failure Artifact metadata should query");
-            assert_eq!(artifacts.len(), 1);
+            assert_eq!(artifacts.len(), 2);
             assert_eq!(
                 artifacts[0].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV1::DownstreamRequest
+                crate::service::artifact::ArtifactKindV2::DownstreamRequest
             );
+            assert_eq!(
+                artifacts[1].initial_manifest.artifact_kind(),
+                crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            );
+            assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
+            assert_eq!(log.downstream_http_status, Some(500));
             assert!(!log.error_summary.unwrap_or_default().contains(SENTINEL));
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -3623,7 +3714,7 @@ fn r3_19_four_downstreams_materialize_native_gemini_nonstream_and_stream_once() 
                 axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
                     .expect("downstream response should complete");
-                wait_for_artifact_success(&router.app_state, 2).await;
+                wait_for_artifact_success(&router.app_state, if is_stream { 2 } else { 4 }).await;
                 let captured = upstream.requests().await;
                 assert_eq!(captured.len(), 1, "{name} stream={is_stream}");
                 let request = &captured[0];
@@ -7746,7 +7837,7 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_
                 let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
                     .expect("CountTokens response body should read");
-                wait_for_artifact_success(&router.app_state, 2).await;
+                wait_for_artifact_success(&router.app_state, 4).await;
                 assert_eq!(
                     response_body.as_ref(),
                     upstream_response.as_slice(),
@@ -8093,7 +8184,9 @@ fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_re
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
             assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
-            assert_eq!(log.upstream_http_status, Some(200));
+            assert!(matches!(log.upstream_http_status, None | Some(200)));
+            assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
+            assert_eq!(log.downstream_http_status, Some(499));
             assert_eq!(log.cost_catalog_id, None);
             assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
@@ -11015,7 +11108,7 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
             .expect("parse error response body should read");
         let body: Value =
             serde_json::from_slice(&body).expect("parse error response should be JSON");
-        wait_for_artifact_success(&router.app_state, 1).await;
+        wait_for_artifact_success(&router.app_state, 2).await;
         assert_eq!(
             downstream_error_code(&body, fixture.protocol),
             Some("invalid_request_error")
@@ -11039,6 +11132,11 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         assert!(downstream_url.contains("view=full"));
         assert_eq!(record.error_code.as_deref(), Some("invalid_request_error"));
         assert_eq!(record.error_http_status, Some(400));
+        assert_eq!(
+            record.actual_response_mode,
+            ActualResponseMode::NonStreaming
+        );
+        assert_eq!(record.downstream_http_status, Some(400));
         assert!(record.timeout_phase.is_none());
         assert!(record.retry_after_seconds.is_none());
         let error_summary = record
@@ -11068,10 +11166,14 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         )
         .await
         .expect("parse failure Artifact metadata should query");
-        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts.len(), 2);
         assert_eq!(
             artifacts[0].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV1::DownstreamRequest
+            crate::service::artifact::ArtifactKindV2::DownstreamRequest
+        );
+        assert_eq!(
+            artifacts[1].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV2::DownstreamResponse
         );
         upstream.shutdown().await;
     });
@@ -13773,6 +13875,11 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
         assert_eq!(record.terminal_stage, ExecutionStage::UpstreamResponse);
         assert_eq!(record.visibility, ResponseVisibility::NotVisible);
         assert_eq!(record.upstream_http_status, Some(200));
+        assert_eq!(
+            record.actual_response_mode,
+            ActualResponseMode::NonStreaming
+        );
+        assert_eq!(record.downstream_http_status, Some(502));
         assert!(
             record
                 .error_summary
@@ -13815,6 +13922,21 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
             ResponseVisibility::NotVisible,
         )
         .await;
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("cross-wire transform failure Artifact metadata should query");
+        assert_eq!(artifacts.len(), 4);
+        assert_eq!(
+            artifacts[2].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV2::UpstreamResponse
+        );
+        assert_eq!(
+            artifacts[3].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+        );
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -15757,7 +15879,7 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("provider decryption failure should be readable");
-        wait_for_artifact_success(&router.app_state, 2).await;
+        wait_for_artifact_success(&router.app_state, 3).await;
         router.app_state.flush_request_records().await;
         let record =
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
@@ -15765,6 +15887,11 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
                 .expect("provider decryption failure should persist one RequestRecord");
 
         assert_eq!(record.status, RequestRecordStatus::Error);
+        assert_eq!(
+            record.actual_response_mode,
+            ActualResponseMode::NonStreaming
+        );
+        assert_eq!(record.downstream_http_status, Some(500));
         assert_eq!(record.terminal_stage, ExecutionStage::Governance);
         assert_eq!(
             record.error_code.as_deref(),
@@ -15789,7 +15916,11 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         )
         .await
         .expect("post-materialization credential failure Artifact metadata should query");
-        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts.len(), 3);
+        assert_eq!(
+            artifacts[2].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+        );
         upstream.shutdown().await;
     });
 }
@@ -15833,7 +15964,7 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("provider key selection failure response should be readable");
-        wait_for_artifact_success(&router.app_state, 2).await;
+        wait_for_artifact_success(&router.app_state, 3).await;
         router.app_state.flush_request_records().await;
         let record =
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
@@ -15964,7 +16095,7 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
         let downstream_body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("upstream status error response should be readable");
-        wait_for_artifact_success(&router.app_state, 2).await;
+        wait_for_artifact_success(&router.app_state, 4).await;
         assert!(!downstream_body.is_empty());
         router.app_state.flush_request_records().await;
         let record =
@@ -16021,16 +16152,20 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     &router.requested_model(),
                 ))
                 .expect("matrix downstream request should serialize");
+                let upstream_response_bytes =
+                    serde_json::to_vec(&fixture.non_stream.upstream_response)
+                        .expect("matrix upstream response should serialize");
 
                 let response = router
                     .send(&fixture, false, &fixture.request.downstream)
                     .await;
                 assert_eq!(response.status(), StatusCode::OK, "{cell_name}");
                 let request_id = assert_downstream_request_identity(&response);
-                axum::body::to_bytes(response.into_body(), usize::MAX)
-                    .await
-                    .expect("matrix response should be readable");
-                wait_for_artifact_success(&router.app_state, 2).await;
+                let downstream_response_bytes =
+                    axum::body::to_bytes(response.into_body(), usize::MAX)
+                        .await
+                        .expect("matrix response should be readable");
+                wait_for_artifact_success(&router.app_state, 4).await;
                 sink.wait_for_count(1).await;
                 router.app_state.flush_request_records().await;
                 let record = RequestRecordRepository::get_by_request_id(
@@ -16044,20 +16179,30 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     &request_id,
                 )
                 .await
-                .expect("matrix cell should persist two Artifact manifests");
+                .expect("matrix cell should persist four Artifact manifests");
                 let captured_requests = upstream.requests().await;
-                assert_eq!(artifacts.len(), 2, "{cell_name}");
+                assert_eq!(artifacts.len(), 4, "{cell_name}");
                 assert_eq!(captured_requests.len(), 1, "{cell_name}");
                 for (artifact, kind, expected_body) in [
                     (
                         &artifacts[0],
-                        crate::service::artifact::ArtifactKindV1::DownstreamRequest,
+                        crate::service::artifact::ArtifactKindV2::DownstreamRequest,
                         downstream_bytes.as_slice(),
                     ),
                     (
                         &artifacts[1],
-                        crate::service::artifact::ArtifactKindV1::UpstreamRequest,
+                        crate::service::artifact::ArtifactKindV2::UpstreamRequest,
                         captured_requests[0].body.as_ref(),
+                    ),
+                    (
+                        &artifacts[2],
+                        crate::service::artifact::ArtifactKindV2::UpstreamResponse,
+                        upstream_response_bytes.as_slice(),
+                    ),
+                    (
+                        &artifacts[3],
+                        crate::service::artifact::ArtifactKindV2::DownstreamResponse,
+                        downstream_response_bytes.as_ref(),
                     ),
                 ] {
                     assert_eq!(
@@ -16067,7 +16212,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     );
                     assert_eq!(
                         artifact.initial_manifest.capture_outcome(),
-                        crate::service::artifact::ArtifactCaptureOutcomeV1::Complete,
+                        crate::service::artifact::ArtifactCaptureOutcomeV2::Complete,
                         "{cell_name}"
                     );
                     assert_eq!(
@@ -16085,6 +16230,19 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
 
                 let upstream_protocol =
                     upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+                let same_wire = matches!(
+                    (fixture.protocol, upstream_protocol),
+                    (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
+                        | (DownstreamProtocol::Responses, UpstreamProtocol::Responses)
+                        | (DownstreamProtocol::Anthropic, UpstreamProtocol::Anthropic)
+                        | (DownstreamProtocol::Gemini, UpstreamProtocol::Gemini)
+                );
+                assert_eq!(
+                    artifacts[2].initial_manifest.content_sha256()
+                        == artifacts[3].initial_manifest.content_sha256(),
+                    same_wire,
+                    "{cell_name}: response hash relation must reflect actual same/cross-wire bytes"
+                );
                 let expected_selection_reason = match (fixture.protocol, upstream_protocol) {
                     (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
                     | (DownstreamProtocol::Responses, UpstreamProtocol::Responses)
@@ -16105,6 +16263,12 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     "{cell_name}"
                 );
                 assert_eq!(record.status, RequestRecordStatus::Success, "{cell_name}");
+                assert_eq!(
+                    record.actual_response_mode,
+                    ActualResponseMode::NonStreaming,
+                    "{cell_name}"
+                );
+                assert_eq!(record.downstream_http_status, Some(200), "{cell_name}");
                 assert_eq!(
                     record.terminal_stage,
                     ExecutionStage::DownstreamSend,
@@ -16150,6 +16314,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 assert_eq!(record.upstream_http_status, Some(200), "{cell_name}");
                 assert_eq!(captured_requests.len(), 1, "{cell_name}");
                 assert_eq!(sink.contexts.lock().await.len(), 1, "{cell_name}");
+                assert_artifact_runtime_released(&router.app_state, &request_id).await;
                 upstream.shutdown().await;
             });
         }
@@ -16578,6 +16743,27 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(record.provider_key_id, Some(router.provider_key_id));
                 assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Openai));
                 assert_eq!(record.upstream_http_status, Some(200));
+                assert_eq!(
+                    record.actual_response_mode,
+                    ActualResponseMode::NonStreaming
+                );
+                assert_eq!(record.downstream_http_status, Some(200));
+                let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("Embedding response Artifact metadata should query");
+                assert_eq!(artifacts.len(), 4);
+                assert_eq!(
+                    artifacts[2].initial_manifest.artifact_kind(),
+                    crate::service::artifact::ArtifactKindV2::UpstreamResponse
+                );
+                assert_eq!(
+                    artifacts[3].initial_manifest.artifact_kind(),
+                    crate::service::artifact::ArtifactKindV2::DownstreamResponse
+                );
+                assert_artifact_runtime_released(&router.app_state, &request_id).await;
             }
             assert_eq!(upstream.requests().await.len(), 2);
             upstream.shutdown().await;
@@ -16648,6 +16834,27 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(record.provider_key_id, Some(router.provider_key_id));
                 assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Openai));
                 assert_eq!(record.upstream_http_status, Some(200));
+                assert_eq!(
+                    record.actual_response_mode,
+                    ActualResponseMode::NonStreaming
+                );
+                assert_eq!(record.downstream_http_status, Some(200));
+                let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("Rerank response Artifact metadata should query");
+                assert_eq!(artifacts.len(), 4);
+                assert_eq!(
+                    artifacts[2].initial_manifest.artifact_kind(),
+                    crate::service::artifact::ArtifactKindV2::UpstreamResponse
+                );
+                assert_eq!(
+                    artifacts[3].initial_manifest.artifact_kind(),
+                    crate::service::artifact::ArtifactKindV2::DownstreamResponse
+                );
+                assert_artifact_runtime_released(&router.app_state, &request_id).await;
             }
             assert_eq!(upstream.requests().await.len(), 2);
             upstream.shutdown().await;
@@ -16698,6 +16905,27 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
             assert_eq!(record.provider_key_id, Some(router.provider_key_id));
             assert_eq!(record.upstream_protocol, Some(UpstreamProtocol::Gemini));
             assert_eq!(record.upstream_http_status, Some(200));
+            assert_eq!(
+                record.actual_response_mode,
+                ActualResponseMode::NonStreaming
+            );
+            assert_eq!(record.downstream_http_status, Some(200));
+            let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("CountTokens response Artifact metadata should query");
+            assert_eq!(artifacts.len(), 4);
+            assert_eq!(
+                artifacts[2].initial_manifest.artifact_kind(),
+                crate::service::artifact::ArtifactKindV2::UpstreamResponse
+            );
+            assert_eq!(
+                artifacts[3].initial_manifest.artifact_kind(),
+                crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            );
+            assert_artifact_runtime_released(&router.app_state, &request_id).await;
         }
         assert_eq!(upstream.requests().await.len(), 3);
         upstream.shutdown().await;
@@ -16784,6 +17012,12 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             );
             assert_eq!(record.status, RequestRecordStatus::Success, "{path}");
             assert_eq!(
+                record.actual_response_mode,
+                ActualResponseMode::NonStreaming,
+                "{path}"
+            );
+            assert_eq!(record.downstream_http_status, Some(200), "{path}");
+            assert_eq!(
                 record.terminal_stage,
                 ExecutionStage::DownstreamSend,
                 "{path}"
@@ -16818,6 +17052,13 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             assert_eq!(artifact.success_total, 0, "{path}");
             assert_eq!(artifact.failure_total, 0, "{path}");
             assert_eq!(artifact.queue_depth, 0, "{path}");
+            let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("Models List must have no Artifact metadata");
+            assert!(artifacts.is_empty(), "{path}");
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database,
                 &request_id,
@@ -16937,9 +17178,186 @@ fn request_record_stream_eof_finishes_success_once() {
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
+        assert_stream_response_facts_without_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+        )
+        .await;
         assert_eq!(sink.contexts.lock().await.len(), 1);
         upstream.shutdown().await;
     });
+}
+
+#[test]
+fn streaming_request_with_provider_http_error_records_a_finite_response() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::from_u16(fixture.error.upstream_status).unwrap(),
+            body: fixture.error.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, true, &fixture.stream.downstream_request)
+            .await;
+
+        assert_eq!(response.status().as_u16(), fixture.error.downstream_status);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("stream-request provider error should be a finite body");
+        let body: Value = serde_json::from_slice(&body).expect("provider error should be JSON");
+        assert_eq!(
+            downstream_error_code(&body, fixture.protocol),
+            Some("upstream_rate_limit_error")
+        );
+        wait_for_artifact_success(&router.app_state, 4).await;
+        let record = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(record.request_id, request_id);
+        assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
+        assert_eq!(
+            record.actual_response_mode,
+            ActualResponseMode::NonStreaming
+        );
+        assert_eq!(
+            record.downstream_http_status,
+            Some(i32::from(fixture.error.downstream_status))
+        );
+        assert_eq!(record.visibility, ResponseVisibility::NotVisible);
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("finite stream-request error Artifact metadata should query");
+        assert_eq!(artifacts.len(), 4);
+        assert_eq!(
+            artifacts[2].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV2::UpstreamResponse
+        );
+        assert_eq!(
+            artifacts[3].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn non_stream_request_with_actual_sse_records_streaming_without_response_artifacts() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: GoldenEvent {
+                event: None,
+                data: Value::String("[DONE]".to_string()),
+            },
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("actual SSE should complete");
+        assert!(!parse_downstream_events(fixture.protocol, &body).is_empty());
+        dropped.wait().await;
+        let record = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_eq!(record.request_id, request_id);
+        assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
+        assert_stream_response_facts_without_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+        )
+        .await;
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn four_public_protocols_capture_finite_gateway_decode_errors_once() {
+    for (name, fixture) in fixtures() {
+        run_case(name, move |context| async move {
+            let upstream = TestUpstream::spawn(ScriptedReply::Raw {
+                status: StatusCode::OK,
+                content_type: Some("application/json".to_string()),
+                content_encoding: Some("gzip".to_string()),
+                body: b"not-a-gzip-member".to_vec(),
+            })
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            let sink = router.install_recording_persisted_sink();
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{name}");
+            let request_id = assert_downstream_request_identity(&response);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("gateway decode failure should be a finite response");
+            let body: Value =
+                serde_json::from_slice(&body).expect("gateway error should be protocol JSON");
+            assert_eq!(
+                downstream_error_code(&body, fixture.protocol),
+                Some("upstream_response_error"),
+                "{name}"
+            );
+            wait_for_artifact_success(&router.app_state, 3).await;
+            let record = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(record.request_id, request_id, "{name}");
+            assert_eq!(
+                record.actual_response_mode,
+                ActualResponseMode::NonStreaming
+            );
+            assert_eq!(record.downstream_http_status, Some(502));
+            assert_eq!(record.visibility, ResponseVisibility::NotVisible);
+            let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("gateway decode error Artifact metadata should query");
+            assert_eq!(artifacts.len(), 4, "{name}");
+            assert_eq!(
+                artifacts[2].initial_manifest.artifact_kind(),
+                crate::service::artifact::ArtifactKindV2::UpstreamResponse
+            );
+            assert_eq!(
+                artifacts[2].initial_manifest.failure_code(),
+                Some(ArtifactFailureCodeV2::BodyDecodeFailed)
+            );
+            assert_eq!(
+                artifacts[3].initial_manifest.artifact_kind(),
+                crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            );
+            assert_eq!(upstream.requests().await.len(), 1, "{name}");
+            assert_eq!(sink.contexts.lock().await.len(), 1, "{name}");
+            assert_artifact_runtime_released(&router.app_state, &request_id).await;
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        });
+    }
 }
 
 #[test]
@@ -16983,6 +17401,12 @@ fn request_record_stream_interruption_finishes_error_once() {
             record.error_code.as_deref(),
             Some("upstream_response_error")
         );
+        assert_stream_response_facts_without_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+        )
+        .await;
         assert_eq!(sink.contexts.lock().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -17028,6 +17452,12 @@ fn request_record_body_drop_finishes_cancelled_once() {
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
+        assert_stream_response_facts_without_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+        )
+        .await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
             &request_id,
@@ -17103,6 +17533,12 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
+        assert_stream_response_facts_without_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+        )
+        .await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
             &request_id,
@@ -17170,7 +17606,7 @@ fn request_record_writer_rejection_does_not_change_non_stream_http_result() {
 }
 
 #[test]
-fn artifact_writer_unavailable_records_two_failures_without_changing_transport() {
+fn artifact_writer_unavailable_records_four_failures_without_changing_transport() {
     let (name, fixture) = openai_target_fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -17207,10 +17643,10 @@ fn artifact_writer_unavailable_records_two_failures_without_changing_transport()
         );
         let snapshot = router.app_state.artifact_writer.runtime_snapshot();
         assert_eq!(snapshot.success_total, 0);
-        assert_eq!(snapshot.failure_total, 2);
+        assert_eq!(snapshot.failure_total, 4);
         assert_eq!(
-            snapshot.failures_by_reason[&ArtifactFailureCodeV1::WriterUnavailable],
-            2
+            snapshot.failures_by_reason[&ArtifactFailureCodeV2::WriterUnavailable],
+            4
         );
         router.wait_for_record(RequestRecordStatus::Success).await;
         let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
@@ -17219,12 +17655,20 @@ fn artifact_writer_unavailable_records_two_failures_without_changing_transport()
         )
         .await
         .expect("FAILED Artifact manifests should persist with the successful RequestRecord");
-        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts.len(), 4);
+        assert_eq!(
+            artifacts[2].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV2::UpstreamResponse
+        );
+        assert_eq!(
+            artifacts[3].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+        );
         assert!(artifacts.iter().all(|artifact| {
             artifact.initial_manifest.capture_outcome()
-                == crate::service::artifact::ArtifactCaptureOutcomeV1::Failed
+                == crate::service::artifact::ArtifactCaptureOutcomeV2::Failed
                 && artifact.initial_manifest.failure_code()
-                    == Some(ArtifactFailureCodeV1::WriterUnavailable)
+                    == Some(ArtifactFailureCodeV2::WriterUnavailable)
         }));
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -18368,7 +18812,7 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
             let downstream_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("embeddings response should be readable");
-            wait_for_artifact_success(&router.app_state, 2).await;
+            wait_for_artifact_success(&router.app_state, 4).await;
             assert_eq!(downstream_body.as_ref(), upstream_response.as_slice());
 
             let requests = upstream.requests().await;
@@ -18728,7 +19172,10 @@ fn embeddings_cancellation_closes_the_upstream_and_logs_one_terminal_request() {
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
         assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
-        assert_eq!(log.upstream_http_status, Some(200));
+        assert!(matches!(log.upstream_http_status, None | Some(200)));
+        assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
+        assert_eq!(log.downstream_http_status, Some(499));
+        assert_artifact_runtime_released(&router.app_state, &log.request_id).await;
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -22559,7 +23006,7 @@ fn direct_execution_non_stream_body_interruption_is_an_upstream_response_error()
             .send(&fixture, false, &fixture.request.downstream)
             .await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        assert_downstream_request_identity(&response);
+        let request_id = assert_downstream_request_identity(&response);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("interrupted response error envelope should read");
@@ -22572,6 +23019,12 @@ fn direct_execution_non_stream_body_interruption_is_an_upstream_response_error()
 
         let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
+        assert_upstream_response_artifact_failure(
+            &router.app_state,
+            &request_id,
+            ArtifactFailureCodeV2::BodyReadFailed,
+        )
+        .await;
         upstream.shutdown().await;
     });
 }
@@ -22625,6 +23078,7 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 },
                 "{case_name}"
             );
+            let request_id = assert_downstream_request_identity(&response);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("non-stream response should be a complete envelope");
@@ -22659,6 +23113,62 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 (!succeeds).then_some("upstream_response_error"),
                 "{case_name}"
             );
+            assert_eq!(
+                log.actual_response_mode,
+                ActualResponseMode::NonStreaming,
+                "{case_name}"
+            );
+            assert_eq!(
+                log.downstream_http_status,
+                Some(if succeeds { 200 } else { 502 }),
+                "{case_name}"
+            );
+            if succeeds {
+                let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("successful response Artifact metadata should query");
+                assert_eq!(artifacts.len(), 4, "{case_name}");
+                assert_eq!(
+                    artifacts[2].initial_manifest.artifact_kind(),
+                    crate::service::artifact::ArtifactKindV2::UpstreamResponse,
+                    "{case_name}"
+                );
+                assert_eq!(
+                    artifacts[2].initial_manifest.capture_outcome(),
+                    crate::service::artifact::ArtifactCaptureOutcomeV2::Complete,
+                    "{case_name}"
+                );
+                assert_eq!(
+                    artifacts[2].initial_manifest.original_size_bytes(),
+                    Some(LIMIT as i64),
+                    "{case_name}"
+                );
+                assert_eq!(
+                    artifacts[3].initial_manifest.artifact_kind(),
+                    crate::service::artifact::ArtifactKindV2::DownstreamResponse,
+                    "{case_name}"
+                );
+                assert_eq!(
+                    artifacts[3].initial_manifest.capture_outcome(),
+                    crate::service::artifact::ArtifactCaptureOutcomeV2::Complete,
+                    "{case_name}"
+                );
+                assert_eq!(
+                    artifacts[3].initial_manifest.original_size_bytes(),
+                    Some(LIMIT as i64),
+                    "{case_name}"
+                );
+            } else {
+                assert_upstream_response_artifact_failure(
+                    &router.app_state,
+                    &request_id,
+                    ArtifactFailureCodeV2::BodyLimitExceeded,
+                )
+                .await;
+            }
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -22687,7 +23197,7 @@ fn four_public_protocols_use_existing_envelopes_for_non_stream_response_limit() 
                 .send(&fixture, false, &fixture.request.downstream)
                 .await;
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{name}");
-            assert_downstream_request_identity(&response);
+            let request_id = assert_downstream_request_identity(&response);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("{name}: response limit envelope should read");
@@ -22705,6 +23215,12 @@ fn four_public_protocols_use_existing_envelopes_for_non_stream_response_limit() 
                 "{name}"
             );
             assert_eq!(log.upstream_http_status, Some(200), "{name}");
+            assert_upstream_response_artifact_failure(
+                &router.app_state,
+                &request_id,
+                ArtifactFailureCodeV2::BodyLimitExceeded,
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{name}");
             upstream.shutdown().await;
@@ -22741,7 +23257,7 @@ fn four_public_protocols_use_existing_envelopes_for_decoded_response_limit() {
                 .send(&fixture, false, &fixture.request.downstream)
                 .await;
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{name}");
-            assert_downstream_request_identity(&response);
+            let request_id = assert_downstream_request_identity(&response);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("{name}: decoded response limit envelope should read");
@@ -22759,6 +23275,12 @@ fn four_public_protocols_use_existing_envelopes_for_decoded_response_limit() {
                 "{name}"
             );
             assert_eq!(log.upstream_http_status, Some(200), "{name}");
+            assert_upstream_response_artifact_failure(
+                &router.app_state,
+                &request_id,
+                ArtifactFailureCodeV2::BodyLimitExceeded,
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{name}");
             upstream.shutdown().await;
@@ -22976,6 +23498,7 @@ fn direct_execution_invalid_gzip_never_falls_back_to_compressed_bytes() {
                 .send(&fixture, false, &fixture.request.downstream)
                 .await;
             assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{case_name}");
+            let request_id = assert_downstream_request_identity(&response);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .unwrap();
@@ -22999,6 +23522,12 @@ fn direct_execution_invalid_gzip_never_falls_back_to_compressed_bytes() {
                     .contains("provider-body-secret"),
                 "{case_name}"
             );
+            assert_upstream_response_artifact_failure(
+                &router.app_state,
+                &request_id,
+                ArtifactFailureCodeV2::BodyDecodeFailed,
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });

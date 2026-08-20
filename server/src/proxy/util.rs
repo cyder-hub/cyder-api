@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use cyder_tools::log::debug;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::{
     cost::UsageNormalization,
@@ -13,10 +12,6 @@ use crate::{
     },
     service::upstream_profile::upstream_runtime_profile,
 };
-
-pub(super) fn sha256_hex(body: impl AsRef<[u8]>) -> String {
-    format!("{:x}", Sha256::digest(body.as_ref()))
-}
 
 pub(super) fn top_level_json_field_count(value: &Value) -> usize {
     match value {
@@ -106,7 +101,7 @@ pub(super) fn format_model_str(provider: &CacheProvider, model: &CacheModel) -> 
 mod tests {
     use super::{
         determine_upstream_protocol, json_top_level_field_count_from_bytes,
-        parse_utility_usage_normalization, sha256_hex, top_level_json_field_count,
+        parse_utility_usage_normalization, top_level_json_field_count,
     };
     use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
     use crate::service::cache::types::{CacheProvider, CacheUpstreamSource};
@@ -184,14 +179,6 @@ mod tests {
         assert_eq!(
             json_top_level_field_count_from_bytes(br#"{"stream":true,"model":"m"}"#),
             Some(2)
-        );
-    }
-
-    #[test]
-    fn sha256_hex_is_stable_for_logged_payload_summaries() {
-        assert_eq!(
-            sha256_hex(br#"{"hello":"world"}"#),
-            "93a23971a914e5eacbf0a8d25154cda309c3c1c72fbb9914d47c60f3cb681588"
         );
     }
 }

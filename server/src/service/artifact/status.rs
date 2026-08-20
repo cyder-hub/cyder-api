@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::ArtifactFailureCodeV1;
+use super::ArtifactFailureCodeV2;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArtifactRuntimeLifecycle {
@@ -30,7 +30,7 @@ pub(crate) struct ArtifactRuntimeSnapshot {
     pub(crate) in_flight_high_water: usize,
     pub(crate) success_total: u64,
     pub(crate) failure_total: u64,
-    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCodeV1, u64>,
+    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCodeV2, u64>,
     pub(crate) disk_reserved_bytes: u64,
     pub(crate) disk_reserved_high_water: u64,
     pub(crate) disk_free_bytes: Option<u64>,
@@ -62,7 +62,7 @@ mod tests {
         };
         snapshot
             .failures_by_reason
-            .insert(ArtifactFailureCodeV1::DiskReserveExhausted, 2);
+            .insert(ArtifactFailureCodeV2::DiskReserveExhausted, 2);
 
         let debug = format!("{snapshot:?}");
         assert!(debug.contains("DiskReserveExhausted"));

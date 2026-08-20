@@ -13,11 +13,22 @@ type Translate = (key: string, named?: Record<string, unknown>) => string;
 export type ArtifactContentAction = "preview" | "download";
 export type ArtifactPreviewMode = "formatted-json" | "plain-text";
 export type ArtifactPreviewUnavailableReason = "non-utf8";
+export type ArtifactPairComparison = "equal" | "different";
+export type ArtifactContentErrorKind =
+  | "stage-not-formed"
+  | "capture-failed"
+  | "missing"
+  | "corrupt"
+  | "storage-unavailable"
+  | "streaming-unavailable"
+  | "evidence-inconsistent"
+  | "content";
 
 export interface RequestArtifactContentState {
   loadingAction: ArtifactContentAction | null;
   lastAction: ArtifactContentAction | null;
   error: string | null;
+  errorKind: ArtifactContentErrorKind | null;
   preview: string | null;
   previewMode: ArtifactPreviewMode | null;
   previewUnavailable: ArtifactPreviewUnavailableReason | null;
@@ -43,16 +54,30 @@ export interface ArtifactDownload {
 
 export type SaveArtifactDownload = (download: ArtifactDownload) => void | Promise<void>;
 
-const PATH_KIND: Record<RequestArtifactKind, RequestArtifactPathKind> = {
+export const REQUEST_ARTIFACT_KINDS = [
+  "DOWNSTREAM_REQUEST",
+  "UPSTREAM_REQUEST",
+  "UPSTREAM_RESPONSE",
+  "DOWNSTREAM_RESPONSE",
+] as const satisfies readonly RequestArtifactKind[];
+
+export const PATH_KIND: Record<RequestArtifactKind, RequestArtifactPathKind> = {
   DOWNSTREAM_REQUEST: "downstream-request",
   UPSTREAM_REQUEST: "upstream-request",
+  UPSTREAM_RESPONSE: "upstream-response",
+  DOWNSTREAM_RESPONSE: "downstream-response",
 };
+
+const ARTIFACT_ORDER = new Map<RequestArtifactKind, number>(
+  REQUEST_ARTIFACT_KINDS.map((kind, index) => [kind, index] as const),
+);
 
 const createContentState = (): RequestArtifactContentState =>
   reactive({
     loadingAction: null,
     lastAction: null,
     error: null,
+    errorKind: null,
     preview: null,
     previewMode: null,
     previewUnavailable: null,
@@ -87,6 +112,21 @@ export function canDownloadArtifact(
       artifact.capture_outcome === "COMPLETE" &&
       artifact.object_state === "PRESENT",
   );
+}
+
+export function compareCompleteArtifactPair(
+  left: RequestArtifactMetadata | null | undefined,
+  right: RequestArtifactMetadata | null | undefined,
+): ArtifactPairComparison | null {
+  if (
+    left?.capture_outcome !== "COMPLETE" ||
+    right?.capture_outcome !== "COMPLETE" ||
+    left.content_sha256 == null ||
+    right.content_sha256 == null
+  ) {
+    return null;
+  }
+  return left.content_sha256 === right.content_sha256 ? "equal" : "different";
 }
 
 export function decodeArtifactPreview(
@@ -145,7 +185,7 @@ export function safeArtifactDownloadFilename(
   artifact: RequestArtifactMetadata,
 ): string {
   const fallback = fallbackDownloadFilename(requestId, kind, artifact);
-  const match = /^attachment;\s*filename="(cyder-[0-9a-f-]+-(?:downstream-request|upstream-request)\.(?:json|txt|bin))"$/.exec(
+  const match = /^attachment;\s*filename="(cyder-[0-9a-f-]+-(?:downstream-request|upstream-request|upstream-response|downstream-response)\.(?:json|txt|bin))"$/.exec(
     contentDisposition,
   );
   return match?.[1] === fallback ? match[1] : fallback;
@@ -184,27 +224,103 @@ function artifactErrorCode(cause: unknown): number | null {
   return typeof response?.data?.code === "number" ? response.data.code : null;
 }
 
-function validateArtifactList(
+export function validateArtifactList(
   requestId: string,
   value: RequestArtifactList,
 ): RequestArtifactList {
+  const statusIsValid =
+    value.downstream_http_status == null ||
+    (Number.isInteger(value.downstream_http_status) &&
+      value.downstream_http_status >= 100 &&
+      value.downstream_http_status <= 599);
+  const actualFactsAreValid =
+    value.actual_response_mode === "NOT_FORMED"
+      ? value.downstream_http_status == null
+      : (value.actual_response_mode === "NON_STREAMING" ||
+          value.actual_response_mode === "STREAMING") &&
+        value.downstream_http_status != null &&
+        statusIsValid;
   if (
-    value.artifact_schema_version !== 1 ||
+    value.artifact_schema_version !== 2 ||
     value.request_id !== requestId ||
-    value.artifacts.length > 2
+    value.artifacts.length > REQUEST_ARTIFACT_KINDS.length ||
+    !actualFactsAreValid
   ) {
     throw new Error("request Artifact metadata contract mismatch");
+  }
+  if (
+    value.artifacts.some(
+      (artifact) => !ARTIFACT_ORDER.has(artifact.artifact_kind),
+    )
+  ) {
+    throw new Error("request Artifact metadata contains an unknown kind");
   }
   const kinds = new Set(value.artifacts.map((artifact) => artifact.artifact_kind));
   if (kinds.size !== value.artifacts.length) {
     throw new Error("request Artifact metadata contains duplicate kinds");
   }
+  if (
+    value.artifacts.some(
+      (artifact, index) =>
+        index > 0 &&
+        ARTIFACT_ORDER.get(value.artifacts[index - 1]!.artifact_kind)! >=
+          ARTIFACT_ORDER.get(artifact.artifact_kind)!,
+    )
+  ) {
+    throw new Error("request Artifact metadata is not canonically ordered");
+  }
   return {
     ...value,
-    artifacts: [...value.artifacts].sort((left, right) =>
-      left.artifact_kind.localeCompare(right.artifact_kind),
-    ),
+    artifacts: [...value.artifacts],
   };
+}
+
+export function artifactContentErrorPresentation(
+  cause: unknown,
+  translate: Translate,
+): { kind: ArtifactContentErrorKind; message: string } {
+  switch (artifactErrorCode(cause)) {
+    case 1303:
+      return {
+        kind: "stage-not-formed",
+        message: translate("recordPage.payload.errors.stageNotFormed"),
+      };
+    case 1304:
+      return {
+        kind: "capture-failed",
+        message: translate("recordPage.payload.errors.captureFailed"),
+      };
+    case 1305:
+      return {
+        kind: "missing",
+        message: translate("recordPage.payload.errors.missing"),
+      };
+    case 1306:
+      return {
+        kind: "corrupt",
+        message: translate("recordPage.payload.errors.corrupt"),
+      };
+    case 1309:
+      return {
+        kind: "storage-unavailable",
+        message: translate("recordPage.payload.errors.storageUnavailable"),
+      };
+    case 1310:
+      return {
+        kind: "streaming-unavailable",
+        message: translate("recordPage.payload.errors.streamingUnavailable"),
+      };
+    case 1311:
+      return {
+        kind: "evidence-inconsistent",
+        message: translate("recordPage.payload.errors.evidenceInconsistent"),
+      };
+    default:
+      return {
+        kind: "content",
+        message: translate("recordPage.payload.errors.content"),
+      };
+  }
 }
 
 export function useRecordPayload(
@@ -217,8 +333,16 @@ export function useRecordPayload(
   const metadata = ref<RequestArtifactList | null>(null);
   const metadataLoaded = ref(false);
   const activeRequestId = ref("");
-  const downstream = createContentState();
-  const upstream = createContentState();
+  const downstreamRequest = createContentState();
+  const upstreamRequest = createContentState();
+  const upstreamResponse = createContentState();
+  const downstreamResponse = createContentState();
+  const contentStates: Record<RequestArtifactKind, RequestArtifactContentState> = {
+    DOWNSTREAM_REQUEST: downstreamRequest,
+    UPSTREAM_REQUEST: upstreamRequest,
+    UPSTREAM_RESPONSE: upstreamResponse,
+    DOWNSTREAM_RESPONSE: downstreamResponse,
+  };
   let metadataController: AbortController | null = null;
   let metadataGeneration = 0;
   let metadataRequest: Promise<void> | null = null;
@@ -226,26 +350,39 @@ export function useRecordPayload(
   const contentGenerations: Record<RequestArtifactKind, number> = {
     DOWNSTREAM_REQUEST: 0,
     UPSTREAM_REQUEST: 0,
+    UPSTREAM_RESPONSE: 0,
+    DOWNSTREAM_RESPONSE: 0,
   };
 
-  const contentState = (kind: RequestArtifactKind) =>
-    kind === "DOWNSTREAM_REQUEST" ? downstream : upstream;
+  const contentState = (kind: RequestArtifactKind) => contentStates[kind];
 
   const clearContentState = (kind: RequestArtifactKind) => {
     const state = contentState(kind);
     state.loadingAction = null;
     state.lastAction = null;
     state.error = null;
+    state.errorKind = null;
     state.preview = null;
     state.previewMode = null;
     state.previewUnavailable = null;
   };
 
-  const cancelContent = (kind: RequestArtifactKind) => {
+  const cancelContent = (
+    kind: RequestArtifactKind,
+    options: { clear?: boolean } = {},
+  ) => {
     contentControllers[kind]?.abort();
     delete contentControllers[kind];
     contentGenerations[kind] += 1;
-    clearContentState(kind);
+    if (options.clear !== false) {
+      clearContentState(kind);
+    } else {
+      const state = contentState(kind);
+      state.loadingAction = null;
+      state.preview = null;
+      state.previewMode = null;
+      state.previewUnavailable = null;
+    }
   };
 
   const reset = () => {
@@ -258,8 +395,7 @@ export function useRecordPayload(
     metadata.value = null;
     metadataLoaded.value = false;
     activeRequestId.value = "";
-    cancelContent("DOWNSTREAM_REQUEST");
-    cancelContent("UPSTREAM_REQUEST");
+    for (const kind of REQUEST_ARTIFACT_KINDS) cancelContent(kind);
   };
 
   const artifactFor = (kind: RequestArtifactKind) =>
@@ -270,11 +406,10 @@ export function useRecordPayload(
   const acceptMetadata = (value: RequestArtifactList) => {
     metadata.value = value;
     metadataLoaded.value = true;
-    for (const kind of [
-      "DOWNSTREAM_REQUEST",
-      "UPSTREAM_REQUEST",
-    ] as const) {
-      if (!canDownloadArtifact(artifactFor(kind))) cancelContent(kind);
+    for (const kind of REQUEST_ARTIFACT_KINDS) {
+      if (!canDownloadArtifact(artifactFor(kind))) {
+        cancelContent(kind, { clear: false });
+      }
     }
   };
 
@@ -327,19 +462,6 @@ export function useRecordPayload(
     return pending;
   };
 
-  const contentErrorMessage = (cause: unknown) => {
-    switch (artifactErrorCode(cause)) {
-      case 1305:
-        return translate("recordPage.payload.errors.missing");
-      case 1306:
-        return translate("recordPage.payload.errors.corrupt");
-      case 1309:
-        return translate("recordPage.payload.errors.storageUnavailable");
-      default:
-        return translate("recordPage.payload.errors.content");
-    }
-  };
-
   const runContentAction = async (
     kind: RequestArtifactKind,
     action: ArtifactContentAction,
@@ -363,6 +485,7 @@ export function useRecordPayload(
     state.loadingAction = action;
     state.lastAction = action;
     state.error = null;
+    state.errorKind = null;
     if (action === "preview") {
       state.preview = null;
       state.previewMode = null;
@@ -407,7 +530,9 @@ export function useRecordPayload(
         activeRequestId.value === requestId &&
         !isAbortError(cause, controller.signal)
       ) {
-        state.error = contentErrorMessage(cause);
+        const presentation = artifactContentErrorPresentation(cause, translate);
+        state.error = presentation.message;
+        state.errorKind = presentation.kind;
         await loadMetadata(requestId, { force: true });
       }
     } finally {
@@ -439,14 +564,18 @@ export function useRecordPayload(
     metadata,
     metadataLoaded,
     activeRequestId,
-    downstream,
-    upstream,
+    contentStates,
+    downstreamRequest,
+    upstreamRequest,
+    upstreamResponse,
+    downstreamResponse,
     artifactFor,
     loadMetadata,
     retryMetadata,
     previewArtifact,
     downloadArtifact,
     retryContent,
+    cancelContent,
     reset,
   };
 }

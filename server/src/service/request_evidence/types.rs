@@ -6,8 +6,8 @@ use uuid::Uuid;
 use crate::{
     cost::CostSnapshot,
     schema::enum_def::{
-        DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode, RequestOperation,
-        RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
+        ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
+        RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
         UpstreamProfileType, UpstreamProtocol,
     },
     service::source_selector::SourceSelectionReason,
@@ -400,6 +400,8 @@ pub(crate) struct RequestRecordInput {
     pub(crate) resolved_patch_suffix: Option<String>,
     pub(crate) target: Option<TargetSnapshot>,
     pub(crate) upstream: Option<UpstreamSnapshot>,
+    pub(crate) actual_response_mode: ActualResponseMode,
+    pub(crate) downstream_http_status: Option<u16>,
     pub(crate) outcome: TerminalOutcome,
     pub(crate) timing: RequestTiming,
     pub(crate) usage_summary: Option<UsageSummary>,
@@ -422,6 +424,8 @@ pub(crate) struct RequestRecord {
     pub(crate) resolved_patch_suffix: Option<String>,
     pub(crate) target: Option<TargetSnapshot>,
     pub(crate) upstream: Option<UpstreamSnapshot>,
+    pub(crate) actual_response_mode: ActualResponseMode,
+    pub(crate) downstream_http_status: Option<u16>,
     pub(crate) outcome: TerminalOutcome,
     pub(crate) timing: RequestTiming,
     pub(crate) usage_summary: Option<UsageSummary>,
@@ -480,6 +484,7 @@ impl RequestRecord {
 
         validate_target(input.target.as_ref())?;
         validate_upstream(input.target.as_ref(), input.upstream.as_mut())?;
+        validate_actual_response(input.actual_response_mode, input.downstream_http_status)?;
         validate_usage(input.usage_summary.as_ref())?;
         validate_cost(input.cost_summary.as_ref())?;
 
@@ -507,24 +512,33 @@ impl RequestRecord {
                         "SUCCESS must terminate at downstream_send without error facts",
                     ));
                 }
-                if input.stream_mode == RequestStreamMode::NonStreaming
-                    && input.outcome.visibility != ResponseVisibility::HeadersCommitted
-                {
-                    return Err(invalid(
-                        "outcome.visibility",
-                        "successful non-streaming responses must commit headers",
-                    ));
-                }
-                if input.stream_mode == RequestStreamMode::Streaming
-                    && !matches!(
-                        input.outcome.visibility,
-                        ResponseVisibility::HeadersCommitted | ResponseVisibility::BodyStarted
-                    )
-                {
-                    return Err(invalid(
-                        "outcome.visibility",
-                        "successful streaming responses must commit headers or start the body",
-                    ));
+                match input.actual_response_mode {
+                    ActualResponseMode::NonStreaming
+                        if input.outcome.visibility != ResponseVisibility::HeadersCommitted =>
+                    {
+                        return Err(invalid(
+                            "outcome.visibility",
+                            "successful finite responses must commit headers",
+                        ));
+                    }
+                    ActualResponseMode::Streaming
+                        if !matches!(
+                            input.outcome.visibility,
+                            ResponseVisibility::HeadersCommitted | ResponseVisibility::BodyStarted
+                        ) =>
+                    {
+                        return Err(invalid(
+                            "outcome.visibility",
+                            "successful SSE responses must commit headers or start the body",
+                        ));
+                    }
+                    ActualResponseMode::NotFormed => {
+                        return Err(invalid(
+                            "outcome.actual_response_mode",
+                            "SUCCESS requires a formed downstream response",
+                        ));
+                    }
+                    ActualResponseMode::NonStreaming | ActualResponseMode::Streaming => {}
                 }
                 if input.operation != RequestOperation::ModelsList
                     && (input
@@ -578,6 +592,8 @@ impl RequestRecord {
             resolved_patch_suffix: input.resolved_patch_suffix,
             target: input.target,
             upstream: input.upstream,
+            actual_response_mode: input.actual_response_mode,
+            downstream_http_status: input.downstream_http_status,
             outcome: input.outcome,
             timing: input.timing,
             usage_summary: input.usage_summary,
@@ -712,6 +728,30 @@ fn validate_usage(usage: Option<&UsageSummary>) -> Result<(), RequestRecordValid
         }
     }
     Ok(())
+}
+
+pub(crate) fn validate_actual_response(
+    mode: ActualResponseMode,
+    http_status: Option<u16>,
+) -> Result<(), RequestRecordValidationError> {
+    match (mode, http_status) {
+        (ActualResponseMode::NotFormed, None) => Ok(()),
+        (ActualResponseMode::NonStreaming | ActualResponseMode::Streaming, Some(100..=599)) => {
+            Ok(())
+        }
+        (ActualResponseMode::NotFormed, Some(_)) => Err(invalid(
+            "outcome.downstream_http_status",
+            "must be null when actual_response_mode is NOT_FORMED",
+        )),
+        (ActualResponseMode::NonStreaming | ActualResponseMode::Streaming, None) => Err(invalid(
+            "outcome.downstream_http_status",
+            "must be present when an actual response was formed",
+        )),
+        (_, Some(_)) => Err(invalid(
+            "outcome.downstream_http_status",
+            "must be a valid HTTP status",
+        )),
+    }
 }
 
 fn validate_cost(cost: Option<&CostSummary>) -> Result<(), RequestRecordValidationError> {
@@ -867,6 +907,8 @@ mod tests {
                 request_url: normalize_url("https://api.example.com/v1/chat/completions?key=x"),
                 http_status: Some(200),
             }),
+            actual_response_mode: ActualResponseMode::NonStreaming,
+            downstream_http_status: Some(200),
             outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
             timing: timing(),
             usage_summary: Some(UsageSummary {
@@ -934,6 +976,15 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", mode.as_str()));
             assert_eq!(
                 serde_json::from_str::<RequestStreamMode>(&json).expect("mode should parse"),
+                mode
+            );
+        }
+        for mode in ActualResponseMode::ALL {
+            let json = serde_json::to_string(&mode).expect("actual response mode should serialize");
+            assert_eq!(json, format!("\"{}\"", mode.as_str()));
+            assert_eq!(
+                serde_json::from_str::<ActualResponseMode>(&json)
+                    .expect("actual response mode should parse"),
                 mode
             );
         }
@@ -1065,6 +1116,89 @@ mod tests {
         utility.operation = RequestOperation::Embedding;
         utility.stream_mode = RequestStreamMode::Streaming;
         assert!(RequestRecord::try_new(utility).is_err());
+    }
+
+    #[test]
+    fn actual_response_mode_and_status_are_validated_independently_from_intent_and_visibility() {
+        let mut streaming_intent_finite_response = success_input();
+        streaming_intent_finite_response.stream_mode = RequestStreamMode::Streaming;
+        streaming_intent_finite_response.actual_response_mode = ActualResponseMode::NonStreaming;
+        streaming_intent_finite_response.downstream_http_status = Some(429);
+        streaming_intent_finite_response.outcome = TerminalOutcome::error(
+            ExecutionStage::Governance,
+            ResponseVisibility::NotVisible,
+            ErrorFacts::try_new(
+                ProxyErrorCode::RateLimitError,
+                429,
+                None,
+                Some(1),
+                "Rate limited",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        streaming_intent_finite_response.usage_summary = None;
+        streaming_intent_finite_response.cost_summary = None;
+        let record = RequestRecord::try_new(streaming_intent_finite_response)
+            .expect("request intent and failure visibility must not define actual response mode");
+        assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
+        assert_eq!(
+            record.actual_response_mode,
+            ActualResponseMode::NonStreaming
+        );
+        assert_eq!(record.downstream_http_status, Some(429));
+        assert_eq!(record.outcome.visibility, ResponseVisibility::NotVisible);
+
+        let mut non_stream_intent_actual_sse = success_input();
+        non_stream_intent_actual_sse.actual_response_mode = ActualResponseMode::Streaming;
+        non_stream_intent_actual_sse.outcome.visibility = ResponseVisibility::BodyStarted;
+        let record = RequestRecord::try_new(non_stream_intent_actual_sse)
+            .expect("actual SSE visibility must not be rejected by finite request intent");
+        assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
+        assert_eq!(record.actual_response_mode, ActualResponseMode::Streaming);
+        assert_eq!(record.outcome.visibility, ResponseVisibility::BodyStarted);
+
+        let mut streaming_intent_finite_success = success_input();
+        streaming_intent_finite_success.stream_mode = RequestStreamMode::Streaming;
+        let record = RequestRecord::try_new(streaming_intent_finite_success)
+            .expect("finite success visibility must not be rejected by streaming request intent");
+        assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
+        assert_eq!(
+            record.actual_response_mode,
+            ActualResponseMode::NonStreaming
+        );
+        assert_eq!(
+            record.outcome.visibility,
+            ResponseVisibility::HeadersCommitted
+        );
+
+        for (mode, status) in [
+            (ActualResponseMode::NotFormed, Some(500)),
+            (ActualResponseMode::NonStreaming, None),
+            (ActualResponseMode::Streaming, None),
+            (ActualResponseMode::NonStreaming, Some(99)),
+            (ActualResponseMode::Streaming, Some(600)),
+        ] {
+            let mut input = success_input();
+            input.actual_response_mode = mode;
+            input.downstream_http_status = status;
+            assert_eq!(
+                RequestRecord::try_new(input)
+                    .expect_err("invalid actual response facts must be rejected")
+                    .field,
+                "outcome.downstream_http_status"
+            );
+        }
+
+        let mut not_formed = success_input();
+        not_formed.actual_response_mode = ActualResponseMode::NotFormed;
+        not_formed.downstream_http_status = None;
+        assert_eq!(
+            RequestRecord::try_new(not_formed)
+                .expect_err("a successful request must have formed a response")
+                .field,
+            "outcome.actual_response_mode"
+        );
     }
 
     #[test]

@@ -11,6 +11,10 @@ export type RequestOperation =
   | "MODELS_LIST";
 export type RequestRecordStatus = "SUCCESS" | "ERROR" | "CANCELLED";
 export type RequestStreamMode = "STREAMING" | "NON_STREAMING" | "UNKNOWN";
+export type ActualResponseMode =
+  | "NOT_FORMED"
+  | "NON_STREAMING"
+  | "STREAMING";
 export type ExecutionStage =
   | "receive"
   | "authentication"
@@ -112,6 +116,8 @@ export interface RequestRecordListItem {
     error_code: string | null;
     error_http_status: number | null;
     upstream_http_status: number | null;
+    actual_response_mode: ActualResponseMode;
+    downstream_http_status: number | null;
   };
   timing: {
     received_at: number;
@@ -155,6 +161,8 @@ export interface RequestRecordDetail {
     error_summary: string | null;
     error_summary_truncated: boolean | null;
     error_summary_original_bytes: number | null;
+    actual_response_mode: ActualResponseMode;
+    downstream_http_status: number | null;
   };
   timing: {
     received_at: number;
@@ -191,14 +199,20 @@ export interface RequestRecordDetail {
 
 export type RequestArtifactKind =
   | "DOWNSTREAM_REQUEST"
-  | "UPSTREAM_REQUEST";
+  | "UPSTREAM_REQUEST"
+  | "UPSTREAM_RESPONSE"
+  | "DOWNSTREAM_RESPONSE";
 export type RequestArtifactPathKind =
   | "downstream-request"
-  | "upstream-request";
+  | "upstream-request"
+  | "upstream-response"
+  | "downstream-response";
 export type RequestArtifactCaptureOutcome = "COMPLETE" | "FAILED";
 export type RequestArtifactFailureCode =
   | "BODY_READ_FAILED"
+  | "BODY_DECODE_FAILED"
   | "BODY_LIMIT_EXCEEDED"
+  | "BODY_BUILD_FAILED"
   | "ITEM_CAPACITY_EXHAUSTED"
   | "BYTE_CAPACITY_EXHAUSTED"
   | "DISK_RESERVE_EXHAUSTED"
@@ -241,8 +255,10 @@ export interface RequestArtifactMetadata {
 }
 
 export interface RequestArtifactList {
-  artifact_schema_version: 1;
+  artifact_schema_version: 2;
   request_id: string;
+  actual_response_mode: ActualResponseMode;
+  downstream_http_status: number | null;
   artifacts: RequestArtifactMetadata[];
 }
 

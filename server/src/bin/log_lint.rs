@@ -157,6 +157,41 @@ fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
         if contains_any(
             &invocation.snippet,
             &[
+                "response_body_sha256",
+                "response_body_hash",
+                "upstream_response_body_sha256",
+                "downstream_response_body_sha256",
+                "upstream_response_sha256",
+                "downstream_response_sha256",
+            ],
+        ) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "response Body hash logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+
+        if contains_any(
+            &invocation.snippet,
+            &[
+                "response_body =",
+                "upstream_response_body =",
+                "downstream_response_body =",
+            ],
+        ) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "raw response Body logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+
+        if contains_any(
+            &invocation.snippet,
+            &[
                 "request_body_sha256",
                 "request_body_hash",
                 "downstream_body_sha256",
@@ -784,22 +819,32 @@ mod tests {
     }
 
     #[test]
-    fn scan_log_invocations_rejects_request_body_hashes_and_artifact_locators() {
+    fn scan_log_invocations_rejects_request_and_response_body_hashes_and_artifact_locators() {
         let path = PathBuf::from("sample.rs");
         let contents = format!(
-            "{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}",
             concat!("debug", r#"!("parsed", request_body_sha256 = digest);"#),
+            concat!("debug", r#"!("decoded", response_body_sha256 = digest);"#),
+            concat!("debug", r#"!("decoded", response_body = body);"#),
             concat!("info", r#"!("stored", object_key = key);"#),
             concat!("warn", r#"!("failed", local_root = root);"#),
         );
 
         let violations = scan_log_invocations(&path, &contents);
-        assert_eq!(violations.len(), 3);
+        assert_eq!(violations.len(), 5);
         assert_eq!(
             violations[0].reason,
             "request Body hash logging is forbidden"
         );
-        assert!(violations[1..].iter().all(|violation| {
+        assert_eq!(
+            violations[1].reason,
+            "response Body hash logging is forbidden"
+        );
+        assert_eq!(
+            violations[2].reason,
+            "raw response Body logging is forbidden"
+        );
+        assert!(violations[3..].iter().all(|violation| {
             violation.reason == "Artifact hash or locator logging is forbidden"
         }));
     }

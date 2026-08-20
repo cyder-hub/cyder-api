@@ -337,7 +337,7 @@ mod tests {
     use rustix::io::write;
 
     use super::*;
-    use crate::service::artifact::{ArtifactKindV1, local::LocalArtifactRootPolicy};
+    use crate::service::artifact::{ArtifactKindV2, local::LocalArtifactRootPolicy};
 
     const REQUEST_ID: &str = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
 
@@ -382,46 +382,61 @@ mod tests {
     fn strict_files_are_candidates_but_unknown_and_symlink_entries_are_preserved() {
         let (_temp, root, root_path) = root();
         let request_id = RequestRecordId::parse(REQUEST_ID).unwrap();
-        let staging_key = LocalStagingKeyV1::for_request(
-            request_id.clone(),
-            ArtifactKindV1::DownstreamRequest,
-            super::super::ArtifactStagingNonceV1::from_bytes([0x11; 16]),
-        );
-        drop(root.create_staging_new(&staging_key).unwrap());
+        let staging_keys = ArtifactKindV2::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                let key = LocalStagingKeyV1::for_request(
+                    request_id.clone(),
+                    kind,
+                    super::super::ArtifactStagingNonceV1::from_bytes([index as u8 + 1; 16]),
+                );
+                drop(root.create_staging_new(&key).unwrap());
+                key
+            })
+            .collect::<Vec<_>>();
         let unknown = root_path.join("staging/v1/unknown-file");
         fs::write(&unknown, b"keep").unwrap();
         let symlink = root_path.join("staging/v1/unknown-link");
         std::os::unix::fs::symlink(&unknown, &symlink).unwrap();
 
-        let final_key = LocalFinalObjectKeyV1::for_request(
-            request_id.clone(),
-            ArtifactKindV1::DownstreamRequest,
-        );
-        let final_staging_key = LocalStagingKeyV1::for_request(
-            request_id,
-            ArtifactKindV1::DownstreamRequest,
-            super::super::ArtifactStagingNonceV1::from_bytes([0x33; 16]),
-        );
-        let final_staging = root.create_staging_new(&final_staging_key).unwrap();
-        write(final_staging.into_fd().as_fd(), b"object").unwrap();
-        root.finalize_staging(&final_staging_key, &final_key)
-            .unwrap();
+        let final_keys = ArtifactKindV2::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                let final_key = LocalFinalObjectKeyV1::for_request(request_id.clone(), kind);
+                let staging_key = LocalStagingKeyV1::for_request(
+                    request_id.clone(),
+                    kind,
+                    super::super::ArtifactStagingNonceV1::from_bytes([index as u8 + 9; 16]),
+                );
+                let staging = root.create_staging_new(&staging_key).unwrap();
+                write(staging.into_fd().as_fd(), b"object").unwrap();
+                root.finalize_staging(&staging_key, &final_key).unwrap();
+                final_key
+            })
+            .collect::<Vec<_>>();
 
         let mut staging_cursor = root.staging_scan_cursor().unwrap();
         let staging_batch = root.scan_batch(&mut staging_cursor, 128).unwrap();
-        assert!(staging_batch.entries.iter().any(|entry| matches!(
-            entry,
-            LocalArtifactScannedEntry::Staging { key, .. } if key == &staging_key
-        )));
+        for staging_key in &staging_keys {
+            assert!(staging_batch.entries.iter().any(|entry| matches!(
+                entry,
+                LocalArtifactScannedEntry::Staging { key, .. } if key == staging_key
+            )));
+        }
         assert!(staging_batch.unknown >= 2);
         assert!(unknown.exists());
         assert!(fs::symlink_metadata(&symlink).is_ok());
 
         let mut final_cursor = root.final_scan_cursor().unwrap();
         let final_batch = root.scan_batch(&mut final_cursor, 128).unwrap();
-        assert!(final_batch.entries.iter().any(|entry| matches!(
-            entry,
-            LocalArtifactScannedEntry::Final { key, .. } if key.object_key() == final_key.object_key()
-        )));
+        for final_key in &final_keys {
+            assert!(final_batch.entries.iter().any(|entry| matches!(
+                entry,
+                LocalArtifactScannedEntry::Final { key, .. }
+                    if key.object_key() == final_key.object_key()
+            )));
+        }
     }
 }

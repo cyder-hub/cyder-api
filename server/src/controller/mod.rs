@@ -728,11 +728,41 @@ mod tests {
                 .expect("Artifact error should remain JSON");
             assert_eq!(artifact_error["code"], 1303);
 
+            let response_artifact_content = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    &format!(
+                        "/manager/api/request-records/{request_id}/artifacts/downstream-response/content"
+                    ),
+                    Some(&tokens.access_token),
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(
+                response_artifact_content.status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            assert_no_store(&response_artifact_content);
+            assert_manager_security(&response_artifact_content);
+            let response_artifact_error =
+                to_bytes(response_artifact_content.into_body(), usize::MAX)
+                    .await
+                    .expect("response Artifact error should read");
+            let response_artifact_error: serde_json::Value =
+                serde_json::from_slice(&response_artifact_error)
+                    .expect("response Artifact error should remain JSON");
+            assert_eq!(response_artifact_error["code"], 1311);
+
             for uri in [
                 format!("/manager/api/request-records/{request_id}/diagnostics"),
                 format!("/manager/api/request-records/{request_id}/artifacts"),
                 format!(
                     "/manager/api/request-records/{request_id}/artifacts/downstream-request/content"
+                ),
+                format!(
+                    "/manager/api/request-records/{request_id}/artifacts/downstream-response/content"
                 ),
             ] {
                 let without_manager_auth = send(

@@ -4,12 +4,16 @@ import { readFile } from "node:fs/promises";
 
 import {
   MAX_INLINE_ARTIFACT_BYTES,
+  REQUEST_ARTIFACT_KINDS,
+  artifactContentErrorPresentation,
   canDownloadArtifact,
   canPreviewArtifact,
+  compareCompleteArtifactPair,
   decodeArtifactPreview,
   formatArtifactBytes,
   safeArtifactDownloadFilename,
   useRecordPayload,
+  validateArtifactList,
 } from "../src/pages/record/composables/useRecordPayload.ts";
 
 const ROOT = new URL("../", import.meta.url);
@@ -36,10 +40,13 @@ const artifact = (kind, overrides = {}) => ({
   ...overrides,
 });
 
-const artifactList = (requestId, artifacts) => ({
-  artifact_schema_version: 1,
+const artifactList = (requestId, artifacts, overrides = {}) => ({
+  artifact_schema_version: 2,
   request_id: requestId,
+  actual_response_mode: "NON_STREAMING",
+  downstream_http_status: 200,
   artifacts,
+  ...overrides,
 });
 
 const contentResponse = (body, contentDisposition) => ({
@@ -178,12 +185,129 @@ test("2 MiB boundary, JSON fallback, UTF-8, and opaque payload rules are exact",
     ),
     expectedFilename,
   );
+  const responseArtifact = artifact("DOWNSTREAM_RESPONSE");
+  const responseFilename = `cyder-${requestId}-downstream-response.json`;
+  assert.equal(
+    safeArtifactDownloadFilename(
+      `attachment; filename="${responseFilename}"`,
+      requestId,
+      "DOWNSTREAM_RESPONSE",
+      responseArtifact,
+    ),
+    responseFilename,
+  );
 });
 
-test("downstream and upstream content requests keep independent state and explicit downloads", async () => {
+test("schema v2 metadata validates actual facts, four kinds, uniqueness, and canonical order", () => {
+  const requestId = "018f0f55-0000-7000-8000-000000000000";
+  const four = REQUEST_ARTIFACT_KINDS.map((kind) => artifact(kind));
+  assert.deepEqual(
+    validateArtifactList(requestId, artifactList(requestId, four)).artifacts.map(
+      (entry) => entry.artifact_kind,
+    ),
+    REQUEST_ARTIFACT_KINDS,
+  );
+  assert.equal(
+    validateArtifactList(
+      requestId,
+      artifactList(requestId, [], {
+        actual_response_mode: "STREAMING",
+        downstream_http_status: 200,
+      }),
+    ).actual_response_mode,
+    "STREAMING",
+  );
+  assert.throws(() =>
+    validateArtifactList(requestId, {
+      ...artifactList(requestId, four),
+      artifact_schema_version: 1,
+    }),
+  );
+  assert.throws(() =>
+    validateArtifactList(
+      requestId,
+      artifactList(requestId, [], {
+        actual_response_mode: "NOT_FORMED",
+        downstream_http_status: 200,
+      }),
+    ),
+  );
+  assert.throws(() =>
+    validateArtifactList(
+      requestId,
+      artifactList(requestId, [four[1], four[0]]),
+    ),
+  );
+  assert.throws(() =>
+    validateArtifactList(
+      requestId,
+      artifactList(requestId, [four[0], four[0]]),
+    ),
+  );
+});
+
+test("pair comparison uses only hashes from two complete captures", () => {
+  const left = artifact("DOWNSTREAM_REQUEST", { content_sha256: "1".repeat(64) });
+  assert.equal(
+    compareCompleteArtifactPair(
+      left,
+      artifact("UPSTREAM_REQUEST", { content_sha256: "1".repeat(64) }),
+    ),
+    "equal",
+  );
+  assert.equal(
+    compareCompleteArtifactPair(
+      left,
+      artifact("UPSTREAM_REQUEST", { content_sha256: "2".repeat(64) }),
+    ),
+    "different",
+  );
+  assert.equal(
+    compareCompleteArtifactPair(
+      left,
+      artifact("UPSTREAM_REQUEST", {
+        capture_outcome: "FAILED",
+        content_sha256: null,
+      }),
+    ),
+    null,
+  );
+  assert.equal(compareCompleteArtifactPair(left, null), null);
+});
+
+test("artifact numeric errors have exhaustive typed operator presentations", () => {
+  const expected = new Map([
+    [1303, ["stage-not-formed", "recordPage.payload.errors.stageNotFormed"]],
+    [1304, ["capture-failed", "recordPage.payload.errors.captureFailed"]],
+    [1305, ["missing", "recordPage.payload.errors.missing"]],
+    [1306, ["corrupt", "recordPage.payload.errors.corrupt"]],
+    [1309, ["storage-unavailable", "recordPage.payload.errors.storageUnavailable"]],
+    [1310, ["streaming-unavailable", "recordPage.payload.errors.streamingUnavailable"]],
+    [1311, ["evidence-inconsistent", "recordPage.payload.errors.evidenceInconsistent"]],
+  ]);
+  for (const [code, [kind, key]] of expected) {
+    assert.deepEqual(
+      artifactContentErrorPresentation(
+        { response: { data: { code } } },
+        (value) => value,
+      ),
+      { kind, message: key },
+    );
+  }
+  assert.deepEqual(
+    artifactContentErrorPresentation(new Error("network"), (value) => value),
+    { kind: "content", message: "recordPage.payload.errors.content" },
+  );
+});
+
+test("all four payload stages keep independent concurrent state and explicit downloads", async () => {
   const requestId = "018f0f55-1111-7111-8111-111111111111";
-  const downstreamPending = deferred();
-  const upstreamPending = deferred();
+  const pendingByPath = new Map([
+    ["downstream-request", deferred()],
+    ["upstream-request", deferred()],
+    ["upstream-response", deferred()],
+    ["downstream-response", deferred()],
+  ]);
   let downstreamCalls = 0;
   const downloads = [];
   const payload = useRecordPayload(
@@ -193,11 +317,15 @@ test("downstream and upstream content requests keep independent state and explic
         artifactList(requestId, [
           artifact("DOWNSTREAM_REQUEST"),
           artifact("UPSTREAM_REQUEST"),
+          artifact("UPSTREAM_RESPONSE"),
+          artifact("DOWNSTREAM_RESPONSE"),
         ]),
       getRequestRecordArtifactContent: async (_requestId, kind) => {
-        if (kind === "upstream-request") return upstreamPending.promise;
+        if (kind !== "downstream-request" || downstreamCalls === 0) {
+          if (kind === "downstream-request") downstreamCalls += 1;
+          return pendingByPath.get(kind).promise;
+        }
         downstreamCalls += 1;
-        if (downstreamCalls === 1) return downstreamPending.promise;
         const body = textBuffer('{"download":true}');
         return contentResponse(
           body,
@@ -209,31 +337,48 @@ test("downstream and upstream content requests keep independent state and explic
   );
   await payload.loadMetadata(requestId);
 
-  const downstreamPreview = payload.previewArtifact("DOWNSTREAM_REQUEST");
-  const upstreamPreview = payload.previewArtifact("UPSTREAM_REQUEST");
-  assert.equal(payload.downstream.loadingAction, "preview");
-  assert.equal(payload.upstream.loadingAction, "preview");
+  const previews = REQUEST_ARTIFACT_KINDS.map((kind) =>
+    payload.previewArtifact(kind),
+  );
+  for (const kind of REQUEST_ARTIFACT_KINDS) {
+    assert.equal(payload.contentStates[kind].loadingAction, "preview");
+  }
 
-  upstreamPending.resolve(
+  pendingByPath.get("upstream-response").resolve(
     contentResponse(
-      textBuffer('{"upstream":true}'),
-      `attachment; filename="cyder-${requestId}-upstream-request.json"`,
+      textBuffer('{"stage":"upstream-response"}'),
+      `attachment; filename="cyder-${requestId}-upstream-response.json"`,
     ),
   );
-  await upstreamPreview;
-  assert.equal(payload.upstream.loadingAction, null);
-  assert.equal(payload.upstream.previewMode, "formatted-json");
-  assert.equal(payload.downstream.loadingAction, "preview");
+  await previews[2];
+  assert.equal(payload.upstreamResponse.loadingAction, null);
+  assert.equal(payload.upstreamResponse.previewMode, "formatted-json");
+  for (const kind of [
+    "DOWNSTREAM_REQUEST",
+    "UPSTREAM_REQUEST",
+    "DOWNSTREAM_RESPONSE",
+  ]) {
+    assert.equal(payload.contentStates[kind].loadingAction, "preview");
+  }
 
-  downstreamPending.resolve(
-    contentResponse(
-      textBuffer("invalid-json-but-text"),
-      `attachment; filename="cyder-${requestId}-downstream-request.json"`,
-    ),
-  );
-  await downstreamPreview;
-  assert.equal(payload.downstream.previewMode, "plain-text");
-  assert.equal(payload.downstream.preview, "invalid-json-but-text");
+  for (const [index, kind] of REQUEST_ARTIFACT_KINDS.entries()) {
+    if (kind === "UPSTREAM_RESPONSE") continue;
+    const path = {
+      DOWNSTREAM_REQUEST: "downstream-request",
+      UPSTREAM_REQUEST: "upstream-request",
+      DOWNSTREAM_RESPONSE: "downstream-response",
+    }[kind];
+    pendingByPath.get(path).resolve(
+      contentResponse(
+        textBuffer(`{"stage":"${path}"}`),
+        `attachment; filename="cyder-${requestId}-${path}.json"`,
+      ),
+    );
+    await previews[index];
+  }
+  assert.equal(payload.downstreamRequest.previewMode, "formatted-json");
+  assert.equal(payload.upstreamRequest.previewMode, "formatted-json");
+  assert.equal(payload.downstreamResponse.previewMode, "formatted-json");
 
   await payload.downloadArtifact("DOWNSTREAM_REQUEST");
   assert.equal(downloads.length, 1);
@@ -242,7 +387,9 @@ test("downstream and upstream content requests keep independent state and explic
     `cyder-${requestId}-downstream-request.json`,
   );
   assert.equal(downloads[0].body.byteLength, 17);
-  assert.equal("body" in payload.downstream, false);
+  for (const kind of REQUEST_ARTIFACT_KINDS) {
+    assert.equal("body" in payload.contentStates[kind], false);
+  }
 });
 
 test("reset aborts an active content read without leaving an error or stale preview", async () => {
@@ -263,13 +410,117 @@ test("reset aborts an active content read without leaving an error or stale prev
   });
   await payload.loadMetadata(requestId);
   const pending = payload.previewArtifact("DOWNSTREAM_REQUEST");
-  assert.equal(payload.downstream.loadingAction, "preview");
+  assert.equal(payload.downstreamRequest.loadingAction, "preview");
   payload.reset();
   await pending;
   assert.equal(contentAborted, true);
-  assert.equal(payload.downstream.loadingAction, null);
-  assert.equal(payload.downstream.error, null);
-  assert.equal(payload.downstream.preview, null);
+  assert.equal(payload.downstreamRequest.loadingAction, null);
+  assert.equal(payload.downstreamRequest.error, null);
+  assert.equal(payload.downstreamRequest.preview, null);
+});
+
+test("one stage can abort while another stage completes, then retry remains stage-local", async () => {
+  const requestId = "018f0f55-2222-7222-8222-222222222223";
+  const pendingByKind = new Map();
+  const aborted = [];
+  const payload = useRecordPayload((key) => key, {
+    getRequestRecordArtifacts: async () =>
+      artifactList(requestId, [
+        artifact("DOWNSTREAM_REQUEST"),
+        artifact("DOWNSTREAM_RESPONSE"),
+      ]),
+    getRequestRecordArtifactContent: (_requestId, kind, signal) =>
+      new Promise((resolve, reject) => {
+        pendingByKind.set(kind, resolve);
+        signal.addEventListener("abort", () => {
+          aborted.push(kind);
+          const error = new Error("cancelled");
+          error.name = "AbortError";
+          reject(error);
+        });
+      }),
+  });
+  await payload.loadMetadata(requestId);
+  const requestPreview = payload.previewArtifact("DOWNSTREAM_REQUEST");
+  const responsePreview = payload.previewArtifact("DOWNSTREAM_RESPONSE");
+  payload.cancelContent("DOWNSTREAM_REQUEST");
+  await requestPreview;
+  assert.deepEqual(aborted, ["downstream-request"]);
+  assert.equal(payload.downstreamRequest.loadingAction, null);
+  assert.equal(payload.downstreamRequest.error, null);
+  assert.equal(payload.downstreamResponse.loadingAction, "preview");
+
+  pendingByKind.get("downstream-response")(
+    contentResponse(
+      textBuffer('{"response":true}'),
+      `attachment; filename="cyder-${requestId}-downstream-response.json"`,
+    ),
+  );
+  await responsePreview;
+  assert.equal(payload.downstreamResponse.previewMode, "formatted-json");
+});
+
+test("typed content failure refreshes metadata and retries only the failed stage", async () => {
+  const requestId = "018f0f55-2222-7222-8222-222222222224";
+  let metadataCalls = 0;
+  let contentCalls = 0;
+  const payload = useRecordPayload((key) => key, {
+    getRequestRecordArtifacts: async () => {
+      metadataCalls += 1;
+      return artifactList(requestId, [artifact("UPSTREAM_RESPONSE")]);
+    },
+    getRequestRecordArtifactContent: async () => {
+      contentCalls += 1;
+      if (contentCalls === 1) {
+        throw { response: { data: { code: 1311 } } };
+      }
+      return contentResponse(
+        textBuffer('{"retried":true}'),
+        `attachment; filename="cyder-${requestId}-upstream-response.json"`,
+      );
+    },
+  });
+  await payload.loadMetadata(requestId);
+  await payload.previewArtifact("UPSTREAM_RESPONSE");
+  assert.equal(metadataCalls, 2);
+  assert.equal(payload.upstreamResponse.errorKind, "evidence-inconsistent");
+  assert.equal(
+    payload.upstreamResponse.error,
+    "recordPage.payload.errors.evidenceInconsistent",
+  );
+
+  await payload.retryContent("UPSTREAM_RESPONSE");
+  assert.equal(contentCalls, 2);
+  assert.equal(payload.upstreamResponse.errorKind, null);
+  assert.equal(payload.upstreamResponse.previewMode, "formatted-json");
+  assert.equal(payload.downstreamRequest.lastAction, null);
+});
+
+test("record switch aborts all stages and discards a stale completion", async () => {
+  const stale = deferred();
+  let staleSignal;
+  const payload = useRecordPayload((key) => key, {
+    getRequestRecordArtifacts: async (requestId) =>
+      artifactList(requestId, [artifact("DOWNSTREAM_REQUEST")]),
+    getRequestRecordArtifactContent: async (_requestId, _kind, signal) => {
+      staleSignal = signal;
+      return stale.promise;
+    },
+  });
+  await payload.loadMetadata("request-a");
+  const stalePreview = payload.previewArtifact("DOWNSTREAM_REQUEST");
+  await payload.loadMetadata("request-b");
+  assert.equal(staleSignal.aborted, true);
+  stale.resolve(
+    contentResponse(
+      textBuffer('{"stale":true}'),
+      'attachment; filename="cyder-request-a-downstream-request.json"',
+    ),
+  );
+  await stalePreview;
+  assert.equal(payload.activeRequestId.value, "request-b");
+  assert.equal(payload.downstreamRequest.preview, null);
+  assert.equal(payload.downstreamRequest.error, null);
 });
 
 test("any non-abort content stream failure refreshes lifecycle metadata", async () => {
@@ -294,7 +545,7 @@ test("any non-abort content stream failure refreshes lifecycle metadata", async 
 
   assert.equal(metadataCalls, 2);
   assert.equal(payload.artifactFor("DOWNSTREAM_REQUEST").object_state, "CORRUPT");
-  assert.equal(payload.downstream.loadingAction, null);
+  assert.equal(payload.downstreamRequest.loadingAction, null);
 });
 
 test("Payload UI uses the shared raw auth path, route-lazy loading, and no persistent body owner", async () => {
@@ -325,6 +576,14 @@ test("Payload UI uses the shared raw auth path, route-lazy loading, and no persi
   assert.match(page, /payload\.reset\(\)/g);
   assert.match(page, /onBeforeUnmount\(payload\.reset\)/);
   assert.match(panel, /lg:grid-cols-2/);
+  assert.match(panel, /DOWNSTREAM_REQUEST[\s\S]*UPSTREAM_REQUEST[\s\S]*UPSTREAM_RESPONSE[\s\S]*DOWNSTREAM_RESPONSE/);
+  assert.match(panel, /compareCompleteArtifactPair/);
+  assert.match(panel, /actualResponseMode/);
+  assert.match(panel, /streaming-unavailable/);
+  assert.match(panel, /evidence-inconsistent/);
+  assert.match(panel, /@click="\$emit\('cancel', panel\.kind\)"/);
+  assert.match(page, /:payload-content-states="payload\.contentStates"/);
+  assert.match(page, /@cancel-payload="payload\.cancelContent"/);
   assert.match(panel, /detailLoading && operation === null/);
   assert.match(panel, /detailError && operation === null/);
   assert.match(panel, /\$emit\('retry-detail'\)/);

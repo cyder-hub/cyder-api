@@ -1,8 +1,8 @@
-//! Typed request payload Artifact contracts.
+//! Typed request and finite-response payload Artifact contracts.
 //!
-//! R4.5 deliberately exposes only the two request-body kinds and the Local
-//! gzip representation. Filesystem and persistence adapters live behind this
-//! closed domain boundary.
+//! Artifact schema v2 exposes four canonical stages while retaining the Local
+//! v1 object layout and gzip representation. Filesystem and persistence
+//! adapters live behind this closed domain boundary.
 
 pub(crate) mod handle;
 pub(crate) mod local;

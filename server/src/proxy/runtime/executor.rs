@@ -12,6 +12,7 @@ use crate::{
         cancellation::ProxyCancellationContext,
         logging::{log_transform_failure, log_transform_summary},
         request_context::ProxyRequestContext,
+        response_materializer::{DownstreamArtifactApplicability, materialize_error_response},
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{
@@ -36,8 +37,8 @@ use crate::{
     service::{
         app_state::AppState,
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV1, ArtifactContentEncodingV1,
-            ArtifactContentTypeV1, ArtifactKindV1, ArtifactStore,
+            ArtifactCaptureHandle, ArtifactCaptureRequestV2, ArtifactContentEncodingV2,
+            ArtifactContentTypeV2, ArtifactKindV2, ArtifactStore,
         },
         cache::types::CacheApiKey,
         provider_credential::{
@@ -61,11 +62,11 @@ fn capture_upstream_request_artifact(
     request_id: crate::service::request_evidence::RequestRecordId,
     final_body: &Bytes,
 ) -> Option<ArtifactCaptureHandle> {
-    let capture_request = match ArtifactCaptureRequestV1::try_new(
+    let capture_request = match ArtifactCaptureRequestV2::try_new(
         request_id.as_str(),
-        ArtifactKindV1::UpstreamRequest,
-        ArtifactContentTypeV1::Json,
-        ArtifactContentEncodingV1::Identity,
+        ArtifactKindV2::UpstreamRequest,
+        ArtifactContentTypeV2::Json,
+        ArtifactContentEncodingV2::Identity,
         final_body.clone(),
         Utc::now().timestamp_millis().max(0),
     ) {
@@ -108,9 +109,21 @@ async fn fail_before_send(
     mut context: crate::proxy::logging::RequestEvidenceContext,
     error: ProxyError,
 ) -> Result<Response<Body>, ProxyError> {
-    finalize_request_failure_context(&mut context, &error);
+    let materialized = materialize_error_response(
+        app_state.artifact_writer.as_ref(),
+        &context.evidence,
+        &context.request_id,
+        context.downstream_protocol,
+        DownstreamArtifactApplicability::Applicable,
+        &error,
+    );
+    let terminal_error = materialized.terminal_error.unwrap_or_else(|| error.clone());
+    finalize_request_failure_context(&mut context, &terminal_error);
     record_completion(app_state, context).await;
-    Err(error)
+    match materialized.response {
+        Some(response) => Ok(response),
+        None => Err(terminal_error),
+    }
 }
 
 fn provider_credential_proxy_error(error: ProviderCredentialError) -> ProxyError {
@@ -523,11 +536,11 @@ pub(in crate::proxy) async fn execute_request(
         &materialized.final_body,
     ) && !evidence_context
         .evidence
-        .record_artifact_capture(ArtifactKindV1::UpstreamRequest, artifact_capture)
+        .record_artifact_capture(ArtifactKindV2::UpstreamRequest, artifact_capture)
     {
         crate::error_event!(
             "artifact.capture_slot_rejected",
-            artifact_kind = ArtifactKindV1::UpstreamRequest.as_str(),
+            artifact_kind = ArtifactKindV2::UpstreamRequest.as_str(),
         );
     }
 
@@ -685,9 +698,13 @@ pub(in crate::proxy) async fn execute_request(
             Ok(outcome.response)
         }
         Err(mut failure) => {
-            finalize_request_failure_context(&mut failure.evidence_context, &failure.error);
-            record_completion(&app_state, failure.evidence_context).await;
-            Err(failure.error)
+            if failure.final_response_attempted {
+                finalize_request_failure_context(&mut failure.evidence_context, &failure.error);
+                record_completion(&app_state, failure.evidence_context).await;
+                Err(failure.error)
+            } else {
+                fail_before_send(&app_state, failure.evidence_context, failure.error).await
+            }
         }
     }
 }
@@ -707,10 +724,10 @@ mod tests {
         proxy::{ExecutionStage, ProxyErrorCode},
         service::{
             artifact::{
-                ArtifactCaptureHandle, ArtifactCaptureRequestPartsV1, ArtifactCaptureRequestV1,
-                ArtifactContentEncodingV1, ArtifactContentTypeV1, ArtifactFailureCodeV1,
-                ArtifactInitialManifestV1, ArtifactKindV1, ArtifactStore,
-                FailedArtifactManifestInputV1,
+                ArtifactCaptureHandle, ArtifactCaptureRequestPartsV2, ArtifactCaptureRequestV2,
+                ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactFailureCodeV2,
+                ArtifactInitialManifestV2, ArtifactKindV2, ArtifactStore,
+                FailedArtifactManifestInputV2,
             },
             provider_credential::ProviderCredentialError,
             request_evidence::{
@@ -724,16 +741,24 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingArtifactStore {
-        capture: Mutex<Option<ArtifactCaptureRequestPartsV1>>,
+        capture: Mutex<Option<ArtifactCaptureRequestPartsV2>>,
     }
 
     impl ArtifactStore for RecordingArtifactStore {
-        fn capture(&self, request: ArtifactCaptureRequestV1) -> ArtifactCaptureHandle {
+        fn try_reserve_plaintext(
+            &self,
+            _plaintext_bytes: usize,
+        ) -> Result<crate::service::artifact::ArtifactPlaintextReservation, ArtifactFailureCodeV2>
+        {
+            Err(ArtifactFailureCodeV2::WriterUnavailable)
+        }
+
+        fn capture(&self, request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
             let parts = request.into_parts();
-            let manifest = ArtifactInitialManifestV1::try_failed(FailedArtifactManifestInputV1 {
+            let manifest = ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
                 request_id: parts.request_id.clone(),
                 artifact_kind: parts.artifact_kind,
-                failure_code: ArtifactFailureCodeV1::WriterUnavailable,
+                failure_code: ArtifactFailureCodeV2::WriterUnavailable,
                 content_type: parts.content_type,
                 content_encoding: parts.content_encoding,
                 original_size_bytes: Some(parts.original_size_bytes),
@@ -742,6 +767,14 @@ mod tests {
             .expect("recording manifest should be valid");
             *self.capture.lock().unwrap() = Some(parts);
             ArtifactCaptureHandle::ready(manifest)
+        }
+
+        fn capture_with_plaintext_reservation(
+            &self,
+            request: ArtifactCaptureRequestV2,
+            _reservation: crate::service::artifact::ArtifactPlaintextReservation,
+        ) -> ArtifactCaptureHandle {
+            self.capture(request)
         }
     }
 
@@ -759,15 +792,15 @@ mod tests {
         let manifest = handle.resolve().await.unwrap();
         let captured = store.capture.lock().unwrap().take().unwrap();
 
-        assert_eq!(captured.artifact_kind, ArtifactKindV1::UpstreamRequest);
-        assert_eq!(captured.content_type, ArtifactContentTypeV1::Json);
+        assert_eq!(captured.artifact_kind, ArtifactKindV2::UpstreamRequest);
+        assert_eq!(captured.content_type, ArtifactContentTypeV2::Json);
         assert_eq!(
             captured.content_encoding,
-            ArtifactContentEncodingV1::Identity
+            ArtifactContentEncodingV2::Identity
         );
         assert_eq!(captured.body, body);
         assert_eq!(captured.body.as_ptr(), body.as_ptr());
-        assert_eq!(manifest.artifact_kind(), ArtifactKindV1::UpstreamRequest);
+        assert_eq!(manifest.artifact_kind(), ArtifactKindV2::UpstreamRequest);
     }
 
     #[test]

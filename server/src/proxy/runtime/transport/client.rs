@@ -11,10 +11,13 @@ use crate::{
         classify_reqwest_error,
         runtime::transport::lifecycle::{ProxyTerminationCause, TotalWatchdogResult},
     },
-    service::upstream_response::{
-        CapturedErrorBody, CompleteResponseBody, ResponseBodyReadTimeouts,
-        UpstreamResponseReadError, capture_error_response_body_with_timeouts,
-        read_complete_response_body_with_timeouts,
+    service::{
+        artifact::{ArtifactFailureCodeV2, ArtifactStore},
+        upstream_response::{
+            CapturedErrorBody, CompleteResponseBody, ResponseBodyReadTimeouts,
+            UpstreamResponseReadError, capture_error_response_body_with_timeouts,
+            read_complete_response_body_with_timeouts,
+        },
     },
 };
 
@@ -133,11 +136,25 @@ pub(crate) async fn send_with_deadline(
     }
 }
 
+pub(super) struct ProxyResponseReadFailure {
+    pub(super) error: ProxyError,
+    pub(super) artifact_failure_code: ArtifactFailureCodeV2,
+}
+
+impl std::ops::Deref for ProxyResponseReadFailure {
+    type Target = ProxyError;
+
+    fn deref(&self) -> &Self::Target {
+        &self.error
+    }
+}
+
 fn classify_response_read_error(
     context: &'static str,
     error: UpstreamResponseReadError,
-) -> ProxyError {
-    if error.is_timeout() {
+) -> ProxyResponseReadFailure {
+    let artifact_failure_code = error.artifact_failure_code();
+    let error = if error.is_timeout() {
         ProxyError::upstream_timeout(
             error.timeout_phase().unwrap_or(TimeoutPhase::ResponseIdle),
             ExecutionStage::UpstreamResponse,
@@ -152,6 +169,24 @@ fn classify_response_read_error(
             None,
             format!("{context}: {error}"),
         )
+    };
+    ProxyResponseReadFailure {
+        error,
+        artifact_failure_code,
+    }
+}
+
+async fn cancellation_read_failure(
+    cancellation: &ProxyCancellationContext,
+) -> ProxyResponseReadFailure {
+    ProxyResponseReadFailure {
+        error: cancellation
+            .cancellation_error(
+                ExecutionStage::UpstreamResponse,
+                ResponseVisibility::NotVisible,
+            )
+            .await,
+        artifact_failure_code: ArtifactFailureCodeV2::BodyReadFailed,
     }
 }
 
@@ -160,14 +195,9 @@ pub(super) async fn read_complete_response_with_cancellation(
     cancellation: &ProxyCancellationContext,
     limits: &NonStreamResponseConfig,
     timeouts: &ProxyTimeoutConfig,
-) -> Result<CompleteResponseBody, ProxyError> {
+) -> Result<CompleteResponseBody, ProxyResponseReadFailure> {
     if cancellation.is_cancelled() {
-        return Err(cancellation
-            .cancellation_error(
-                ExecutionStage::UpstreamResponse,
-                ResponseVisibility::NotVisible,
-            )
-            .await);
+        return Err(cancellation_read_failure(cancellation).await);
     }
     let coordinator = cancellation.coordinator();
     let timing = cancellation.timing();
@@ -195,10 +225,7 @@ pub(super) async fn read_complete_response_with_cancellation(
     );
     tokio::select! {
         biased;
-        _ = cancellation.cancelled() => Err(cancellation.cancellation_error(
-            ExecutionStage::UpstreamResponse,
-            ResponseVisibility::NotVisible,
-        ).await),
+        _ = cancellation.cancelled() => Err(cancellation_read_failure(cancellation).await),
         result = &mut read_future => result.map_err(|error| {
             classify_response_read_error("Failed to read complete upstream response", error)
         }),
@@ -230,7 +257,10 @@ pub(super) async fn read_complete_response_with_cancellation(
                 }
             };
             coordinator.try_terminate_error(&proxy_error);
-            Err(proxy_error)
+            Err(ProxyResponseReadFailure {
+                error: proxy_error,
+                artifact_failure_code: ArtifactFailureCodeV2::BodyReadFailed,
+            })
         }
     }
 }
@@ -241,14 +271,10 @@ pub(super) async fn capture_error_response_with_deadline(
     timeouts: &ProxyTimeoutConfig,
     limits: &NonStreamResponseConfig,
     disclosure_limit: usize,
-) -> Result<CapturedErrorBody, ProxyError> {
+    artifact_store: &dyn ArtifactStore,
+) -> Result<CapturedErrorBody, ProxyResponseReadFailure> {
     if cancellation.is_cancelled() {
-        return Err(cancellation
-            .cancellation_error(
-                ExecutionStage::UpstreamResponse,
-                ResponseVisibility::NotVisible,
-            )
-            .await);
+        return Err(cancellation_read_failure(cancellation).await);
     }
 
     let coordinator = cancellation.coordinator();
@@ -257,6 +283,7 @@ pub(super) async fn capture_error_response_with_deadline(
         response,
         limits,
         disclosure_limit,
+        artifact_store,
         Some(ResponseBodyReadTimeouts {
             first_byte: timeouts.first_byte(),
             response_idle: timeouts.response_idle(),
@@ -278,10 +305,7 @@ pub(super) async fn capture_error_response_with_deadline(
     );
     tokio::select! {
         biased;
-        _ = cancellation.cancelled() => Err(cancellation.cancellation_error(
-            ExecutionStage::UpstreamResponse,
-            ResponseVisibility::NotVisible,
-        ).await),
+        _ = cancellation.cancelled() => Err(cancellation_read_failure(cancellation).await),
         result = &mut read_future => {
             result.map_err(|error| {
                 classify_response_read_error("Failed to capture upstream error response", error)
@@ -315,7 +339,10 @@ pub(super) async fn capture_error_response_with_deadline(
                 }
             };
             coordinator.try_terminate_error(&proxy_error);
-            Err(proxy_error)
+            Err(ProxyResponseReadFailure {
+                error: proxy_error,
+                artifact_failure_code: ArtifactFailureCodeV2::BodyReadFailed,
+            })
         }
     }
 }
@@ -335,7 +362,13 @@ mod tests {
         ExecutionStage, ProxyErrorCode, ResponseVisibility, TimeoutPhase,
         cancellation::ProxyCancellationContext,
     };
-    use crate::service::infra::HttpClientBundle;
+    use crate::service::{
+        artifact::{
+            ArtifactCaptureHandle, ArtifactCaptureRequestV2, ArtifactFailureCodeV2,
+            ArtifactPlaintextReservation, ArtifactStore,
+        },
+        infra::HttpClientBundle,
+    };
     use axum::http::StatusCode;
     use bytes::Bytes;
     use tokio::{
@@ -346,6 +379,29 @@ mod tests {
     };
 
     use super::super::test_support::{ControlledResolver, ControlledUpstream};
+
+    struct RejectingArtifactStore;
+
+    impl ArtifactStore for RejectingArtifactStore {
+        fn try_reserve_plaintext(
+            &self,
+            _plaintext_bytes: usize,
+        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
+            Err(ArtifactFailureCodeV2::ByteCapacityExhausted)
+        }
+
+        fn capture(&self, _request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
+            panic!("client supervisor must not submit Artifact captures")
+        }
+
+        fn capture_with_plaintext_reservation(
+            &self,
+            _request: ArtifactCaptureRequestV2,
+            _reservation: ArtifactPlaintextReservation,
+        ) -> ArtifactCaptureHandle {
+            panic!("client supervisor must not submit Artifact captures")
+        }
+    }
 
     fn client_bundle_with_resolver(resolver: Arc<ControlledResolver>) -> HttpClientBundle {
         HttpClientBundle::build_with_test_resolver(
@@ -603,6 +659,10 @@ mod tests {
             TimeoutPhase::FirstByte,
             ResponseVisibility::NotVisible,
         );
+        assert_eq!(
+            error.artifact_failure_code,
+            ArtifactFailureCodeV2::BodyReadFailed
+        );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
             .await
@@ -651,7 +711,9 @@ mod tests {
         tokio::select! {
             biased;
             result = &mut read_future => {
-                let _ = result.expect("response-idle read task should join");
+                if result.is_err() {
+                    panic!("response-idle read failed before the first chunk");
+                }
                 panic!("response-idle read completed before the first chunk")
             }
             result = body_sender.send(super::super::test_support::BodyCommand::Chunk(
@@ -679,6 +741,10 @@ mod tests {
             &error,
             TimeoutPhase::ResponseIdle,
             ResponseVisibility::NotVisible,
+        );
+        assert_eq!(
+            error.artifact_failure_code,
+            ArtifactFailureCodeV2::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -732,6 +798,10 @@ mod tests {
         .expect_err("total deadline should win before the later first-byte deadline");
 
         assert_timeout_contract(&error, TimeoutPhase::Total, ResponseVisibility::NotVisible);
+        assert_eq!(
+            error.artifact_failure_code,
+            ArtifactFailureCodeV2::BodyReadFailed
+        );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
             .await
@@ -779,6 +849,7 @@ mod tests {
             &timeouts,
             &NonStreamResponseConfig::default(),
             1024,
+            &RejectingArtifactStore,
         )
         .await
         {
@@ -787,6 +858,10 @@ mod tests {
         };
 
         assert_timeout_contract(&error, TimeoutPhase::Total, ResponseVisibility::NotVisible);
+        assert_eq!(
+            error.artifact_failure_code,
+            ArtifactFailureCodeV2::BodyReadFailed
+        );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
             .await
@@ -827,6 +902,10 @@ mod tests {
         assert_eq!(error.stage(), ExecutionStage::UpstreamResponse);
         assert_eq!(error.response_visibility(), ResponseVisibility::NotVisible);
         assert_eq!(error.timeout_phase(), Some(TimeoutPhase::ResponseIdle));
+        assert_eq!(
+            error.artifact_failure_code,
+            ArtifactFailureCodeV2::BodyReadFailed
+        );
     }
 
     #[tokio::test]
@@ -877,6 +956,10 @@ mod tests {
         assert_eq!(error.code(), ProxyErrorCode::ClientCancelledError);
         assert_eq!(error.stage(), ExecutionStage::UpstreamResponse);
         assert_eq!(error.response_visibility(), ResponseVisibility::NotVisible);
+        assert_eq!(
+            error.artifact_failure_code,
+            ArtifactFailureCodeV2::BodyReadFailed
+        );
         assert!(
             timeout(Duration::from_secs(2), socket_dropped_rx)
                 .await

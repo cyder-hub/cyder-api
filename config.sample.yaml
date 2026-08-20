@@ -59,14 +59,16 @@ evidence_writer:
   retry_initial_backoff_ms: 100
   retry_max_backoff_ms: 1000
 # Complete downstream request Bodies are accepted only within 1 MiB..=512 MiB.
-# This value must not exceed request_artifact.max_buffered_plaintext_bytes.
+# The shared Artifact plaintext budget must be at least the greater of this
+# value and proxy_request.non_stream_response.decoded_body_limit_bytes.
 max_body_size: 104857600
 request_artifact:
   # null resolves once at startup to <resolved data_dir>/artifacts. An explicit
   # value must be an absolute safely managed Local path. Artifact settings are
   # startup-only and YAML-only; no CYDER_REQUEST_ARTIFACT_* overrides exist.
   local_root: null
-  # Item and plaintext/disk reservations are immediate and non-waiting.
+  # All four request/finite-response stages share these immediate, non-waiting
+  # item, plaintext, and disk reservations; there is no response-only pool.
   queue_capacity: 256
   worker_concurrency: 2
   max_buffered_plaintext_bytes: 536870912

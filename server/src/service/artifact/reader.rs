@@ -9,13 +9,17 @@ use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    ArtifactCaptureOutcomeV1, ArtifactContentEncodingV1, ArtifactContentTypeV1,
-    ArtifactFailureCodeV1, ArtifactKindV1, ArtifactObjectStateV1, ArtifactRuntimeLifecycle,
+    ArtifactCaptureOutcomeV2, ArtifactContentEncodingV2, ArtifactContentTypeV2,
+    ArtifactFailureCodeV2, ArtifactKindV2, ArtifactObjectStateV2, ArtifactRuntimeLifecycle,
     ArtifactWriter,
     local::{LocalArtifactReadOpenError, LocalFinalObjectKeyV1},
 };
 use crate::{
-    database::{request_record::RequestRecordRepository, runtime::DatabaseRuntime},
+    database::{
+        request_artifact::PersistedRequestArtifactV2, request_record::RequestRecordRepository,
+        runtime::DatabaseRuntime,
+    },
+    schema::enum_def::{ActualResponseMode, RequestOperation},
     service::request_evidence::RequestRecordId,
 };
 
@@ -33,8 +37,8 @@ pub(crate) struct ArtifactReadStream {
     completion: oneshot::Receiver<()>,
     pub(crate) content_length: u64,
     pub(crate) encoding: ArtifactReadEncoding,
-    pub(crate) content_type: ArtifactContentTypeV1,
-    pub(crate) source_content_encoding: ArtifactContentEncodingV1,
+    pub(crate) content_type: ArtifactContentTypeV2,
+    pub(crate) source_content_encoding: ArtifactContentEncodingV2,
 }
 
 impl ArtifactReadStream {
@@ -76,38 +80,59 @@ impl ArtifactReader {
         Self { database, writer }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn open(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV1,
+        artifact_kind: ArtifactKindV2,
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
-        if !matches!(
-            self.writer.runtime_snapshot().lifecycle,
-            ArtifactRuntimeLifecycle::Open | ArtifactRuntimeLifecycle::Degraded
-        ) {
-            return Err(ArtifactReadOpenError::StorageUnavailable);
-        }
-        let artifact = RequestRecordRepository::get_artifact_by_request_and_kind(
+        let context = RequestRecordRepository::get_artifact_record_context(
             &self.database,
-            &request_id,
-            artifact_kind,
+            request_id.as_str(),
         )
         .await
         .map_err(|error| match error {
             crate::controller::BaseError::NotFound(_) => ArtifactReadOpenError::RecordNotFound,
             _ => ArtifactReadOpenError::StorageUnavailable,
-        })?
-        .ok_or(ArtifactReadOpenError::StageNotFormed)?;
+        })?;
+        let artifact = context
+            .artifacts
+            .into_iter()
+            .find(|artifact| artifact.initial_manifest.artifact_kind() == artifact_kind)
+            .ok_or(ArtifactReadOpenError::StageNotFormed {
+                operation: context.operation,
+                actual_response_mode: context.actual_response_mode,
+                downstream_http_status: context.downstream_http_status,
+            })?;
+        self.open_persisted(request_id, artifact, encoding).await
+    }
+
+    pub(crate) async fn open_persisted(
+        &self,
+        request_id: RequestRecordId,
+        artifact: PersistedRequestArtifactV2,
+        encoding: ArtifactReadEncoding,
+    ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
         let manifest = &artifact.initial_manifest;
-        if manifest.capture_outcome() == ArtifactCaptureOutcomeV1::Failed {
+        if manifest.request_id() != &request_id {
+            return Err(ArtifactReadOpenError::Corrupt);
+        }
+        let artifact_kind = manifest.artifact_kind();
+        if manifest.capture_outcome() == ArtifactCaptureOutcomeV2::Failed {
             return Err(ArtifactReadOpenError::CaptureFailed(
                 manifest
                     .failure_code()
                     .expect("failed Artifact manifest must contain a failure code"),
             ));
         }
-        if artifact.object_state == ArtifactObjectStateV1::Corrupt {
+        if !matches!(
+            self.writer.runtime_snapshot().lifecycle,
+            ArtifactRuntimeLifecycle::Open | ArtifactRuntimeLifecycle::Degraded
+        ) {
+            return Err(ArtifactReadOpenError::StorageUnavailable);
+        }
+        if artifact.object_state == ArtifactObjectStateV2::Corrupt {
             return Err(ArtifactReadOpenError::Corrupt);
         }
         let expected_stored_size = u64::try_from(
@@ -147,13 +172,13 @@ impl ArtifactReader {
         let opened = match opened {
             Ok(opened) => opened,
             Err(LocalArtifactReadOpenError::NotFound) => {
-                if artifact.object_state == ArtifactObjectStateV1::Present {
+                if artifact.object_state == ArtifactObjectStateV2::Present {
                     RequestRecordRepository::transition_artifact_state(
                         &self.database,
                         &request_id,
                         artifact_kind,
-                        ArtifactObjectStateV1::Present,
-                        ArtifactObjectStateV1::Missing,
+                        ArtifactObjectStateV2::Present,
+                        ArtifactObjectStateV2::Missing,
                         now_millis(),
                     )
                     .await
@@ -169,7 +194,7 @@ impl ArtifactReader {
                     &request_id,
                     artifact_kind,
                     artifact.object_state,
-                    ArtifactObjectStateV1::Corrupt,
+                    ArtifactObjectStateV2::Corrupt,
                     now_millis(),
                 )
                 .await
@@ -236,7 +261,7 @@ impl ArtifactReader {
                         &request_id,
                         artifact_kind,
                         previous_state,
-                        ArtifactObjectStateV1::Corrupt,
+                        ArtifactObjectStateV2::Corrupt,
                         at,
                     )
                     .await
@@ -450,9 +475,13 @@ pub(crate) enum ArtifactReadOpenError {
     #[error("request record was not found")]
     RecordNotFound,
     #[error("request Artifact stage was not formed")]
-    StageNotFormed,
+    StageNotFormed {
+        operation: RequestOperation,
+        actual_response_mode: ActualResponseMode,
+        downstream_http_status: Option<i32>,
+    },
     #[error("request Artifact capture failed")]
-    CaptureFailed(ArtifactFailureCodeV1),
+    CaptureFailed(ArtifactFailureCodeV2),
     #[error("request Artifact object is missing")]
     Missing,
     #[error("request Artifact object is corrupt")]
@@ -471,11 +500,11 @@ mod tests {
         database::{TestDatabase, request_record::models_list_record_fixture},
         service::{
             artifact::{
-                ArtifactCaptureRequestV1, ArtifactContentEncodingV1, ArtifactContentTypeV1,
-                ArtifactInitialManifestV1,
+                ArtifactCaptureRequestV2, ArtifactContentEncodingV2, ArtifactContentTypeV2,
+                ArtifactInitialManifestV2,
                 local::{LocalArtifactRoot, LocalArtifactRootPolicy},
             },
-            request_evidence::EvidenceEnvelopeV4,
+            request_evidence::EvidenceEnvelopeV5,
         },
     };
 
@@ -488,7 +517,7 @@ mod tests {
         reader: ArtifactReader,
         request_id: RequestRecordId,
         body: Bytes,
-        manifest: ArtifactInitialManifestV1,
+        manifest: ArtifactInitialManifestV2,
     }
 
     async fn fixture(name: &str, request_id_value: &str, body: Bytes) -> ReaderFixture {
@@ -521,11 +550,11 @@ mod tests {
         let request_id = RequestRecordId::parse(request_id_value).unwrap();
         let manifest = writer
             .capture(
-                ArtifactCaptureRequestV1::try_new(
+                ArtifactCaptureRequestV2::try_new(
                     request_id_value,
-                    ArtifactKindV1::DownstreamRequest,
-                    ArtifactContentTypeV1::Json,
-                    ArtifactContentEncodingV1::Identity,
+                    ArtifactKindV2::DownstreamRequest,
+                    ArtifactContentTypeV2::Json,
+                    ArtifactContentEncodingV2::Identity,
                     body.clone(),
                     1_700_000_000_030,
                 )
@@ -535,7 +564,7 @@ mod tests {
             .await
             .unwrap();
         let record = models_list_record_fixture(request_id_value, 1_700_000_000_000);
-        let envelope = EvidenceEnvelopeV4::try_new(
+        let envelope = EvidenceEnvelopeV5::try_new(
             request_id.clone(),
             record,
             Vec::new(),
@@ -580,7 +609,7 @@ mod tests {
     fn final_key(fixture: &ReaderFixture) -> LocalFinalObjectKeyV1 {
         LocalFinalObjectKeyV1::parse_for_request(
             fixture.request_id.clone(),
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
             fixture.manifest.object_key().unwrap().as_str(),
         )
         .unwrap()
@@ -588,11 +617,11 @@ mod tests {
 
     async fn persisted(
         fixture: &ReaderFixture,
-    ) -> crate::database::request_artifact::PersistedRequestArtifactV1 {
+    ) -> crate::database::request_artifact::PersistedRequestArtifactV2 {
         RequestRecordRepository::get_artifact_by_request_and_kind(
             fixture.database.runtime().as_ref(),
             &fixture.request_id,
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
         )
         .await
         .unwrap()
@@ -615,7 +644,7 @@ mod tests {
             .reader
             .open(
                 fixture.request_id.clone(),
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
                 ArtifactReadEncoding::Gzip,
             )
             .await
@@ -635,7 +664,7 @@ mod tests {
             .reader
             .open(
                 fixture.request_id.clone(),
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
                 ArtifactReadEncoding::Identity,
             )
             .await
@@ -645,10 +674,153 @@ mod tests {
         assert_eq!(error, None);
         assert_eq!(identity_bytes, fixture.body);
         let persisted = persisted(&fixture).await;
-        assert_eq!(persisted.object_state, ArtifactObjectStateV1::Present);
+        assert_eq!(persisted.object_state, ArtifactObjectStateV2::Present);
         assert!(persisted.last_verified_at.is_some());
         assert_eq!(persisted.initial_manifest, fixture.manifest);
         fixture.writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn all_four_kinds_share_safe_open_missing_and_corrupt_lifecycle_contracts() {
+        let database = TestDatabase::new_sqlite_default("artifact-reader-four-kinds.sqlite").await;
+        let temp = tempfile::tempdir().unwrap();
+        let root_path = temp.path().join("artifacts");
+        let root = Arc::new(
+            LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
+                root_path.clone(),
+                temp.path().join("data"),
+                temp.path().join("config"),
+                temp.path().join("db"),
+                temp.path().join("repo"),
+                None,
+            ))
+            .unwrap(),
+        );
+        let writer = Arc::new(
+            ArtifactWriter::start(
+                Arc::clone(&root),
+                RequestArtifactConfig {
+                    min_free_bytes: 1,
+                    min_free_percent: 1,
+                    worker_concurrency: 2,
+                    ..RequestArtifactConfig::default()
+                },
+            )
+            .await,
+        );
+        let request_id_value = "ef1cc9e5-12f7-45eb-a020-71a0b742fefe";
+        let request_id = RequestRecordId::parse(request_id_value).unwrap();
+        let mut bodies = Vec::new();
+        let mut manifests = Vec::new();
+        for (index, kind) in ArtifactKindV2::ALL.into_iter().enumerate() {
+            let body = Bytes::from(format!("finite-stage-{index}"));
+            let manifest = writer
+                .capture(
+                    ArtifactCaptureRequestV2::try_new(
+                        request_id_value,
+                        kind,
+                        ArtifactContentTypeV2::Json,
+                        ArtifactContentEncodingV2::Identity,
+                        body.clone(),
+                        1_700_000_000_030 + index as i64,
+                    )
+                    .unwrap(),
+                )
+                .resolve()
+                .await
+                .unwrap();
+            bodies.push(body);
+            manifests.push(manifest);
+        }
+        let envelope = EvidenceEnvelopeV5::try_new(
+            request_id.clone(),
+            models_list_record_fixture(request_id_value, 1_700_000_000_000),
+            Vec::new(),
+            manifests.clone(),
+        )
+        .unwrap();
+        RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
+            .await
+            .unwrap();
+        let reader = ArtifactReader::new(database.runtime(), Arc::clone(&writer));
+
+        for ((kind, body), manifest) in ArtifactKindV2::ALL.into_iter().zip(&bodies).zip(&manifests)
+        {
+            let stream = reader
+                .open(request_id.clone(), kind, ArtifactReadEncoding::Identity)
+                .await
+                .expect("all four kinds should pass the same safe-open checks");
+            let (read, error) = collect_stream(stream).await;
+            assert_eq!(error, None);
+            assert_eq!(&read, body.as_ref());
+            assert!(
+                root_path
+                    .join(manifest.object_key().unwrap().as_str())
+                    .is_file()
+            );
+        }
+
+        let missing_kind = ArtifactKindV2::UpstreamRequest;
+        let missing_key = LocalFinalObjectKeyV1::parse_for_request(
+            request_id.clone(),
+            missing_kind,
+            manifests[1].object_key().unwrap().as_str(),
+        )
+        .unwrap();
+        root.remove_final(&missing_key).unwrap();
+        assert_eq!(
+            reader
+                .open(
+                    request_id.clone(),
+                    missing_kind,
+                    ArtifactReadEncoding::Identity,
+                )
+                .await
+                .unwrap_err(),
+            ArtifactReadOpenError::Missing
+        );
+
+        let corrupt_kind = ArtifactKindV2::UpstreamResponse;
+        let corrupt_path = root_path.join(manifests[2].object_key().unwrap().as_str());
+        let mut corrupt = fs::read(&corrupt_path).unwrap();
+        corrupt.push(0);
+        fs::write(corrupt_path, corrupt).unwrap();
+        assert_eq!(
+            reader
+                .open(
+                    request_id.clone(),
+                    corrupt_kind,
+                    ArtifactReadEncoding::Identity,
+                )
+                .await
+                .unwrap_err(),
+            ArtifactReadOpenError::Corrupt
+        );
+        assert_eq!(
+            RequestRecordRepository::get_artifact_by_request_and_kind(
+                database.runtime().as_ref(),
+                &request_id,
+                missing_kind,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .object_state,
+            ArtifactObjectStateV2::Missing
+        );
+        assert_eq!(
+            RequestRecordRepository::get_artifact_by_request_and_kind(
+                database.runtime().as_ref(),
+                &request_id,
+                corrupt_kind,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .object_state,
+            ArtifactObjectStateV2::Corrupt
+        );
+        writer.close_and_drain().await;
     }
 
     #[tokio::test]
@@ -665,7 +837,7 @@ mod tests {
                 .reader
                 .open(
                     fixture.request_id.clone(),
-                    ArtifactKindV1::DownstreamRequest,
+                    ArtifactKindV2::DownstreamRequest,
                     ArtifactReadEncoding::Identity,
                 )
                 .await
@@ -674,17 +846,17 @@ mod tests {
         );
         assert_eq!(
             persisted(&fixture).await.object_state,
-            ArtifactObjectStateV1::Missing
+            ArtifactObjectStateV2::Missing
         );
 
         let recreated = fixture
             .writer
             .capture(
-                ArtifactCaptureRequestV1::try_new(
+                ArtifactCaptureRequestV2::try_new(
                     fixture.request_id.as_str(),
-                    ArtifactKindV1::DownstreamRequest,
-                    ArtifactContentTypeV1::Json,
-                    ArtifactContentEncodingV1::Identity,
+                    ArtifactKindV2::DownstreamRequest,
+                    ArtifactContentTypeV2::Json,
+                    ArtifactContentEncodingV2::Identity,
                     fixture.body.clone(),
                     1_700_000_000_040,
                 )
@@ -698,7 +870,7 @@ mod tests {
             .reader
             .open(
                 fixture.request_id.clone(),
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
                 ArtifactReadEncoding::Identity,
             )
             .await
@@ -707,7 +879,7 @@ mod tests {
         assert_eq!(error, None);
         assert_eq!(bytes, fixture.body);
         let recovered = persisted(&fixture).await;
-        assert_eq!(recovered.object_state, ArtifactObjectStateV1::Present);
+        assert_eq!(recovered.object_state, ArtifactObjectStateV2::Present);
         assert_eq!(recovered.initial_manifest, fixture.manifest);
         fixture.writer.close_and_drain().await;
     }
@@ -736,7 +908,7 @@ mod tests {
             .reader
             .open(
                 fixture.request_id.clone(),
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
                 ArtifactReadEncoding::Gzip,
             )
             .await
@@ -747,14 +919,14 @@ mod tests {
         assert!(object.len() - emitted.len() <= READ_CHUNK_BYTES);
         assert_eq!(
             persisted(&fixture).await.object_state,
-            ArtifactObjectStateV1::Corrupt
+            ArtifactObjectStateV2::Corrupt
         );
         assert_eq!(
             fixture
                 .reader
                 .open(
                     fixture.request_id.clone(),
-                    ArtifactKindV1::DownstreamRequest,
+                    ArtifactKindV2::DownstreamRequest,
                     ArtifactReadEncoding::Gzip,
                 )
                 .await
@@ -783,7 +955,7 @@ mod tests {
                 .reader
                 .open(
                     fixture.request_id.clone(),
-                    ArtifactKindV1::DownstreamRequest,
+                    ArtifactKindV2::DownstreamRequest,
                     ArtifactReadEncoding::Identity,
                 )
                 .await
@@ -792,7 +964,7 @@ mod tests {
         );
         assert_eq!(
             persisted(&fixture).await.object_state,
-            ArtifactObjectStateV1::Corrupt
+            ArtifactObjectStateV2::Corrupt
         );
         fixture.writer.close_and_drain().await;
     }
@@ -813,14 +985,14 @@ mod tests {
             .reader
             .open(
                 fixture.request_id.clone(),
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
                 ArtifactReadEncoding::Gzip,
             )
             .await
             .unwrap();
         stream.cancel().await;
         let persisted = persisted(&fixture).await;
-        assert_eq!(persisted.object_state, ArtifactObjectStateV1::Present);
+        assert_eq!(persisted.object_state, ArtifactObjectStateV2::Present);
         assert_eq!(persisted.last_verified_at, None);
         fixture.writer.close_and_drain().await;
     }

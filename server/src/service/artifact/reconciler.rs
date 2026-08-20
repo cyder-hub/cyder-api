@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ArtifactObjectStateV1, ArtifactReconcileTick, ArtifactWriter,
+    ArtifactObjectStateV2, ArtifactReconcileTick, ArtifactWriter,
     local::{
         LocalArtifactFileError, LocalArtifactReadOpenError, LocalArtifactRoot,
         LocalArtifactScanCursor, LocalArtifactScanError, LocalArtifactScannedEntry,
@@ -341,12 +341,12 @@ impl ArtifactReconciler {
             let transition = match presence {
                 Ok(Ok(())) => continue,
                 Ok(Err(LocalArtifactReadOpenError::NotFound)) => {
-                    Some((ArtifactObjectStateV1::Missing, ReconcileTransition::Missing))
+                    Some((ArtifactObjectStateV2::Missing, ReconcileTransition::Missing))
                 }
                 Ok(Err(
                     LocalArtifactReadOpenError::SizeMismatch
                     | LocalArtifactReadOpenError::SizeInvalid,
-                )) => Some((ArtifactObjectStateV1::Corrupt, ReconcileTransition::Corrupt)),
+                )) => Some((ArtifactObjectStateV2::Corrupt, ReconcileTransition::Corrupt)),
                 _ => {
                     tick.errors = tick.errors.saturating_add(1);
                     self.writer.mark_storage_degraded();
@@ -360,7 +360,7 @@ impl ArtifactReconciler {
                 &self.database,
                 &row.request_id,
                 manifest.artifact_kind(),
-                ArtifactObjectStateV1::Present,
+                ArtifactObjectStateV2::Present,
                 next_state,
                 tick.ran_at,
             )
@@ -437,11 +437,11 @@ mod tests {
         database::{TestDatabase, request_record::models_list_record_fixture},
         service::{
             artifact::{
-                ArtifactCaptureRequestV1, ArtifactContentEncodingV1, ArtifactContentTypeV1,
-                ArtifactKindV1,
+                ArtifactCaptureRequestV2, ArtifactContentEncodingV2, ArtifactContentTypeV2,
+                ArtifactKindV2,
                 local::{ArtifactStagingNonceV1, LocalArtifactRootPolicy, LocalStagingKeyV1},
             },
-            request_evidence::{EvidenceEnvelopeV4, RequestRecordId},
+            request_evidence::{EvidenceEnvelopeV5, RequestRecordId},
         },
     };
 
@@ -504,15 +504,15 @@ mod tests {
     async fn capture(
         fixture: &ReconcilerFixture,
         request_id: &str,
-    ) -> super::super::ArtifactInitialManifestV1 {
+    ) -> super::super::ArtifactInitialManifestV2 {
         fixture
             .writer
             .capture(
-                ArtifactCaptureRequestV1::try_new(
+                ArtifactCaptureRequestV2::try_new(
                     request_id,
-                    ArtifactKindV1::DownstreamRequest,
-                    ArtifactContentTypeV1::Json,
-                    ArtifactContentEncodingV1::Identity,
+                    ArtifactKindV2::DownstreamRequest,
+                    ArtifactContentTypeV2::Json,
+                    ArtifactContentEncodingV2::Identity,
                     Bytes::from_static(b"artifact reconcile body"),
                     1_700_000_000_030,
                 )
@@ -526,12 +526,12 @@ mod tests {
     async fn persist(
         fixture: &ReconcilerFixture,
         request_id_value: &str,
-        manifest: super::super::ArtifactInitialManifestV1,
+        manifest: super::super::ArtifactInitialManifestV2,
     ) {
         let request_id = RequestRecordId::parse(request_id_value).unwrap();
         let record = models_list_record_fixture(request_id_value, 1_700_000_000_000);
         let envelope =
-            EvidenceEnvelopeV4::try_new(request_id, record, Vec::new(), vec![manifest]).unwrap();
+            EvidenceEnvelopeV5::try_new(request_id, record, Vec::new(), vec![manifest]).unwrap();
         RequestRecordRepository::persist_envelope(fixture.database.runtime().as_ref(), &envelope)
             .await
             .unwrap();
@@ -539,7 +539,7 @@ mod tests {
 
     fn object_path(
         fixture: &ReconcilerFixture,
-        manifest: &super::super::ArtifactInitialManifestV1,
+        manifest: &super::super::ArtifactInitialManifestV2,
     ) -> std::path::PathBuf {
         fixture
             .root_path
@@ -549,11 +549,11 @@ mod tests {
     async fn persisted(
         fixture: &ReconcilerFixture,
         request_id: &str,
-    ) -> crate::database::request_artifact::PersistedRequestArtifactV1 {
+    ) -> crate::database::request_artifact::PersistedRequestArtifactV2 {
         RequestRecordRepository::get_artifact_by_request_and_kind(
             fixture.database.runtime().as_ref(),
             &RequestRecordId::parse(request_id).unwrap(),
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
         )
         .await
         .unwrap()
@@ -565,7 +565,7 @@ mod tests {
         let fixture = fixture("artifact-reconcile-staging.sqlite").await;
         let staging_key = LocalStagingKeyV1::for_request(
             RequestRecordId::parse("1f1cc9e5-12f7-45eb-a020-71a0b742fef1").unwrap(),
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
             ArtifactStagingNonceV1::from_bytes([0x22; 16]),
         );
         let file = fixture.root.create_staging_new(&staging_key).unwrap();
@@ -625,41 +625,60 @@ mod tests {
     async fn finalized_object_is_preserved_while_evidence_persistence_owns_it() {
         let fixture = fixture("artifact-reconcile-finalizing.sqlite").await;
         let request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef8";
-        let resolved = fixture
-            .writer
-            .capture(
-                ArtifactCaptureRequestV1::try_new(
-                    request_id,
-                    ArtifactKindV1::DownstreamRequest,
-                    ArtifactContentTypeV1::Json,
-                    ArtifactContentEncodingV1::Identity,
-                    Bytes::from_static(b"finalized but not persisted"),
-                    1_700_000_000_030,
-                )
-                .unwrap(),
-            )
-            .resolve_for_finalization(&CancellationToken::new())
-            .await;
-        let (manifest, ownership) = resolved.into_parts();
-        let path = object_path(&fixture, &manifest);
         let request_id = RequestRecordId::parse(request_id).unwrap();
-        let envelope = EvidenceEnvelopeV4::try_new(
-            request_id,
-            models_list_record_fixture(manifest.request_id().as_str(), 1_700_000_000_000),
+        let mut manifests = Vec::new();
+        let mut ownership = Vec::new();
+        for (index, kind) in ArtifactKindV2::ALL.into_iter().enumerate() {
+            let resolved = fixture
+                .writer
+                .capture(
+                    ArtifactCaptureRequestV2::try_new(
+                        request_id.as_str(),
+                        kind,
+                        ArtifactContentTypeV2::Json,
+                        ArtifactContentEncodingV2::Identity,
+                        Bytes::from(format!("finalized stage {index} but not persisted")),
+                        1_700_000_000_030 + index as i64,
+                    )
+                    .unwrap(),
+                )
+                .resolve_for_finalization(&CancellationToken::new())
+                .await;
+            let (manifest, guard) = resolved.into_parts();
+            manifests.push(manifest);
+            ownership.extend(guard);
+        }
+        let paths = manifests
+            .iter()
+            .map(|manifest| object_path(&fixture, manifest))
+            .collect::<Vec<_>>();
+        let envelope = EvidenceEnvelopeV5::try_new(
+            request_id.clone(),
+            models_list_record_fixture(request_id.as_str(), 1_700_000_000_000),
             Vec::new(),
-            vec![manifest],
+            manifests,
         )
         .unwrap()
-        .retain_artifact_ownership(ownership.into_iter().collect());
+        .retain_artifact_ownership(ownership);
 
         let protected = fixture.reconciler.tick(i64::MAX / 2).await;
-        assert!(path.exists());
+        assert!(paths.iter().all(|path| path.exists()));
+        assert!(
+            ArtifactKindV2::ALL
+                .into_iter()
+                .all(|kind| fixture.writer.owns_artifact(&request_id, kind))
+        );
         assert_eq!(protected.deleted, 0);
 
         drop(envelope);
         let orphaned = fixture.reconciler.tick(i64::MAX / 2).await;
-        assert!(!path.exists());
-        assert_eq!(orphaned.deleted, 1);
+        assert!(paths.iter().all(|path| !path.exists()));
+        assert!(
+            ArtifactKindV2::ALL
+                .into_iter()
+                .all(|kind| !fixture.writer.owns_artifact(&request_id, kind))
+        );
+        assert_eq!(orphaned.deleted, 4);
         fixture.writer.close_and_drain().await;
     }
 
@@ -687,7 +706,7 @@ mod tests {
         let missing_tick = missing_fixture.reconciler.tick(i64::MAX / 2).await;
         let missing = persisted(&missing_fixture, missing_id).await;
         assert_eq!(missing_tick.missing, 1);
-        assert_eq!(missing.object_state, ArtifactObjectStateV1::Missing);
+        assert_eq!(missing.object_state, ArtifactObjectStateV2::Missing);
         assert_eq!(missing.initial_manifest, missing_manifest);
         missing_fixture.writer.close_and_drain().await;
 
@@ -702,7 +721,7 @@ mod tests {
         let corrupt_tick = corrupt_fixture.reconciler.tick(i64::MAX / 2).await;
         let corrupt = persisted(&corrupt_fixture, corrupt_id).await;
         assert_eq!(corrupt_tick.corrupt, 1);
-        assert_eq!(corrupt.object_state, ArtifactObjectStateV1::Corrupt);
+        assert_eq!(corrupt.object_state, ArtifactObjectStateV2::Corrupt);
         assert_eq!(corrupt.initial_manifest, corrupt_manifest);
         corrupt_fixture.writer.close_and_drain().await;
     }

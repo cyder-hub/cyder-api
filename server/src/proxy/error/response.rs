@@ -1,16 +1,18 @@
 use axum::{
-    Json,
-    body::Body,
+    body::{Body, Bytes},
     http::{
         HeaderMap, HeaderName, HeaderValue, StatusCode,
         header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE},
     },
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use serde::Serialize;
 
 use crate::{
-    proxy::request_context::{RequestId, X_REQUEST_ID},
+    proxy::{
+        request_context::{RequestId, X_REQUEST_ID},
+        response_materializer::MaterializedHttpResponse,
+    },
     schema::enum_def::DownstreamProtocol,
 };
 
@@ -37,6 +39,15 @@ impl ProtocolErrorResponseAdapter {
     }
 
     pub(crate) fn proxy_error_response(&self, error: ProxyError) -> Response<Body> {
+        self.try_proxy_error_response(&error)
+            .expect("closed protocol error envelope serialization must succeed")
+            .into_response()
+    }
+
+    pub(crate) fn try_proxy_error_response(
+        &self,
+        error: &ProxyError,
+    ) -> Result<MaterializedHttpResponse, ProtocolErrorResponseBuildError> {
         crate::logging::log_proxy_error_event(
             "proxy.error_response",
             Some(self.request_id.as_str()),
@@ -50,7 +61,7 @@ impl ProtocolErrorResponseAdapter {
             message: error.public_message(),
             upstream_error: error.upstream_error(),
         };
-        self.render(fact, error.response_hints().retry_after(), HeaderMap::new())
+        self.try_render(fact, error.response_hints().retry_after(), HeaderMap::new())
     }
 
     pub(crate) fn router_rejection_response(&self, rejection: RouterRejection) -> Response<Body> {
@@ -85,6 +96,17 @@ impl ProtocolErrorResponseAdapter {
         retry_after: Option<super::RetryAfterSeconds>,
         standard_headers: HeaderMap,
     ) -> Response<Body> {
+        self.try_render(fact, retry_after, standard_headers)
+            .expect("closed protocol response serialization must succeed")
+            .into_response()
+    }
+
+    fn try_render(
+        &self,
+        fact: ProtocolResponseFact<'_>,
+        retry_after: Option<super::RetryAfterSeconds>,
+        mut standard_headers: HeaderMap,
+    ) -> Result<MaterializedHttpResponse, ProtocolErrorResponseBuildError> {
         let envelope = match self.downstream_protocol {
             DownstreamProtocol::Openai | DownstreamProtocol::Responses => {
                 ProtocolEnvelope::OpenAi(OpenAiEnvelope {
@@ -126,10 +148,15 @@ impl ProtocolErrorResponseAdapter {
             }),
         };
 
-        let mut response = (fact.status, Json(envelope)).into_response();
-        response.headers_mut().extend(standard_headers);
-        self.apply_headers(response.headers_mut(), fact.status, retry_after);
-        response
+        let body = serde_json::to_vec(&envelope)
+            .map(Bytes::from)
+            .map_err(|_| ProtocolErrorResponseBuildError)?;
+        self.apply_headers(&mut standard_headers, fact.status, retry_after);
+        Ok(MaterializedHttpResponse::new(
+            fact.status,
+            standard_headers,
+            body,
+        ))
     }
 
     fn apply_headers(
@@ -175,6 +202,9 @@ impl ProtocolErrorResponseAdapter {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ProtocolErrorResponseBuildError;
 
 struct ProtocolResponseFact<'a> {
     status: StatusCode,

@@ -563,6 +563,7 @@ diesel::table! {
 }
 
 diesel::table! {
+    use crate::schema::enum_def::ActualResponseModeMapping;
     use crate::schema::enum_def::DownstreamProtocolMapping;
     use crate::schema::enum_def::ExecutionStageMapping;
     use crate::schema::enum_def::ModelKindMapping;
@@ -616,6 +617,8 @@ diesel::table! {
         upstream_request_url_truncated -> Nullable<Bool>,
         upstream_request_url_original_bytes -> Nullable<Int8>,
         upstream_http_status -> Nullable<Int4>,
+        actual_response_mode -> ActualResponseModeMapping,
+        downstream_http_status -> Nullable<Int4>,
         status -> RequestRecordStatusMapping,
         terminal_stage -> ExecutionStageMapping,
         visibility -> ResponseVisibilityMapping,

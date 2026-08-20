@@ -4,9 +4,9 @@ mod tests {
     use crate::controller::BaseError;
     use crate::database::{TestDatabase, request_record::RequestRecordRepository};
     use crate::schema::enum_def::{
-        DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode, RequestOperation,
-        RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProfileType,
-        UpstreamProtocol,
+        ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
+        RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility,
+        UpstreamProfileType, UpstreamProtocol,
     };
     use crate::service::{
         metrics::{MetricsService, types::MetricsReconciliationParams},
@@ -102,6 +102,16 @@ mod tests {
                     500
                 }),
             }),
+            actual_response_mode: if status == RequestRecordStatus::Success {
+                ActualResponseMode::Streaming
+            } else {
+                ActualResponseMode::NonStreaming
+            },
+            downstream_http_status: Some(if status == RequestRecordStatus::Success {
+                201
+            } else {
+                502
+            }),
             outcome,
             timing: RequestTiming::try_new(RequestTimingInput {
                 received_at,
@@ -141,6 +151,8 @@ mod tests {
             resolved_patch_suffix: None,
             target: None,
             upstream: None,
+            actual_response_mode: ActualResponseMode::NonStreaming,
+            downstream_http_status: Some(200),
             outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
             timing: RequestTiming::try_new(RequestTimingInput {
                 received_at,
@@ -200,6 +212,8 @@ mod tests {
                 }),
             }),
             upstream: None,
+            actual_response_mode: ActualResponseMode::NonStreaming,
+            downstream_http_status: Some(400),
             outcome: TerminalOutcome::error(
                 ExecutionStage::Capability,
                 ResponseVisibility::NotVisible,

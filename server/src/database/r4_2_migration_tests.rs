@@ -23,6 +23,7 @@ const R42_VERSION: &str = "20260819090000";
 const R43_VERSION: &str = "20260819120000";
 const R44_VERSION: &str = "20260820090000";
 const R45_VERSION: &str = "20260820120000";
+const R46_VERSION: &str = "20260820180000";
 const POSTGRES_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
 const POSTGRES_DATABASE: &str = "cyder_r42_migration_test";
 const REQUEST_ID_1: &str = "7f1cc9e5-12f7-45eb-a020-71a0b742fef7";
@@ -64,6 +65,8 @@ fn migrate_sqlite_to_before_r42(connection: &mut SqliteConnection) -> Box<dyn Mi
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite pending migrations should load");
+    let r46 = pending.pop().expect("R4.6 SQLite migration should exist");
+    assert_eq!(r46.name().version().to_string(), R46_VERSION);
     let r45 = pending.pop().expect("R4.5 SQLite migration should exist");
     assert_eq!(r45.name().version().to_string(), R45_VERSION);
     let r44 = pending.pop().expect("R4.4 SQLite migration should exist");
@@ -87,6 +90,10 @@ fn migrate_postgres_to_before_r42(connection: &mut PgConnection) -> Box<dyn Migr
     let mut pending = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("PostgreSQL pending migrations should load");
+    let r46 = pending
+        .pop()
+        .expect("R4.6 PostgreSQL migration should exist");
+    assert_eq!(r46.name().version().to_string(), R46_VERSION);
     let r45 = pending
         .pop()
         .expect("R4.5 PostgreSQL migration should exist");

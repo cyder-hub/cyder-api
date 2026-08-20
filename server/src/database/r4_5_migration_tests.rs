@@ -20,6 +20,7 @@ use super::{
 };
 
 const R45_VERSION: &str = "20260820120000";
+const R46_VERSION: &str = "20260820180000";
 const POSTGRES_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
 const POSTGRES_DATABASE: &str = "cyder_r1_migration_smoke";
 const REQUEST_ID: &str = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
@@ -93,6 +94,8 @@ fn migrate_sqlite_to_before_r45(connection: &mut SqliteConnection) -> Box<dyn Mi
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite pending migrations should load");
+    let r46 = pending.pop().expect("R4.6 SQLite migration should exist");
+    assert_eq!(r46.name().version().to_string(), R46_VERSION);
     let r45 = pending.pop().expect("R4.5 SQLite migration should exist");
     assert_eq!(r45.name().version().to_string(), R45_VERSION);
     connection
@@ -110,6 +113,10 @@ fn migrate_postgres_to_before_r45(connection: &mut PgConnection) -> Box<dyn Migr
     let mut pending = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("PostgreSQL pending migrations should load");
+    let r46 = pending
+        .pop()
+        .expect("R4.6 PostgreSQL migration should exist");
+    assert_eq!(r46.name().version().to_string(), R46_VERSION);
     let r45 = pending
         .pop()
         .expect("R4.5 PostgreSQL migration should exist");
@@ -792,23 +799,23 @@ fn request_artifact_row_mapping_is_typed_and_safe() {
         database::request_artifact::{NewRequestArtifactRow, RequestArtifactRow},
         service::{
             artifact::{
-                ArtifactContentEncodingV1, ArtifactContentTypeV1, ArtifactInitialManifestV1,
-                ArtifactKindV1, ArtifactObjectKeyV1, CompleteArtifactManifestInputV1,
+                ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactInitialManifestV2,
+                ArtifactKindV2, ArtifactObjectKeyV1, CompleteArtifactManifestInputV2,
             },
             request_evidence::RequestRecordId,
         },
     };
 
     let request_id = RequestRecordId::parse(REQUEST_ID).expect("request id should parse");
-    let manifest = ArtifactInitialManifestV1::try_complete(CompleteArtifactManifestInputV1 {
+    let manifest = ArtifactInitialManifestV2::try_complete(CompleteArtifactManifestInputV2 {
         object_key: ArtifactObjectKeyV1::for_request(
             &request_id,
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
         ),
         request_id,
-        artifact_kind: ArtifactKindV1::DownstreamRequest,
-        content_type: ArtifactContentTypeV1::Json,
-        content_encoding: ArtifactContentEncodingV1::Identity,
+        artifact_kind: ArtifactKindV2::DownstreamRequest,
+        content_type: ArtifactContentTypeV2::Json,
+        content_encoding: ArtifactContentEncodingV2::Identity,
         original_size_bytes: 0,
         stored_size_bytes: 20,
         content_sha256: DIGEST.to_string(),

@@ -1314,7 +1314,11 @@ impl RequestArtifactConfig {
     pub const MAX_RECONCILE_BATCH_SIZE: usize = 4_096;
     pub const MAX_MIN_FREE_PERCENT: u8 = 50;
 
-    pub fn validate(&self, max_body_size: usize) -> Result<(), String> {
+    pub fn validate(
+        &self,
+        max_body_size: usize,
+        non_stream_decoded_body_limit_bytes: usize,
+    ) -> Result<(), String> {
         if let Some(local_root) = self.local_root.as_deref()
             && !local_root.is_absolute()
         {
@@ -1339,10 +1343,11 @@ impl RequestArtifactConfig {
                 Self::MAX_WORKER_CONCURRENCY
             ));
         }
-        if self.max_buffered_plaintext_bytes < max_body_size {
+        if self.max_buffered_plaintext_bytes
+            < max_body_size.max(non_stream_decoded_body_limit_bytes)
+        {
             return Err(
-                "request_artifact.max_buffered_plaintext_bytes must be >= max_body_size"
-                    .to_string(),
+                "request_artifact.max_buffered_plaintext_bytes must be >= max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes)".to_string(),
             );
         }
         for (field, value) in [
@@ -1589,7 +1594,12 @@ impl FinalConfig {
     }
 
     pub fn validate_request_artifact(&self) -> Result<(), String> {
-        self.request_artifact.validate(self.max_body_size)
+        self.request_artifact.validate(
+            self.max_body_size,
+            self.proxy_request
+                .non_stream_response
+                .decoded_body_limit_bytes,
+        )
     }
 }
 

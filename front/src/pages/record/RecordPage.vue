@@ -46,8 +46,7 @@
       :payload-metadata-error="payload.metadataError.value"
       :payload-metadata-loaded="payload.metadataLoaded.value"
       :payload-metadata="payload.metadata.value"
-      :payload-downstream-state="payload.downstream"
-      :payload-upstream-state="payload.upstream"
+      :payload-content-states="payload.contentStates"
       @close="closeRecord"
       @update-tab="changeRecordTab"
       @retry-detail="detail.retry"
@@ -56,6 +55,7 @@
       @retry-payload-content="payload.retryContent"
       @preview-payload="payload.previewArtifact"
       @download-payload="payload.downloadArtifact"
+      @cancel-payload="payload.cancelContent"
     />
   </div>
 </template>

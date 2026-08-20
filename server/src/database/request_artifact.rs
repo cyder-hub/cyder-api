@@ -1,4 +1,4 @@
-//! Typed relational mapping for R4.5 request Artifact metadata.
+//! Typed relational mapping for Artifact schema v2 request/response metadata.
 //!
 //! Initial inserts remain owned by `RequestRecordRepository`; this module does
 //! not expose a second writer or an independent transaction boundary.
@@ -7,13 +7,14 @@ use std::fmt;
 
 use thiserror::Error;
 
+use crate::schema::enum_def::{ActualResponseMode, RequestOperation};
 use crate::service::{
     artifact::{
-        ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV1, ArtifactContentEncodingV1,
-        ArtifactContentTypeV1, ArtifactFailureCodeV1, ArtifactInitialManifestV1, ArtifactKindV1,
-        ArtifactManifestValidationError, ArtifactObjectKeyV1, ArtifactObjectStateV1,
-        ArtifactStorageBackendV1, ArtifactStorageFormatV1, CompleteArtifactManifestInputV1,
-        FailedArtifactManifestInputV1,
+        ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV2, ArtifactContentEncodingV2,
+        ArtifactContentTypeV2, ArtifactFailureCodeV2, ArtifactInitialManifestV2, ArtifactKindV2,
+        ArtifactManifestValidationError, ArtifactObjectKeyV1, ArtifactObjectStateV2,
+        ArtifactStorageBackendV1, ArtifactStorageFormatV1, CompleteArtifactManifestInputV2,
+        FailedArtifactManifestInputV2,
     },
     request_evidence::RequestRecordId,
 };
@@ -204,24 +205,32 @@ artifact_database_model!(_postgres_model, _postgres_schema);
 artifact_database_model!(_sqlite_model, _sqlite_schema);
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct PersistedRequestArtifactV1 {
+pub(crate) struct PersistedRequestArtifactV2 {
     pub(crate) request_record_id: i64,
-    pub(crate) initial_manifest: ArtifactInitialManifestV1,
-    pub(crate) object_state: ArtifactObjectStateV1,
+    pub(crate) initial_manifest: ArtifactInitialManifestV2,
+    pub(crate) object_state: ArtifactObjectStateV2,
     pub(crate) object_state_updated_at: i64,
     pub(crate) last_verified_at: Option<i64>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RequestArtifactRecordContext {
+    pub(crate) operation: RequestOperation,
+    pub(crate) actual_response_mode: ActualResponseMode,
+    pub(crate) downstream_http_status: Option<i32>,
+    pub(crate) artifacts: Vec<PersistedRequestArtifactV2>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArtifactLifecycleCursor {
     pub(crate) request_record_id: i64,
-    pub(crate) artifact_kind: ArtifactKindV1,
+    pub(crate) artifact_kind: ArtifactKindV2,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ArtifactLifecycleRecord {
     pub(crate) request_id: RequestRecordId,
-    pub(crate) artifact: PersistedRequestArtifactV1,
+    pub(crate) artifact: PersistedRequestArtifactV2,
 }
 
 impl fmt::Debug for ArtifactLifecycleRecord {
@@ -237,10 +246,10 @@ impl fmt::Debug for ArtifactLifecycleRecord {
     }
 }
 
-impl fmt::Debug for PersistedRequestArtifactV1 {
+impl fmt::Debug for PersistedRequestArtifactV2 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("PersistedRequestArtifactV1")
+            .debug_struct("PersistedRequestArtifactV2")
             .field("request_record_id", &self.request_record_id)
             .field("initial_manifest", &self.initial_manifest)
             .field("object_state", &self.object_state)
@@ -253,7 +262,7 @@ impl fmt::Debug for PersistedRequestArtifactV1 {
 impl NewRequestArtifactRow {
     pub(crate) fn try_from_manifest(
         request_record_id: i64,
-        manifest: &ArtifactInitialManifestV1,
+        manifest: &ArtifactInitialManifestV2,
     ) -> Result<Self, RequestArtifactMappingError> {
         if request_record_id <= 0 {
             return Err(RequestArtifactMappingError::RecordIdInvalid);
@@ -295,29 +304,29 @@ impl RequestArtifactRow {
     pub(crate) fn try_into_persisted(
         self,
         request_id: impl Into<String>,
-    ) -> Result<PersistedRequestArtifactV1, RequestArtifactMappingError> {
+    ) -> Result<PersistedRequestArtifactV2, RequestArtifactMappingError> {
         if self.request_record_id <= 0 {
             return Err(RequestArtifactMappingError::RecordIdInvalid);
         }
         let request_record_id = self.request_record_id;
         let request_id = RequestRecordId::parse(request_id)
             .map_err(|_| RequestArtifactMappingError::RequestIdInvalid)?;
-        let artifact_kind = ArtifactKindV1::parse(&self.artifact_kind)
+        let artifact_kind = ArtifactKindV2::parse(&self.artifact_kind)
             .ok_or(RequestArtifactMappingError::EnumInvalid)?;
-        let capture_outcome = ArtifactCaptureOutcomeV1::parse(&self.capture_outcome)
+        let capture_outcome = ArtifactCaptureOutcomeV2::parse(&self.capture_outcome)
             .ok_or(RequestArtifactMappingError::EnumInvalid)?;
         let body_representation = ArtifactBodyRepresentationV1::parse(&self.body_representation)
             .ok_or(RequestArtifactMappingError::EnumInvalid)?;
         if body_representation != ArtifactBodyRepresentationV1::ExactApplicationBodyV1 {
             return Err(RequestArtifactMappingError::EnumInvalid);
         }
-        let content_type = ArtifactContentTypeV1::parse(&self.content_type)
+        let content_type = ArtifactContentTypeV2::parse(&self.content_type)
             .ok_or(RequestArtifactMappingError::EnumInvalid)?;
-        let content_encoding = ArtifactContentEncodingV1::parse(&self.content_encoding)
+        let content_encoding = ArtifactContentEncodingV2::parse(&self.content_encoding)
             .ok_or(RequestArtifactMappingError::EnumInvalid)?;
 
         let initial_manifest = match capture_outcome {
-            ArtifactCaptureOutcomeV1::Complete => {
+            ArtifactCaptureOutcomeV2::Complete => {
                 if self.failure_code.is_some()
                     || self
                         .storage_format
@@ -338,7 +347,7 @@ impl RequestArtifactRow {
                     self.object_key
                         .ok_or(RequestArtifactMappingError::FieldCombinationInvalid)?,
                 )?;
-                ArtifactInitialManifestV1::try_complete(CompleteArtifactManifestInputV1 {
+                ArtifactInitialManifestV2::try_complete(CompleteArtifactManifestInputV2 {
                     request_id,
                     artifact_kind,
                     content_type,
@@ -359,7 +368,7 @@ impl RequestArtifactRow {
                     captured_at: self.captured_at,
                 })?
             }
-            ArtifactCaptureOutcomeV1::Failed => {
+            ArtifactCaptureOutcomeV2::Failed => {
                 if self.storage_format.is_some()
                     || self.stored_size_bytes.is_some()
                     || self.content_sha256.is_some()
@@ -369,10 +378,10 @@ impl RequestArtifactRow {
                 {
                     return Err(RequestArtifactMappingError::FieldCombinationInvalid);
                 }
-                ArtifactInitialManifestV1::try_failed(FailedArtifactManifestInputV1 {
+                ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
                     request_id,
                     artifact_kind,
-                    failure_code: ArtifactFailureCodeV1::parse(
+                    failure_code: ArtifactFailureCodeV2::parse(
                         self.failure_code
                             .as_deref()
                             .ok_or(RequestArtifactMappingError::FieldCombinationInvalid)?,
@@ -386,29 +395,29 @@ impl RequestArtifactRow {
             }
         };
 
-        let object_state = ArtifactObjectStateV1::parse(&self.object_state)
+        let object_state = ArtifactObjectStateV2::parse(&self.object_state)
             .ok_or(RequestArtifactMappingError::EnumInvalid)?;
         let state_matches_outcome = match initial_manifest.capture_outcome() {
-            ArtifactCaptureOutcomeV1::Complete => matches!(
+            ArtifactCaptureOutcomeV2::Complete => matches!(
                 object_state,
-                ArtifactObjectStateV1::Present
-                    | ArtifactObjectStateV1::Missing
-                    | ArtifactObjectStateV1::Corrupt
+                ArtifactObjectStateV2::Present
+                    | ArtifactObjectStateV2::Missing
+                    | ArtifactObjectStateV2::Corrupt
             ),
-            ArtifactCaptureOutcomeV1::Failed => object_state == ArtifactObjectStateV1::NotCreated,
+            ArtifactCaptureOutcomeV2::Failed => object_state == ArtifactObjectStateV2::NotCreated,
         };
         if !state_matches_outcome
             || self.object_state_updated_at < initial_manifest.captured_at()
             || self
                 .last_verified_at
                 .is_some_and(|value| value < initial_manifest.captured_at())
-            || (initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV1::Failed
+            || (initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV2::Failed
                 && self.last_verified_at.is_some())
         {
             return Err(RequestArtifactMappingError::LifecycleInvalid);
         }
 
-        Ok(PersistedRequestArtifactV1 {
+        Ok(PersistedRequestArtifactV2 {
             request_record_id,
             initial_manifest,
             object_state,
@@ -442,17 +451,17 @@ mod tests {
     const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    fn complete_manifest() -> ArtifactInitialManifestV1 {
+    fn complete_manifest() -> ArtifactInitialManifestV2 {
         let request_id = RequestRecordId::parse(REQUEST_ID).expect("request id should parse");
-        ArtifactInitialManifestV1::try_complete(CompleteArtifactManifestInputV1 {
+        ArtifactInitialManifestV2::try_complete(CompleteArtifactManifestInputV2 {
             object_key: ArtifactObjectKeyV1::for_request(
                 &request_id,
-                ArtifactKindV1::DownstreamRequest,
+                ArtifactKindV2::DownstreamRequest,
             ),
             request_id,
-            artifact_kind: ArtifactKindV1::DownstreamRequest,
-            content_type: ArtifactContentTypeV1::Json,
-            content_encoding: ArtifactContentEncodingV1::Identity,
+            artifact_kind: ArtifactKindV2::DownstreamRequest,
+            content_type: ArtifactContentTypeV2::Json,
+            content_encoding: ArtifactContentEncodingV2::Identity,
             original_size_bytes: 2,
             stored_size_bytes: 22,
             content_sha256: SHA_A.to_string(),
@@ -495,7 +504,7 @@ mod tests {
             .expect("row should reconstruct");
 
         assert_eq!(persisted.initial_manifest, manifest);
-        assert_eq!(persisted.object_state, ArtifactObjectStateV1::Present);
+        assert_eq!(persisted.object_state, ArtifactObjectStateV2::Present);
         assert_eq!(persisted.object_state_updated_at, 100);
         assert_eq!(persisted.last_verified_at, None);
     }

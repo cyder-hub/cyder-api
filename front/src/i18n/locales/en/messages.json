@@ -810,21 +810,60 @@
       }
     },
     "payload": {
-      "title": "Request payload",
-      "description": "Inspect the exact captured downstream application body and the final materialized upstream body. Content is fetched only after an explicit view or download action.",
+      "title": "Payload evidence",
+      "description": "Inspect the four-stage request and finite-response path. Metadata loads lazily; body content is fetched only after an explicit view or download action.",
       "loading": "Loading payload metadata...",
       "metadataErrorTitle": "Payload metadata is unavailable",
       "modelsNotApplicableTitle": "Payload does not apply to model listing",
-      "modelsNotApplicableDescription": "Model-list operations are local authenticated GET requests and do not consume an application request body.",
-      "downstream": {
-        "title": "Downstream request",
-        "description": "Exact application body collected after API Key authentication.",
-        "notFormed": "No downstream request Artifact was persisted for this request."
+      "modelsNotApplicableDescription": "Model-list operations are local authenticated GET requests. Their actual response mode and status are recorded, but none of the four payload stages is captured.",
+      "stage": "Stage {number}",
+      "actual": {
+        "summaryLabel": "Actual response facts",
+        "modes": {
+          "NOT_FORMED": "Response not formed",
+          "NON_STREAMING": "Finite response",
+          "STREAMING": "Streaming response"
+        }
       },
-      "upstream": {
-        "title": "Upstream request",
-        "description": "Final body after Transform, Patch, validation, and serialization.",
-        "notFormed": "The request ended before a final upstream body was formed."
+      "pairs": {
+        "request": {
+          "title": "Request path",
+          "description": "Compare the authenticated downstream bytes with the final upstream request bytes."
+        },
+        "response": {
+          "title": "Response path",
+          "description": "Compare the decoded upstream bytes with the finite response bytes formed for the caller."
+        }
+      },
+      "comparison": {
+        "equal": "Content hash equal",
+        "different": "Content hash different"
+      },
+      "stages": {
+        "downstreamRequest": {
+          "title": "Downstream request",
+          "description": "Exact application body collected after API Key authentication.",
+          "notFormed": "No authenticated downstream request body was captured for this request."
+        },
+        "upstreamRequest": {
+          "title": "Upstream request",
+          "description": "Final body after Transform, Patch, validation, and serialization.",
+          "notFormed": "The request ended before a final upstream request body was formed."
+        },
+        "upstreamResponse": {
+          "title": "Upstream response",
+          "description": "Complete decoded application body read from the selected upstream.",
+          "notFormed": "The request ended without a complete finite upstream response body."
+        },
+        "downstreamResponse": {
+          "title": "Downstream response",
+          "description": "Final finite application body materialized by the gateway for the caller.",
+          "notFormed": "The gateway ended before a finite downstream response body was formed."
+        }
+      },
+      "empty": {
+        "streamingTitle": "Streaming body is outside this release",
+        "inconsistentTitle": "Finite response evidence is inconsistent"
       },
       "notFormedTitle": "Stage not formed",
       "captureFailedTitle": "Capture failed with typed reason",
@@ -850,7 +889,10 @@
         "missing": "Missing",
         "corrupt": "Corrupt",
         "notCreated": "Not created",
-        "failed": "Capture failed"
+        "failed": "Capture failed",
+        "notFormed": "Not formed",
+        "streaming": "Streaming",
+        "inconsistent": "Inconsistent"
       },
       "downloadOnly": {
         "tooLarge": "This payload is larger than the 2 MiB inline-view limit. Use full download when needed.",
@@ -860,19 +902,30 @@
         "title": "Inline preview",
         "formattedJson": "UI formatted JSON",
         "plainText": "Plain text",
+        "stageLabel": "Inline preview for {stage}",
         "nonUtf8Title": "This payload is not valid UTF-8",
         "nonUtf8Description": "It was not retained in the UI. Use full download to inspect the original bytes."
       },
       "actions": {
         "view": "View content",
-        "download": "Download full body"
+        "download": "Download full body",
+        "viewStage": "View content for {stage}",
+        "downloadStage": "Download the full body for {stage}",
+        "retryStage": "Retry the last content action for {stage}",
+        "cancelStage": "Cancel the active content action for {stage}",
+        "loadingPreview": "Loading an inline preview for {stage}",
+        "loadingDownload": "Downloading the full body for {stage}"
       },
       "errors": {
         "metadata": "Failed to load payload metadata",
         "content": "Failed to load payload content",
+        "stageNotFormed": "This payload stage was not formed.",
+        "captureFailed": "Payload capture failed for this stage.",
         "missing": "The stored payload object is missing.",
         "corrupt": "Payload integrity verification failed. The object is marked corrupt.",
-        "storageUnavailable": "Payload storage is temporarily unavailable."
+        "storageUnavailable": "Payload storage is temporarily unavailable.",
+        "streamingUnavailable": "Streaming response payloads are not captured in this release.",
+        "evidenceInconsistent": "The finite response evidence is inconsistent. Check gateway diagnostics."
       }
     },
     "detail": {

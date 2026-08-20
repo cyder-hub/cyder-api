@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
     database::{
-        request_artifact::PersistedRequestArtifactV1,
+        request_artifact::PersistedRequestArtifactV2,
         request_diagnostic::{
             ReconstructedRequestDiagnosticEvent, RequestDiagnosticRecordContext,
             RequestDiagnosticTimeline,
@@ -27,16 +27,16 @@ use crate::{
         },
     },
     schema::enum_def::{
-        DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode, RequestOperation,
-        RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
+        ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
+        RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
         UpstreamProfileType, UpstreamProtocol,
     },
     service::{
         app_state::{AppState, StateRouter},
         artifact::{
-            ARTIFACT_SCHEMA_VERSION_V1, ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV1,
-            ArtifactContentEncodingV1, ArtifactContentTypeV1, ArtifactFailureCodeV1,
-            ArtifactKindV1, ArtifactObjectStateV1, ArtifactReadEncoding, ArtifactReadOpenError,
+            ARTIFACT_SCHEMA_VERSION_V2, ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV2,
+            ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactFailureCodeV2,
+            ArtifactKindV2, ArtifactObjectStateV2, ArtifactReadEncoding, ArtifactReadOpenError,
             ArtifactReadStreamError, ArtifactStorageBackendV1, ArtifactStorageFormatV1,
         },
         request_evidence::{
@@ -57,19 +57,19 @@ const ACCEPT_RANGES: &str = "accept-ranges";
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestArtifactMetadataResponse {
-    artifact_kind: ArtifactKindV1,
-    capture_outcome: ArtifactCaptureOutcomeV1,
-    failure_code: Option<ArtifactFailureCodeV1>,
+    artifact_kind: ArtifactKindV2,
+    capture_outcome: ArtifactCaptureOutcomeV2,
+    failure_code: Option<ArtifactFailureCodeV2>,
     body_representation: ArtifactBodyRepresentationV1,
     storage_format: Option<ArtifactStorageFormatV1>,
-    content_type: ArtifactContentTypeV1,
-    content_encoding: ArtifactContentEncodingV1,
+    content_type: ArtifactContentTypeV2,
+    content_encoding: ArtifactContentEncodingV2,
     original_size_bytes: Option<i64>,
     stored_size_bytes: Option<i64>,
     content_sha256: Option<String>,
     object_sha256: Option<String>,
     storage_backend: Option<ArtifactStorageBackendV1>,
-    object_state: ArtifactObjectStateV1,
+    object_state: ArtifactObjectStateV2,
     captured_at: i64,
     object_state_updated_at: i64,
     last_verified_at: Option<i64>,
@@ -79,6 +79,8 @@ struct RequestArtifactMetadataResponse {
 struct RequestArtifactListResponse {
     artifact_schema_version: u32,
     request_id: String,
+    actual_response_mode: ActualResponseMode,
+    downstream_http_status: Option<i32>,
     artifacts: Vec<RequestArtifactMetadataResponse>,
 }
 
@@ -94,6 +96,8 @@ enum RequestArtifactApiError {
     EncodingNotAcceptable,
     RangeNotSupported,
     StorageUnavailable,
+    StreamingUnavailable,
+    EvidenceInconsistent,
 }
 
 impl RequestArtifactApiError {
@@ -137,6 +141,16 @@ impl RequestArtifactApiError {
                 1309,
                 "request artifact storage is unavailable",
             ),
+            Self::StreamingUnavailable => (
+                StatusCode::CONFLICT,
+                1310,
+                "streaming response artifacts are unavailable",
+            ),
+            Self::EvidenceInconsistent => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                1311,
+                "request artifact evidence is inconsistent",
+            ),
         }
     }
 }
@@ -145,7 +159,7 @@ impl From<ArtifactReadOpenError> for RequestArtifactApiError {
     fn from(error: ArtifactReadOpenError) -> Self {
         match error {
             ArtifactReadOpenError::RecordNotFound => Self::RecordNotFound,
-            ArtifactReadOpenError::StageNotFormed => Self::StageNotFormed,
+            ArtifactReadOpenError::StageNotFormed { .. } => Self::StageNotFormed,
             ArtifactReadOpenError::CaptureFailed(_) => Self::CaptureFailed,
             ArtifactReadOpenError::Missing => Self::Missing,
             ArtifactReadOpenError::Corrupt => Self::Corrupt,
@@ -167,8 +181,8 @@ impl IntoResponse for RequestArtifactApiError {
     }
 }
 
-impl From<PersistedRequestArtifactV1> for RequestArtifactMetadataResponse {
-    fn from(artifact: PersistedRequestArtifactV1) -> Self {
+impl From<PersistedRequestArtifactV2> for RequestArtifactMetadataResponse {
+    fn from(artifact: PersistedRequestArtifactV2) -> Self {
         let manifest = artifact.initial_manifest;
         Self {
             artifact_kind: manifest.artifact_kind(),
@@ -198,12 +212,45 @@ fn apply_artifact_common_headers(headers: &mut HeaderMap) {
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("none"));
 }
 
-fn parse_artifact_kind(value: &str) -> Result<ArtifactKindV1, RequestArtifactApiError> {
+fn parse_artifact_kind(value: &str) -> Result<ArtifactKindV2, RequestArtifactApiError> {
     match value {
-        "downstream-request" => Ok(ArtifactKindV1::DownstreamRequest),
-        "upstream-request" => Ok(ArtifactKindV1::UpstreamRequest),
+        "downstream-request" => Ok(ArtifactKindV2::DownstreamRequest),
+        "upstream-request" => Ok(ArtifactKindV2::UpstreamRequest),
+        "upstream-response" => Ok(ArtifactKindV2::UpstreamResponse),
+        "downstream-response" => Ok(ArtifactKindV2::DownstreamResponse),
         _ => Err(RequestArtifactApiError::InvalidKind),
     }
+}
+
+fn map_artifact_read_open_error(
+    error: ArtifactReadOpenError,
+    request_id: &RequestRecordId,
+    artifact_kind: ArtifactKindV2,
+) -> RequestArtifactApiError {
+    let ArtifactReadOpenError::StageNotFormed {
+        operation,
+        actual_response_mode,
+        downstream_http_status: _,
+    } = error
+    else {
+        return error.into();
+    };
+    if artifact_kind.is_response() && actual_response_mode == ActualResponseMode::Streaming {
+        return RequestArtifactApiError::StreamingUnavailable;
+    }
+    if artifact_kind == ArtifactKindV2::DownstreamResponse
+        && actual_response_mode == ActualResponseMode::NonStreaming
+        && operation != RequestOperation::ModelsList
+    {
+        crate::warn_event!(
+            "artifact.evidence_inconsistent",
+            request_id = request_id.as_str(),
+            artifact_kind = artifact_kind.as_str(),
+            actual_response_mode = actual_response_mode.as_str(),
+        );
+        return RequestArtifactApiError::EvidenceInconsistent;
+    }
+    RequestArtifactApiError::StageNotFormed
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -286,16 +333,16 @@ fn negotiate_artifact_encoding(
 }
 
 fn artifact_content_type(
-    content_type: ArtifactContentTypeV1,
-    source_encoding: ArtifactContentEncodingV1,
+    content_type: ArtifactContentTypeV2,
+    source_encoding: ArtifactContentEncodingV2,
 ) -> &'static str {
-    if source_encoding != ArtifactContentEncodingV1::Identity {
+    if source_encoding != ArtifactContentEncodingV2::Identity {
         return "application/octet-stream";
     }
     match content_type {
-        ArtifactContentTypeV1::Json => "application/json",
-        ArtifactContentTypeV1::Text => "text/plain",
-        ArtifactContentTypeV1::Binary | ArtifactContentTypeV1::Unknown => {
+        ArtifactContentTypeV2::Json => "application/json",
+        ArtifactContentTypeV2::Text => "text/plain",
+        ArtifactContentTypeV2::Binary | ArtifactContentTypeV2::Unknown => {
             "application/octet-stream"
         }
     }
@@ -303,17 +350,17 @@ fn artifact_content_type(
 
 fn artifact_filename(
     request_id: &RequestRecordId,
-    artifact_kind: ArtifactKindV1,
-    content_type: ArtifactContentTypeV1,
-    source_encoding: ArtifactContentEncodingV1,
+    artifact_kind: ArtifactKindV2,
+    content_type: ArtifactContentTypeV2,
+    source_encoding: ArtifactContentEncodingV2,
 ) -> String {
-    let extension = if source_encoding != ArtifactContentEncodingV1::Identity {
+    let extension = if source_encoding != ArtifactContentEncodingV2::Identity {
         "bin"
     } else {
         match content_type {
-            ArtifactContentTypeV1::Json => "json",
-            ArtifactContentTypeV1::Text => "txt",
-            ArtifactContentTypeV1::Binary | ArtifactContentTypeV1::Unknown => "bin",
+            ArtifactContentTypeV2::Json => "json",
+            ArtifactContentTypeV2::Text => "txt",
+            ArtifactContentTypeV2::Binary | ArtifactContentTypeV2::Unknown => "bin",
         }
     };
     format!(
@@ -532,6 +579,8 @@ struct RequestRecordListOutcomeResponse {
     error_code: Option<String>,
     error_http_status: Option<i32>,
     upstream_http_status: Option<i32>,
+    actual_response_mode: ActualResponseMode,
+    downstream_http_status: Option<i32>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -619,6 +668,8 @@ struct RequestRecordOutcomeResponse {
     error_summary: Option<String>,
     error_summary_truncated: Option<bool>,
     error_summary_original_bytes: Option<i64>,
+    actual_response_mode: ActualResponseMode,
+    downstream_http_status: Option<i32>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -767,32 +818,7 @@ impl TransformContextResponse {
     ) -> Result<Self, BaseError> {
         let presence = TransformEventPresence::try_from_events(events)?;
         let request_status = request_transform_status(record, presence.request);
-        let (response_segment, response_status) = match record.stream_mode {
-            RequestStreamMode::Unknown => {
-                if presence.non_stream_response.has_event || presence.stream_response.has_event {
-                    return Err(inconsistent_diagnostics());
-                }
-                (None, TransformSegmentStatusResponse::NotReached)
-            }
-            RequestStreamMode::NonStreaming => {
-                if presence.stream_response.has_event {
-                    return Err(inconsistent_diagnostics());
-                }
-                (
-                    Some(TransformSegmentV2::NonStreamResponse),
-                    response_transform_status(record, presence.non_stream_response),
-                )
-            }
-            RequestStreamMode::Streaming => {
-                if presence.non_stream_response.has_event {
-                    return Err(inconsistent_diagnostics());
-                }
-                (
-                    Some(TransformSegmentV2::StreamResponse),
-                    response_transform_status(record, presence.stream_response),
-                )
-            }
-        };
+        let response_segment = response_transform_context(record, presence)?;
         Ok(Self {
             downstream_protocol: record.downstream_protocol,
             upstream_protocol: record.upstream_protocol,
@@ -800,12 +826,59 @@ impl TransformContextResponse {
                 segment: TransformSegmentV2::Request,
                 status: request_status,
             },
-            response_segment: ResponseTransformSegmentContextResponse {
-                segment: response_segment,
-                status: response_status,
-            },
+            response_segment,
         })
     }
+}
+
+fn response_transform_context(
+    record: &RequestDiagnosticRecordContext,
+    presence: TransformEventPresence,
+) -> Result<ResponseTransformSegmentContextResponse, BaseError> {
+    let (segment, evidence) = match record.actual_response_mode {
+        ActualResponseMode::NonStreaming => {
+            if presence.stream_response.has_event {
+                return Err(inconsistent_diagnostics());
+            }
+            (
+                Some(TransformSegmentV2::NonStreamResponse),
+                presence.non_stream_response,
+            )
+        }
+        ActualResponseMode::Streaming => {
+            if presence.non_stream_response.has_event {
+                return Err(inconsistent_diagnostics());
+            }
+            (
+                Some(TransformSegmentV2::StreamResponse),
+                presence.stream_response,
+            )
+        }
+        ActualResponseMode::NotFormed => match (
+            presence.non_stream_response.has_event,
+            presence.stream_response.has_event,
+        ) {
+            (false, false) => {
+                return Ok(ResponseTransformSegmentContextResponse {
+                    segment: None,
+                    status: TransformSegmentStatusResponse::NotReached,
+                });
+            }
+            (true, false) => (
+                Some(TransformSegmentV2::NonStreamResponse),
+                presence.non_stream_response,
+            ),
+            (false, true) => (
+                Some(TransformSegmentV2::StreamResponse),
+                presence.stream_response,
+            ),
+            (true, true) => return Err(inconsistent_diagnostics()),
+        },
+    };
+    Ok(ResponseTransformSegmentContextResponse {
+        segment,
+        status: response_transform_status(record, evidence),
+    })
 }
 
 fn request_transform_status(
@@ -1128,6 +1201,8 @@ impl TryFrom<RequestRecordListRow> for RequestRecordListItemResponse {
                 error_code: row.error_code,
                 error_http_status: row.error_http_status,
                 upstream_http_status: row.upstream_http_status,
+                actual_response_mode: row.actual_response_mode,
+                downstream_http_status: row.downstream_http_status,
             },
             timing: RequestRecordListTimingResponse {
                 received_at: row.received_at,
@@ -1264,6 +1339,8 @@ impl TryFrom<RequestRecordRow> for RequestRecordDetailResponse {
                 error_summary,
                 error_summary_truncated,
                 error_summary_original_bytes,
+                actual_response_mode: row.actual_response_mode,
+                downstream_http_status: row.downstream_http_status,
             },
             timing: RequestRecordTimingResponse {
                 received_at: row.received_at,
@@ -1582,7 +1659,7 @@ async fn get_request_record_artifacts(
     }
     let request_id =
         RequestRecordId::parse(&request_id).map_err(|_| RequestArtifactApiError::InvalidRequest)?;
-    let mut artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+    let mut context = RequestRecordRepository::get_artifact_record_context(
         &app_state.database,
         request_id.as_str(),
     )
@@ -1591,14 +1668,18 @@ async fn get_request_record_artifacts(
         BaseError::NotFound(_) => RequestArtifactApiError::RecordNotFound,
         _ => RequestArtifactApiError::StorageUnavailable,
     })?;
-    if artifacts.len() > ArtifactKindV1::ALL.len() {
+    if context.artifacts.len() > ArtifactKindV2::ALL.len() {
         return Err(RequestArtifactApiError::StorageUnavailable);
     }
-    artifacts.sort_by_key(|artifact| artifact.initial_manifest.artifact_kind().canonical_order());
+    context
+        .artifacts
+        .sort_by_key(|artifact| artifact.initial_manifest.artifact_kind().canonical_order());
     Ok(HttpResult::new(RequestArtifactListResponse {
-        artifact_schema_version: ARTIFACT_SCHEMA_VERSION_V1,
+        artifact_schema_version: ARTIFACT_SCHEMA_VERSION_V2,
         request_id: request_id.as_str().to_string(),
-        artifacts: artifacts.into_iter().map(Into::into).collect(),
+        actual_response_mode: context.actual_response_mode,
+        downstream_http_status: context.downstream_http_status,
+        artifacts: context.artifacts.into_iter().map(Into::into).collect(),
     }))
 }
 
@@ -1614,15 +1695,42 @@ async fn get_request_record_artifact_content(
     let request_id =
         RequestRecordId::parse(&request_id).map_err(|_| RequestArtifactApiError::InvalidRequest)?;
     let artifact_kind = parse_artifact_kind(&artifact_kind)?;
+    let context = RequestRecordRepository::get_artifact_record_context(
+        &app_state.database,
+        request_id.as_str(),
+    )
+    .await
+    .map_err(|error| match error {
+        BaseError::NotFound(_) => RequestArtifactApiError::RecordNotFound,
+        _ => RequestArtifactApiError::StorageUnavailable,
+    })?;
+    let artifact = context
+        .artifacts
+        .into_iter()
+        .find(|artifact| artifact.initial_manifest.artifact_kind() == artifact_kind)
+        .ok_or_else(|| {
+            map_artifact_read_open_error(
+                ArtifactReadOpenError::StageNotFormed {
+                    operation: context.operation,
+                    actual_response_mode: context.actual_response_mode,
+                    downstream_http_status: context.downstream_http_status,
+                },
+                &request_id,
+                artifact_kind,
+            )
+        })?;
+    if artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV2::Failed {
+        return Err(RequestArtifactApiError::CaptureFailed);
+    }
     if headers.contains_key(RANGE) {
         return Err(RequestArtifactApiError::RangeNotSupported);
     }
     let encoding = negotiate_artifact_encoding(&headers)?;
     let stream = app_state
         .artifact_reader
-        .open(request_id.clone(), artifact_kind, encoding)
+        .open_persisted(request_id.clone(), artifact, encoding)
         .await
-        .map_err(RequestArtifactApiError::from)?;
+        .map_err(|error| map_artifact_read_open_error(error, &request_id, artifact_kind))?;
     let filename = artifact_filename(
         &request_id,
         artifact_kind,
@@ -1740,8 +1848,9 @@ mod tests {
     use super::{
         ACCEPT_RANGES, DIAGNOSTICS_API_SCHEMA_VERSION_V2, RequestArtifactApiError,
         RequestDiagnosticDetailResponse, RequestRecordListQuery, RequestRecordQueryParams,
-        TransformContextResponse, TransformSegmentEvidence, TransformSegmentStatusResponse,
-        create_request_record_router, negotiate_artifact_encoding, request_transform_status,
+        TransformContextResponse, TransformEventPresence, TransformSegmentEvidence,
+        TransformSegmentStatusResponse, create_request_record_router, negotiate_artifact_encoding,
+        parse_artifact_kind, request_transform_status, response_transform_context,
         response_transform_status,
     };
     use crate::{
@@ -1754,18 +1863,19 @@ mod tests {
             },
         },
         schema::enum_def::{
-            DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
-            RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
+            ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode,
+            RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility,
+            UpstreamProtocol,
         },
         service::{
             app_state::{AppState, create_test_app_state},
             artifact::{
-                ArtifactCaptureRequestV1, ArtifactContentEncodingV1, ArtifactContentTypeV1,
-                ArtifactFailureCodeV1, ArtifactInitialManifestV1, ArtifactKindV1,
-                ArtifactObjectStateV1, ArtifactReadEncoding, FailedArtifactManifestInputV1,
+                ArtifactCaptureRequestV2, ArtifactContentEncodingV2, ArtifactContentTypeV2,
+                ArtifactFailureCodeV2, ArtifactInitialManifestV2, ArtifactKindV2,
+                ArtifactObjectStateV2, ArtifactReadEncoding, FailedArtifactManifestInputV2,
             },
             request_evidence::{
-                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticCollectorV2, EvidenceEnvelopeV4,
+                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticCollectorV2, EvidenceEnvelopeV5,
                 MAX_DIAGNOSTIC_EVENTS_V2, RequestRecordId, TransformSegmentV2,
             },
         },
@@ -1814,12 +1924,12 @@ mod tests {
         app_state: &Arc<AppState>,
         request_id: &str,
         captures: Vec<(
-            ArtifactKindV1,
-            ArtifactContentTypeV1,
-            ArtifactContentEncodingV1,
+            ArtifactKindV2,
+            ArtifactContentTypeV2,
+            ArtifactContentEncodingV2,
             Bytes,
         )>,
-    ) -> Vec<ArtifactInitialManifestV1> {
+    ) -> Vec<ArtifactInitialManifestV2> {
         let mut manifests = Vec::with_capacity(captures.len());
         for (index, (kind, content_type, content_encoding, body)) in
             captures.into_iter().enumerate()
@@ -1828,7 +1938,7 @@ mod tests {
                 app_state
                     .artifact_writer
                     .capture(
-                        ArtifactCaptureRequestV1::try_new(
+                        ArtifactCaptureRequestV2::try_new(
                             request_id,
                             kind,
                             content_type,
@@ -1845,7 +1955,7 @@ mod tests {
         }
         manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
         let record = success_record_fixture(request_id, 1_700_000_009_000);
-        let envelope = EvidenceEnvelopeV4::try_new(
+        let envelope = EvidenceEnvelopeV5::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -1858,7 +1968,7 @@ mod tests {
         manifests
     }
 
-    fn artifact_object_path(app_state: &AppState, manifest: &ArtifactInitialManifestV1) -> PathBuf {
+    fn artifact_object_path(app_state: &AppState, manifest: &ArtifactInitialManifestV2) -> PathBuf {
         app_state
             .request_artifact_config
             .local_root
@@ -1929,6 +2039,21 @@ mod tests {
                 Err(RequestArtifactApiError::EncodingNotAcceptable)
             );
         }
+
+        assert_eq!(
+            [
+                "downstream-request",
+                "upstream-request",
+                "upstream-response",
+                "downstream-response",
+            ]
+            .map(parse_artifact_kind),
+            ArtifactKindV2::ALL.map(Ok)
+        );
+        assert_eq!(
+            parse_artifact_kind("response"),
+            Err(RequestArtifactApiError::InvalidKind)
+        );
     }
 
     #[tokio::test]
@@ -1940,21 +2065,35 @@ mod tests {
         let request_id = "0a1cc9e5-12f7-45eb-a020-71a0b742fef0";
         let downstream = Bytes::from_static(br#"{"model":"safe"}"#);
         let upstream = Bytes::from_static(b"opaque-upstream");
+        let upstream_response = Bytes::from_static(br#"{"id":"upstream-safe"}"#);
+        let downstream_response = Bytes::from_static(br#"{"id":"downstream-safe"}"#);
         let manifests = persist_artifact_record(
             &app_state,
             request_id,
             vec![
                 (
-                    ArtifactKindV1::UpstreamRequest,
-                    ArtifactContentTypeV1::Binary,
-                    ArtifactContentEncodingV1::Other,
+                    ArtifactKindV2::UpstreamRequest,
+                    ArtifactContentTypeV2::Binary,
+                    ArtifactContentEncodingV2::Other,
                     upstream,
                 ),
                 (
-                    ArtifactKindV1::DownstreamRequest,
-                    ArtifactContentTypeV1::Json,
-                    ArtifactContentEncodingV1::Identity,
+                    ArtifactKindV2::DownstreamRequest,
+                    ArtifactContentTypeV2::Json,
+                    ArtifactContentEncodingV2::Identity,
                     downstream,
+                ),
+                (
+                    ArtifactKindV2::DownstreamResponse,
+                    ArtifactContentTypeV2::Json,
+                    ArtifactContentEncodingV2::Identity,
+                    downstream_response,
+                ),
+                (
+                    ArtifactKindV2::UpstreamResponse,
+                    ArtifactContentTypeV2::Json,
+                    ArtifactContentEncodingV2::Identity,
+                    upstream_response,
                 ),
             ],
         )
@@ -1968,12 +2107,16 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = json_body(response).await;
         assert_eq!(body["code"], 0);
-        assert_eq!(body["data"]["artifact_schema_version"], 1);
+        assert_eq!(body["data"]["artifact_schema_version"], 2);
         assert_eq!(body["data"]["request_id"], request_id);
+        assert_eq!(body["data"]["actual_response_mode"], "NON_STREAMING");
+        assert_eq!(body["data"]["downstream_http_status"], 200);
         let artifacts = body["data"]["artifacts"].as_array().unwrap();
-        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts.len(), 4);
         assert_eq!(artifacts[0]["artifact_kind"], "DOWNSTREAM_REQUEST");
         assert_eq!(artifacts[1]["artifact_kind"], "UPSTREAM_REQUEST");
+        assert_eq!(artifacts[2]["artifact_kind"], "UPSTREAM_RESPONSE");
+        assert_eq!(artifacts[3]["artifact_kind"], "DOWNSTREAM_RESPONSE");
         assert_eq!(artifacts[0]["capture_outcome"], "COMPLETE");
         assert_eq!(artifacts[0]["object_state"], "PRESENT");
         assert_eq!(artifacts[0]["content_type"], "JSON");
@@ -1995,6 +2138,8 @@ mod tests {
                 .unwrap(),
             "safe",
             "opaque-upstream",
+            "upstream-safe",
+            "downstream-safe",
         ] {
             assert!(
                 !serialized.contains(forbidden),
@@ -2038,15 +2183,24 @@ mod tests {
             }))
             .unwrap(),
         );
+        let response_body = Bytes::from_static(br#"{"id":"response-artifact"}"#);
         let manifests = persist_artifact_record(
             &app_state,
             request_id,
-            vec![(
-                ArtifactKindV1::DownstreamRequest,
-                ArtifactContentTypeV1::Json,
-                ArtifactContentEncodingV1::Identity,
-                body.clone(),
-            )],
+            vec![
+                (
+                    ArtifactKindV2::DownstreamRequest,
+                    ArtifactContentTypeV2::Json,
+                    ArtifactContentEncodingV2::Identity,
+                    body.clone(),
+                ),
+                (
+                    ArtifactKindV2::DownstreamResponse,
+                    ArtifactContentTypeV2::Json,
+                    ArtifactContentEncodingV2::Identity,
+                    response_body.clone(),
+                ),
+            ],
         )
         .await;
         let content_uri =
@@ -2095,15 +2249,34 @@ mod tests {
         decoder.read_to_end(&mut decoded).unwrap();
         assert_eq!(decoded, body);
 
+        let response_content = send_with_headers(
+            &app_state,
+            &format!("/request-records/{request_id}/artifacts/downstream-response/content"),
+            &[],
+        )
+        .await;
+        assert_eq!(response_content.status(), StatusCode::OK);
+        assert_eq!(
+            response_content.headers().get(CONTENT_DISPOSITION).unwrap(),
+            format!("attachment; filename=\"cyder-{request_id}-downstream-response.json\"")
+                .as_str()
+        );
+        assert_eq!(
+            to_bytes(response_content.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+            response_body
+        );
+
         let artifact = RequestRecordRepository::get_artifact_by_request_and_kind(
             &app_state.database,
             &RequestRecordId::parse(request_id).unwrap(),
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
         )
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(artifact.object_state, ArtifactObjectStateV1::Present);
+        assert_eq!(artifact.object_state, ArtifactObjectStateV2::Present);
         assert!(artifact.last_verified_at.is_some());
         let refreshed_metadata = json_body(
             send(
@@ -2131,9 +2304,9 @@ mod tests {
             &app_state,
             request_id,
             vec![(
-                ArtifactKindV1::DownstreamRequest,
-                ArtifactContentTypeV1::Json,
-                ArtifactContentEncodingV1::Gzip,
+                ArtifactKindV2::DownstreamRequest,
+                ArtifactContentTypeV2::Json,
+                ArtifactContentEncodingV2::Gzip,
                 opaque.clone(),
             )],
         )
@@ -2182,6 +2355,19 @@ mod tests {
             1001,
         )
         .await;
+
+        for kind in ["upstream-response", "downstream-response"] {
+            assert_artifact_error(
+                send(
+                    &app_state,
+                    &format!("/request-records/{stage_request_id}/artifacts/{kind}/content"),
+                )
+                .await,
+                StatusCode::NOT_FOUND,
+                1303,
+            )
+            .await;
+        }
         assert_artifact_error(
             send(
                 &app_state,
@@ -2190,6 +2376,77 @@ mod tests {
             .await,
             StatusCode::BAD_REQUEST,
             1301,
+        )
+        .await;
+
+        let streaming_request_id = "5b1cc9e5-12f7-45eb-a020-71a0b742fef5";
+        let mut streaming_record = success_record_fixture(streaming_request_id, 1_700_000_020_050);
+        streaming_record.actual_response_mode = ActualResponseMode::Streaming;
+        streaming_record.outcome.visibility = ResponseVisibility::BodyStarted;
+        RequestRecordRepository::insert(&app_state.database, &streaming_record)
+            .await
+            .unwrap();
+        for (kind, headers) in [
+            ("upstream-response", vec![("range", "bytes=0-1")]),
+            (
+                "downstream-response",
+                vec![("accept-encoding", "gzip;q=0, identity;q=0")],
+            ),
+        ] {
+            assert_artifact_error(
+                send_with_headers(
+                    &app_state,
+                    &format!("/request-records/{streaming_request_id}/artifacts/{kind}/content"),
+                    &headers,
+                )
+                .await,
+                StatusCode::CONFLICT,
+                1310,
+            )
+            .await;
+        }
+        assert_artifact_error(
+            send(
+                &app_state,
+                &format!(
+                    "/request-records/{streaming_request_id}/artifacts/downstream-request/content"
+                ),
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+            1303,
+        )
+        .await;
+
+        let inconsistent_request_id = "5c1cc9e5-12f7-45eb-a020-71a0b742fef5";
+        RequestRecordRepository::insert(
+            &app_state.database,
+            &success_record_fixture(inconsistent_request_id, 1_700_000_020_075),
+        )
+        .await
+        .unwrap();
+        assert_artifact_error(
+            send(
+                &app_state,
+                &format!(
+                    "/request-records/{inconsistent_request_id}/artifacts/downstream-response/content"
+                ),
+            )
+            .await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            1311,
+        )
+        .await;
+        assert_artifact_error(
+            send(
+                &app_state,
+                &format!(
+                    "/request-records/{inconsistent_request_id}/artifacts/upstream-response/content"
+                ),
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+            1303,
         )
         .await;
         assert_artifact_error(
@@ -2210,8 +2467,8 @@ mod tests {
         .await;
         assert_artifact_error(
             send_with_headers(&app_state, &stage_uri, &[("range", "bytes=0-1")]).await,
-            StatusCode::RANGE_NOT_SATISFIABLE,
-            1308,
+            StatusCode::NOT_FOUND,
+            1303,
         )
         .await;
         assert_artifact_error(
@@ -2221,25 +2478,25 @@ mod tests {
                 &[("accept-encoding", "gzip;q=0, identity;q=0")],
             )
             .await,
-            StatusCode::NOT_ACCEPTABLE,
-            1307,
+            StatusCode::NOT_FOUND,
+            1303,
         )
         .await;
 
         let failed_request_id = "6a1cc9e5-12f7-45eb-a020-71a0b742fef6";
         let failed_record = success_record_fixture(failed_request_id, 1_700_000_020_100);
         let failed_manifest =
-            ArtifactInitialManifestV1::try_failed(FailedArtifactManifestInputV1 {
+            ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
                 request_id: failed_record.request_id.clone(),
-                artifact_kind: ArtifactKindV1::DownstreamRequest,
-                failure_code: ArtifactFailureCodeV1::WriterUnavailable,
-                content_type: ArtifactContentTypeV1::Json,
-                content_encoding: ArtifactContentEncodingV1::Identity,
+                artifact_kind: ArtifactKindV2::DownstreamResponse,
+                failure_code: ArtifactFailureCodeV2::WriterUnavailable,
+                content_type: ArtifactContentTypeV2::Json,
+                content_encoding: ArtifactContentEncodingV2::Identity,
                 original_size_bytes: Some(12),
                 captured_at: 1_700_000_020_101,
             })
             .unwrap();
-        let failed_envelope = EvidenceEnvelopeV4::try_new(
+        let failed_envelope = EvidenceEnvelopeV5::try_new(
             failed_record.request_id.clone(),
             failed_record,
             Vec::new(),
@@ -2264,11 +2521,12 @@ mod tests {
         assert_eq!(failed_metadata["storage_format"], Value::Null);
         assert_eq!(failed_metadata["content_sha256"], Value::Null);
         assert_artifact_error(
-            send(
+            send_with_headers(
                 &app_state,
                 &format!(
-                    "/request-records/{failed_request_id}/artifacts/downstream-request/content"
+                    "/request-records/{failed_request_id}/artifacts/downstream-response/content"
                 ),
+                &[("range", "bytes=0-1")],
             )
             .await,
             StatusCode::CONFLICT,
@@ -2281,22 +2539,35 @@ mod tests {
             &app_state,
             missing_request_id,
             vec![(
-                ArtifactKindV1::DownstreamRequest,
-                ArtifactContentTypeV1::Json,
-                ArtifactContentEncodingV1::Identity,
+                ArtifactKindV2::DownstreamRequest,
+                ArtifactContentTypeV2::Json,
+                ArtifactContentEncodingV2::Identity,
                 Bytes::from_static(b"missing-object"),
             )],
         )
         .await;
         fs::remove_file(artifact_object_path(&app_state, &missing_manifests[0])).unwrap();
+        let missing_uri =
+            format!("/request-records/{missing_request_id}/artifacts/downstream-request/content");
         assert_artifact_error(
-            send(
+            send_with_headers(&app_state, &missing_uri, &[("range", "bytes=0-1")]).await,
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            1308,
+        )
+        .await;
+        assert_artifact_error(
+            send_with_headers(
                 &app_state,
-                &format!(
-                    "/request-records/{missing_request_id}/artifacts/downstream-request/content"
-                ),
+                &missing_uri,
+                &[("accept-encoding", "gzip;q=0, identity;q=0")],
             )
             .await,
+            StatusCode::NOT_ACCEPTABLE,
+            1307,
+        )
+        .await;
+        assert_artifact_error(
+            send(&app_state, &missing_uri).await,
             StatusCode::CONFLICT,
             1305,
         )
@@ -2304,12 +2575,12 @@ mod tests {
         let missing = RequestRecordRepository::get_artifact_by_request_and_kind(
             &app_state.database,
             &RequestRecordId::parse(missing_request_id).unwrap(),
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
         )
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(missing.object_state, ArtifactObjectStateV1::Missing);
+        assert_eq!(missing.object_state, ArtifactObjectStateV2::Missing);
         let missing_metadata = json_body(
             send(
                 &app_state,
@@ -2328,9 +2599,9 @@ mod tests {
             &app_state,
             storage_request_id,
             vec![(
-                ArtifactKindV1::DownstreamRequest,
-                ArtifactContentTypeV1::Json,
-                ArtifactContentEncodingV1::Identity,
+                ArtifactKindV2::DownstreamRequest,
+                ArtifactContentTypeV2::Json,
+                ArtifactContentEncodingV2::Identity,
                 Bytes::from_static(b"storage-unavailable"),
             )],
         )
@@ -2361,9 +2632,9 @@ mod tests {
             &app_state,
             request_id,
             vec![(
-                ArtifactKindV1::DownstreamRequest,
-                ArtifactContentTypeV1::Json,
-                ArtifactContentEncodingV1::Identity,
+                ArtifactKindV2::DownstreamRequest,
+                ArtifactContentTypeV2::Json,
+                ArtifactContentEncodingV2::Identity,
                 Bytes::from(vec![b'x'; 180_000]),
             )],
         )
@@ -2382,12 +2653,12 @@ mod tests {
         let corrupt = RequestRecordRepository::get_artifact_by_request_and_kind(
             &app_state.database,
             &RequestRecordId::parse(request_id).unwrap(),
-            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV2::DownstreamRequest,
         )
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(corrupt.object_state, ArtifactObjectStateV1::Corrupt);
+        assert_eq!(corrupt.object_state, ArtifactObjectStateV2::Corrupt);
 
         assert_artifact_error(
             send_with_headers(&app_state, &uri, &[("accept-encoding", "gzip")]).await,
@@ -2534,6 +2805,8 @@ mod tests {
                 .is_none()
         );
         assert!(item["outcome"].get("error_summary").is_none());
+        assert_eq!(item["outcome"]["actual_response_mode"], "NON_STREAMING");
+        assert_eq!(item["outcome"]["downstream_http_status"], 200);
         assert!(item["cost_summary"].get("snapshot").is_none());
 
         assert_eq!(
@@ -2632,6 +2905,8 @@ mod tests {
         assert_eq!(data["target"]["provider"]["id"], 201);
         assert_eq!(data["target"]["source"]["provider_key"]["id"], 501);
         assert_eq!(data["timing"]["total_duration_ms"], 50);
+        assert_eq!(data["outcome"]["actual_response_mode"], "NON_STREAMING");
+        assert_eq!(data["outcome"]["downstream_http_status"], 200);
         assert_eq!(data["usage_summary"]["total_tokens"], 35);
         assert_eq!(data["cost_summary"]["estimated_cost_nanos"], 500);
         assert_eq!(data["cost_summary"]["snapshot"]["schema_version"], 1);
@@ -2766,7 +3041,7 @@ mod tests {
                     "status": "NOT_REACHED"
                 },
                 "response_segment": {
-                    "segment": null,
+                    "segment": "NON_STREAM_RESPONSE",
                     "status": "NOT_REACHED"
                 }
             })
@@ -2822,7 +3097,7 @@ mod tests {
         .into_events();
         assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V2);
         let envelope =
-            EvidenceEnvelopeV4::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV5::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("diagnostic controller fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -2979,12 +3254,12 @@ mod tests {
     #[test]
     fn transform_context_status_matrix_is_conservative_and_does_not_compare_stage_ordinals() {
         let record = |downstream_protocol,
-                      stream_mode,
+                      actual_response_mode,
                       upstream_protocol,
                       upstream_http_status,
                       terminal_stage| RequestDiagnosticRecordContext {
             downstream_protocol,
-            stream_mode,
+            actual_response_mode,
             upstream_protocol,
             upstream_http_status,
             terminal_stage,
@@ -3001,7 +3276,7 @@ mod tests {
 
         let early = record(
             DownstreamProtocol::Openai,
-            RequestStreamMode::Unknown,
+            ActualResponseMode::NotFormed,
             None,
             None,
             ExecutionStage::Parse,
@@ -3024,7 +3299,7 @@ mod tests {
 
         let same_wire = record(
             DownstreamProtocol::Openai,
-            RequestStreamMode::NonStreaming,
+            ActualResponseMode::NonStreaming,
             Some(UpstreamProtocol::Openai),
             Some(200),
             ExecutionStage::DownstreamSend,
@@ -3044,7 +3319,7 @@ mod tests {
 
         let cross_wire = record(
             DownstreamProtocol::Openai,
-            RequestStreamMode::Streaming,
+            ActualResponseMode::Streaming,
             Some(UpstreamProtocol::Anthropic),
             Some(200),
             ExecutionStage::DownstreamSend,
@@ -3065,7 +3340,7 @@ mod tests {
         );
         let ambiguous_cross_response = record(
             DownstreamProtocol::Openai,
-            RequestStreamMode::NonStreaming,
+            ActualResponseMode::NonStreaming,
             Some(UpstreamProtocol::Anthropic),
             Some(200),
             ExecutionStage::UpstreamResponse,
@@ -3077,7 +3352,7 @@ mod tests {
 
         let patch_terminal = record(
             DownstreamProtocol::Openai,
-            RequestStreamMode::NonStreaming,
+            ActualResponseMode::NotFormed,
             Some(UpstreamProtocol::Openai),
             None,
             ExecutionStage::Patch,
@@ -3098,7 +3373,7 @@ mod tests {
         ] {
             let not_reached = record(
                 DownstreamProtocol::Openai,
-                RequestStreamMode::NonStreaming,
+                ActualResponseMode::NonStreaming,
                 Some(UpstreamProtocol::Anthropic),
                 upstream_http_status,
                 terminal_stage,
@@ -3111,7 +3386,7 @@ mod tests {
 
         let request_terminal_gap = record(
             DownstreamProtocol::Openai,
-            RequestStreamMode::NonStreaming,
+            ActualResponseMode::NonStreaming,
             Some(UpstreamProtocol::Openai),
             None,
             ExecutionStage::Transform,
@@ -3126,7 +3401,7 @@ mod tests {
         );
         let response_terminal_gap = record(
             DownstreamProtocol::Openai,
-            RequestStreamMode::NonStreaming,
+            ActualResponseMode::NonStreaming,
             Some(UpstreamProtocol::Openai),
             Some(200),
             ExecutionStage::Transform,
@@ -3138,6 +3413,134 @@ mod tests {
         assert_eq!(
             response_transform_status(&response_terminal_gap, issue),
             TransformSegmentStatusResponse::Observed
+        );
+    }
+
+    #[test]
+    fn transform_response_segment_is_selected_only_from_actual_mode_and_event_evidence() {
+        let record = |actual_response_mode| RequestDiagnosticRecordContext {
+            downstream_protocol: DownstreamProtocol::Openai,
+            actual_response_mode,
+            upstream_protocol: Some(UpstreamProtocol::Anthropic),
+            upstream_http_status: Some(200),
+            terminal_stage: ExecutionStage::DownstreamSend,
+        };
+        let observed = TransformSegmentEvidence {
+            has_event: true,
+            has_issue: false,
+        };
+        let none = TransformSegmentEvidence::default();
+        let presence = |non_stream_response, stream_response| TransformEventPresence {
+            request: none,
+            non_stream_response,
+            stream_response,
+        };
+
+        let non_stream = response_transform_context(
+            &record(ActualResponseMode::NonStreaming),
+            presence(observed, none),
+        )
+        .expect("actual finite response should select finite Transform evidence");
+        assert_eq!(
+            non_stream.segment,
+            Some(TransformSegmentV2::NonStreamResponse)
+        );
+        assert_eq!(non_stream.status, TransformSegmentStatusResponse::Observed);
+
+        let stream = response_transform_context(
+            &record(ActualResponseMode::Streaming),
+            presence(none, observed),
+        )
+        .expect("actual SSE should select stream Transform evidence");
+        assert_eq!(stream.segment, Some(TransformSegmentV2::StreamResponse));
+        assert_eq!(stream.status, TransformSegmentStatusResponse::Observed);
+
+        let not_formed = response_transform_context(
+            &record(ActualResponseMode::NotFormed),
+            presence(none, none),
+        )
+        .expect("no formed response and no event should be not reached");
+        assert_eq!(not_formed.segment, None);
+        assert_eq!(
+            not_formed.status,
+            TransformSegmentStatusResponse::NotReached
+        );
+        for (non_stream_evidence, stream_evidence, expected_segment) in [
+            (observed, none, Some(TransformSegmentV2::NonStreamResponse)),
+            (none, observed, Some(TransformSegmentV2::StreamResponse)),
+        ] {
+            let inferred = response_transform_context(
+                &record(ActualResponseMode::NotFormed),
+                presence(non_stream_evidence, stream_evidence),
+            )
+            .expect("one response event class should be the only safe inference");
+            assert_eq!(inferred.segment, expected_segment);
+            assert_eq!(inferred.status, TransformSegmentStatusResponse::Observed);
+        }
+
+        assert!(
+            response_transform_context(
+                &record(ActualResponseMode::NotFormed),
+                presence(observed, observed),
+            )
+            .is_err(),
+            "two response event classes are inconsistent"
+        );
+        assert!(
+            response_transform_context(
+                &record(ActualResponseMode::NonStreaming),
+                presence(none, observed),
+            )
+            .is_err(),
+            "finite actual mode cannot carry stream response evidence"
+        );
+        assert!(
+            response_transform_context(
+                &record(ActualResponseMode::Streaming),
+                presence(observed, none),
+            )
+            .is_err(),
+            "stream actual mode cannot carry finite response evidence"
+        );
+    }
+
+    #[tokio::test]
+    async fn http_diagnostics_ignores_stream_request_intent_for_finite_actual_response() {
+        let database = TestDatabase::new_sqlite_default(
+            "request-record-controller-diagnostics-actual-mode.sqlite",
+        )
+        .await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let request_id = "ce1cc9e5-12f7-45eb-a020-71a0b742fefc";
+        let mut record = success_record_fixture(request_id, 1_700_000_001_050);
+        record.stream_mode = RequestStreamMode::Streaming;
+        assert_eq!(
+            record.actual_response_mode,
+            ActualResponseMode::NonStreaming
+        );
+        let diagnostics =
+            DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
+                .into_events();
+        let envelope =
+            EvidenceEnvelopeV5::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+                .expect("actual-mode diagnostics fixture should be valid");
+        RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
+            .await
+            .expect("actual-mode diagnostics fixture should persist");
+
+        let response = send(
+            &app_state,
+            &format!("/request-records/{request_id}/diagnostics"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(
+            body["data"]["transform_context"]["response_segment"],
+            json!({
+                "segment": "NON_STREAM_RESPONSE",
+                "status": "OBSERVED"
+            })
         );
     }
 
@@ -3154,7 +3557,7 @@ mod tests {
             DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
         let envelope =
-            EvidenceEnvelopeV4::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV5::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("inconsistent fixture should start valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3193,7 +3596,7 @@ mod tests {
         ))
         .expect("manager RequestRecord OpenAPI should parse");
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.2"));
+        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.3"));
         assert_eq!(
             document["x-cyder-diagnostics-event-limit"].as_u64(),
             Some(128)
@@ -3230,8 +3633,30 @@ mod tests {
             document["components"]["schemas"]["RequestArtifactList"]["properties"]
                 ["artifacts"]["maxItems"]
                 .as_u64(),
+            Some(4)
+        );
+        assert_eq!(
+            document["components"]["schemas"]["RequestArtifactList"]["properties"]
+                ["artifact_schema_version"]["const"]
+                .as_u64(),
             Some(2)
         );
+        for field in ["actual_response_mode", "downstream_http_status"] {
+            assert!(
+                document["components"]["schemas"]["RequestArtifactList"]["properties"][field]
+                    .is_mapping()
+            );
+            assert!(
+                document["components"]["schemas"]["RequestRecordListItem"]["properties"]["outcome"]
+                    ["properties"][field]
+                    .is_mapping()
+            );
+            assert!(
+                document["components"]["schemas"]["RequestRecordDetail"]["properties"]
+                    ["outcome"]["properties"][field]
+                    .is_mapping()
+            );
+        }
         let metadata_schema =
             serde_yaml::to_string(&document["components"]["schemas"]["RequestArtifactMetadata"])
                 .unwrap();
@@ -3274,7 +3699,7 @@ mod tests {
             .iter()
             .filter_map(serde_yaml::Value::as_u64)
             .collect::<Vec<_>>();
-        for code in 1301..=1309 {
+        for code in 1301..=1311 {
             assert!(error_codes.contains(&code));
         }
         assert_eq!(

@@ -13,9 +13,9 @@ use serde_json::Value;
 
 use crate::service::{
     artifact::{
-        ArtifactCaptureHandle, ArtifactCaptureRequestV1, ArtifactContentEncodingV1,
-        ArtifactContentTypeV1, ArtifactFailureCodeV1, ArtifactInitialManifestV1, ArtifactKindV1,
-        ArtifactStore, FailedArtifactManifestInputV1,
+        ArtifactCaptureHandle, ArtifactCaptureRequestV2, ArtifactContentEncodingV2,
+        ArtifactContentTypeV2, ArtifactFailureCodeV2, ArtifactKindV2, ArtifactStore,
+        FailedArtifactManifestInputV2,
     },
     request_evidence::RequestRecordId,
 };
@@ -59,8 +59,8 @@ pub(super) async fn parse_json_request(
     artifact_store: &dyn ArtifactStore,
 ) -> Result<JsonRequestParseOutcome, ProxyError> {
     let content_type =
-        ArtifactContentTypeV1::classify(single_header_value(request.headers(), &CONTENT_TYPE));
-    let content_encoding = ArtifactContentEncodingV1::classify(single_header_value(
+        ArtifactContentTypeV2::classify(single_header_value(request.headers(), &CONTENT_TYPE));
+    let content_encoding = ArtifactContentEncodingV2::classify(single_header_value(
         request.headers(),
         &CONTENT_ENCODING,
     ));
@@ -69,30 +69,31 @@ pub(super) async fn parse_json_request(
         Err(error) => {
             let error = classify_request_body_error(error.to_string());
             let failure_code = if error.code() == ProxyErrorCode::RequestBodyTooLargeError {
-                ArtifactFailureCodeV1::BodyLimitExceeded
+                ArtifactFailureCodeV2::BodyLimitExceeded
             } else {
-                ArtifactFailureCodeV1::BodyReadFailed
+                ArtifactFailureCodeV2::BodyReadFailed
             };
-            let manifest = ArtifactInitialManifestV1::try_failed(FailedArtifactManifestInputV1 {
-                request_id,
-                artifact_kind: ArtifactKindV1::DownstreamRequest,
-                failure_code,
-                content_type,
-                content_encoding,
-                original_size_bytes: None,
-                captured_at: capture_time(),
-            })
-            .map_err(|_| artifact_capture_contract_error())?;
+            let artifact_capture =
+                ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV2 {
+                    request_id,
+                    artifact_kind: ArtifactKindV2::DownstreamRequest,
+                    failure_code,
+                    content_type,
+                    content_encoding,
+                    original_size_bytes: None,
+                    captured_at: capture_time(),
+                })
+                .map_err(|_| artifact_capture_contract_error())?;
             return Ok(JsonRequestParseOutcome {
                 parsed: Err(error),
-                artifact_capture: ArtifactCaptureHandle::ready(manifest),
+                artifact_capture,
             });
         }
     };
 
-    let capture_request = ArtifactCaptureRequestV1::try_new(
+    let capture_request = ArtifactCaptureRequestV2::try_new(
         request_id.as_str(),
-        ArtifactKindV1::DownstreamRequest,
+        ArtifactKindV2::DownstreamRequest,
         content_type,
         content_encoding,
         body_bytes.clone(),
@@ -161,7 +162,8 @@ mod tests {
 
     use super::*;
     use crate::service::artifact::{
-        ArtifactCaptureOutcomeV1, ArtifactObjectKeyV1, CompleteArtifactManifestInputV1,
+        ArtifactCaptureOutcomeV2, ArtifactInitialManifestV2, ArtifactObjectKeyV1,
+        CompleteArtifactManifestInputV2,
     };
 
     const REQUEST_ID: &str = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
@@ -169,8 +171,8 @@ mod tests {
     #[derive(Debug)]
     struct CaptureObservation {
         body: Bytes,
-        content_type: ArtifactContentTypeV1,
-        content_encoding: ArtifactContentEncodingV1,
+        content_type: ArtifactContentTypeV2,
+        content_encoding: ArtifactContentEncodingV2,
     }
 
     #[derive(Default)]
@@ -179,7 +181,15 @@ mod tests {
     }
 
     impl ArtifactStore for RecordingArtifactStore {
-        fn capture(&self, request: ArtifactCaptureRequestV1) -> ArtifactCaptureHandle {
+        fn try_reserve_plaintext(
+            &self,
+            _plaintext_bytes: usize,
+        ) -> Result<crate::service::artifact::ArtifactPlaintextReservation, ArtifactFailureCodeV2>
+        {
+            Err(ArtifactFailureCodeV2::WriterUnavailable)
+        }
+
+        fn capture(&self, request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
             let parts = request.into_parts();
             self.observations.lock().unwrap().push(CaptureObservation {
                 body: parts.body.clone(),
@@ -187,7 +197,7 @@ mod tests {
                 content_encoding: parts.content_encoding,
             });
             let manifest =
-                ArtifactInitialManifestV1::try_complete(CompleteArtifactManifestInputV1 {
+                ArtifactInitialManifestV2::try_complete(CompleteArtifactManifestInputV2 {
                     object_key: ArtifactObjectKeyV1::for_request(
                         &parts.request_id,
                         parts.artifact_kind,
@@ -204,6 +214,14 @@ mod tests {
                 })
                 .unwrap();
             ArtifactCaptureHandle::ready(manifest)
+        }
+
+        fn capture_with_plaintext_reservation(
+            &self,
+            request: ArtifactCaptureRequestV2,
+            _reservation: crate::service::artifact::ArtifactPlaintextReservation,
+        ) -> ArtifactCaptureHandle {
+            self.capture(request)
         }
     }
 
@@ -243,16 +261,16 @@ mod tests {
         assert!(!format!("{parsed:?}").contains("gpt-test"));
         assert_eq!(
             manifest.capture_outcome(),
-            ArtifactCaptureOutcomeV1::Complete
+            ArtifactCaptureOutcomeV2::Complete
         );
         let observations = store.observations.lock().unwrap();
         assert_eq!(observations.len(), 1);
         assert_eq!(observations[0].body, body);
         assert_eq!(observations[0].body.as_ptr(), parsed.body.as_ptr());
-        assert_eq!(observations[0].content_type, ArtifactContentTypeV1::Json);
+        assert_eq!(observations[0].content_type, ArtifactContentTypeV2::Json);
         assert_eq!(
             observations[0].content_encoding,
-            ArtifactContentEncodingV1::Identity
+            ArtifactContentEncodingV2::Identity
         );
     }
 
@@ -280,7 +298,7 @@ mod tests {
             let manifest = capture.resolve().await.unwrap();
             assert_eq!(
                 manifest.capture_outcome(),
-                ArtifactCaptureOutcomeV1::Complete
+                ArtifactCaptureOutcomeV2::Complete
             );
             assert_eq!(manifest.original_size_bytes(), Some(body.len() as i64));
             assert_eq!(store.observations.lock().unwrap()[0].body, body);
@@ -306,16 +324,16 @@ mod tests {
             ProxyErrorCode::RequestBodyTooLargeError
         );
         let manifest = capture.resolve().await.unwrap();
-        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV1::Failed);
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV2::Failed);
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV1::BodyLimitExceeded)
+            Some(ArtifactFailureCodeV2::BodyLimitExceeded)
         );
         assert_eq!(manifest.original_size_bytes(), None);
         assert_eq!(manifest.content_sha256(), None);
         assert_eq!(manifest.object_key(), None);
-        assert_eq!(manifest.content_type(), ArtifactContentTypeV1::Text);
-        assert_eq!(manifest.content_encoding(), ArtifactContentEncodingV1::Gzip);
+        assert_eq!(manifest.content_type(), ArtifactContentTypeV2::Text);
+        assert_eq!(manifest.content_encoding(), ArtifactContentEncodingV2::Gzip);
         assert!(store.observations.lock().unwrap().is_empty());
     }
 
@@ -343,10 +361,10 @@ mod tests {
             ProxyErrorCode::InvalidRequestError
         );
         let manifest = capture.resolve().await.unwrap();
-        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV1::Failed);
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV2::Failed);
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV1::BodyReadFailed)
+            Some(ArtifactFailureCodeV2::BodyReadFailed)
         );
         assert_eq!(manifest.original_size_bytes(), None);
         assert_eq!(manifest.content_sha256(), None);
@@ -374,7 +392,7 @@ mod tests {
         );
         assert_eq!(
             capture.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV1::BodyLimitExceeded)
+            Some(ArtifactFailureCodeV2::BodyLimitExceeded)
         );
     }
 }

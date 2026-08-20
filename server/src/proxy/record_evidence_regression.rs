@@ -128,7 +128,7 @@ fn downstream_payload_capture_is_shared_by_generation_and_utility_but_not_models
         2,
         "generation and utility must share the authenticated Body capture boundary"
     );
-    assert!(pipeline.contains("ArtifactKindV1::DownstreamRequest, artifact_capture"));
+    assert!(pipeline.contains("ArtifactKindV2::DownstreamRequest, artifact_capture"));
     assert!(pipeline.contains("context.app_state.artifact_writer.as_ref()"));
     assert!(generation.contains("ParsedProxyRequest { data, body: _body }"));
     assert!(utility.contains("ParsedProxyRequest { data, body: _body }"));
@@ -139,7 +139,7 @@ fn downstream_payload_capture_is_shared_by_generation_and_utility_but_not_models
         .find("axum::body::to_bytes")
         .expect("request Body must be collected once");
     let capture = request
-        .find("let capture_request = ArtifactCaptureRequestV1::try_new")
+        .find("let capture_request = ArtifactCaptureRequestV2::try_new")
         .expect("exact collected Bytes must be submitted");
     let parse = request
         .find("let parsed = serde_json::from_slice(&body_bytes)")
@@ -197,8 +197,8 @@ fn upstream_payload_capture_uses_the_final_transport_bytes_before_all_post_mater
     );
     assert!(production.contains("&materialized.final_body"));
     assert!(production.contains("final_body.clone()"));
-    assert!(production.contains("ArtifactContentTypeV1::Json"));
-    assert!(production.contains("ArtifactContentEncodingV1::Identity"));
+    assert!(production.contains("ArtifactContentTypeV2::Json"));
+    assert!(production.contains("ArtifactContentEncodingV2::Identity"));
 
     let helper_start = production
         .find("fn capture_upstream_request_artifact(")
@@ -345,7 +345,7 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV4"));
+    assert!(production.contains("EvidenceEnvelopeV5"));
     assert!(!production.contains("EvidenceEnvelopeV2"));
     assert!(!production.contains("EvidenceEnvelopeV1"));
     assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V2: usize = 128"));

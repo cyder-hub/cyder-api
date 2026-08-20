@@ -7,6 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 use super::{
@@ -22,7 +23,7 @@ use crate::{
     controller::handle_404,
     database::{api_key::UpdateApiKeyMetadataPayload, request_record::RequestRecordRepository},
     ingress::client_identity::ClientIdentityResolver,
-    schema::enum_def::{DownstreamProtocol, RequestRecordStatus},
+    schema::enum_def::{ActualResponseMode, DownstreamProtocol, RequestRecordStatus},
     service::{
         app_state::{AppState, create_state_router},
         runtime::{
@@ -354,8 +355,50 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
             assert_eq!(records[0].request_id, request_id);
             assert_eq!(records[0].status, RequestRecordStatus::Error);
             assert_eq!(
+                records[0].actual_response_mode,
+                ActualResponseMode::NonStreaming
+            );
+            assert_eq!(records[0].downstream_http_status, Some(429));
+            assert_eq!(
                 records[0].error_code.as_deref(),
                 Some("upstream_rate_limit_error")
+            );
+            let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                &router.app_state.database,
+                &request_id,
+            )
+            .await
+            .expect("provider error Artifact metadata should query");
+            assert_eq!(artifacts.len(), 4);
+            let upstream_response = &artifacts[2].initial_manifest;
+            assert_eq!(
+                upstream_response.artifact_kind(),
+                crate::service::artifact::ArtifactKindV2::UpstreamResponse
+            );
+            assert_eq!(
+                upstream_response.capture_outcome(),
+                crate::service::artifact::ArtifactCaptureOutcomeV2::Complete
+            );
+            let upstream_response_bytes =
+                serde_json::to_vec(&direct_fixture.error.upstream_response)
+                    .expect("provider error fixture should serialize");
+            assert_eq!(
+                upstream_response.original_size_bytes(),
+                i64::try_from(upstream_response_bytes.len()).ok()
+            );
+            let upstream_response_sha256 =
+                format!("{:x}", Sha256::digest(&upstream_response_bytes));
+            assert_eq!(
+                upstream_response.content_sha256(),
+                Some(upstream_response_sha256.as_str())
+            );
+            assert_eq!(
+                artifacts[3].initial_manifest.artifact_kind(),
+                crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            );
+            assert_eq!(
+                artifacts[3].initial_manifest.capture_outcome(),
+                crate::service::artifact::ArtifactCaptureOutcomeV2::Complete
             );
             upstream.shutdown().await;
         });

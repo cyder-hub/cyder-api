@@ -90,19 +90,21 @@
         <TabsContent value="payload" class="overflow-y-auto" tabindex="0">
           <RecordPayloadPanel
             :operation="record?.request.operation ?? null"
+            :actual-response-mode="record?.outcome.actual_response_mode ?? null"
+            :downstream-http-status="record?.outcome.downstream_http_status ?? null"
             :detail-loading="detailLoading"
             :detail-error="detailError"
             :metadata-loading="payloadMetadataLoading"
             :metadata-error="payloadMetadataError"
             :metadata-loaded="payloadMetadataLoaded"
             :metadata="payloadMetadata"
-            :downstream-state="payloadDownstreamState"
-            :upstream-state="payloadUpstreamState"
+            :content-states="payloadContentStates"
             @retry-detail="$emit('retry-detail')"
             @retry-metadata="$emit('retry-payload-metadata')"
             @retry-content="$emit('retry-payload-content', $event)"
             @preview="$emit('preview-payload', $event)"
             @download="$emit('download-payload', $event)"
+            @cancel="$emit('cancel-payload', $event)"
           />
         </TabsContent>
       </Tabs>
@@ -168,8 +170,7 @@ const props = defineProps<{
   payloadMetadataError: string | null;
   payloadMetadataLoaded: boolean;
   payloadMetadata: RequestArtifactList | null;
-  payloadDownstreamState: RequestArtifactContentState;
-  payloadUpstreamState: RequestArtifactContentState;
+  payloadContentStates: Record<RequestArtifactKind, RequestArtifactContentState>;
 }>();
 
 const emit = defineEmits<{
@@ -181,6 +182,7 @@ const emit = defineEmits<{
   "retry-payload-content": [kind: RequestArtifactKind];
   "preview-payload": [kind: RequestArtifactKind];
   "download-payload": [kind: RequestArtifactKind];
+  "cancel-payload": [kind: RequestArtifactKind];
 }>();
 
 const { t } = useI18n();

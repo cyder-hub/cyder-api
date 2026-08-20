@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use crate::{
     db_object_no_default,
     schema::enum_def::{
-        DownstreamProtocol, ExecutionStage, RequestPatchOperation, RequestPatchPlacement,
-        RequestStreamMode, UpstreamProtocol,
+        ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestPatchOperation,
+        RequestPatchPlacement, UpstreamProtocol,
     },
     service::request_evidence::{
         AclDecisionDetailV1, AclDecisionOriginV1, AclEffectV1, AclRuleScopeV1,
@@ -776,7 +776,7 @@ fn text_original_bytes(text: &DiagnosticTextV1) -> Result<i64, RequestDiagnostic
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RequestDiagnosticRecordContext {
     pub(crate) downstream_protocol: DownstreamProtocol,
-    pub(crate) stream_mode: RequestStreamMode,
+    pub(crate) actual_response_mode: ActualResponseMode,
     pub(crate) upstream_protocol: Option<UpstreamProtocol>,
     pub(crate) upstream_http_status: Option<i32>,
     pub(crate) terminal_stage: ExecutionStage,

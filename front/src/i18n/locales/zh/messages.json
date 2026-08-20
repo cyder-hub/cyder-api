@@ -810,21 +810,60 @@
       }
     },
     "payload": {
-      "title": "请求 Payload",
-      "description": "查看认证后捕获的下游应用层原始 Body，以及完成转换、Patch 与序列化后的最终上游 Body。正文只会在主动查看或下载时获取。",
+      "title": "Payload Evidence",
+      "description": "查看请求与有限响应的四阶段链路。元数据按需加载，正文只会在主动查看或下载时获取。",
       "loading": "正在加载 Payload 元数据...",
       "metadataErrorTitle": "Payload 元数据当前不可用",
       "modelsNotApplicableTitle": "模型列表不适用 Payload",
-      "modelsNotApplicableDescription": "模型列表是本地认证 GET 操作，不消费应用层请求 Body。",
-      "downstream": {
-        "title": "下游请求",
-        "description": "API Key 认证成功后收集的精确应用层 Body。",
-        "notFormed": "该请求没有持久化下游请求 Artifact。"
+      "modelsNotApplicableDescription": "模型列表是本地认证 GET 操作。系统会记录实际响应模式与状态，但不会捕获四个 Payload 阶段中的任何一个。",
+      "stage": "阶段 {number}",
+      "actual": {
+        "summaryLabel": "实际响应事实",
+        "modes": {
+          "NOT_FORMED": "响应未形成",
+          "NON_STREAMING": "有限响应",
+          "STREAMING": "流式响应"
+        }
       },
-      "upstream": {
-        "title": "上游请求",
-        "description": "完成转换、Patch、校验与序列化后的最终 Body。",
-        "notFormed": "请求在最终上游 Body 形成前已经结束。"
+      "pairs": {
+        "request": {
+          "title": "请求链路",
+          "description": "比较认证后的下游字节与最终上游请求字节。"
+        },
+        "response": {
+          "title": "响应链路",
+          "description": "比较解码后的上游字节与网关为调用方形成的有限响应字节。"
+        }
+      },
+      "comparison": {
+        "equal": "内容 Hash 相同",
+        "different": "内容 Hash 不同"
+      },
+      "stages": {
+        "downstreamRequest": {
+          "title": "下游请求",
+          "description": "API Key 认证成功后收集的精确应用层 Body。",
+          "notFormed": "该请求没有捕获认证后的下游请求 Body。"
+        },
+        "upstreamRequest": {
+          "title": "上游请求",
+          "description": "完成转换、Patch、校验与序列化后的最终 Body。",
+          "notFormed": "请求在最终上游请求 Body 形成前已经结束。"
+        },
+        "upstreamResponse": {
+          "title": "上游响应",
+          "description": "从选定上游完整读取并解码后的应用层 Body。",
+          "notFormed": "请求结束时没有形成完整的有限上游响应 Body。"
+        },
+        "downstreamResponse": {
+          "title": "下游响应",
+          "description": "网关最终为调用方物化的有限应用层 Body。",
+          "notFormed": "网关在形成有限下游响应 Body 前已经结束。"
+        }
+      },
+      "empty": {
+        "streamingTitle": "流式正文不在当前版本采集范围内",
+        "inconsistentTitle": "有限响应 Evidence 不一致"
       },
       "notFormedTitle": "阶段未形成",
       "captureFailedTitle": "捕获失败，类型化原因为",
@@ -850,7 +889,10 @@
         "missing": "缺失",
         "corrupt": "损坏",
         "notCreated": "未创建",
-        "failed": "捕获失败"
+        "failed": "捕获失败",
+        "notFormed": "未形成",
+        "streaming": "流式",
+        "inconsistent": "不一致"
       },
       "downloadOnly": {
         "tooLarge": "该 Payload 超过 2 MiB 内联查看上限；需要时请下载完整 Body。",
@@ -860,19 +902,30 @@
         "title": "内联预览",
         "formattedJson": "UI 格式化 JSON",
         "plainText": "纯文本",
+        "stageLabel": "{stage}的内联预览",
         "nonUtf8Title": "该 Payload 不是有效 UTF-8",
         "nonUtf8Description": "UI 未保留其正文；请下载完整 Body 查看原始字节。"
       },
       "actions": {
         "view": "查看正文",
-        "download": "下载完整 Body"
+        "download": "下载完整 Body",
+        "viewStage": "查看{stage}正文",
+        "downloadStage": "下载{stage}的完整 Body",
+        "retryStage": "重试{stage}最近一次正文操作",
+        "cancelStage": "取消{stage}当前的正文操作",
+        "loadingPreview": "正在加载{stage}的内联预览",
+        "loadingDownload": "正在下载{stage}的完整 Body"
       },
       "errors": {
         "metadata": "加载 Payload 元数据失败",
         "content": "加载 Payload 正文失败",
+        "stageNotFormed": "此 Payload 阶段未形成。",
+        "captureFailed": "此阶段的 Payload 捕获失败。",
         "missing": "存储的 Payload 对象缺失。",
         "corrupt": "Payload 完整性校验失败，对象已标记为损坏。",
-        "storageUnavailable": "Payload 存储暂时不可用。"
+        "storageUnavailable": "Payload 存储暂时不可用。",
+        "streamingUnavailable": "当前版本不采集流式响应 Payload。",
+        "evidenceInconsistent": "有限响应 Evidence 不一致，请检查网关诊断。"
       }
     },
     "detail": {

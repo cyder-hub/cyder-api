@@ -17173,7 +17173,9 @@ fn request_record_stream_eof_finishes_success_once() {
         let record =
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
                 .await
-                .expect("stream EOF should persist one RequestRecord");
+                .expect("immediate stream terminalization should persist one RequestRecord");
+        assert_eq!(record.actual_response_mode, ActualResponseMode::Streaming);
+        assert_eq!(record.downstream_http_status, Some(200));
         assert_eq!(record.status, RequestRecordStatus::Success);
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
@@ -17664,6 +17666,59 @@ fn artifact_writer_unavailable_records_four_failures_without_changing_transport(
             artifacts[3].initial_manifest.artifact_kind(),
             crate::service::artifact::ArtifactKindV2::DownstreamResponse
         );
+        assert!(artifacts.iter().all(|artifact| {
+            artifact.initial_manifest.capture_outcome()
+                == crate::service::artifact::ArtifactCaptureOutcomeV2::Failed
+                && artifact.initial_manifest.failure_code()
+                    == Some(ArtifactFailureCodeV2::WriterUnavailable)
+        }));
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn rejected_upstream_error_reservation_records_one_failure_without_double_counting() {
+    let (name, fixture) = openai_target_fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::from_u16(fixture.error.upstream_status).unwrap(),
+            body: fixture.error.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router.app_state.artifact_writer.close_and_drain().await;
+
+        let response = router
+            .send(&fixture, false, &fixture.error.downstream_request)
+            .await;
+
+        assert_eq!(response.status().as_u16(), fixture.error.downstream_status);
+        let request_id = assert_downstream_request_identity(&response);
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("Artifact reservation failure must not change the provider error response");
+        let snapshot = router.app_state.artifact_writer.runtime_snapshot();
+        assert_eq!(snapshot.success_total, 0);
+        assert_eq!(snapshot.failure_total, 4);
+        assert_eq!(
+            snapshot.failures_by_reason[&ArtifactFailureCodeV2::WriterUnavailable],
+            4
+        );
+        assert!(snapshot.last_error_at.is_some());
+
+        let record = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(record.request_id, request_id);
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("FAILED Artifact manifests should persist with the provider error record");
+        assert_eq!(artifacts.len(), 4);
         assert!(artifacts.iter().all(|artifact| {
             artifact.initial_manifest.capture_outcome()
                 == crate::service::artifact::ArtifactCaptureOutcomeV2::Failed

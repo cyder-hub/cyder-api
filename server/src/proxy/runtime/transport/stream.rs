@@ -36,6 +36,7 @@ use crate::{
         },
         proxy_error_category,
         request_context::RequestId,
+        response_materializer::record_streaming_response,
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{finalize_streaming_evidence_context, record_streaming_completion},
@@ -45,7 +46,7 @@ use crate::{
     service::{
         app_state::AppState,
         cache::types::CacheCostCatalogVersion,
-        request_evidence::TransformSegmentV2,
+        request_evidence::{RequestEvidenceHandle, TransformSegmentV2},
         transform::{
             FatalStreamEncodeError, FatalStreamErrorFact, SourceStreamTermination,
             StreamTransformer, TransformAction, TransformFailure, TransformOutcomeKind,
@@ -56,6 +57,23 @@ use crate::{
     },
     utils::sse::{SseEvent, SseFrame, SseParser},
 };
+
+fn commit_streaming_response_headers(
+    evidence: &RequestEvidenceHandle,
+    status_code: StatusCode,
+    response_visibility: &ResponseVisibilityTracker,
+    release_worker: impl FnOnce(),
+) {
+    if !record_streaming_response(evidence, status_code) {
+        crate::error_event!(
+            "persistence.actual_response_not_recorded",
+            actual_response_mode = "STREAMING",
+            reason = "duplicate_conflict_or_terminal",
+        );
+    }
+    response_visibility.advance_to(ResponseVisibility::HeadersCommitted);
+    release_worker();
+}
 
 struct StreamReadFailure {
     operator_message: String,
@@ -1253,7 +1271,7 @@ pub(super) async fn handle_streaming_response_guarded(
         coordinator,
         receiver,
         worker,
-        evidence_context,
+        Arc::clone(&evidence_context),
         url.to_string(),
         status_code,
         cost_catalog_version,
@@ -1263,8 +1281,15 @@ pub(super) async fn handle_streaming_response_guarded(
     ));
     match build_response_builder(status_code, &response_headers).body(body) {
         Ok(response) => {
-            response_visibility.advance_to(ResponseVisibility::HeadersCommitted);
-            let _ = headers_committed_sender.send(());
+            let evidence = evidence_context.lock().await.evidence.clone();
+            commit_streaming_response_headers(
+                &evidence,
+                response.status(),
+                &response_visibility,
+                || {
+                    let _ = headers_committed_sender.send(());
+                },
+            );
             Ok(response)
         }
         Err(error) => Err(downstream_response_build_error(
@@ -1276,26 +1301,77 @@ pub(super) async fn handle_streaming_response_guarded(
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, sync::Arc};
+
     use axum::body::Bytes;
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_ENCODING};
 
     use super::{
-        aggregate_stream_transform_failure, downstream_response_build_error,
-        encode_guarded_transform_terminal, upstream_stream_error, validate_sse_content_encoding,
-        validate_stream_chunk,
+        aggregate_stream_transform_failure, commit_streaming_response_headers,
+        downstream_response_build_error, encode_guarded_transform_terminal, upstream_stream_error,
+        validate_sse_content_encoding, validate_stream_chunk,
     };
+    use crate::database::TestDatabase;
     use crate::proxy::{
         ExecutionStage, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
     };
-    use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
+    use crate::schema::enum_def::{
+        ActualResponseMode, DownstreamProtocol, RequestOperation, RequestStreamMode,
+        UpstreamProtocol,
+    };
     use crate::service::{
-        request_evidence::{DiagnosticDetailV2, TransformSegmentV2, project_transform_segment},
+        request_evidence::{
+            ApiKeySnapshot, DiagnosticDetailV2, EvidenceWriter, RequestEvidenceHandle,
+            RequestEvidenceStart, TransformSegmentV2, normalize_url, project_transform_segment,
+        },
         transform::{
             FatalStreamEncodeError, StreamTransformer, TransformOutcomeKind, TransformReasonCode,
         },
     };
     use crate::utils::sse::SseEvent;
     use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn streaming_facts_are_committed_before_the_worker_is_released() {
+        let database =
+            TestDatabase::new_sqlite_default("stream-response-commit-order.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let evidence = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            RequestEvidenceStart {
+                request_id: "6f1cc9e5-12f7-45eb-a020-71a0b742fef6".to_string(),
+                client_request_id: None,
+                api_key: ApiKeySnapshot {
+                    id: 1,
+                    name: "test key".to_string(),
+                    key_prefix: "cyde".to_string(),
+                    key_last4: "last".to_string(),
+                },
+                client_ip: Some("127.0.0.1".to_string()),
+                operation: RequestOperation::Generation,
+                downstream_protocol: DownstreamProtocol::Openai,
+                stream_mode: RequestStreamMode::Streaming,
+                downstream_method: "POST".to_string(),
+                downstream_request_url: normalize_url("/ai/openai/v1/chat/completions"),
+                received_at: 1_700_000_000_000,
+                received_instant: std::time::Instant::now(),
+            },
+        )
+        .expect("stream evidence should construct");
+        let visibility = ResponseVisibilityTracker::new();
+        let conflicting_release_write = Cell::new(None);
+
+        commit_streaming_response_headers(&evidence, StatusCode::OK, &visibility, || {
+            conflicting_release_write.set(Some(
+                evidence.record_actual_response(ActualResponseMode::NotFormed, None),
+            ));
+        });
+
+        assert_eq!(conflicting_release_write.get(), Some(false));
+        assert!(evidence.record_actual_response(ActualResponseMode::Streaming, Some(200)));
+        assert_eq!(visibility.current(), ResponseVisibility::HeadersCommitted);
+        writer.close_and_drain().await;
+    }
 
     #[test]
     fn terminal_encoder_failure_remains_an_explicit_body_error_fallback_signal() {

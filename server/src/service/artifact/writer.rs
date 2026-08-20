@@ -109,7 +109,13 @@ impl ArtifactWriter {
         &self,
         plaintext_bytes: usize,
     ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
-        self.shared.try_reserve_plaintext(plaintext_bytes)
+        match self.shared.try_reserve_plaintext(plaintext_bytes) {
+            Ok(reservation) => Ok(reservation),
+            Err(code) => {
+                self.shared.record_failure(code);
+                Err(code)
+            }
+        }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1641,6 +1647,47 @@ mod tests {
             Some(ArtifactFailureCodeV2::WriterUnavailable)
         );
         assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn rejected_plaintext_reservations_record_failure_telemetry_exactly_once() {
+        let (_temp, root) = root_fixture();
+        let mut writer_config = config();
+        writer_config.max_buffered_plaintext_bytes = 4;
+        let writer = ArtifactWriter::start(root, writer_config).await;
+
+        let reservation = writer
+            .try_reserve_plaintext(4)
+            .expect("the exact shared plaintext budget should be reservable");
+        assert_eq!(
+            writer.try_reserve_plaintext(1).unwrap_err(),
+            ArtifactFailureCodeV2::ByteCapacityExhausted
+        );
+        let capacity_snapshot = writer.runtime_snapshot();
+        assert_eq!(capacity_snapshot.failure_total, 1);
+        assert_eq!(
+            capacity_snapshot.failures_by_reason[&ArtifactFailureCodeV2::ByteCapacityExhausted],
+            1
+        );
+        assert!(capacity_snapshot.last_error_at.is_some());
+
+        drop(reservation);
+        writer.close_and_drain().await;
+        assert_eq!(
+            writer.try_reserve_plaintext(1).unwrap_err(),
+            ArtifactFailureCodeV2::WriterUnavailable
+        );
+        let closed_snapshot = writer.runtime_snapshot();
+        assert_eq!(closed_snapshot.failure_total, 2);
+        assert_eq!(
+            closed_snapshot.failures_by_reason[&ArtifactFailureCodeV2::ByteCapacityExhausted],
+            1
+        );
+        assert_eq!(
+            closed_snapshot.failures_by_reason[&ArtifactFailureCodeV2::WriterUnavailable],
+            1
+        );
+        assert!(closed_snapshot.last_error_at.is_some());
     }
 
     #[tokio::test]

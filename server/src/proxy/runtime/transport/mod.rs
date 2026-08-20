@@ -29,7 +29,6 @@ use crate::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
         cancellation::{CancellationDropGuard, ProxyCancellationContext},
         logging::{RequestEvidenceContext, RequestEvidenceStatus},
-        response_materializer::record_streaming_response,
         runtime::api_key_lease::ApiKeyRequestLeaseFinalizer,
     },
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
@@ -258,15 +257,6 @@ pub(in crate::proxy) async fn send_materialized_request(
         .await
         {
             Ok(response) => {
-                let context = evidence_context.lock().await;
-                if !record_streaming_response(&context.evidence, response.status()) {
-                    crate::error_event!(
-                        "persistence.actual_response_not_recorded",
-                        actual_response_mode = "STREAMING",
-                        reason = "duplicate_conflict_or_terminal",
-                    );
-                }
-                drop(context);
                 let evidence_context = evidence_context.lock().await.clone();
                 Ok(ProxyRequestOutcome {
                     response,

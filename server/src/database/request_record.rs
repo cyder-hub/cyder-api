@@ -10,6 +10,11 @@ use thiserror::Error;
 use super::{
     DbResult,
     error::PersistenceError,
+    request_artifact::{
+        _postgres_model as artifact_postgres_model, _sqlite_model as artifact_sqlite_model,
+        ArtifactLifecycleCursor, ArtifactLifecycleRecord, NewRequestArtifactRow,
+        PersistedRequestArtifactV1,
+    },
     request_diagnostic::{
         self, _postgres_model as diagnostic_postgres_model,
         _sqlite_model as diagnostic_sqlite_model, MappedRequestDiagnosticDetail,
@@ -20,6 +25,14 @@ use super::{
         DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
     },
 };
+
+mod envelope_postgres_model {
+    pub(super) use super::{artifact_postgres_model::*, diagnostic_postgres_model::*};
+}
+
+mod envelope_sqlite_model {
+    pub(super) use super::{artifact_sqlite_model::*, diagnostic_sqlite_model::*};
+}
 use crate::{
     controller::BaseError,
     db_object_no_default,
@@ -28,9 +41,10 @@ use crate::{
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
         UpstreamProfileType, UpstreamProtocol,
     },
+    service::artifact::{ArtifactCaptureOutcomeV1, ArtifactKindV1, ArtifactObjectStateV1},
     service::request_evidence::{
-        EvidenceEnvelopeV3, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
-        UrlSnapshot,
+        EvidenceEnvelopeV4, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
+        RequestRecordId, UrlSnapshot,
     },
 };
 
@@ -251,6 +265,7 @@ db_object_no_default! {
         pub(crate) schema_version: i32,
         pub(crate) content_sha256: String,
         pub(crate) diagnostic_event_count: i32,
+        pub(crate) artifact_count: i32,
         pub(crate) persisted_at: i64,
     }
 
@@ -262,6 +277,7 @@ db_object_no_default! {
         pub(crate) schema_version: i32,
         pub(crate) content_sha256: String,
         pub(crate) diagnostic_event_count: i32,
+        pub(crate) artifact_count: i32,
         pub(crate) persisted_at: i64,
     }
 }
@@ -477,6 +493,7 @@ enum PersistEnvelopeFailpoint {
     AfterCostCatalogFreeze,
     AfterDiagnosticEventInsert,
     AfterDiagnosticDetailInsert(DiagnosticDetailTable),
+    AfterArtifactInsert,
     AfterReceiptInsert,
     AfterCommitAmbiguous,
 }
@@ -491,7 +508,7 @@ impl RequestRecordRow {
 impl RequestRecordRepository {
     pub(crate) async fn persist_envelope(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV3,
+        envelope: &EvidenceEnvelopeV4,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, PersistEnvelopeFailpoint::None).await
     }
@@ -499,7 +516,7 @@ impl RequestRecordRepository {
     #[cfg(test)]
     async fn persist_envelope_with_failpoint(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV3,
+        envelope: &EvidenceEnvelopeV4,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, failpoint).await
@@ -507,7 +524,7 @@ impl RequestRecordRepository {
 
     async fn persist_envelope_inner(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV3,
+        envelope: &EvidenceEnvelopeV4,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         let new_record =
@@ -530,6 +547,12 @@ impl RequestRecordRepository {
                     category: EvidenceErrorCategory::Invariant,
                 }
             })?;
+        let artifact_initial_manifests = envelope.artifact_initial_manifests().to_vec();
+        let artifact_count = i32::try_from(artifact_initial_manifests.len()).map_err(|_| {
+            EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::Invariant,
+            }
+        })?;
         let request_id = envelope.request_id().as_str().to_string();
         let schema_version = i32::try_from(envelope.schema_version()).map_err(|_| {
             EvidencePersistenceError::Permanent {
@@ -542,12 +565,13 @@ impl RequestRecordRepository {
         let attempt_request_id = request_id.clone();
         let attempt_content_sha256 = content_sha256.clone();
         let attempt_diagnostic_events = mapped_diagnostic_events;
+        let attempt_artifact_initial_manifests = artifact_initial_manifests;
         let result = database
             .run_domain_error(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
                         connection as conn,
-                        models(diagnostic_postgres_model, diagnostic_sqlite_model),
+                        models(envelope_postgres_model, envelope_sqlite_model),
                         insert_rows(insert_diagnostic_rows),
                         {
                         use diesel::OptionalExtension;
@@ -579,6 +603,7 @@ impl RequestRecordRepository {
                                         schema_version,
                                         &attempt_content_sha256,
                                         diagnostic_event_count,
+                                        artifact_count,
                                     ));
                                 }
 
@@ -616,6 +641,7 @@ impl RequestRecordRepository {
                                             schema_version,
                                             &attempt_content_sha256,
                                             diagnostic_event_count,
+                                            artifact_count,
                                         ));
                                     }
                                     return Ok(PersistOutcome::Conflict {
@@ -900,12 +926,39 @@ impl RequestRecordRepository {
                                     return Err(EvidenceTransactionError::Injected);
                                 }
 
+                                let artifact_rows = attempt_artifact_initial_manifests
+                                    .iter()
+                                    .map(|manifest| {
+                                        NewRequestArtifactRow::try_from_manifest(
+                                            inserted.record_id,
+                                            manifest,
+                                        )
+                                        .map_err(|_| EvidenceTransactionError::Injected)
+                                    })
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                if !artifact_rows.is_empty() {
+                                    let db_rows = artifact_rows
+                                        .iter()
+                                        .map(NewRequestArtifactRowDb::to_db)
+                                        .collect::<Vec<_>>();
+                                    let inserted_count = insert_diagnostic_rows!(
+                                        &mut *conn,
+                                        request_artifact::table,
+                                        &db_rows
+                                    );
+                                    if inserted_count != artifact_rows.len() {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                }
+                                fail_if(failpoint, PersistEnvelopeFailpoint::AfterArtifactInsert)?;
+
                                 let receipt = NewRequestEvidenceEnvelopeReceiptRow {
                                     request_id: attempt_request_id,
                                     request_record_id: inserted.record_id,
                                     schema_version,
                                     content_sha256: attempt_content_sha256,
                                     diagnostic_event_count,
+                                    artifact_count,
                                     persisted_at: inserted.persisted_at,
                                 };
                                 let query =
@@ -947,6 +1000,7 @@ impl RequestRecordRepository {
                                         schema_version,
                                         &lookup_content_sha256,
                                         diagnostic_event_count,
+                                        artifact_count,
                                     )
                                 } else {
                                     let query = request_record::table
@@ -983,6 +1037,7 @@ impl RequestRecordRepository {
                                                     schema_version,
                                                     &lookup_content_sha256,
                                                     diagnostic_event_count,
+                                                    artifact_count,
                                                 )
                                             } else {
                                                 PersistOutcome::Conflict {
@@ -1023,6 +1078,7 @@ impl RequestRecordRepository {
                     schema_version,
                     &content_sha256,
                     diagnostic_event_count,
+                    artifact_count,
                 )
                 .await
                 {
@@ -1040,6 +1096,7 @@ impl RequestRecordRepository {
         schema_version: i32,
         content_sha256: &str,
         diagnostic_event_count: i32,
+        artifact_count: i32,
     ) -> Result<Option<PersistOutcome>, EvidencePersistenceError> {
         let request_id = request_id.to_string();
         let content_sha256 = content_sha256.to_string();
@@ -1068,6 +1125,7 @@ impl RequestRecordRepository {
                                 schema_version,
                                 &content_sha256,
                                 diagnostic_event_count,
+                                artifact_count,
                             )));
                         }
 
@@ -1101,6 +1159,7 @@ impl RequestRecordRepository {
                                 schema_version,
                                 &content_sha256,
                                 diagnostic_event_count,
+                                artifact_count,
                             ),
                             None => PersistOutcome::Conflict {
                                 existing_request_record_id,
@@ -1118,9 +1177,13 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
-        let envelope =
-            EvidenceEnvelopeV3::try_new(record.request_id.clone(), record.clone(), Vec::new())
-                .map_err(|error| BaseError::InternalServerError(Some(error.to_string())))?;
+        let envelope = EvidenceEnvelopeV4::try_new(
+            record.request_id.clone(),
+            record.clone(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .map_err(|error| BaseError::InternalServerError(Some(error.to_string())))?;
         let request_record_id = match Self::persist_envelope(database, &envelope).await {
             Ok(PersistOutcome::Inserted { request_record_id }) => request_record_id,
             Ok(PersistOutcome::AlreadyPersisted { .. } | PersistOutcome::Conflict { .. }) => {
@@ -1221,6 +1284,376 @@ impl RequestRecordRepository {
                                 ))),
                             })
                     })
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn get_artifacts_by_request_id(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<Vec<PersistedRequestArtifactV1>> {
+        let request_id = request_id.to_string();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(artifact_postgres_model, artifact_sqlite_model),
+                        {
+                            let record_query = request_record::table
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .select(request_record::dsl::record_id);
+                            let request_record_id = diesel_async::RunQueryDsl::first::<i64>(
+                                record_query,
+                                &mut **conn,
+                            )
+                            .await
+                            .map_err(|error| match error {
+                                diesel::result::Error::NotFound => BaseError::NotFound(Some(
+                                    format!("RequestRecord {request_id} was not found"),
+                                )),
+                                other => BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to resolve request Artifact owner {request_id}: {other}"
+                                ))),
+                            })?;
+                            let artifact_query = request_artifact::table
+                                .filter(
+                                    request_artifact::dsl::request_record_id.eq(request_record_id),
+                                )
+                                .order(request_artifact::dsl::artifact_kind.asc())
+                                .select(RequestArtifactRowDb::as_select());
+                            diesel_async::RunQueryDsl::load::<RequestArtifactRowDb>(
+                                artifact_query,
+                                &mut **conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to read request Artifact metadata {request_id}: {error}"
+                                )))
+                            })?
+                            .into_iter()
+                            .map(|row| {
+                                row.from_db()
+                                    .try_into_persisted(request_id.clone())
+                                    .map_err(|_| {
+                                        BaseError::DatabaseFatal(Some(format!(
+                                            "Request Artifact metadata {request_id} is invalid"
+                                        )))
+                                    })
+                            })
+                            .collect()
+                        }
+                    )
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn get_artifact_by_request_and_kind(
+        database: &DatabaseRuntime,
+        request_id: &RequestRecordId,
+        artifact_kind: ArtifactKindV1,
+    ) -> DbResult<Option<PersistedRequestArtifactV1>> {
+        let request_id = request_id.as_str().to_string();
+        let artifacts = Self::get_artifacts_by_request_id(database, &request_id).await?;
+        Ok(artifacts
+            .into_iter()
+            .find(|artifact| artifact.initial_manifest.artifact_kind() == artifact_kind))
+    }
+
+    pub(crate) async fn complete_artifact_exists(
+        database: &DatabaseRuntime,
+        request_id: &RequestRecordId,
+        artifact_kind: ArtifactKindV1,
+    ) -> DbResult<bool> {
+        let request_id = request_id.as_str().to_string();
+        database
+            .run_db(DatabaseWorkload::Background, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(artifact_postgres_model, artifact_sqlite_model),
+                        {
+                            let record_id = diesel_async::RunQueryDsl::first::<i64>(
+                                request_record::table
+                                    .filter(request_record::dsl::request_id.eq(&request_id))
+                                    .select(request_record::dsl::record_id),
+                                &mut **conn,
+                            )
+                            .await
+                            .optional()
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to resolve request Artifact owner: {error}"
+                                )))
+                            })?;
+                            let Some(record_id) = record_id else {
+                                return Ok(false);
+                            };
+                            diesel_async::RunQueryDsl::first::<i64>(
+                                request_artifact::table
+                                    .filter(request_artifact::dsl::request_record_id.eq(record_id))
+                                    .filter(
+                                        request_artifact::dsl::artifact_kind
+                                            .eq(artifact_kind.as_str()),
+                                    )
+                                    .filter(
+                                        request_artifact::dsl::capture_outcome
+                                            .eq(ArtifactCaptureOutcomeV1::Complete.as_str()),
+                                    )
+                                    .select(request_artifact::dsl::request_record_id),
+                                &mut **conn,
+                            )
+                            .await
+                            .optional()
+                            .map(|value| value.is_some())
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to check request Artifact ownership: {error}"
+                                )))
+                            })
+                        }
+                    )
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn transition_artifact_state(
+        database: &DatabaseRuntime,
+        request_id: &RequestRecordId,
+        artifact_kind: ArtifactKindV1,
+        expected_state: ArtifactObjectStateV1,
+        next_state: ArtifactObjectStateV1,
+        updated_at: i64,
+    ) -> DbResult<bool> {
+        if !expected_state.can_transition_to(next_state) || updated_at < 0 {
+            return Err(BaseError::InternalServerError(Some(
+                "Request Artifact lifecycle transition is invalid".to_string(),
+            )));
+        }
+        let request_id = request_id.as_str().to_string();
+        database
+            .run_db(DatabaseWorkload::Background, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let record_id = diesel_async::RunQueryDsl::first::<i64>(
+                            request_record::table
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .select(request_record::dsl::record_id),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()
+                        .map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to resolve request Artifact lifecycle owner: {error}"
+                            )))
+                        })?;
+                        let Some(record_id) = record_id else {
+                            return Ok(false);
+                        };
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                request_artifact::table
+                                    .filter(request_artifact::dsl::request_record_id.eq(record_id))
+                                    .filter(
+                                        request_artifact::dsl::artifact_kind
+                                            .eq(artifact_kind.as_str()),
+                                    )
+                                    .filter(
+                                        request_artifact::dsl::object_state
+                                            .eq(expected_state.as_str()),
+                                    ),
+                            )
+                            .set((
+                                request_artifact::dsl::object_state.eq(next_state.as_str()),
+                                request_artifact::dsl::object_state_updated_at.eq(updated_at),
+                            )),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|updated| updated == 1)
+                        .map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to update request Artifact lifecycle: {error}"
+                            )))
+                        })
+                    })
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn verify_artifact_state(
+        database: &DatabaseRuntime,
+        request_id: &RequestRecordId,
+        artifact_kind: ArtifactKindV1,
+        expected_state: ArtifactObjectStateV1,
+        verified_at: i64,
+    ) -> DbResult<bool> {
+        if !matches!(
+            expected_state,
+            ArtifactObjectStateV1::Present | ArtifactObjectStateV1::Missing
+        ) || verified_at < 0
+        {
+            return Err(BaseError::InternalServerError(Some(
+                "Request Artifact verification transition is invalid".to_string(),
+            )));
+        }
+        let request_id = request_id.as_str().to_string();
+        database
+            .run_db(DatabaseWorkload::Background, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let record_id = diesel_async::RunQueryDsl::first::<i64>(
+                            request_record::table
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .select(request_record::dsl::record_id),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()
+                        .map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to resolve request Artifact verification owner: {error}"
+                            )))
+                        })?;
+                        let Some(record_id) = record_id else {
+                            return Ok(false);
+                        };
+                        let target = request_artifact::table
+                            .filter(request_artifact::dsl::request_record_id.eq(record_id))
+                            .filter(request_artifact::dsl::artifact_kind.eq(artifact_kind.as_str()))
+                            .filter(request_artifact::dsl::object_state.eq(expected_state.as_str()))
+                            .filter(
+                                request_artifact::dsl::last_verified_at
+                                    .is_null()
+                                    .or(request_artifact::dsl::last_verified_at.le(verified_at)),
+                            );
+                        let updated = if expected_state == ArtifactObjectStateV1::Missing {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::update(target.filter(
+                                    request_artifact::dsl::object_state_updated_at.le(verified_at),
+                                ))
+                                .set((
+                                    request_artifact::dsl::object_state
+                                        .eq(ArtifactObjectStateV1::Present.as_str()),
+                                    request_artifact::dsl::object_state_updated_at.eq(verified_at),
+                                    request_artifact::dsl::last_verified_at.eq(Some(verified_at)),
+                                )),
+                                &mut **conn,
+                            )
+                            .await
+                        } else {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::update(target).set(
+                                    request_artifact::dsl::last_verified_at.eq(Some(verified_at)),
+                                ),
+                                &mut **conn,
+                            )
+                            .await
+                        };
+                        updated.map(|updated| updated == 1).map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to verify request Artifact lifecycle: {error}"
+                            )))
+                        })
+                    })
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn list_present_artifacts(
+        database: &DatabaseRuntime,
+        cursor: Option<ArtifactLifecycleCursor>,
+        limit: usize,
+    ) -> DbResult<Vec<ArtifactLifecycleRecord>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = i64::try_from(limit).map_err(|_| {
+            BaseError::InternalServerError(Some(
+                "Request Artifact lifecycle batch is too large".to_string(),
+            ))
+        })?;
+        database
+            .run_db(DatabaseWorkload::Background, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(
+                        connection as conn,
+                        models(artifact_postgres_model, artifact_sqlite_model),
+                        {
+                            let mut query = request_artifact::table
+                                .filter(
+                                    request_artifact::dsl::object_state
+                                        .eq(ArtifactObjectStateV1::Present.as_str()),
+                                )
+                                .order((
+                                    request_artifact::dsl::request_record_id.asc(),
+                                    request_artifact::dsl::artifact_kind.asc(),
+                                ))
+                                .into_boxed();
+                            if let Some(cursor) = cursor {
+                                query = query.filter(
+                                    request_artifact::dsl::request_record_id
+                                        .gt(cursor.request_record_id)
+                                        .or(request_artifact::dsl::request_record_id
+                                            .eq(cursor.request_record_id)
+                                            .and(
+                                                request_artifact::dsl::artifact_kind
+                                                    .gt(cursor.artifact_kind.as_str()),
+                                            )),
+                                );
+                            }
+                            let rows = diesel_async::RunQueryDsl::load::<RequestArtifactRowDb>(
+                                query.limit(limit).select(RequestArtifactRowDb::as_select()),
+                                &mut **conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to list request Artifact lifecycle rows: {error}"
+                                )))
+                            })?;
+                            let mut result = Vec::with_capacity(rows.len());
+                            for row in rows {
+                                let row = row.from_db();
+                                let request_id = diesel_async::RunQueryDsl::first::<String>(
+                                    request_record::table
+                                        .find(row.request_record_id)
+                                        .select(request_record::dsl::request_id),
+                                    &mut **conn,
+                                )
+                                .await
+                                .map_err(|error| {
+                                    BaseError::DatabaseFatal(Some(format!(
+                                        "Failed to resolve request Artifact lifecycle identity: {error}"
+                                    )))
+                                })?;
+                                let request_id = RequestRecordId::parse(request_id).map_err(|_| {
+                                    BaseError::DatabaseFatal(Some(
+                                        "Request Artifact lifecycle identity is invalid".to_string(),
+                                    ))
+                                })?;
+                                let artifact = row
+                                    .try_into_persisted(request_id.as_str().to_string())
+                                    .map_err(|_| {
+                                        BaseError::DatabaseFatal(Some(
+                                            "Request Artifact lifecycle metadata is invalid".to_string(),
+                                        ))
+                                    })?;
+                                result.push(ArtifactLifecycleRecord {
+                                    request_id,
+                                    artifact,
+                                });
+                            }
+                            Ok(result)
+                        }
+                    )
                 })
             })
             .await
@@ -1770,10 +2203,12 @@ fn outcome_for_receipt(
     expected_schema_version: i32,
     expected_content_sha256: &str,
     expected_diagnostic_event_count: i32,
+    expected_artifact_count: i32,
 ) -> PersistOutcome {
     if receipt.schema_version == expected_schema_version
         && receipt.content_sha256 == expected_content_sha256
         && receipt.diagnostic_event_count == expected_diagnostic_event_count
+        && receipt.artifact_count == expected_artifact_count
     {
         PersistOutcome::AlreadyPersisted {
             request_record_id: receipt.request_record_id,
@@ -2401,8 +2836,14 @@ mod tests {
     use super::*;
     use crate::{
         database::TestDatabase,
+        service::artifact::{
+            ArtifactContentEncodingV1, ArtifactContentTypeV1, ArtifactFailureCodeV1,
+            ArtifactInitialManifestV1, ArtifactKindV1, ArtifactObjectKeyV1, ArtifactObjectStateV1,
+            CompleteArtifactManifestInputV1, FailedArtifactManifestInputV1,
+        },
         service::request_evidence::{
-            DiagnosticCollectorV2, EvidenceEnvelopeV3, MAX_DIAGNOSTIC_EVENTS_V2, RequestRecord,
+            DiagnosticCollectorV2, EvidenceEnvelopeV4, MAX_DIAGNOSTIC_EVENTS_V2, RequestRecord,
+            RequestRecordId,
         },
     };
 
@@ -2410,6 +2851,8 @@ mod tests {
     struct EvidenceStorageFacts {
         record_count: i64,
         receipt_count: i64,
+        artifact_count: i64,
+        receipt_artifact_count: Option<i32>,
         record_persisted_at: Option<i64>,
         receipt_persisted_at: Option<i64>,
         first_used_at: Option<i64>,
@@ -2439,41 +2882,73 @@ mod tests {
         success_record_fixture(request_id, received_at)
     }
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV3 {
-        EvidenceEnvelopeV3::try_new(record.request_id.clone(), record, Vec::new())
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV4 {
+        EvidenceEnvelopeV4::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
             .expect("test RequestRecord should form a valid Envelope")
     }
 
-    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV3 {
+    fn artifact_manifests(request_id: &RequestRecordId) -> Vec<ArtifactInitialManifestV1> {
+        let downstream = ArtifactInitialManifestV1::try_complete(CompleteArtifactManifestInputV1 {
+            request_id: request_id.clone(),
+            artifact_kind: ArtifactKindV1::DownstreamRequest,
+            content_type: ArtifactContentTypeV1::Json,
+            content_encoding: ArtifactContentEncodingV1::Identity,
+            original_size_bytes: 11,
+            stored_size_bytes: 31,
+            content_sha256: "a".repeat(64),
+            object_sha256: "b".repeat(64),
+            object_key: ArtifactObjectKeyV1::for_request(
+                request_id,
+                ArtifactKindV1::DownstreamRequest,
+            ),
+            captured_at: 1_700_000_000_030,
+        })
+        .expect("complete Artifact fixture should be valid");
+        let upstream = ArtifactInitialManifestV1::try_failed(FailedArtifactManifestInputV1 {
+            request_id: request_id.clone(),
+            artifact_kind: ArtifactKindV1::UpstreamRequest,
+            failure_code: ArtifactFailureCodeV1::BodyReadFailed,
+            content_type: ArtifactContentTypeV1::Unknown,
+            content_encoding: ArtifactContentEncodingV1::Other,
+            original_size_bytes: None,
+            captured_at: 1_700_000_000_040,
+        })
+        .expect("failed Artifact fixture should be valid");
+        vec![downstream, upstream]
+    }
+
+    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV4 {
         full_diagnostic_envelope_with_target(record, &"诊断路径.".repeat(256))
     }
 
     fn full_diagnostic_envelope_with_target(
         record: RequestRecord,
         target: &str,
-    ) -> EvidenceEnvelopeV3 {
+    ) -> EvidenceEnvelopeV4 {
         let diagnostics =
             DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), target)
                 .into_events();
         assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V2);
-        EvidenceEnvelopeV3::try_new(record.request_id.clone(), record, diagnostics)
+        let artifacts = artifact_manifests(&record.request_id);
+        EvidenceEnvelopeV4::try_new(record.request_id.clone(), record, diagnostics, artifacts)
             .expect("full diagnostic fixture should form a valid Envelope")
     }
 
-    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV3) -> EvidenceEnvelopeV3 {
+    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV4) -> EvidenceEnvelopeV4 {
         full_diagnostic_envelope_with_target(
             envelope.request_record().clone(),
             &"different-target.".repeat(128),
         )
     }
 
-    fn conflicting_envelope(envelope: &EvidenceEnvelopeV3) -> EvidenceEnvelopeV3 {
+    fn conflicting_envelope(envelope: &EvidenceEnvelopeV4) -> EvidenceEnvelopeV4 {
         let mut record = envelope.request_record().clone();
         record.client_ip = Some("192.0.2.44".to_string());
-        EvidenceEnvelopeV3::try_new(
+        EvidenceEnvelopeV4::try_new(
             record.request_id.clone(),
             record,
             envelope.diagnostic_events().to_vec(),
+            envelope.artifact_initial_manifests().to_vec(),
         )
         .expect("conflicting test Envelope should remain valid")
     }
@@ -2507,6 +2982,25 @@ mod tests {
                             &mut **conn,
                         )
                         .await?;
+                        let artifact_count = diesel_async::RunQueryDsl::get_result::<i64>(
+                            request_artifact::table
+                                .inner_join(request_record::table)
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .count(),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let receipt_artifact_count = diesel_async::RunQueryDsl::first::<i32>(
+                            request_evidence_envelope_receipt::table
+                                .filter(
+                                    request_evidence_envelope_receipt::dsl::request_id
+                                        .eq(&request_id),
+                                )
+                                .select(request_evidence_envelope_receipt::dsl::artifact_count),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()?;
                         let record_persisted_at = diesel_async::RunQueryDsl::first::<i64>(
                             request_record::table
                                 .filter(request_record::dsl::request_id.eq(&request_id))
@@ -2542,6 +3036,8 @@ mod tests {
                         Ok(EvidenceStorageFacts {
                             record_count,
                             receipt_count,
+                            artifact_count,
+                            receipt_artifact_count,
                             record_persisted_at,
                             receipt_persisted_at,
                             first_used_at,
@@ -2722,6 +3218,188 @@ mod tests {
             .expect("SQLite cost catalog fixture should insert");
     }
 
+    async fn assert_artifact_lifecycle_repository_contract(
+        database: &TestDatabase,
+        request_id_value: &str,
+    ) {
+        let runtime = database.runtime();
+        let envelope = full_diagnostic_envelope(models_list_record_fixture(
+            request_id_value,
+            1_700_000_000_000,
+        ));
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+            .await
+            .expect("Artifact lifecycle fixture should persist");
+        let request_id = RequestRecordId::parse(request_id_value).unwrap();
+        let initial = RequestRecordRepository::get_artifact_by_request_and_kind(
+            runtime.as_ref(),
+            &request_id,
+            ArtifactKindV1::DownstreamRequest,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(initial.object_state, ArtifactObjectStateV1::Present);
+        assert_eq!(initial.last_verified_at, None);
+        assert!(
+            RequestRecordRepository::complete_artifact_exists(
+                runtime.as_ref(),
+                &request_id,
+                ArtifactKindV1::DownstreamRequest,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !RequestRecordRepository::complete_artifact_exists(
+                runtime.as_ref(),
+                &request_id,
+                ArtifactKindV1::UpstreamRequest,
+            )
+            .await
+            .unwrap()
+        );
+
+        let batch = RequestRecordRepository::list_present_artifacts(runtime.as_ref(), None, 1)
+            .await
+            .unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].request_id, request_id);
+        let cursor = ArtifactLifecycleCursor {
+            request_record_id: batch[0].artifact.request_record_id,
+            artifact_kind: batch[0].artifact.initial_manifest.artifact_kind(),
+        };
+        assert!(
+            RequestRecordRepository::list_present_artifacts(runtime.as_ref(), Some(cursor), 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        assert!(
+            RequestRecordRepository::transition_artifact_state(
+                runtime.as_ref(),
+                &request_id,
+                ArtifactKindV1::DownstreamRequest,
+                ArtifactObjectStateV1::Present,
+                ArtifactObjectStateV1::Missing,
+                1_700_000_000_100,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !RequestRecordRepository::transition_artifact_state(
+                runtime.as_ref(),
+                &request_id,
+                ArtifactKindV1::DownstreamRequest,
+                ArtifactObjectStateV1::Present,
+                ArtifactObjectStateV1::Corrupt,
+                1_700_000_000_101,
+            )
+            .await
+            .unwrap(),
+            "stale expected state must not overwrite a newer lifecycle state"
+        );
+        assert!(
+            RequestRecordRepository::verify_artifact_state(
+                runtime.as_ref(),
+                &request_id,
+                ArtifactKindV1::DownstreamRequest,
+                ArtifactObjectStateV1::Missing,
+                1_700_000_000_200,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            RequestRecordRepository::verify_artifact_state(
+                runtime.as_ref(),
+                &request_id,
+                ArtifactKindV1::DownstreamRequest,
+                ArtifactObjectStateV1::Present,
+                1_700_000_000_300,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !RequestRecordRepository::verify_artifact_state(
+                runtime.as_ref(),
+                &request_id,
+                ArtifactKindV1::DownstreamRequest,
+                ArtifactObjectStateV1::Present,
+                1_700_000_000_250,
+            )
+            .await
+            .unwrap(),
+            "an older concurrent verification must become a no-op"
+        );
+        let verified = RequestRecordRepository::get_artifact_by_request_and_kind(
+            runtime.as_ref(),
+            &request_id,
+            ArtifactKindV1::DownstreamRequest,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(verified.object_state, ArtifactObjectStateV1::Present);
+        assert_eq!(verified.object_state_updated_at, 1_700_000_000_200);
+        assert_eq!(verified.last_verified_at, Some(1_700_000_000_300));
+        assert_eq!(verified.initial_manifest, initial.initial_manifest);
+
+        assert!(
+            RequestRecordRepository::transition_artifact_state(
+                runtime.as_ref(),
+                &request_id,
+                ArtifactKindV1::DownstreamRequest,
+                ArtifactObjectStateV1::Present,
+                ArtifactObjectStateV1::Corrupt,
+                1_700_000_000_400,
+            )
+            .await
+            .unwrap()
+        );
+        let corrupt = RequestRecordRepository::get_artifact_by_request_and_kind(
+            runtime.as_ref(),
+            &request_id,
+            ArtifactKindV1::DownstreamRequest,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(corrupt.object_state, ArtifactObjectStateV1::Corrupt);
+        assert_eq!(corrupt.initial_manifest, initial.initial_manifest);
+    }
+
+    #[tokio::test]
+    async fn sqlite_artifact_lifecycle_repository_is_typed_monotonic_and_cursor_bounded() {
+        let database =
+            TestDatabase::new_sqlite_default("artifact-lifecycle-repository.sqlite").await;
+        assert_artifact_lifecycle_repository_contract(
+            &database,
+            "0f1cc9e5-12f7-45eb-a020-71a0b742fef0",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the dedicated R4.5 PostgreSQL 17 database"]
+    async fn postgres_artifact_lifecycle_repository_matches_sqlite_contract() {
+        const DATABASE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
+        const DATABASE_NAME: &str = "cyder_r1_migration_smoke";
+        let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
+            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.5 PostgreSQL 17 database")
+        });
+        TestDatabase::reset_dedicated_postgres17_schema(&database_url, DATABASE_NAME, "postgres");
+        let database = TestDatabase::new_postgres(&database_url).await;
+        assert_artifact_lifecycle_repository_contract(
+            &database,
+            "0f1cc9e5-12f7-45eb-a020-71a0b742fef0",
+        )
+        .await;
+    }
+
     fn assert_insert_and_idempotent(outcomes: &[PersistOutcome], expected_id: i64) {
         assert_eq!(outcomes.len(), 2);
         assert!(outcomes.contains(&PersistOutcome::Inserted {
@@ -2812,23 +3490,24 @@ mod tests {
     }
 
     #[test]
-    fn receipt_v3_identity_includes_diagnostic_event_count() {
+    fn receipt_v4_identity_includes_diagnostic_event_and_artifact_counts() {
         let receipt = RequestEvidenceEnvelopeReceiptRow {
             request_id: "001cc9e5-12f7-45eb-a020-71a0b742fef0".to_string(),
             request_record_id: 7,
-            schema_version: 3,
+            schema_version: 4,
             content_sha256: "digest".to_string(),
             diagnostic_event_count: 128,
+            artifact_count: 2,
             persisted_at: 1,
         };
         assert_eq!(
-            outcome_for_receipt(&receipt, 3, "digest", 128),
+            outcome_for_receipt(&receipt, 4, "digest", 128, 2),
             PersistOutcome::AlreadyPersisted {
                 request_record_id: 7,
             }
         );
         assert_eq!(
-            outcome_for_receipt(&receipt, 3, "digest", 127),
+            outcome_for_receipt(&receipt, 4, "digest", 128, 1),
             PersistOutcome::Conflict {
                 existing_request_record_id: 7,
                 conflict_kind: EvidenceConflictKind::ConflictingTerminal,
@@ -2933,6 +3612,30 @@ mod tests {
         let first_facts = evidence_storage_facts(&database, request_id, Some(602)).await;
         assert_eq!(first_facts.record_count, 1);
         assert_eq!(first_facts.receipt_count, 1);
+        assert_eq!(first_facts.artifact_count, 2);
+        assert_eq!(first_facts.receipt_artifact_count, Some(2));
+        let persisted_artifacts =
+            RequestRecordRepository::get_artifacts_by_request_id(runtime.as_ref(), request_id)
+                .await
+                .expect("typed Artifact metadata should reconstruct");
+        assert_eq!(persisted_artifacts.len(), 2);
+        assert_eq!(
+            persisted_artifacts
+                .iter()
+                .map(|artifact| artifact.initial_manifest.clone())
+                .collect::<Vec<_>>(),
+            first_envelope.artifact_initial_manifests(),
+        );
+        assert_eq!(
+            persisted_artifacts
+                .iter()
+                .map(|artifact| artifact.object_state)
+                .collect::<Vec<_>>(),
+            vec![
+                ArtifactObjectStateV1::Present,
+                ArtifactObjectStateV1::NotCreated,
+            ],
+        );
         assert_eq!(
             first_facts.record_persisted_at,
             first_facts.receipt_persisted_at
@@ -3018,6 +3721,8 @@ mod tests {
         let legacy_facts = evidence_storage_facts(&database, legacy_id, None).await;
         assert_eq!(legacy_facts.record_count, 1);
         assert_eq!(legacy_facts.receipt_count, 0);
+        assert_eq!(legacy_facts.artifact_count, 0);
+        assert_eq!(legacy_facts.receipt_artifact_count, None);
     }
 
     #[tokio::test]
@@ -3058,6 +3763,7 @@ mod tests {
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::Truncation,
             ),
+            PersistEnvelopeFailpoint::AfterArtifactInsert,
             PersistEnvelopeFailpoint::AfterReceiptInsert,
         ]
         .into_iter()
@@ -3084,6 +3790,8 @@ mod tests {
                 EvidenceStorageFacts {
                     record_count: 0,
                     receipt_count: 0,
+                    artifact_count: 0,
+                    receipt_artifact_count: None,
                     record_persisted_at: None,
                     receipt_persisted_at: None,
                     first_used_at: None,
@@ -3606,8 +4314,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires the dedicated R4.4 PostgreSQL 17 database"]
-    async fn postgres_v3_persist_envelope_matches_atomic_idempotent_race_contract() {
+    #[ignore = "requires the dedicated R4.5 PostgreSQL 17 database"]
+    async fn postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract() {
         use diesel::connection::SimpleConnection;
 
         const DATABASE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
@@ -3615,7 +4323,7 @@ mod tests {
         const DATABASE_USER: &str = "postgres";
 
         let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.4 PostgreSQL 17 database")
+            panic!("{DATABASE_URL_ENV} must point to the dedicated R4.5 PostgreSQL 17 database")
         });
         TestDatabase::reset_dedicated_postgres17_schema(
             &database_url,
@@ -3632,7 +4340,7 @@ mod tests {
             let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
                 startup.backend_mut()
             else {
-                panic!("R4.4 PostgreSQL test opened the wrong backend")
+                panic!("R4.5 PostgreSQL test opened the wrong backend")
             };
             connection
                 .batch_execute(
@@ -3677,6 +4385,7 @@ mod tests {
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::Truncation,
             ),
+            PersistEnvelopeFailpoint::AfterArtifactInsert,
             PersistEnvelopeFailpoint::AfterReceiptInsert,
         ]
         .into_iter()
@@ -3703,6 +4412,8 @@ mod tests {
                 EvidenceStorageFacts {
                     record_count: 0,
                     receipt_count: 0,
+                    artifact_count: 0,
+                    receipt_artifact_count: None,
                     record_persisted_at: None,
                     receipt_persisted_at: None,
                     first_used_at: None,
@@ -3728,6 +4439,15 @@ mod tests {
         let first_facts = evidence_storage_facts(&database, request_id, Some(602)).await;
         assert_eq!(first_facts.record_count, 1);
         assert_eq!(first_facts.receipt_count, 1);
+        assert_eq!(first_facts.artifact_count, 2);
+        assert_eq!(first_facts.receipt_artifact_count, Some(2));
+        assert_eq!(
+            RequestRecordRepository::get_artifacts_by_request_id(runtime.as_ref(), request_id)
+                .await
+                .expect("PostgreSQL typed Artifact metadata should reconstruct")
+                .len(),
+            2,
+        );
         assert_eq!(
             first_facts.record_persisted_at,
             first_facts.receipt_persisted_at
@@ -3877,6 +4597,8 @@ mod tests {
         let conflict_facts = evidence_storage_facts(&database, conflict_id, None).await;
         assert_eq!(conflict_facts.record_count, 1);
         assert_eq!(conflict_facts.receipt_count, 1);
+        assert_eq!(conflict_facts.artifact_count, 2);
+        assert_eq!(conflict_facts.receipt_artifact_count, Some(2));
         assert_eq!(
             conflict_facts.record_persisted_at,
             conflict_facts.receipt_persisted_at

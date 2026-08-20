@@ -809,6 +809,72 @@
         }
       }
     },
+    "payload": {
+      "title": "请求 Payload",
+      "description": "查看认证后捕获的下游应用层原始 Body，以及完成转换、Patch 与序列化后的最终上游 Body。正文只会在主动查看或下载时获取。",
+      "loading": "正在加载 Payload 元数据...",
+      "metadataErrorTitle": "Payload 元数据当前不可用",
+      "modelsNotApplicableTitle": "模型列表不适用 Payload",
+      "modelsNotApplicableDescription": "模型列表是本地认证 GET 操作，不消费应用层请求 Body。",
+      "downstream": {
+        "title": "下游请求",
+        "description": "API Key 认证成功后收集的精确应用层 Body。",
+        "notFormed": "该请求没有持久化下游请求 Artifact。"
+      },
+      "upstream": {
+        "title": "上游请求",
+        "description": "完成转换、Patch、校验与序列化后的最终 Body。",
+        "notFormed": "请求在最终上游 Body 形成前已经结束。"
+      },
+      "notFormedTitle": "阶段未形成",
+      "captureFailedTitle": "捕获失败，类型化原因为",
+      "neverVerified": "尚未读取验证",
+      "fields": {
+        "captureOutcome": "初始捕获结果",
+        "objectState": "当前状态",
+        "contentType": "内容类型",
+        "contentEncoding": "原始编码",
+        "originalSize": "原始大小",
+        "storedSize": "存储 gzip 大小",
+        "contentHash": "内容 SHA-256",
+        "objectHash": "对象 SHA-256",
+        "capturedAt": "捕获时间",
+        "verifiedAt": "最近验证时间"
+      },
+      "outcomes": {
+        "complete": "完整",
+        "failed": "失败"
+      },
+      "states": {
+        "present": "存在",
+        "missing": "缺失",
+        "corrupt": "损坏",
+        "notCreated": "未创建",
+        "failed": "捕获失败"
+      },
+      "downloadOnly": {
+        "tooLarge": "该 Payload 超过 2 MiB 内联查看上限；需要时请下载完整 Body。",
+        "binaryOrEncoded": "二进制、未知类型或原始已编码的 Payload 会保持不透明，只提供完整下载。"
+      },
+      "preview": {
+        "title": "内联预览",
+        "formattedJson": "UI 格式化 JSON",
+        "plainText": "纯文本",
+        "nonUtf8Title": "该 Payload 不是有效 UTF-8",
+        "nonUtf8Description": "UI 未保留其正文；请下载完整 Body 查看原始字节。"
+      },
+      "actions": {
+        "view": "查看正文",
+        "download": "下载完整 Body"
+      },
+      "errors": {
+        "metadata": "加载 Payload 元数据失败",
+        "content": "加载 Payload 正文失败",
+        "missing": "存储的 Payload 对象缺失。",
+        "corrupt": "Payload 完整性校验失败，对象已标记为损坏。",
+        "storageUnavailable": "Payload 存储暂时不可用。"
+      }
+    },
     "detail": {
       "title": "请求概览",
       "workbenchTitle": "请求详情",
@@ -824,7 +890,8 @@
         "overview": "概览",
         "timeline": "时间线",
         "patch": "Patch",
-        "transform": "转换"
+        "transform": "转换",
+        "payload": "Payload"
       },
       "sections": {
         "identity": "身份",

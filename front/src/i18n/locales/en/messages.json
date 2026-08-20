@@ -809,6 +809,72 @@
         }
       }
     },
+    "payload": {
+      "title": "Request payload",
+      "description": "Inspect the exact captured downstream application body and the final materialized upstream body. Content is fetched only after an explicit view or download action.",
+      "loading": "Loading payload metadata...",
+      "metadataErrorTitle": "Payload metadata is unavailable",
+      "modelsNotApplicableTitle": "Payload does not apply to model listing",
+      "modelsNotApplicableDescription": "Model-list operations are local authenticated GET requests and do not consume an application request body.",
+      "downstream": {
+        "title": "Downstream request",
+        "description": "Exact application body collected after API Key authentication.",
+        "notFormed": "No downstream request Artifact was persisted for this request."
+      },
+      "upstream": {
+        "title": "Upstream request",
+        "description": "Final body after Transform, Patch, validation, and serialization.",
+        "notFormed": "The request ended before a final upstream body was formed."
+      },
+      "notFormedTitle": "Stage not formed",
+      "captureFailedTitle": "Capture failed with typed reason",
+      "neverVerified": "Not read yet",
+      "fields": {
+        "captureOutcome": "Initial capture",
+        "objectState": "Current state",
+        "contentType": "Content type",
+        "contentEncoding": "Original encoding",
+        "originalSize": "Original size",
+        "storedSize": "Stored gzip size",
+        "contentHash": "Content SHA-256",
+        "objectHash": "Object SHA-256",
+        "capturedAt": "Captured at",
+        "verifiedAt": "Last verified"
+      },
+      "outcomes": {
+        "complete": "Complete",
+        "failed": "Failed"
+      },
+      "states": {
+        "present": "Present",
+        "missing": "Missing",
+        "corrupt": "Corrupt",
+        "notCreated": "Not created",
+        "failed": "Capture failed"
+      },
+      "downloadOnly": {
+        "tooLarge": "This payload is larger than the 2 MiB inline-view limit. Use full download when needed.",
+        "binaryOrEncoded": "Binary, unknown, or originally encoded payloads are kept opaque and are available only as a full download."
+      },
+      "preview": {
+        "title": "Inline preview",
+        "formattedJson": "UI formatted JSON",
+        "plainText": "Plain text",
+        "nonUtf8Title": "This payload is not valid UTF-8",
+        "nonUtf8Description": "It was not retained in the UI. Use full download to inspect the original bytes."
+      },
+      "actions": {
+        "view": "View content",
+        "download": "Download full body"
+      },
+      "errors": {
+        "metadata": "Failed to load payload metadata",
+        "content": "Failed to load payload content",
+        "missing": "The stored payload object is missing.",
+        "corrupt": "Payload integrity verification failed. The object is marked corrupt.",
+        "storageUnavailable": "Payload storage is temporarily unavailable."
+      }
+    },
     "detail": {
       "title": "Request Overview",
       "workbenchTitle": "Request details",
@@ -824,7 +890,8 @@
         "overview": "Overview",
         "timeline": "Timeline",
         "patch": "Patch",
-        "transform": "Transform"
+        "transform": "Transform",
+        "payload": "Payload"
       },
       "sections": {
         "identity": "Identity",

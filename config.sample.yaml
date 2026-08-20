@@ -58,6 +58,27 @@ evidence_writer:
   max_persist_attempts: 3
   retry_initial_backoff_ms: 100
   retry_max_backoff_ms: 1000
+# Complete downstream request Bodies are accepted only within 1 MiB..=512 MiB.
+# This value must not exceed request_artifact.max_buffered_plaintext_bytes.
+max_body_size: 104857600
+request_artifact:
+  # null resolves once at startup to <resolved data_dir>/artifacts. An explicit
+  # value must be an absolute safely managed Local path. Artifact settings are
+  # startup-only and YAML-only; no CYDER_REQUEST_ARTIFACT_* overrides exist.
+  local_root: null
+  # Item and plaintext/disk reservations are immediate and non-waiting.
+  queue_capacity: 256
+  worker_concurrency: 2
+  max_buffered_plaintext_bytes: 536870912
+  completion_timeout_seconds: 120
+  shutdown_drain_timeout_seconds: 120
+  orphan_grace_seconds: 3600
+  reconcile_interval_seconds: 300
+  reconcile_batch_size: 128
+  # New capture preserves the stricter of the byte and percentage thresholds.
+  # Existing valid objects are not evicted when the reserve is reached.
+  min_free_bytes: 1073741824
+  min_free_percent: 5
 secret_encryption:
   # one_time stores only the downstream API key authentication hash.
   # recoverable additionally stores downstream ciphertext and permits explicit reveal.

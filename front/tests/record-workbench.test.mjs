@@ -90,8 +90,8 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
   );
   assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "payload" })
-      .invalidRecordTab,
-    true,
+      .recordTab,
+    "payload",
   );
   assert.equal(
     parseRecordRouteState({ record_tab: "timeline" }).invalidRecordTab,
@@ -105,11 +105,16 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
     buildRecordTabQuery(open.query, "transform"),
     { ...open.query, record_tab: "transform" },
   );
+  assert.deepEqual(
+    buildRecordTabQuery(open.query, "payload"),
+    { ...open.query, record_tab: "payload" },
+  );
   assert.deepEqual(buildRecordTabQuery(query, "patch"), query);
   assert.equal(recordTabRequiresDiagnostics("overview"), false);
   assert.equal(recordTabRequiresDiagnostics("timeline"), true);
   assert.equal(recordTabRequiresDiagnostics("patch"), true);
   assert.equal(recordTabRequiresDiagnostics("transform"), true);
+  assert.equal(recordTabRequiresDiagnostics("payload"), false);
 });
 
 test("filter application resets cursor while preserving unrelated route state", () => {
@@ -251,11 +256,12 @@ test("Drawer close requests are one-shot until a new open cycle", () => {
   assert.equal(closeCount, 2);
 });
 
-test("Record page implements push/back/replace restoration and the responsive four-tab Drawer", async () => {
-  const [page, drawer, overview] = await Promise.all([
+test("Record page implements push/back/replace restoration and the responsive five-tab Drawer", async () => {
+  const [page, drawer, overview, payload] = await Promise.all([
     readSource("src/pages/record/RecordPage.vue"),
     readSource("src/pages/record/components/RecordDetailDrawer.vue"),
     readSource("src/pages/record/components/RecordOverviewPanel.vue"),
+    readSource("src/pages/record/components/RecordPayloadPanel.vue"),
   ]);
   assert.match(page, /router\.push\(buildOpenRecordLocation/);
   assert.match(page, /requestRecordDrawerFromList === true[\s\S]*router\.back\(\)/);
@@ -279,15 +285,27 @@ test("Record page implements push/back/replace restoration and the responsive fo
   assert.match(drawer, /TabsTrigger value="timeline"/);
   assert.match(drawer, /TabsTrigger value="patch"/);
   assert.match(drawer, /TabsTrigger value="transform"/);
+  assert.match(drawer, /TabsTrigger value="payload"/);
+  assert.ok(
+    drawer.indexOf('TabsTrigger value="transform"') <
+      drawer.indexOf('TabsTrigger value="payload"'),
+  );
   assert.match(drawer, /RecordTransformPanel/);
+  assert.match(drawer, /RecordPayloadPanel/);
+  assert.match(drawer, /:detail-loading="detailLoading"/);
+  assert.match(drawer, /:detail-error="detailError"/);
+  assert.match(drawer, /@retry-detail="\$emit\('retry-detail'\)"/);
   assert.match(drawer, /overflow-x-auto/);
-  assert.doesNotMatch(drawer, /payload/i);
+  assert.match(payload, /grid grid-cols-1 gap-4 lg:grid-cols-2/);
+  assert.match(payload, /canPreviewArtifact/);
+  assert.match(payload, /canDownloadArtifact/);
+  assert.doesNotMatch(payload, /<a\b/i);
   assert.match(overview, /sectionProps\.fields\.map\(\(detailField\) =>/);
   assert.doesNotMatch(overview, /\(\) =>\s*sectionProps\.fields\?\.map/);
   assert.doesNotMatch(overview, /Timeline|Payload|record_tab/);
 });
 
-test("stage-aware and four-tab Drawer keys exist in every locale", async () => {
+test("stage-aware and five-tab Drawer keys exist in every locale", async () => {
   const locales = await Promise.all(
     ["en", "zh"].map((locale) =>
       readSource(`src/i18n/locales/${locale}/messages.json`).then(JSON.parse),
@@ -301,6 +319,12 @@ test("stage-aware and four-tab Drawer keys exist in every locale", async () => {
     assert.ok(messages.recordPage.detail.tabs.timeline);
     assert.ok(messages.recordPage.detail.tabs.patch);
     assert.ok(messages.recordPage.detail.tabs.transform);
+    assert.ok(messages.recordPage.detail.tabs.payload);
+    assert.ok(messages.recordPage.payload.modelsNotApplicableTitle);
+    assert.ok(messages.recordPage.payload.downstream.notFormed);
+    assert.ok(messages.recordPage.payload.upstream.notFormed);
+    assert.ok(messages.recordPage.payload.preview.formattedJson);
+    assert.ok(messages.recordPage.payload.downloadOnly.tooLarge);
     assert.ok(messages.recordPage.diagnostics.lifecycle.synthesized);
     assert.ok(messages.recordPage.diagnostics.decisions.emptyTitle);
     assert.ok(messages.recordPage.diagnostics.patch.emptyTitle);

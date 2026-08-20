@@ -12,12 +12,24 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::CONFIG;
+#[cfg(not(test))]
+use crate::config::CONFIG_PATHS;
+#[cfg(test)]
+use crate::config::RequestArtifactConfig;
 use crate::database::runtime::DatabaseRuntime;
+use crate::service::artifact::local::{
+    LocalArtifactRoot, LocalArtifactRootError, LocalArtifactRootPolicy,
+};
+use crate::service::artifact::{
+    ArtifactReader, ArtifactReconciler, ArtifactReconcilerError, ArtifactWriter,
+};
 use crate::service::cache::CacheError;
 use crate::service::metrics::MetricsService;
 #[cfg(test)]
 use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
-use crate::service::request_evidence::{EvidenceWriter, RequestRecordPersistedSink};
+use crate::service::request_evidence::{
+    EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink,
+};
 use crate::service::secret_encryption::SecretEncryptionService;
 
 #[cfg(test)]
@@ -31,6 +43,18 @@ use super::runtime::{
     RuntimeStateBackendError, RuntimeStateBackendHealth, RuntimeStateBackendOperatorStatus,
     RuntimeStateBackendStatus,
 };
+
+#[derive(Debug, Error)]
+enum AppStateInitializationError {
+    #[error("runtime state backend initialization failed")]
+    RuntimeState(#[from] RuntimeStateBackendError),
+    #[error("Local Artifact Root initialization failed")]
+    LocalArtifactRoot(#[from] LocalArtifactRootError),
+    #[error("Local Artifact reconciler initialization failed")]
+    ArtifactReconciler(#[from] ArtifactReconcilerError),
+    #[error("resolved data directory is unavailable")]
+    DataDirectoryUnavailable,
+}
 
 pub(crate) struct PersistenceWorkers {
     cancellation: CancellationToken,
@@ -116,6 +140,7 @@ pub struct AppState {
     pub database: Arc<DatabaseRuntime>,
     pub infra: Arc<AppInfra>,
     pub(crate) evidence_writer: Arc<EvidenceWriter>,
+    pub(crate) evidence_finalizer: Arc<EvidenceFinalizer>,
     #[cfg(test)]
     pub(crate) test_persisted_sink: Arc<TestRequestRecordPersistedSinkHub>,
     pub catalog: Arc<CatalogService>,
@@ -129,10 +154,19 @@ pub struct AppState {
     pub manager_auth_browser_origin: Option<String>,
     pub base_path: String,
     pub max_body_size: usize,
+    #[cfg(test)]
+    pub(crate) request_artifact_config: RequestArtifactConfig,
+    #[cfg(test)]
+    pub(crate) local_artifact_root: Arc<LocalArtifactRoot>,
+    pub(crate) artifact_writer: Arc<ArtifactWriter>,
+    pub(crate) artifact_reader: Arc<ArtifactReader>,
+    pub(crate) artifact_reconciler: Arc<ArtifactReconciler>,
     pub timezone: Option<String>,
     pub(crate) persistence_workers: Arc<PersistenceWorkers>,
     #[cfg(test)]
     pub(crate) _test_database: Option<TestDatabase>,
+    #[cfg(test)]
+    pub(crate) _test_artifact_temp_dir: Arc<tempfile::TempDir>,
 }
 
 impl AppState {
@@ -161,7 +195,7 @@ impl AppState {
     async fn try_new_with_database(
         database: Arc<DatabaseRuntime>,
         #[cfg(test)] test_database: Option<TestDatabase>,
-    ) -> Result<Self, RuntimeStateBackendError> {
+    ) -> Result<Self, AppStateInitializationError> {
         #[cfg(test)]
         let force_memory_cache = test_database.is_some();
         #[cfg(not(test))]
@@ -169,13 +203,66 @@ impl AppState {
         let force_memory_runtime_state = force_memory_cache;
         let config = CONFIG.clone();
         #[cfg(test)]
-        let config = {
+        let mut config = {
             let mut config = config;
             if test_database.is_some() {
                 config.manager_auth.browser_origin = Some("http://127.0.0.1:29528".to_string());
             }
             config
         };
+
+        #[cfg(test)]
+        let test_artifact_temp_dir = Arc::new(
+            tempfile::tempdir().expect("test Local Artifact Root directory should create"),
+        );
+        #[cfg(test)]
+        {
+            config.request_artifact.local_root =
+                Some(test_artifact_temp_dir.path().join("artifacts"));
+        }
+        let local_root_path = config
+            .request_artifact
+            .local_root
+            .clone()
+            .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?;
+        #[cfg(test)]
+        let local_root_policy = LocalArtifactRootPolicy::new(
+            local_root_path,
+            test_artifact_temp_dir.path().join("data"),
+            test_artifact_temp_dir.path().join("config"),
+            test_artifact_temp_dir.path().join("db"),
+            test_artifact_temp_dir.path().join("repo"),
+            Some(test_artifact_temp_dir.path().join("home")),
+        );
+        #[cfg(not(test))]
+        let local_root_policy = LocalArtifactRootPolicy::for_current_process(
+            local_root_path,
+            CONFIG_PATHS
+                .persistence
+                .data_dir
+                .clone()
+                .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?,
+            CONFIG_PATHS.persistence.config_dir.clone(),
+            CONFIG_PATHS.persistence.db_dir.clone(),
+        );
+        let local_artifact_root = Arc::new(LocalArtifactRoot::bootstrap(&local_root_policy)?);
+        let artifact_writer = Arc::new(
+            ArtifactWriter::start(
+                Arc::clone(&local_artifact_root),
+                config.request_artifact.clone(),
+            )
+            .await,
+        );
+        let artifact_reader = Arc::new(ArtifactReader::new(
+            Arc::clone(&database),
+            Arc::clone(&artifact_writer),
+        ));
+        let artifact_reconciler = Arc::new(ArtifactReconciler::new(
+            Arc::clone(&database),
+            Arc::clone(&artifact_writer),
+            Arc::clone(&local_artifact_root),
+            &config.request_artifact,
+        )?);
 
         let metrics = Arc::new(MetricsService::new(
             Arc::clone(&database),
@@ -192,6 +279,10 @@ impl AppState {
             Arc::clone(&database),
             config.evidence_writer.clone(),
             writer_sink,
+        ));
+        let evidence_finalizer = Arc::new(EvidenceFinalizer::new(
+            Arc::clone(&evidence_writer),
+            evidence_finalization_capacity(&config),
         ));
         let infra = Arc::new(
             AppInfra::new_with_config(
@@ -226,6 +317,7 @@ impl AppState {
             database,
             infra,
             evidence_writer,
+            evidence_finalizer,
             #[cfg(test)]
             test_persisted_sink,
             catalog,
@@ -239,14 +331,24 @@ impl AppState {
             manager_auth_browser_origin: config.manager_auth.browser_origin.clone(),
             base_path: config.base_path.clone(),
             max_body_size: config.max_body_size,
+            #[cfg(test)]
+            request_artifact_config: config.request_artifact.clone(),
+            #[cfg(test)]
+            local_artifact_root,
+            artifact_writer,
+            artifact_reader,
+            artifact_reconciler,
             timezone: config.timezone.clone(),
             persistence_workers: Arc::new(PersistenceWorkers::new()),
             #[cfg(test)]
             _test_database: test_database,
+            #[cfg(test)]
+            _test_artifact_temp_dir: test_artifact_temp_dir,
         })
     }
 
     pub async fn flush_request_records(&self) {
+        self.evidence_finalizer.flush().await;
         let _ = self.evidence_writer.flush().await;
     }
 
@@ -277,12 +379,42 @@ impl AppState {
 
         crate::info_event!(
             "persistence.shutdown_phase_started",
+            phase = "request_artifact_drain",
+        );
+        self.artifact_writer.close_and_drain().await;
+        crate::info_event!(
+            "persistence.shutdown_phase_completed",
+            phase = "request_artifact_drain",
+        );
+
+        crate::info_event!(
+            "persistence.shutdown_phase_started",
+            phase = "request_evidence_finalization",
+        );
+        self.evidence_finalizer.close_and_drain().await;
+        crate::info_event!(
+            "persistence.shutdown_phase_completed",
+            phase = "request_evidence_finalization",
+        );
+
+        crate::info_event!(
+            "persistence.shutdown_phase_started",
             phase = "request_record_drain",
         );
         self.evidence_writer.close_and_drain().await;
         crate::info_event!(
             "persistence.shutdown_phase_completed",
             phase = "request_record_drain",
+        );
+
+        crate::info_event!(
+            "persistence.shutdown_phase_started",
+            phase = "request_artifact_reconciler",
+        );
+        self.artifact_reconciler.shutdown().await;
+        crate::info_event!(
+            "persistence.shutdown_phase_completed",
+            phase = "request_artifact_reconciler",
         );
 
         crate::info_event!(
@@ -322,6 +454,7 @@ impl AppState {
         if !self.persistence_workers.start_once() {
             return;
         }
+        self.artifact_reconciler.start();
         self.spawn_metrics_reconciliation_worker();
         self.spawn_manager_session_cleanup_worker();
     }
@@ -404,6 +537,16 @@ impl AppState {
     }
 }
 
+fn evidence_finalization_capacity(config: &crate::config::FinalConfig) -> usize {
+    config
+        .request_artifact
+        .queue_capacity
+        .saturating_add(config.request_artifact.worker_concurrency)
+        .saturating_add(config.evidence_writer.queue_capacity)
+        .saturating_add(config.evidence_writer.max_admission_waiters)
+        .max(1)
+}
+
 #[derive(Debug, Error)]
 pub enum AppStoreError {
     #[error("Resource not found: {0}")]
@@ -463,7 +606,7 @@ mod tests {
     use std::time::Duration;
 
     use super::super::admin::AdminServices;
-    use super::{AppState, PersistenceWorkers};
+    use super::{AppState, PersistenceWorkers, evidence_finalization_capacity};
     use crate::config::{CONFIG, RuntimeStateBackendType};
     use crate::database::TestDatabase;
     use crate::database::manager_auth_instance::ManagerAuthInstance;
@@ -471,7 +614,8 @@ mod tests {
     use crate::service::infra::AppInfra;
     use crate::service::metrics::MetricsService;
     use crate::service::request_evidence::{
-        EvidenceWriter, RequestRecordPersistedSink, TestRequestRecordPersistedSinkHub,
+        EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink,
+        TestRequestRecordPersistedSinkHub,
     };
     use crate::service::runtime::{ProviderKeySelector, RuntimeStateBackendBundle};
     use crate::service::secret_encryption::SecretEncryptionService;
@@ -482,7 +626,42 @@ mod tests {
         let test_db_context = TestDatabase::new_sqlite_default("app-state-unit.sqlite").await;
         let database = test_db_context.runtime();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&database), true).await);
-        let config = CONFIG.clone();
+        let mut config = CONFIG.clone();
+        let test_artifact_temp_dir = Arc::new(tempfile::tempdir().unwrap());
+        config.request_artifact.local_root = Some(test_artifact_temp_dir.path().join("artifacts"));
+        let local_artifact_root = Arc::new(
+            crate::service::artifact::local::LocalArtifactRoot::bootstrap(
+                &crate::service::artifact::local::LocalArtifactRootPolicy::new(
+                    config.request_artifact.local_root.clone().unwrap(),
+                    test_artifact_temp_dir.path().join("data"),
+                    test_artifact_temp_dir.path().join("config"),
+                    test_artifact_temp_dir.path().join("db"),
+                    test_artifact_temp_dir.path().join("repo"),
+                    None,
+                ),
+            )
+            .unwrap(),
+        );
+        let artifact_writer = Arc::new(
+            crate::service::artifact::ArtifactWriter::start(
+                Arc::clone(&local_artifact_root),
+                config.request_artifact.clone(),
+            )
+            .await,
+        );
+        let artifact_reader = Arc::new(crate::service::artifact::ArtifactReader::new(
+            Arc::clone(&database),
+            Arc::clone(&artifact_writer),
+        ));
+        let artifact_reconciler = Arc::new(
+            crate::service::artifact::ArtifactReconciler::new(
+                Arc::clone(&database),
+                Arc::clone(&artifact_writer),
+                Arc::clone(&local_artifact_root),
+                &config.request_artifact,
+            )
+            .unwrap(),
+        );
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
             &config.secret_encryption,
         ));
@@ -497,6 +676,10 @@ mod tests {
             Arc::clone(&database),
             config.evidence_writer.clone(),
             writer_sink,
+        ));
+        let evidence_finalizer = Arc::new(EvidenceFinalizer::new(
+            Arc::clone(&evidence_writer),
+            evidence_finalization_capacity(&config),
         ));
         let infra = Arc::new(
             AppInfra::new_with_config(
@@ -523,6 +706,7 @@ mod tests {
             database,
             infra,
             evidence_writer,
+            evidence_finalizer,
             test_persisted_sink,
             catalog,
             admin,
@@ -535,9 +719,15 @@ mod tests {
             manager_auth_browser_origin: config.manager_auth.browser_origin.clone(),
             base_path: config.base_path.clone(),
             max_body_size: config.max_body_size,
+            request_artifact_config: config.request_artifact.clone(),
+            local_artifact_root,
+            artifact_writer,
+            artifact_reader,
+            artifact_reconciler,
             timezone: config.timezone,
             persistence_workers: Arc::new(super::PersistenceWorkers::new()),
             _test_database: Some(test_db_context),
+            _test_artifact_temp_dir: test_artifact_temp_dir,
         }
     }
 
@@ -546,7 +736,23 @@ mod tests {
         let app_state = test_app_state().await;
 
         assert_eq!(Arc::strong_count(&app_state.infra), 1);
-        assert_eq!(Arc::strong_count(&app_state.evidence_writer), 1);
+        assert_eq!(Arc::strong_count(&app_state.evidence_writer), 2);
+        assert_eq!(Arc::strong_count(&app_state.evidence_finalizer), 1);
+        assert!(
+            app_state
+                .request_artifact_config
+                .local_root
+                .as_deref()
+                .is_some_and(std::path::Path::is_absolute)
+        );
+        assert_eq!(app_state.local_artifact_root.unknown_root_entries(), 0);
+        assert!(matches!(
+            app_state.artifact_writer.runtime_snapshot().lifecycle,
+            crate::service::artifact::ArtifactRuntimeLifecycle::Open
+                | crate::service::artifact::ArtifactRuntimeLifecycle::Degraded
+        ));
+        assert_eq!(Arc::strong_count(&app_state.artifact_reader), 1);
+        assert_eq!(Arc::strong_count(&app_state.artifact_reconciler), 1);
         assert_eq!(
             app_state.evidence_writer.snapshot().lifecycle,
             crate::service::request_evidence::EvidenceWriterLifecycle::Open
@@ -745,6 +951,13 @@ mod tests {
             crate::service::request_evidence::EvidenceWriterLifecycle::Closed
         );
         assert!(evidence.last_drain_report.is_some());
+        let finalization = app_state.evidence_finalizer.snapshot();
+        assert!(!finalization.accepting);
+        assert_eq!(finalization.active, 0);
+        assert_eq!(
+            app_state.artifact_writer.runtime_snapshot().lifecycle,
+            crate::service::artifact::ArtifactRuntimeLifecycle::Closed
+        );
         assert!(app_state.database.snapshot().shutting_down);
         assert!(matches!(
             app_state.database.readiness_probe().await,

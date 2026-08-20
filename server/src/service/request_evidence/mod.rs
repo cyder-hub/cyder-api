@@ -2,6 +2,7 @@
 
 pub(crate) mod diagnostic;
 pub(crate) mod envelope;
+pub(crate) mod finalizer;
 pub(crate) mod handle;
 pub(crate) mod normalization;
 pub(crate) mod status;
@@ -11,6 +12,7 @@ pub(crate) mod writer;
 
 pub(crate) use diagnostic::*;
 pub(crate) use envelope::*;
+pub(crate) use finalizer::*;
 pub(crate) use handle::*;
 pub(crate) use normalization::normalize_url;
 pub(crate) use status::*;

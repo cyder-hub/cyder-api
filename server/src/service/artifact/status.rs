@@ -1,0 +1,73 @@
+use std::collections::BTreeMap;
+
+use super::ArtifactFailureCodeV1;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ArtifactRuntimeLifecycle {
+    #[default]
+    Starting,
+    Open,
+    Degraded,
+    Draining,
+    Closed,
+}
+
+/// Low-cardinality, process-local Artifact runtime state.
+///
+/// The snapshot intentionally cannot carry request ids, object keys, hashes,
+/// payload bytes, or absolute paths.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ArtifactRuntimeSnapshot {
+    pub(crate) lifecycle: ArtifactRuntimeLifecycle,
+    pub(crate) accepting: bool,
+    pub(crate) queue_capacity: usize,
+    pub(crate) queue_depth: usize,
+    pub(crate) queue_high_water: usize,
+    pub(crate) max_buffered_plaintext_bytes: usize,
+    pub(crate) buffered_plaintext_bytes: usize,
+    pub(crate) buffered_plaintext_high_water: usize,
+    pub(crate) in_flight: usize,
+    pub(crate) in_flight_high_water: usize,
+    pub(crate) success_total: u64,
+    pub(crate) failure_total: u64,
+    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCodeV1, u64>,
+    pub(crate) disk_reserved_bytes: u64,
+    pub(crate) disk_reserved_high_water: u64,
+    pub(crate) disk_free_bytes: Option<u64>,
+    pub(crate) disk_free_threshold_bytes: u64,
+    pub(crate) last_success_at: Option<i64>,
+    pub(crate) last_error_at: Option<i64>,
+    pub(crate) last_recovery_at: Option<i64>,
+    pub(crate) reconcile_passes: u64,
+    pub(crate) reconcile_cursor_generation: u64,
+    pub(crate) reconcile_last_run_at: Option<i64>,
+    pub(crate) reconcile_examined: u64,
+    pub(crate) reconcile_deleted: u64,
+    pub(crate) reconcile_missing: u64,
+    pub(crate) reconcile_corrupt: u64,
+    pub(crate) reconcile_errors: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_snapshot_contains_only_low_cardinality_operational_fields() {
+        let mut snapshot = ArtifactRuntimeSnapshot {
+            lifecycle: ArtifactRuntimeLifecycle::Degraded,
+            accepting: false,
+            queue_capacity: 256,
+            ..ArtifactRuntimeSnapshot::default()
+        };
+        snapshot
+            .failures_by_reason
+            .insert(ArtifactFailureCodeV1::DiskReserveExhausted, 2);
+
+        let debug = format!("{snapshot:?}");
+        assert!(debug.contains("DiskReserveExhausted"));
+        for forbidden in ["request_id", "object_key", "sha256", "local_root"] {
+            assert!(!debug.contains(forbidden));
+        }
+    }
+}

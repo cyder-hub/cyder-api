@@ -770,7 +770,10 @@ mod tests {
         assert_eq!(governance.monthly_billed_amounts[0].amount_nanos, 37);
 
         let report = writer.close_and_drain().await;
-        assert_eq!(report.inserted, 2);
-        assert_eq!(report.gaps, 1);
+        assert_eq!(
+            report.inserted, 3,
+            "supervised finalization must survive cancellation of the response owner"
+        );
+        assert_eq!(report.gaps, 0);
     }
 }

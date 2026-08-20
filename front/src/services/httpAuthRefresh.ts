@@ -23,7 +23,10 @@ export interface HttpAuthRefreshError {
   config?: RetriableHttpRequest;
   response?: {
     status?: number;
-    data?: { code?: unknown };
+    data?: unknown;
+    headers?:
+      | Record<string, unknown>
+      | { get?: (name: string) => unknown };
   };
 }
 
@@ -41,6 +44,102 @@ export class ManagerAuthenticationRequiredError extends Error {
     super("manager authentication is required");
     this.name = "ManagerAuthenticationRequiredError";
   }
+}
+
+export const MAX_BINARY_MANAGER_ERROR_BYTES = 64 * 1024;
+
+export interface ManagerHttpErrorEnvelope {
+  code: number;
+  msg: string;
+}
+
+function responseHeader(error: HttpAuthRefreshError, name: string): string {
+  const headers = error.response?.headers;
+  if (!headers) return "";
+  if ("get" in headers && typeof headers.get === "function") {
+    const value = headers.get(name);
+    return typeof value === "string" ? value : "";
+  }
+  const entry = Object.entries(headers).find(
+    ([key]) => key.toLowerCase() === name.toLowerCase(),
+  );
+  return typeof entry?.[1] === "string" ? entry[1] : "";
+}
+
+function isJsonMediaType(value: string): boolean {
+  const mediaType = value.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return mediaType === "application/json" || mediaType.endsWith("+json");
+}
+
+async function boundedBinaryBytes(data: unknown): Promise<Uint8Array | null> {
+  if (data instanceof ArrayBuffer) {
+    if (data.byteLength > MAX_BINARY_MANAGER_ERROR_BYTES) return null;
+    return new Uint8Array(data);
+  }
+  if (ArrayBuffer.isView(data)) {
+    if (data.byteLength > MAX_BINARY_MANAGER_ERROR_BYTES) return null;
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  if (typeof Blob !== "undefined" && data instanceof Blob) {
+    if (data.size > MAX_BINARY_MANAGER_ERROR_BYTES) return null;
+    try {
+      return new Uint8Array(await data.arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function parseManagerErrorEnvelope(bytes: Uint8Array): ManagerHttpErrorEnvelope | null {
+  try {
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const value: unknown = JSON.parse(decoded);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const fields = Object.keys(value);
+    if (
+      fields.length !== 2 ||
+      !fields.includes("code") ||
+      !fields.includes("msg")
+    ) {
+      return null;
+    }
+    const envelope = value as { code?: unknown; msg?: unknown };
+    if (!Number.isInteger(envelope.code) || typeof envelope.msg !== "string") {
+      return null;
+    }
+    return { code: envelope.code as number, msg: envelope.msg };
+  } catch {
+    return null;
+  }
+}
+
+export async function hydrateBoundedManagerError(
+  error: HttpAuthRefreshError,
+): Promise<ManagerHttpErrorEnvelope | null> {
+  const data = error.response?.data;
+  if (
+    data &&
+    typeof data === "object" &&
+    !ArrayBuffer.isView(data) &&
+    !(data instanceof ArrayBuffer) &&
+    !(typeof Blob !== "undefined" && data instanceof Blob)
+  ) {
+    const envelope = data as { code?: unknown; msg?: unknown };
+    return Number.isInteger(envelope.code) && typeof envelope.msg === "string"
+      ? { code: envelope.code as number, msg: envelope.msg }
+      : null;
+  }
+  const blobType =
+    typeof Blob !== "undefined" && data instanceof Blob ? data.type : "";
+  if (!isJsonMediaType(responseHeader(error, "content-type") || blobType)) {
+    return null;
+  }
+  const bytes = await boundedBinaryBytes(data);
+  if (!bytes) return null;
+  const envelope = parseManagerErrorEnvelope(bytes);
+  if (envelope && error.response) error.response.data = envelope;
+  return envelope;
 }
 
 function setRequestHeader(
@@ -155,7 +254,8 @@ export function createHttpAuthRefreshHandler(
     error: HttpAuthRefreshError,
   ): Promise<unknown> {
     const originalRequest = error.config;
-    const code = authErrorCode(error);
+    const decodedError = await hydrateBoundedManagerError(error);
+    const code = decodedError?.code ?? authErrorCode(error);
 
     if (
       error.response?.status !== 401 ||

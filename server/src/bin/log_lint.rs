@@ -121,7 +121,7 @@ fn scan_builder_usage(root: &Path, path: &Path, contents: &str) -> Vec<LintViola
             "business code must not call event_message directly",
         ),
         (
-            ".field(",
+            "logger.field(",
             "business code must not use chained .field(...) logging",
         ),
     ] {
@@ -150,6 +150,43 @@ fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
                 path: path.to_path_buf(),
                 line: invocation.line,
                 reason: "raw payload logging pattern is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+
+        if contains_any(
+            &invocation.snippet,
+            &[
+                "request_body_sha256",
+                "request_body_hash",
+                "downstream_body_sha256",
+                "upstream_request_body_sha256",
+            ],
+        ) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "request Body hash logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+
+        if contains_any(
+            &invocation.snippet,
+            &[
+                "content_sha256 =",
+                "object_sha256 =",
+                "object_key =",
+                "artifact_path =",
+                "local_root =",
+                "staging_path =",
+                "final_path =",
+            ],
+        ) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "Artifact hash or locator logging is forbidden",
                 excerpt: compact_excerpt(&invocation.snippet),
             });
         }
@@ -701,6 +738,19 @@ mod tests {
             violations[1].reason,
             "business code must not use chained .field(...) logging"
         );
+
+        let debug_only = scan_builder_usage(
+            &root,
+            &path,
+            r#"
+            impl fmt::Debug for SafeValue {
+                fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.debug_struct("SafeValue").field("kind", &self.kind).finish()
+                }
+            }
+            "#,
+        );
+        assert!(debug_only.is_empty());
     }
 
     #[test]
@@ -731,6 +781,27 @@ mod tests {
                 .iter()
                 .any(|violation| violation.reason == "auth header/value logging is forbidden")
         );
+    }
+
+    #[test]
+    fn scan_log_invocations_rejects_request_body_hashes_and_artifact_locators() {
+        let path = PathBuf::from("sample.rs");
+        let contents = format!(
+            "{}\n{}\n{}",
+            concat!("debug", r#"!("parsed", request_body_sha256 = digest);"#),
+            concat!("info", r#"!("stored", object_key = key);"#),
+            concat!("warn", r#"!("failed", local_root = root);"#),
+        );
+
+        let violations = scan_log_invocations(&path, &contents);
+        assert_eq!(violations.len(), 3);
+        assert_eq!(
+            violations[0].reason,
+            "request Body hash logging is forbidden"
+        );
+        assert!(violations[1..].iter().all(|violation| {
+            violation.reason == "Artifact hash or locator logging is forbidden"
+        }));
     }
 
     #[test]

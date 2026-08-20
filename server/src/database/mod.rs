@@ -29,6 +29,7 @@ pub mod model;
 pub mod model_source_binding;
 pub mod provider;
 pub mod provider_runtime;
+pub mod request_artifact;
 pub mod request_diagnostic;
 pub mod request_patch;
 pub mod request_record;
@@ -51,6 +52,8 @@ mod r4_2_migration_tests;
 mod r4_3_migration_tests;
 #[cfg(test)]
 mod r4_4_migration_tests;
+#[cfg(test)]
+mod r4_5_migration_tests;
 
 pub enum DbType {
     Postgres,

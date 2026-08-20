@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use axum::{body::Body, http::HeaderMap, response::Response};
+use bytes::Bytes;
+use chrono::Utc;
 use serde_json::Value;
 
 use crate::{
@@ -33,6 +35,10 @@ use crate::{
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
         app_state::AppState,
+        artifact::{
+            ArtifactCaptureHandle, ArtifactCaptureRequestV1, ArtifactContentEncodingV1,
+            ArtifactContentTypeV1, ArtifactKindV1, ArtifactStore,
+        },
         cache::types::CacheApiKey,
         provider_credential::{
             ProviderCredentialError, ProviderCredentialSelectionOutcome,
@@ -49,6 +55,31 @@ use crate::{
         upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
     },
 };
+
+fn capture_upstream_request_artifact(
+    artifact_store: &dyn ArtifactStore,
+    request_id: crate::service::request_evidence::RequestRecordId,
+    final_body: &Bytes,
+) -> Option<ArtifactCaptureHandle> {
+    let capture_request = match ArtifactCaptureRequestV1::try_new(
+        request_id.as_str(),
+        ArtifactKindV1::UpstreamRequest,
+        ArtifactContentTypeV1::Json,
+        ArtifactContentEncodingV1::Identity,
+        final_body.clone(),
+        Utc::now().timestamp_millis().max(0),
+    ) {
+        Ok(request) => request,
+        Err(error) => {
+            crate::error_event!(
+                "artifact.upstream_capture_contract_invalid",
+                error = error.to_string(),
+            );
+            return None;
+        }
+    };
+    Some(artifact_store.capture(capture_request))
+}
 
 #[derive(Debug, Clone)]
 pub(in crate::proxy) enum RequestExecutionKind {
@@ -486,6 +517,19 @@ pub(in crate::proxy) async fn execute_request(
         upstream_request_recorded,
         "materialized upstream request facts must be recorded exactly once"
     );
+    if let Some(artifact_capture) = capture_upstream_request_artifact(
+        app_state.artifact_writer.as_ref(),
+        evidence_context.evidence.request_record_id(),
+        &materialized.final_body,
+    ) && !evidence_context
+        .evidence
+        .record_artifact_capture(ArtifactKindV1::UpstreamRequest, artifact_capture)
+    {
+        crate::error_event!(
+            "artifact.capture_slot_rejected",
+            artifact_kind = ArtifactKindV1::UpstreamRequest.as_str(),
+        );
+    }
 
     if let Err(error) = app_state
         .infra
@@ -650,18 +694,81 @@ pub(in crate::proxy) async fn execute_request(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
+    use bytes::Bytes;
+
     use super::{
-        provider_credential_proxy_error, provider_key_selection_error,
-        provider_key_selection_failure, provider_key_selection_strategy,
+        capture_upstream_request_artifact, provider_credential_proxy_error,
+        provider_key_selection_error, provider_key_selection_failure,
+        provider_key_selection_strategy,
     };
     use crate::{
         proxy::{ExecutionStage, ProxyErrorCode},
         service::{
+            artifact::{
+                ArtifactCaptureHandle, ArtifactCaptureRequestPartsV1, ArtifactCaptureRequestV1,
+                ArtifactContentEncodingV1, ArtifactContentTypeV1, ArtifactFailureCodeV1,
+                ArtifactInitialManifestV1, ArtifactKindV1, ArtifactStore,
+                FailedArtifactManifestInputV1,
+            },
             provider_credential::ProviderCredentialError,
-            request_evidence::{ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1},
+            request_evidence::{
+                ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, RequestRecordId,
+            },
             runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
         },
     };
+
+    const REQUEST_ID: &str = "018f0f52-9f87-7d6b-bc11-493b7a1a4fb2";
+
+    #[derive(Default)]
+    struct RecordingArtifactStore {
+        capture: Mutex<Option<ArtifactCaptureRequestPartsV1>>,
+    }
+
+    impl ArtifactStore for RecordingArtifactStore {
+        fn capture(&self, request: ArtifactCaptureRequestV1) -> ArtifactCaptureHandle {
+            let parts = request.into_parts();
+            let manifest = ArtifactInitialManifestV1::try_failed(FailedArtifactManifestInputV1 {
+                request_id: parts.request_id.clone(),
+                artifact_kind: parts.artifact_kind,
+                failure_code: ArtifactFailureCodeV1::WriterUnavailable,
+                content_type: parts.content_type,
+                content_encoding: parts.content_encoding,
+                original_size_bytes: Some(parts.original_size_bytes),
+                captured_at: parts.captured_at,
+            })
+            .expect("recording manifest should be valid");
+            *self.capture.lock().unwrap() = Some(parts);
+            ArtifactCaptureHandle::ready(manifest)
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_capture_submits_the_same_reference_counted_transport_body() {
+        let store = RecordingArtifactStore::default();
+        let body = Bytes::from_static(br#"{"model":"upstream-model","messages":[]}"#);
+
+        let handle = capture_upstream_request_artifact(
+            &store,
+            RequestRecordId::parse(REQUEST_ID).unwrap(),
+            &body,
+        )
+        .expect("typed capture request should form");
+        let manifest = handle.resolve().await.unwrap();
+        let captured = store.capture.lock().unwrap().take().unwrap();
+
+        assert_eq!(captured.artifact_kind, ArtifactKindV1::UpstreamRequest);
+        assert_eq!(captured.content_type, ArtifactContentTypeV1::Json);
+        assert_eq!(
+            captured.content_encoding,
+            ArtifactContentEncodingV1::Identity
+        );
+        assert_eq!(captured.body, body);
+        assert_eq!(captured.body.as_ptr(), body.as_ptr());
+        assert_eq!(manifest.artifact_kind(), ArtifactKindV1::UpstreamRequest);
+    }
 
     #[test]
     fn credential_runtime_state_outage_is_a_server_error() {

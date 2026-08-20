@@ -310,6 +310,31 @@ diesel::table! {
 }
 
 diesel::table! {
+    use diesel::sql_types::{Int8, Nullable, Text};
+
+    request_artifact (request_record_id, artifact_kind) {
+        request_record_id -> Int8,
+        artifact_kind -> Text,
+        capture_outcome -> Text,
+        failure_code -> Nullable<Text>,
+        body_representation -> Text,
+        storage_format -> Nullable<Text>,
+        content_type -> Text,
+        content_encoding -> Text,
+        original_size_bytes -> Nullable<Int8>,
+        stored_size_bytes -> Nullable<Int8>,
+        content_sha256 -> Nullable<Text>,
+        object_sha256 -> Nullable<Text>,
+        storage_backend -> Nullable<Text>,
+        object_key -> Nullable<Text>,
+        object_state -> Text,
+        captured_at -> Int8,
+        object_state_updated_at -> Int8,
+        last_verified_at -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
     use diesel::sql_types::{Int4, Int8, Text};
 
     request_evidence_envelope_receipt (request_id) {
@@ -318,6 +343,7 @@ diesel::table! {
         schema_version -> Int4,
         content_sha256 -> Text,
         diagnostic_event_count -> Int4,
+        artifact_count -> Int4,
         persisted_at -> Int8,
     }
 }
@@ -716,6 +742,7 @@ diesel::joinable!(model_source_binding -> upstream_source (source_id));
 diesel::joinable!(manager_totp_recovery_code -> manager_credential (manager_id));
 diesel::joinable!(metric_ingested_request_record -> request_record (request_record_id));
 diesel::joinable!(provider_api_key -> provider (provider_id));
+diesel::joinable!(request_artifact -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic_acl -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_event -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic_governance -> request_diagnostic_event (event_id));
@@ -752,6 +779,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     model_source_binding,
     provider,
     provider_api_key,
+    request_artifact,
     request_diagnostic_acl,
     request_diagnostic_event,
     request_diagnostic_governance,

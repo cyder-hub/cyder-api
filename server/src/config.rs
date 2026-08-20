@@ -6,6 +6,7 @@ use std::{
     collections::HashSet,
     fmt,
     net::IpAddr,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
@@ -1181,6 +1182,249 @@ impl EvidenceWriterConfig {
     }
 }
 
+const fn default_request_artifact_queue_capacity() -> usize {
+    256
+}
+
+const fn default_request_artifact_worker_concurrency() -> usize {
+    2
+}
+
+const fn default_request_artifact_max_buffered_plaintext_bytes() -> usize {
+    512 * 1024 * 1024
+}
+
+const fn default_request_artifact_completion_timeout_seconds() -> u64 {
+    120
+}
+
+const fn default_request_artifact_shutdown_drain_timeout_seconds() -> u64 {
+    120
+}
+
+const fn default_request_artifact_orphan_grace_seconds() -> u64 {
+    3_600
+}
+
+const fn default_request_artifact_reconcile_interval_seconds() -> u64 {
+    300
+}
+
+const fn default_request_artifact_reconcile_batch_size() -> usize {
+    128
+}
+
+const fn default_request_artifact_min_free_bytes() -> u64 {
+    1024 * 1024 * 1024
+}
+
+const fn default_request_artifact_min_free_percent() -> u8 {
+    5
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RequestArtifactConfig {
+    #[serde(default)]
+    pub local_root: Option<PathBuf>,
+    #[serde(default = "default_request_artifact_queue_capacity")]
+    pub queue_capacity: usize,
+    #[serde(default = "default_request_artifact_worker_concurrency")]
+    pub worker_concurrency: usize,
+    #[serde(default = "default_request_artifact_max_buffered_plaintext_bytes")]
+    pub max_buffered_plaintext_bytes: usize,
+    #[serde(default = "default_request_artifact_completion_timeout_seconds")]
+    pub completion_timeout_seconds: u64,
+    #[serde(default = "default_request_artifact_shutdown_drain_timeout_seconds")]
+    pub shutdown_drain_timeout_seconds: u64,
+    #[serde(default = "default_request_artifact_orphan_grace_seconds")]
+    pub orphan_grace_seconds: u64,
+    #[serde(default = "default_request_artifact_reconcile_interval_seconds")]
+    pub reconcile_interval_seconds: u64,
+    #[serde(default = "default_request_artifact_reconcile_batch_size")]
+    pub reconcile_batch_size: usize,
+    #[serde(default = "default_request_artifact_min_free_bytes")]
+    pub min_free_bytes: u64,
+    #[serde(default = "default_request_artifact_min_free_percent")]
+    pub min_free_percent: u8,
+}
+
+impl Default for RequestArtifactConfig {
+    fn default() -> Self {
+        Self {
+            local_root: None,
+            queue_capacity: default_request_artifact_queue_capacity(),
+            worker_concurrency: default_request_artifact_worker_concurrency(),
+            max_buffered_plaintext_bytes: default_request_artifact_max_buffered_plaintext_bytes(),
+            completion_timeout_seconds: default_request_artifact_completion_timeout_seconds(),
+            shutdown_drain_timeout_seconds: default_request_artifact_shutdown_drain_timeout_seconds(
+            ),
+            orphan_grace_seconds: default_request_artifact_orphan_grace_seconds(),
+            reconcile_interval_seconds: default_request_artifact_reconcile_interval_seconds(),
+            reconcile_batch_size: default_request_artifact_reconcile_batch_size(),
+            min_free_bytes: default_request_artifact_min_free_bytes(),
+            min_free_percent: default_request_artifact_min_free_percent(),
+        }
+    }
+}
+
+impl fmt::Debug for RequestArtifactConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RequestArtifactConfig")
+            .field(
+                "local_root",
+                &self.local_root.as_ref().map(|_| "<configured>"),
+            )
+            .field("queue_capacity", &self.queue_capacity)
+            .field("worker_concurrency", &self.worker_concurrency)
+            .field(
+                "max_buffered_plaintext_bytes",
+                &self.max_buffered_plaintext_bytes,
+            )
+            .field(
+                "completion_timeout_seconds",
+                &self.completion_timeout_seconds,
+            )
+            .field(
+                "shutdown_drain_timeout_seconds",
+                &self.shutdown_drain_timeout_seconds,
+            )
+            .field("orphan_grace_seconds", &self.orphan_grace_seconds)
+            .field(
+                "reconcile_interval_seconds",
+                &self.reconcile_interval_seconds,
+            )
+            .field("reconcile_batch_size", &self.reconcile_batch_size)
+            .field("min_free_bytes", &self.min_free_bytes)
+            .field("min_free_percent", &self.min_free_percent)
+            .finish()
+    }
+}
+
+impl RequestArtifactConfig {
+    pub const MIN_BODY_SIZE_BYTES: usize = 1024 * 1024;
+    pub const MAX_BODY_SIZE_BYTES: usize = 512 * 1024 * 1024;
+    pub const MAX_QUEUE_CAPACITY: usize = 65_536;
+    pub const MAX_WORKER_CONCURRENCY: usize = 32;
+    pub const MAX_TIMEOUT_SECONDS: u64 = 3_600;
+    pub const MIN_ORPHAN_GRACE_SECONDS: u64 = 60;
+    pub const MAX_ORPHAN_GRACE_SECONDS: u64 = 604_800;
+    pub const MIN_RECONCILE_INTERVAL_SECONDS: u64 = 60;
+    pub const MAX_RECONCILE_INTERVAL_SECONDS: u64 = 3_600;
+    pub const MAX_RECONCILE_BATCH_SIZE: usize = 4_096;
+    pub const MAX_MIN_FREE_PERCENT: u8 = 50;
+
+    pub fn validate(&self, max_body_size: usize) -> Result<(), String> {
+        if let Some(local_root) = self.local_root.as_deref()
+            && !local_root.is_absolute()
+        {
+            return Err("request_artifact.local_root must be an absolute path".to_string());
+        }
+        if !(Self::MIN_BODY_SIZE_BYTES..=Self::MAX_BODY_SIZE_BYTES).contains(&max_body_size) {
+            return Err(format!(
+                "max_body_size must be in {}..={}",
+                Self::MIN_BODY_SIZE_BYTES,
+                Self::MAX_BODY_SIZE_BYTES
+            ));
+        }
+        if !(1..=Self::MAX_QUEUE_CAPACITY).contains(&self.queue_capacity) {
+            return Err(format!(
+                "request_artifact.queue_capacity must be in 1..={}",
+                Self::MAX_QUEUE_CAPACITY
+            ));
+        }
+        if !(1..=Self::MAX_WORKER_CONCURRENCY).contains(&self.worker_concurrency) {
+            return Err(format!(
+                "request_artifact.worker_concurrency must be in 1..={}",
+                Self::MAX_WORKER_CONCURRENCY
+            ));
+        }
+        if self.max_buffered_plaintext_bytes < max_body_size {
+            return Err(
+                "request_artifact.max_buffered_plaintext_bytes must be >= max_body_size"
+                    .to_string(),
+            );
+        }
+        for (field, value) in [
+            (
+                "completion_timeout_seconds",
+                self.completion_timeout_seconds,
+            ),
+            (
+                "shutdown_drain_timeout_seconds",
+                self.shutdown_drain_timeout_seconds,
+            ),
+        ] {
+            if !(1..=Self::MAX_TIMEOUT_SECONDS).contains(&value) {
+                return Err(format!(
+                    "request_artifact.{field} must be in 1..={}",
+                    Self::MAX_TIMEOUT_SECONDS
+                ));
+            }
+        }
+        if !(Self::MIN_ORPHAN_GRACE_SECONDS..=Self::MAX_ORPHAN_GRACE_SECONDS)
+            .contains(&self.orphan_grace_seconds)
+        {
+            return Err(format!(
+                "request_artifact.orphan_grace_seconds must be in {}..={}",
+                Self::MIN_ORPHAN_GRACE_SECONDS,
+                Self::MAX_ORPHAN_GRACE_SECONDS
+            ));
+        }
+        if !(Self::MIN_RECONCILE_INTERVAL_SECONDS..=Self::MAX_RECONCILE_INTERVAL_SECONDS)
+            .contains(&self.reconcile_interval_seconds)
+        {
+            return Err(format!(
+                "request_artifact.reconcile_interval_seconds must be in {}..={}",
+                Self::MIN_RECONCILE_INTERVAL_SECONDS,
+                Self::MAX_RECONCILE_INTERVAL_SECONDS
+            ));
+        }
+        if !(1..=Self::MAX_RECONCILE_BATCH_SIZE).contains(&self.reconcile_batch_size) {
+            return Err(format!(
+                "request_artifact.reconcile_batch_size must be in 1..={}",
+                Self::MAX_RECONCILE_BATCH_SIZE
+            ));
+        }
+        if self.min_free_bytes == 0 {
+            return Err("request_artifact.min_free_bytes must be positive".to_string());
+        }
+        if !(1..=Self::MAX_MIN_FREE_PERCENT).contains(&self.min_free_percent) {
+            return Err(format!(
+                "request_artifact.min_free_percent must be in 1..={}",
+                Self::MAX_MIN_FREE_PERCENT
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_local_root(&mut self, data_dir: &Path) -> Result<(), String> {
+        if !data_dir.is_absolute() {
+            return Err("resolved data directory must be absolute".to_string());
+        }
+        if self.local_root.is_none() {
+            self.local_root = Some(data_dir.join("artifacts"));
+        }
+        Ok(())
+    }
+
+    pub fn completion_timeout(&self) -> Duration {
+        Duration::from_secs(self.completion_timeout_seconds)
+    }
+
+    pub fn shutdown_drain_timeout(&self) -> Duration {
+        Duration::from_secs(self.shutdown_drain_timeout_seconds)
+    }
+
+    pub fn orphan_grace(&self) -> Duration {
+        Duration::from_secs(self.orphan_grace_seconds)
+    }
+
+    pub fn reconcile_interval(&self) -> Duration {
+        Duration::from_secs(self.reconcile_interval_seconds)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MetricsConfig {
     #[serde(default = "default_metrics_enabled")]
@@ -1286,6 +1530,8 @@ pub struct FinalConfig {
     pub metrics: MetricsConfig,
     #[serde(default)]
     pub evidence_writer: EvidenceWriterConfig,
+    #[serde(default)]
+    pub request_artifact: RequestArtifactConfig,
     pub db_pool_size: u32,
     #[serde(default)]
     pub database_io: DatabaseIoConfig,
@@ -1340,6 +1586,10 @@ impl FinalConfig {
         } else {
             Err(errors.join("; "))
         }
+    }
+
+    pub fn validate_request_artifact(&self) -> Result<(), String> {
+        self.request_artifact.validate(self.max_body_size)
     }
 }
 
@@ -1465,11 +1715,13 @@ impl fmt::Display for ConfigInitError {
 impl std::error::Error for ConfigInitError {}
 
 pub fn load_bootstrapped_config() -> Result<FinalConfig, ConfigInitError> {
-    let paths = paths::ConfigPaths::for_current_build();
-    persistence::bootstrap_config_paths(&paths).map_err(ConfigInitError::Bootstrap)?;
-    loader::load_effective_config(&paths, loader::ConfigLoadOptions::default())
+    persistence::bootstrap_config_paths(&CONFIG_PATHS).map_err(ConfigInitError::Bootstrap)?;
+    loader::load_effective_config(&CONFIG_PATHS, loader::ConfigLoadOptions::default())
         .map_err(ConfigInitError::Load)
 }
+
+pub static CONFIG_PATHS: LazyLock<paths::ConfigPaths> =
+    LazyLock::new(paths::ConfigPaths::for_current_build);
 
 pub static CONFIG: LazyLock<FinalConfig> = LazyLock::new(|| {
     load_bootstrapped_config()
@@ -1489,6 +1741,7 @@ pub(crate) fn programmatic_default_config() -> FinalConfig {
         max_body_size: 100 * 1024 * 1024, // 100MB
         metrics: MetricsConfig::default(),
         evidence_writer: EvidenceWriterConfig::default(),
+        request_artifact: RequestArtifactConfig::default(),
         db_pool_size: 5,
         database_io: DatabaseIoConfig::default(),
         redis: None,
@@ -1512,8 +1765,18 @@ pub(crate) fn programmatic_default_config_for_paths(paths: &paths::ConfigPaths) 
     config
 }
 
-pub(crate) fn finalize_loaded_config(final_config: FinalConfig) -> FinalConfig {
-    final_config
+pub(crate) fn finalize_loaded_config(
+    mut final_config: FinalConfig,
+    paths: &paths::ConfigPaths,
+) -> Result<FinalConfig, String> {
+    let data_dir = paths
+        .persistence
+        .data_dir
+        .as_deref()
+        .ok_or_else(|| "resolved data directory is unavailable".to_string())?;
+    final_config.request_artifact.resolve_local_root(data_dir)?;
+    final_config.validate_request_artifact()?;
+    Ok(final_config)
 }
 
 #[cfg(test)]

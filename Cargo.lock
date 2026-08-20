@@ -621,6 +621,7 @@ dependencies = [
  "redis",
  "reqwest",
  "rfc7239",
+ "rustix",
  "serde",
  "serde_json",
  "serde_urlencoded",

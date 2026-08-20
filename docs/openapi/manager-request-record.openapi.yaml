@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager RequestRecord Living Contract
-  version: 1.0.0-pre.1
-  description: Immutable RequestRecord overview and bounded typed diagnostic timeline for the single-manager gateway.
+  version: 1.0.0-pre.2
+  description: Immutable RequestRecord overview, bounded typed diagnostic timeline, and safe typed request Artifact access for the single-manager gateway.
 servers:
   - url: /
 security:
@@ -10,6 +10,7 @@ security:
 x-cyder-default-cache-control: no-store
 x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
 x-cyder-diagnostics-event-limit: 128
+x-cyder-artifact-integrity-tail-bytes: 65536
 paths:
   /ai/manager/api/request-records:
     get:
@@ -91,6 +92,73 @@ paths:
         "404": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/request-records/{request_id}/artifacts:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    get:
+      operationId: listRequestRecordArtifacts
+      description: Returns zero to two typed request Artifact metadata entries in downstream-request then upstream-request order. Object keys, paths, database identities, and body bytes are never returned. No query parameters are accepted.
+      x-cyder-error-codes: [1001, 1302, 1309, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200":
+          description: Request Artifact schema v1 metadata. An empty array is authoritative for a RequestRecord with no formed Artifact stages.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/NoStore" }
+            X-Content-Type-Options: { $ref: "#/components/headers/NoSniff" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RequestArtifactListEnvelope" }
+        "400": { $ref: "#/components/responses/ArtifactError" }
+        "401": { $ref: "#/components/responses/ArtifactError" }
+        "404": { $ref: "#/components/responses/ArtifactError" }
+        "503": { $ref: "#/components/responses/ArtifactError" }
+  /ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+      - $ref: "#/components/parameters/ArtifactKind"
+    get:
+      operationId: getRequestRecordArtifactContent
+      description: Streams the complete typed request Artifact through the ordinary Manager Session boundary. Stored gzip is selected only by Accept-Encoding and never represents the original request Content-Encoding. Range and all query parameters are rejected. The final 64 KiB-or-smaller chunk is withheld until size, hash, gzip CRC, and decoded-size validation succeeds. If first-read corruption is discovered after the 200 response starts, that tail is discarded and the stream terminates incomplete; the lifecycle is then CORRUPT and subsequent reads return the structured 1306/409 error before headers are committed.
+      x-cyder-error-codes: [1001, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1431, 1432, 1433, 1434, 1435, 1436]
+      x-cyder-first-corrupt-read: incomplete-200-then-future-1306
+      parameters:
+        - name: Accept-Encoding
+          in: header
+          required: false
+          description: Explicit gzip;q>0, or an applicable wildcard, selects the stored gzip object. Otherwise identity streams the decoded object when acceptable.
+          schema: { type: string }
+        - name: Range
+          in: header
+          required: false
+          description: Unsupported. Any supplied Range value returns 1308/416.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Complete binary stream, except that newly discovered end-of-stream corruption terminates this first response incomplete as documented above.
+          headers:
+            Cache-Control: { $ref: "#/components/headers/NoStore" }
+            X-Content-Type-Options: { $ref: "#/components/headers/NoSniff" }
+            Vary: { $ref: "#/components/headers/VaryAcceptEncoding" }
+            Accept-Ranges: { $ref: "#/components/headers/NoRanges" }
+            Content-Disposition: { $ref: "#/components/headers/ArtifactAttachment" }
+            Content-Length: { $ref: "#/components/headers/ArtifactContentLength" }
+            Content-Encoding:
+              description: Present as gzip only when the stored gzip representation is selected; absent for identity. It never replays the original request Content-Encoding.
+              schema: { type: string, const: gzip }
+          content:
+            application/json:
+              schema: { type: string, format: binary }
+            text/plain:
+              schema: { type: string, format: binary }
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/ArtifactError" }
+        "401": { $ref: "#/components/responses/ArtifactError" }
+        "404": { $ref: "#/components/responses/ArtifactError" }
+        "406": { $ref: "#/components/responses/ArtifactError" }
+        "409": { $ref: "#/components/responses/ArtifactError" }
+        "416": { $ref: "#/components/responses/ArtifactError" }
+        "503": { $ref: "#/components/responses/ArtifactError" }
 components:
   securitySchemes:
     managerAccessToken:
@@ -100,12 +168,29 @@ components:
   headers:
     NoStore:
       schema: { type: string, const: no-store }
+    NoSniff:
+      schema: { type: string, const: nosniff }
+    VaryAcceptEncoding:
+      schema: { type: string, const: Accept-Encoding }
+    NoRanges:
+      schema: { type: string, const: none }
+    ArtifactAttachment:
+      description: ASCII-only attachment filename derived solely from the canonical Request ID, typed Artifact kind, and safe media extension.
+      schema: { type: string, pattern: '^attachment; filename="cyder-[0-9a-f-]+-(downstream-request|upstream-request)\.(json|txt|bin)"$' }
+    ArtifactContentLength:
+      description: Stored size for gzip transfer or original size for identity transfer.
+      schema: { type: integer, format: int64, minimum: 0 }
   parameters:
     RequestId:
       name: request_id
       in: path
       required: true
       schema: { $ref: "#/components/schemas/RequestId" }
+    ArtifactKind:
+      name: artifact_kind
+      in: path
+      required: true
+      schema: { type: string, enum: [downstream-request, upstream-request] }
   responses:
     ManagerError:
       description: Manager authentication, validation, not-found, database, or fail-closed reconstruction error.
@@ -113,6 +198,14 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ManagerError" }
+    ArtifactError:
+      description: Numeric Manager authentication or request Artifact error. No object key, path, raw database error, or I/O error is exposed.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+        X-Content-Type-Options: { $ref: "#/components/headers/NoSniff" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ArtifactError" }
   schemas:
     RequestId:
       type: string
@@ -125,6 +218,71 @@ components:
       properties:
         code: { type: integer }
         msg: { type: string }
+    ArtifactError:
+      type: object
+      additionalProperties: false
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          enum: [1001, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1431, 1432, 1433, 1434, 1435, 1436]
+        msg: { type: string }
+    RequestArtifactListEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/RequestArtifactList" }
+    RequestArtifactList:
+      type: object
+      additionalProperties: false
+      required: [artifact_schema_version, request_id, artifacts]
+      properties:
+        artifact_schema_version: { type: integer, const: 1 }
+        request_id: { $ref: "#/components/schemas/RequestId" }
+        artifacts:
+          type: array
+          minItems: 0
+          maxItems: 2
+          description: Canonically ordered DOWNSTREAM_REQUEST then UPSTREAM_REQUEST entries.
+          items: { $ref: "#/components/schemas/RequestArtifactMetadata" }
+    RequestArtifactMetadata:
+      type: object
+      additionalProperties: false
+      required: [artifact_kind, capture_outcome, failure_code, body_representation, storage_format, content_type, content_encoding, original_size_bytes, stored_size_bytes, content_sha256, object_sha256, storage_backend, object_state, captured_at, object_state_updated_at, last_verified_at]
+      properties:
+        artifact_kind: { type: string, enum: [DOWNSTREAM_REQUEST, UPSTREAM_REQUEST] }
+        capture_outcome: { type: string, enum: [COMPLETE, FAILED] }
+        failure_code:
+          oneOf:
+            - type: string
+              enum: [BODY_READ_FAILED, BODY_LIMIT_EXCEEDED, ITEM_CAPACITY_EXHAUSTED, BYTE_CAPACITY_EXHAUSTED, DISK_RESERVE_EXHAUSTED, WRITER_UNAVAILABLE, COMPRESSION_FAILED, OBJECT_WRITE_FAILED, OBJECT_FINALIZE_FAILED, OBJECT_CONFLICT, COMPLETION_TIMEOUT, SHUTDOWN_INTERRUPTED]
+            - type: "null"
+        body_representation: { type: string, const: EXACT_APPLICATION_BODY_V1 }
+        storage_format:
+          oneOf: [{ type: string, const: GZIP_V1 }, { type: "null" }]
+        content_type: { type: string, enum: [JSON, TEXT, BINARY, UNKNOWN] }
+        content_encoding: { type: string, enum: [IDENTITY, GZIP, OTHER] }
+        original_size_bytes: { type: [integer, "null"], format: int64, minimum: 0 }
+        stored_size_bytes: { type: [integer, "null"], format: int64, minimum: 1 }
+        content_sha256:
+          oneOf:
+            - { $ref: "#/components/schemas/Sha256" }
+            - type: "null"
+        object_sha256:
+          oneOf:
+            - { $ref: "#/components/schemas/Sha256" }
+            - type: "null"
+        storage_backend:
+          oneOf: [{ type: string, const: LOCAL }, { type: "null" }]
+        object_state: { type: string, enum: [PRESENT, NOT_CREATED, MISSING, CORRUPT] }
+        captured_at: { type: integer, format: int64, minimum: 0 }
+        object_state_updated_at: { type: integer, format: int64, minimum: 0 }
+        last_verified_at: { type: [integer, "null"], format: int64, minimum: 0 }
+    Sha256:
+      type: string
+      pattern: "^[0-9a-f]{64}$"
     RequestOperation: { type: string, enum: [GENERATION, EMBEDDING, RERANK, COUNT_TOKENS, MODELS_LIST] }
     RequestRecordStatus: { type: string, enum: [SUCCESS, ERROR, CANCELLED] }
     RequestStreamMode: { type: string, enum: [STREAMING, NON_STREAMING, UNKNOWN] }

@@ -576,6 +576,7 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_r318_executable_evidence(&evidence)?;
     validate_r319_executable_evidence(&evidence)?;
     validate_r44_executable_evidence(&evidence)?;
+    validate_r45_executable_evidence(&evidence)?;
     validate_downstream_error_contracts(&matrix.downstream_error_contracts, &evidence)?;
     validate_transform_runtime_contract(&matrix.transform_runtime_contract, &evidence)?;
     validate_upstream_source_contract(&matrix.upstream_source_contract, &evidence)?;
@@ -1234,7 +1235,7 @@ const REQUIRED_R44_EXECUTABLE_EVIDENCE: [(&str, &str); 12] = [
     ),
     (
         "r4-4-envelope-transaction",
-        "database::request_record::tests::postgres_v3_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-4-writer-runtime",
@@ -1274,6 +1275,79 @@ fn validate_r44_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Resu
         if item.kind != EvidenceKind::Test || item.reference != reference {
             return Err(format!(
                 "R4.4 evidence '{id}' must reference stable automated test '{reference}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const REQUIRED_R45_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
+    (
+        "r4-5-artifact-config",
+        "config::loader::tests::request_artifact_defaults_yaml_and_resolved_root_match_the_contract",
+    ),
+    (
+        "r4-5-sqlite-migration",
+        "database::r4_5_migration_tests::sqlite_r45_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-5-postgres-migration",
+        "database::r4_5_migration_tests::postgres_r45_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-5-envelope-artifact-transaction",
+        "database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract",
+    ),
+    (
+        "r4-5-local-path-safety",
+        "service::artifact::local::root::tests::production_local_adapter_uses_only_safe_rustix_path_primitives",
+    ),
+    (
+        "r4-5-writer-resource-boundary",
+        "service::artifact::writer::tests::item_and_plaintext_admission_are_immediate_bounded_and_raii_released",
+    ),
+    (
+        "r4-5-reader-integrity",
+        "service::artifact::reader::tests::same_size_hash_corruption_withholds_tail_marks_corrupt_and_next_open_is_stable",
+    ),
+    (
+        "r4-5-orphan-reconciliation",
+        "service::artifact::reconciler::tests::finalized_orphan_is_deleted_only_after_database_confirms_absence",
+    ),
+    (
+        "r4-5-four-wire-request-artifacts",
+        "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell",
+    ),
+    (
+        "r4-5-terminal-finalization",
+        "service::request_evidence::handle::tests::terminal_hook_and_response_finish_before_ordered_artifact_finalization",
+    ),
+    (
+        "r4-5-manager-artifact-metadata",
+        "controller::request_record::tests::artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_body",
+    ),
+    (
+        "r4-5-manager-artifact-content",
+        "controller::request_record::tests::artifact_content_maps_all_preflight_failures_to_numeric_safe_errors",
+    ),
+    (
+        "r4-5-record-payload-workbench",
+        "node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs",
+    ),
+    (
+        "r4-5-request-artifact-log-security",
+        "cargo run -p cyder-api --bin log_lint",
+    ),
+];
+
+fn validate_r45_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Result<(), String> {
+    for (id, reference) in REQUIRED_R45_EXECUTABLE_EVIDENCE {
+        let item = evidence
+            .get(id)
+            .ok_or_else(|| format!("R4.5 requires executable evidence '{id}'"))?;
+        if item.kind != EvidenceKind::Test || item.reference != reference {
+            return Err(format!(
+                "R4.5 evidence '{id}' must reference stable automated test '{reference}'"
             ));
         }
     }
@@ -3862,6 +3936,30 @@ mod tests {
             .reference = "manual-only".to_string();
         assert!(validate_matrix(&matrix).unwrap_err().contains(
             "R4.4 evidence 'r4-4-record-transform-workbench' must reference stable automated test"
+        ));
+    }
+
+    #[test]
+    fn r45_missing_or_renamed_executable_evidence_is_rejected() {
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .retain(|item| item.id != "r4-5-four-wire-request-artifacts");
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("R4.5 requires executable evidence 'r4-5-four-wire-request-artifacts'")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .iter_mut()
+            .find(|item| item.id == "r4-5-record-payload-workbench")
+            .expect("R4.5 Payload workbench evidence")
+            .reference = "manual-only".to_string();
+        assert!(validate_matrix(&matrix).unwrap_err().contains(
+            "R4.5 evidence 'r4-5-record-payload-workbench' must reference stable automated test"
         ));
     }
 

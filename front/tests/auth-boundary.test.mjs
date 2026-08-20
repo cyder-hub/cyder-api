@@ -9,6 +9,7 @@ import {
   createHttpAuthRefreshHandler,
   createProtectedManagerRequestGate,
   ManagerAuthenticationRequiredError,
+  MAX_BINARY_MANAGER_ERROR_BYTES,
 } from "../src/services/httpAuthRefresh.ts";
 import { useLoginForm } from "../src/pages/login/composables/useLoginForm.ts";
 
@@ -270,6 +271,31 @@ function accessFailure(code, request = {}) {
     response: { status: 401, data: { code } },
     config: {
       url: "/ai/manager/api/system/dashboard",
+      headers: { Authorization: "Bearer access-current" },
+      ...request,
+    },
+  };
+}
+
+function binaryAccessFailure(code, representation = "arraybuffer", request = {}) {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({ code, msg: "manager access expired" }),
+  );
+  const data =
+    representation === "blob"
+      ? new Blob([bytes], { type: "application/json" })
+      : representation === "view"
+        ? bytes
+        : bytes.buffer;
+  return {
+    response: {
+      status: 401,
+      data,
+      headers: { "content-type": "application/json; charset=utf-8" },
+    },
+    config: {
+      url: "/ai/manager/api/request-records/request/artifacts/downstream-request/content",
+      responseType: "arraybuffer",
       headers: { Authorization: "Bearer access-current" },
       ...request,
     },
@@ -678,6 +704,69 @@ test("stale access 401 recovers through the mediator and replays the request", a
       "Bearer access-recovered",
     );
   }
+});
+
+test("ArrayBuffer, Blob, and typed-view 1432/1433/1435 errors retain single replay semantics", async () => {
+  for (const [code, representation] of [
+    [1432, "arraybuffer"],
+    [1433, "blob"],
+    [1435, "view"],
+  ]) {
+    const harness = createHttpHarness();
+    assert.deepEqual(
+      await harness.handler(binaryAccessFailure(code, representation)),
+      { retried: true },
+    );
+    assert.equal(harness.calls.recover, 1);
+    assert.equal(harness.calls.retry.length, 1);
+    assert.equal(harness.calls.retry[0]._retry, true);
+    assert.equal(
+      harness.calls.retry[0].headers.Authorization,
+      "Bearer access-recovered",
+    );
+  }
+});
+
+test("concurrent binary 1432 responses share one recovery flight", async () => {
+  let resolveAccess;
+  let recoverCalls = 0;
+  const pending = new Promise((resolve) => {
+    resolveAccess = resolve;
+  });
+  const harness = createHttpHarness({
+    recoverAccess: async () => {
+      recoverCalls += 1;
+      return pending;
+    },
+  });
+  const first = harness.handler(binaryAccessFailure(1432));
+  const second = harness.handler(binaryAccessFailure(1432, "blob"));
+  resolveAccess("access-recovered");
+  await Promise.all([first, second]);
+  assert.equal(recoverCalls, 1);
+  assert.equal(harness.calls.retry.length, 2);
+});
+
+test("oversized or non-JSON binary errors are never decoded for auth recovery", async () => {
+  const oversized = binaryAccessFailure(1432);
+  oversized.response.data = new Uint8Array(
+    MAX_BINARY_MANAGER_ERROR_BYTES + 1,
+  ).buffer;
+  const oversizedHarness = createHttpHarness();
+  await assert.rejects(
+    oversizedHarness.handler(oversized),
+    (error) => error === oversized,
+  );
+  assert.equal(oversizedHarness.calls.recover, 0);
+
+  const nonJson = binaryAccessFailure(1432);
+  nonJson.response.headers["content-type"] = "application/octet-stream";
+  const nonJsonHarness = createHttpHarness();
+  await assert.rejects(
+    nonJsonHarness.handler(nonJson),
+    (error) => error === nonJson,
+  );
+  assert.equal(nonJsonHarness.calls.recover, 0);
 });
 
 test("mediator recovery only revokes stale access after a definitive failure", async () => {

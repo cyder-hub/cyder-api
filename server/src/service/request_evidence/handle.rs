@@ -9,18 +9,19 @@ use std::{
 use crate::schema::enum_def::{
     DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode, ResponseVisibility,
 };
+use crate::service::artifact::{ArtifactCaptureHandle, ArtifactKindV1};
 use crate::service::transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
     ApiKeySnapshot, CostSummary, DiagnosticCollectorV2, DiagnosticDetailV2,
-    DiagnosticValidationError, ErrorFacts, EvidenceAdmissionResult, EvidenceEnvelopeV3,
-    EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission,
-    EvidenceWriter, ModelSnapshot, PatchConflictDetailV1, PatchEvaluatedDetailV1,
+    DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV4, EvidenceEnvelopeValidationError,
+    EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
+    FrozenRequestEvidence, ModelSnapshot, PatchConflictDetailV1, PatchEvaluatedDetailV1,
     PatchLayerDetailV1, PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1, ProviderKeySnapshot,
     ProviderSnapshot, RequestRecord, RequestRecordId, RequestRecordInput,
     RequestRecordValidationError, RequestTiming, RequestTimingInput, SourceSnapshot,
     TargetSnapshot, TerminalOutcome, TransformSegmentV2, UpstreamSnapshot, UrlSnapshot,
-    UsageSummary, project_transform_segment,
+    UsageSummary, envelope_failure, project_transform_segment,
 };
 
 #[derive(Debug, Clone)]
@@ -83,15 +84,52 @@ struct RequestEvidenceDraft {
 struct RequestEvidenceInner {
     terminal: AtomicBool,
     draft: Mutex<RequestEvidenceDraft>,
+    artifact_captures: Mutex<ArtifactCaptureSlots>,
     writer: Arc<EvidenceWriter>,
+    finalizer: Arc<EvidenceFinalizer>,
+}
+
+#[derive(Default)]
+struct ArtifactCaptureSlots {
+    downstream_request: Option<ArtifactCaptureHandle>,
+    upstream_request: Option<ArtifactCaptureHandle>,
+}
+
+impl ArtifactCaptureSlots {
+    fn insert(&mut self, kind: ArtifactKindV1, handle: ArtifactCaptureHandle) -> bool {
+        let slot = match kind {
+            ArtifactKindV1::DownstreamRequest => &mut self.downstream_request,
+            ArtifactKindV1::UpstreamRequest => &mut self.upstream_request,
+        };
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(handle);
+        true
+    }
+
+    #[cfg(test)]
+    fn take(&mut self, kind: ArtifactKindV1) -> Option<ArtifactCaptureHandle> {
+        match kind {
+            ArtifactKindV1::DownstreamRequest => self.downstream_request.take(),
+            ArtifactKindV1::UpstreamRequest => self.upstream_request.take(),
+        }
+    }
+
+    fn into_ordered(self) -> Vec<ArtifactCaptureHandle> {
+        [self.downstream_request, self.upstream_request]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
 }
 
 /// Authenticated request-scoped evidence with one terminal freeze/submit edge.
 ///
 /// Clones share the same typed draft and atomic terminal latch. Ordinary async
-/// owners await only bounded admission, never database persistence. `Drop`
-/// performs no I/O; synchronous cleanup freezes once and hands the owned
-/// submission to the writer's bounded, shutdown-tracked admission task set.
+/// owners only schedule bounded finalization, never waiting for Artifact or
+/// database persistence. `Drop` performs no I/O; synchronous cleanup freezes
+/// once and hands the owned evidence to the same supervised finalizer.
 #[derive(Clone)]
 pub(crate) struct RequestEvidenceHandle {
     inner: Arc<RequestEvidenceInner>,
@@ -109,8 +147,26 @@ impl std::fmt::Debug for RequestEvidenceHandle {
 }
 
 impl RequestEvidenceHandle {
+    #[cfg(test)]
     pub(crate) fn try_new(
         writer: Arc<EvidenceWriter>,
+        start: RequestEvidenceStart,
+    ) -> Result<Self, RequestRecordValidationError> {
+        let finalizer = Arc::new(EvidenceFinalizer::new(Arc::clone(&writer), 1_024));
+        Self::try_new_with_finalizer(writer, finalizer, start)
+    }
+
+    pub(crate) fn try_new_supervised(
+        writer: Arc<EvidenceWriter>,
+        finalizer: Arc<EvidenceFinalizer>,
+        start: RequestEvidenceStart,
+    ) -> Result<Self, RequestRecordValidationError> {
+        Self::try_new_with_finalizer(writer, finalizer, start)
+    }
+
+    fn try_new_with_finalizer(
+        writer: Arc<EvidenceWriter>,
+        finalizer: Arc<EvidenceFinalizer>,
         start: RequestEvidenceStart,
     ) -> Result<Self, RequestRecordValidationError> {
         let request_id = RequestRecordId::parse(start.request_id)?;
@@ -140,7 +196,9 @@ impl RequestEvidenceHandle {
                     cost_summary: None,
                     diagnostics,
                 }),
+                artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
                 writer,
+                finalizer,
             }),
         })
     }
@@ -151,6 +209,41 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn is_terminal(&self) -> bool {
         self.inner.terminal.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn request_record_id(&self) -> RequestRecordId {
+        self.lock_draft().request_id.clone()
+    }
+
+    pub(crate) fn record_artifact_capture(
+        &self,
+        kind: ArtifactKindV1,
+        handle: ArtifactCaptureHandle,
+    ) -> bool {
+        if self.is_terminal() {
+            return false;
+        }
+        let mut captures = self
+            .inner
+            .artifact_captures
+            .lock()
+            .expect("request Artifact capture slots lock poisoned");
+        if self.is_terminal() {
+            return false;
+        }
+        captures.insert(kind, handle)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_artifact_capture_for_test(
+        &self,
+        kind: ArtifactKindV1,
+    ) -> Option<ArtifactCaptureHandle> {
+        self.inner
+            .artifact_captures
+            .lock()
+            .expect("request Artifact capture slots lock poisoned")
+            .take(kind)
     }
 
     pub(crate) fn record_stream_mode(&self, stream_mode: RequestStreamMode) -> bool {
@@ -521,8 +614,8 @@ impl RequestEvidenceHandle {
         outcome: TerminalOutcome,
         on_terminal: impl FnOnce(),
     ) -> RequestEvidenceFinish {
-        let submission = match self.freeze(outcome) {
-            Ok(submission) => submission,
+        let frozen = match self.freeze(outcome) {
+            Ok(frozen) => frozen,
             Err(finish) => {
                 if finish != RequestEvidenceFinish::AlreadyTerminal {
                     on_terminal();
@@ -531,28 +624,21 @@ impl RequestEvidenceHandle {
             }
         };
         on_terminal();
-        Self::admission_finish(self.inner.writer.admit_submission(submission).await)
+        self.inner.finalizer.submit(frozen)
     }
 
     fn finish_detached(&self, outcome: TerminalOutcome) -> RequestEvidenceFinish {
-        let submission = match self.freeze(outcome) {
-            Ok(submission) => submission,
+        let frozen = match self.freeze(outcome) {
+            Ok(frozen) => frozen,
             Err(finish) => return finish,
         };
-        Self::admission_finish(self.inner.writer.admit_submission_detached(submission))
-    }
-
-    fn admission_finish(result: EvidenceAdmissionResult) -> RequestEvidenceFinish {
-        match result {
-            EvidenceAdmissionResult::Accepted(_) => RequestEvidenceFinish::Submitted,
-            EvidenceAdmissionResult::Gap { .. } => RequestEvidenceFinish::WriterRejected,
-        }
+        self.inner.finalizer.submit(frozen)
     }
 
     fn freeze(
         &self,
         outcome: TerminalOutcome,
-    ) -> Result<EvidenceSubmission, RequestEvidenceFinish> {
+    ) -> Result<FrozenRequestEvidence, RequestEvidenceFinish> {
         if self
             .inner
             .terminal
@@ -565,8 +651,6 @@ impl RequestEvidenceHandle {
             );
             return Err(RequestEvidenceFinish::AlreadyTerminal);
         }
-
-        let sequence = self.inner.writer.allocate_submission_sequence();
 
         let draft = self.lock_draft().clone();
         let diagnostic_events = draft.diagnostics.clone().into_events();
@@ -587,7 +671,7 @@ impl RequestEvidenceHandle {
             max_upstream_response_idle_ms: draft.timing.max_upstream_response_idle_ms,
         }) {
             Ok(timing) => timing,
-            Err(error) => return Err(self.invalid_snapshot(sequence, &request_id, error)),
+            Err(error) => return Err(self.invalid_snapshot(&request_id, error)),
         };
         let input = RequestRecordInput {
             request_id: draft.request_id,
@@ -611,10 +695,23 @@ impl RequestEvidenceHandle {
         };
 
         let record = RequestRecord::try_new(input)
-            .map_err(|error| self.invalid_snapshot(sequence, &request_id, error))?;
-        let envelope = EvidenceEnvelopeV3::try_new(request_id.clone(), record, diagnostic_events)
-            .map_err(|error| self.invalid_envelope(sequence, &request_id, error))?;
-        Ok(EvidenceSubmission::new(sequence, envelope))
+            .map_err(|error| self.invalid_snapshot(&request_id, error))?;
+        EvidenceEnvelopeV4::validate_frozen_parts(&request_id, &record, &diagnostic_events)
+            .map_err(|error| self.invalid_envelope(&request_id, error))?;
+        let artifact_captures = std::mem::take(
+            &mut *self
+                .inner
+                .artifact_captures
+                .lock()
+                .expect("request Artifact capture slots lock poisoned"),
+        )
+        .into_ordered();
+        Ok(FrozenRequestEvidence {
+            request_id,
+            request_record: record,
+            diagnostic_events,
+            artifact_captures,
+        })
     }
 
     fn invalid_terminal_outcome(
@@ -629,14 +726,12 @@ impl RequestEvidenceHandle {
         {
             return RequestEvidenceFinish::AlreadyTerminal;
         }
-        let sequence = self.inner.writer.allocate_submission_sequence();
         let request_id = self.lock_draft().request_id.clone();
-        self.invalid_snapshot(sequence, &request_id, error)
+        self.invalid_snapshot(&request_id, error)
     }
 
     fn invalid_snapshot(
         &self,
-        sequence: super::SubmissionSequence,
         request_id: &RequestRecordId,
         error: RequestRecordValidationError,
     ) -> RequestEvidenceFinish {
@@ -646,6 +741,7 @@ impl RequestEvidenceHandle {
             field = error.field,
             reason = error.reason,
         );
+        let sequence = self.inner.writer.allocate_submission_sequence();
         self.inner.writer.complete_freeze_gap(
             sequence,
             request_id,
@@ -657,71 +753,20 @@ impl RequestEvidenceHandle {
 
     fn invalid_envelope(
         &self,
-        sequence: super::SubmissionSequence,
         request_id: &RequestRecordId,
         error: EvidenceEnvelopeValidationError,
     ) -> RequestEvidenceFinish {
-        let (gap_reason, category, reason) = match error {
-            EvidenceEnvelopeValidationError::CanonicalEncodingFailed => (
-                EvidenceGapReason::CanonicalEncodingFailed,
-                EvidenceErrorCategory::Encoding,
-                "canonical_encoding_failed",
-            ),
-            EvidenceEnvelopeValidationError::RequestIdMismatch => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "request_id_mismatch",
-            ),
-            EvidenceEnvelopeValidationError::UnsupportedCostSnapshotVersion => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "unsupported_cost_snapshot_version",
-            ),
-            EvidenceEnvelopeValidationError::CostCollectionTooLarge { .. } => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "cost_collection_too_large",
-            ),
-            EvidenceEnvelopeValidationError::DiagnosticEventCountTooLarge => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "diagnostic_event_count_too_large",
-            ),
-            EvidenceEnvelopeValidationError::DiagnosticEventRequestIdMismatch => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "diagnostic_event_request_id_mismatch",
-            ),
-            EvidenceEnvelopeValidationError::DiagnosticEventSequenceInvalid => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "diagnostic_event_sequence_invalid",
-            ),
-            EvidenceEnvelopeValidationError::UnsupportedDiagnosticEventVersion => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "unsupported_diagnostic_event_version",
-            ),
-            EvidenceEnvelopeValidationError::DiagnosticEventMappingInvalid => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "diagnostic_event_mapping_invalid",
-            ),
-            EvidenceEnvelopeValidationError::DiagnosticTruncationInvalid => (
-                EvidenceGapReason::FreezeInvalid,
-                EvidenceErrorCategory::Validation,
-                "diagnostic_truncation_invalid",
-            ),
-        };
+        let (reason, category) = envelope_failure(&error);
         crate::error_event!(
             "persistence.request_record_freeze_failed",
             request_id = request_id.as_str(),
             field = "envelope",
-            reason = reason,
+            reason = reason.as_str(),
         );
+        let sequence = self.inner.writer.allocate_submission_sequence();
         self.inner
             .writer
-            .complete_freeze_gap(sequence, request_id, gap_reason, category);
+            .complete_freeze_gap(sequence, request_id, reason, category);
         RequestEvidenceFinish::InvalidSnapshot
     }
 
@@ -746,6 +791,8 @@ impl RequestEvidenceHandle {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::{
         config::{DatabaseIoConfig, EvidenceWriterConfig},
@@ -754,6 +801,10 @@ mod tests {
             runtime::DatabaseWorkload,
         },
         schema::enum_def::{ProxyErrorCode, RequestRecordStatus},
+        service::artifact::{
+            ArtifactContentEncodingV1, ArtifactContentTypeV1, ArtifactFailureCodeV1,
+            ArtifactInitialManifestV1, FailedArtifactManifestInputV1,
+        },
         service::request_evidence::{
             AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV2, DiagnosticEventKindV2,
             normalize_url,
@@ -796,6 +847,23 @@ mod tests {
             "Internal server error.",
         )
         .expect("error facts should be valid")
+    }
+
+    fn ready_artifact_handle(request_id: &str, kind: ArtifactKindV1) -> ArtifactCaptureHandle {
+        ArtifactCaptureHandle::ready(artifact_manifest(request_id, kind))
+    }
+
+    fn artifact_manifest(request_id: &str, kind: ArtifactKindV1) -> ArtifactInitialManifestV1 {
+        ArtifactInitialManifestV1::try_failed(FailedArtifactManifestInputV1 {
+            request_id: RequestRecordId::parse(request_id).unwrap(),
+            artifact_kind: kind,
+            failure_code: ArtifactFailureCodeV1::WriterUnavailable,
+            content_type: ArtifactContentTypeV1::Json,
+            content_encoding: ArtifactContentEncodingV1::Identity,
+            original_size_bytes: Some(2),
+            captured_at: 1_700_000_000_010,
+        })
+        .unwrap()
     }
 
     async fn wait_for_writer_snapshot(
@@ -846,6 +914,216 @@ mod tests {
         .expect("terminal RequestRecord should persist");
         assert_eq!(row.status, RequestRecordStatus::Success);
         handle.inner.writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn request_artifact_slots_accept_each_kind_once_without_cloning_handles() {
+        let database = TestDatabase::new_sqlite_default("request-artifact-slots.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef8";
+        let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id))
+            .expect("handle should construct");
+
+        assert!(handle.record_artifact_capture(
+            ArtifactKindV1::DownstreamRequest,
+            ready_artifact_handle(request_id, ArtifactKindV1::DownstreamRequest),
+        ));
+        assert!(!handle.record_artifact_capture(
+            ArtifactKindV1::DownstreamRequest,
+            ready_artifact_handle(request_id, ArtifactKindV1::DownstreamRequest),
+        ));
+        assert!(handle.record_artifact_capture(
+            ArtifactKindV1::UpstreamRequest,
+            ready_artifact_handle(request_id, ArtifactKindV1::UpstreamRequest),
+        ));
+
+        for kind in [
+            ArtifactKindV1::DownstreamRequest,
+            ArtifactKindV1::UpstreamRequest,
+        ] {
+            let manifest = handle
+                .take_artifact_capture_for_test(kind)
+                .expect("typed slot should contain its handle")
+                .resolve()
+                .await
+                .unwrap();
+            assert_eq!(manifest.artifact_kind(), kind);
+        }
+        assert!(
+            handle
+                .take_artifact_capture_for_test(ArtifactKindV1::DownstreamRequest)
+                .is_none()
+        );
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn terminal_hook_and_response_finish_before_ordered_artifact_finalization() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-artifact-finalization.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef7";
+        let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id))
+            .expect("handle should construct");
+        let downstream_manifest = artifact_manifest(request_id, ArtifactKindV1::DownstreamRequest);
+        let upstream_manifest = artifact_manifest(request_id, ArtifactKindV1::UpstreamRequest);
+        let (downstream_completion, downstream_capture) =
+            ArtifactCaptureHandle::pending(downstream_manifest.clone());
+        let (upstream_completion, upstream_capture) =
+            ArtifactCaptureHandle::pending(upstream_manifest.clone());
+        assert!(
+            handle.record_artifact_capture(ArtifactKindV1::DownstreamRequest, downstream_capture,)
+        );
+        assert!(handle.record_artifact_capture(ArtifactKindV1::UpstreamRequest, upstream_capture,));
+        let terminal_hook_called = Arc::new(AtomicBool::new(false));
+
+        let finish = tokio::time::timeout(Duration::from_millis(50), {
+            let terminal_hook_called = Arc::clone(&terminal_hook_called);
+            handle.finish_success_async_with_terminal_hook(
+                ResponseVisibility::HeadersCommitted,
+                move || terminal_hook_called.store(true, Ordering::Release),
+            )
+        })
+        .await
+        .expect("terminal completion must not wait for Artifact handles");
+
+        assert_eq!(finish, RequestEvidenceFinish::Submitted);
+        assert!(terminal_hook_called.load(Ordering::Acquire));
+        assert_eq!(writer.snapshot().finalizations_active, 1);
+        assert_eq!(writer.snapshot().enqueued, 0);
+        upstream_completion
+            .complete(upstream_manifest)
+            .expect("upstream completion should remain owned");
+        tokio::task::yield_now().await;
+        assert_eq!(
+            writer.snapshot().enqueued,
+            0,
+            "canonical DownstreamRequest ordering must keep finalization pending"
+        );
+        downstream_completion
+            .complete(downstream_manifest)
+            .expect("downstream completion should remain owned");
+
+        writer
+            .flush()
+            .await
+            .expect("finalized Envelope should flush");
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            database.runtime().as_ref(),
+            request_id,
+        )
+        .await
+        .expect("persisted Artifact manifests should query");
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(
+            artifacts[0].initial_manifest.artifact_kind(),
+            ArtifactKindV1::DownstreamRequest
+        );
+        assert_eq!(
+            artifacts[1].initial_manifest.artifact_kind(),
+            ArtifactKindV1::UpstreamRequest
+        );
+        assert_eq!(writer.snapshot().finalizations_active, 0);
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn finalizer_shutdown_freezes_unresolved_capture_as_shutdown_interrupted() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-finalizer-shutdown.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let finalizer = Arc::new(EvidenceFinalizer::new(Arc::clone(&writer), 2));
+        let request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef6";
+        let handle = RequestEvidenceHandle::try_new_supervised(
+            Arc::clone(&writer),
+            Arc::clone(&finalizer),
+            start(request_id),
+        )
+        .expect("handle should construct");
+        let fallback = artifact_manifest(request_id, ArtifactKindV1::DownstreamRequest);
+        let (_completion, capture) = ArtifactCaptureHandle::pending(fallback);
+        assert!(handle.record_artifact_capture(ArtifactKindV1::DownstreamRequest, capture));
+        assert_eq!(
+            handle
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted
+        );
+
+        tokio::time::timeout(Duration::from_millis(50), finalizer.close_and_drain())
+            .await
+            .expect("finalizer shutdown must bound unresolved handles");
+        writer
+            .flush()
+            .await
+            .expect("shutdown manifest should flush");
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            database.runtime().as_ref(),
+            request_id,
+        )
+        .await
+        .expect("shutdown Artifact manifest should query");
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(
+            artifacts[0].initial_manifest.failure_code(),
+            Some(ArtifactFailureCodeV1::ShutdownInterrupted)
+        );
+        assert!(!finalizer.snapshot().accepting);
+        assert_eq!(finalizer.snapshot().active, 0);
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn finalizer_capacity_is_bounded_and_rejection_becomes_an_evidence_gap() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-finalizer-capacity.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let finalizer = Arc::new(EvidenceFinalizer::new(Arc::clone(&writer), 1));
+        let first_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef4";
+        let second_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef5";
+        let first = RequestEvidenceHandle::try_new_supervised(
+            Arc::clone(&writer),
+            Arc::clone(&finalizer),
+            start(first_id),
+        )
+        .unwrap();
+        let second = RequestEvidenceHandle::try_new_supervised(
+            Arc::clone(&writer),
+            Arc::clone(&finalizer),
+            start(second_id),
+        )
+        .unwrap();
+        let fallback = artifact_manifest(first_id, ArtifactKindV1::DownstreamRequest);
+        let (_completion, capture) = ArtifactCaptureHandle::pending(fallback);
+        assert!(first.record_artifact_capture(ArtifactKindV1::DownstreamRequest, capture));
+
+        assert_eq!(
+            first
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted
+        );
+        assert_eq!(
+            second
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::WriterRejected
+        );
+        assert_eq!(finalizer.snapshot().active, 1);
+        assert_eq!(finalizer.snapshot().rejected, 1);
+
+        finalizer.close_and_drain().await;
+        writer
+            .flush()
+            .await
+            .expect("accepted finalization should flush");
+        let snapshot = writer.snapshot();
+        assert_eq!(snapshot.finalizations_high_water, 1);
+        assert_eq!(
+            snapshot.gaps_by_reason[&EvidenceGapReason::AdmissionTaskUnavailable],
+            1
+        );
+        writer.close_and_drain().await;
     }
 
     #[tokio::test]
@@ -1506,9 +1784,16 @@ mod tests {
 
         assert_eq!(
             handles[3].finish_success(ResponseVisibility::HeadersCommitted),
-            RequestEvidenceFinish::WriterRejected,
-            "the detached Drop-compatible path must share the same finite waiter budget"
+            RequestEvidenceFinish::Submitted,
+            "the detached Drop-compatible path must return after supervised finalization scheduling"
         );
+        wait_for_writer_snapshot(&writer, |snapshot| {
+            snapshot
+                .gaps_by_reason
+                .get(&EvidenceGapReason::AdmissionWaitersFull)
+                == Some(&1)
+        })
+        .await;
         let saturated = writer.snapshot();
         assert_eq!(saturated.in_flight, 1);
         assert_eq!(saturated.queue_depth, 1);

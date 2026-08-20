@@ -49,8 +49,10 @@ fn hot_path_modules_do_not_use_structured_builder_api() {
 fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence() {
     let types = include_str!("../service/request_evidence/types.rs");
     let handle = include_str!("../service/request_evidence/handle.rs");
+    let finalizer = include_str!("../service/request_evidence/finalizer.rs");
     let pipeline = include_str!("pipeline.rs");
     let log_writer = include_str!("runtime/log_writer.rs");
+    let app_state = include_str!("../service/app_state.rs");
 
     for required in [
         "downstream_request_url: Option<UrlSnapshot>",
@@ -69,8 +71,18 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     assert!(handle.contains("finish_success_async("));
     assert!(handle.contains("finish_error_async("));
     assert!(handle.contains("finish_cancelled_async("));
-    assert!(handle.contains("admit_submission(submission).await"));
-    assert!(handle.contains("admit_submission_detached(submission)"));
+    assert!(handle.contains("on_terminal();"));
+    assert!(handle.contains("self.inner.finalizer.submit(frozen)"));
+    let resolve = finalizer
+        .find("resolve_for_finalization(shutdown).await")
+        .expect("Artifact handles resolve in the finalizer");
+    let sequence = finalizer
+        .find("let sequence = writer.allocate_submission_sequence()")
+        .expect("sequence allocation follows Artifact resolution");
+    let admission = finalizer
+        .find(".admit_submission(EvidenceSubmission::new(sequence, envelope))")
+        .expect("finalized Envelope reaches the reliable writer");
+    assert!(resolve < sequence && sequence < admission);
     assert!(handle.contains("compare_exchange("));
     assert!(pipeline.contains("finish_success_async("));
     assert!(pipeline.contains("finish_request_evidence_error_async("));
@@ -80,6 +92,128 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     assert!(log_writer.contains("finish_request_evidence_from_context(&evidence_context, || {"));
     assert!(log_writer.contains("governance_completion = Some(spawn_request_completion("));
     assert!(log_writer.contains("app_state.infra.spawn_request_cleanup("));
+    let request_cleanup = app_state.find("phase = \"request_cleanup\"").unwrap();
+    let artifact_drain = app_state
+        .find("phase = \"request_artifact_drain\"")
+        .unwrap();
+    let finalization = app_state
+        .find("phase = \"request_evidence_finalization\"")
+        .unwrap();
+    let evidence_drain = app_state.find("phase = \"request_record_drain\"").unwrap();
+    let reconciler = app_state
+        .find("phase = \"request_artifact_reconciler\"")
+        .unwrap();
+    let database = app_state.find("phase = \"database_runtime\"").unwrap();
+    assert!(
+        request_cleanup < artifact_drain
+            && artifact_drain < finalization
+            && finalization < evidence_drain
+            && evidence_drain < reconciler
+            && reconciler < database
+    );
+}
+
+#[test]
+fn downstream_payload_capture_is_shared_by_generation_and_utility_but_not_models() {
+    let pipeline = include_str!("pipeline.rs");
+    let request = include_str!("request.rs");
+    let generation = include_str!("generation.rs");
+    let utility = include_str!("utility.rs");
+    let models = include_str!("models.rs");
+
+    assert_eq!(
+        pipeline
+            .matches("parse_downstream_request(&context, request).await?")
+            .count(),
+        2,
+        "generation and utility must share the authenticated Body capture boundary"
+    );
+    assert!(pipeline.contains("ArtifactKindV1::DownstreamRequest, artifact_capture"));
+    assert!(pipeline.contains("context.app_state.artifact_writer.as_ref()"));
+    assert!(generation.contains("ParsedProxyRequest { data, body: _body }"));
+    assert!(utility.contains("ParsedProxyRequest { data, body: _body }"));
+    assert!(!models.contains("parse_json_request"));
+    assert!(!models.contains("artifact_writer"));
+
+    let collect = request
+        .find("axum::body::to_bytes")
+        .expect("request Body must be collected once");
+    let capture = request
+        .find("let capture_request = ArtifactCaptureRequestV1::try_new")
+        .expect("exact collected Bytes must be submitted");
+    let parse = request
+        .find("let parsed = serde_json::from_slice(&body_bytes)")
+        .expect("JSON parsing must use the same collected Bytes");
+    assert!(collect < capture && capture < parse);
+    assert!(request.contains("body_bytes.clone()"));
+    assert!(!request[..request.find("#[cfg(test)]").unwrap()].contains("to_vec("));
+}
+
+#[test]
+fn upstream_payload_capture_uses_the_final_transport_bytes_before_all_post_materialize_work() {
+    let executor = include_str!("runtime/executor.rs");
+    let production = &executor[..executor.find("#[cfg(test)]").unwrap()];
+
+    let materialize = production
+        .find("let mut materialized = match kind")
+        .expect("the shared generation/utility materialization boundary");
+    let request_record = production[materialize..]
+        .find(".record_upstream_request(")
+        .map(|offset| materialize + offset)
+        .expect("typed upstream request facts");
+    let capture = production[request_record..]
+        .find("capture_upstream_request_artifact(")
+        .map(|offset| request_record + offset)
+        .expect("upstream Artifact capture");
+    let provider_client = production[capture..]
+        .find(".provider_client(")
+        .map(|offset| capture + offset)
+        .expect("Provider Client construction");
+    let governance = production[provider_client..]
+        .find("admit_api_key_request_with_evidence(")
+        .map(|offset| provider_client + offset)
+        .expect("API key governance admission");
+    let credential = production[governance..]
+        .find("select_provider_credential(")
+        .map(|offset| governance + offset)
+        .expect("Provider credential selection");
+    let authentication = production[credential..]
+        .find("apply_provider_authentication(")
+        .map(|offset| credential + offset)
+        .expect("Provider authentication mutation");
+    let transport = production[authentication..]
+        .find("send_materialized_request(")
+        .map(|offset| authentication + offset)
+        .expect("transport handoff");
+
+    assert!(
+        materialize < request_record
+            && request_record < capture
+            && capture < provider_client
+            && provider_client < governance
+            && governance < credential
+            && credential < authentication
+            && authentication < transport
+    );
+    assert!(production.contains("&materialized.final_body"));
+    assert!(production.contains("final_body.clone()"));
+    assert!(production.contains("ArtifactContentTypeV1::Json"));
+    assert!(production.contains("ArtifactContentEncodingV1::Identity"));
+
+    let helper_start = production
+        .find("fn capture_upstream_request_artifact(")
+        .expect("capture helper");
+    let helper_end = production[helper_start..]
+        .find("\n}\n")
+        .map(|offset| helper_start + offset)
+        .expect("capture helper end");
+    let helper = &production[helper_start..helper_end];
+    for forbidden in ["final_url", "final_headers", "credential", "query"] {
+        assert!(
+            !helper.contains(forbidden),
+            "Artifact capture must not receive {forbidden}"
+        );
+    }
 }
 
 #[test]
@@ -119,7 +253,6 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
         "set_persisted_sink",
         "LogManager",
         "PayloadArtifact",
-        "ArtifactWriter",
     ] {
         assert!(
             sources.iter().all(|source| !source.contains(forbidden)),
@@ -212,7 +345,7 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV3"));
+    assert!(production.contains("EvidenceEnvelopeV4"));
     assert!(!production.contains("EvidenceEnvelopeV2"));
     assert!(!production.contains("EvidenceEnvelopeV1"));
     assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V2: usize = 128"));

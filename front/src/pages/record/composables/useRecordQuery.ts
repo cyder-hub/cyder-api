@@ -12,7 +12,13 @@ import type {
 import type { RecordFilters } from "../types";
 
 export const DEFAULT_RECORD_LIMIT = 50;
-export const RECORD_TABS = ["overview", "timeline", "patch", "transform"] as const;
+export const RECORD_TABS = [
+  "overview",
+  "timeline",
+  "patch",
+  "transform",
+  "payload",
+] as const;
 export type RecordTab = (typeof RECORD_TABS)[number];
 
 const RECORD_TAB_SET = new Set<RecordTab>(RECORD_TABS);

@@ -45,6 +45,9 @@
             <TabsTrigger value="transform">
               {{ t("recordPage.detail.tabs.transform") }}
             </TabsTrigger>
+            <TabsTrigger value="payload">
+              {{ t("recordPage.detail.tabs.payload") }}
+            </TabsTrigger>
           </TabsList>
         </div>
 
@@ -84,6 +87,24 @@
             @retry="$emit('retry-diagnostics')"
           />
         </TabsContent>
+        <TabsContent value="payload" class="overflow-y-auto" tabindex="0">
+          <RecordPayloadPanel
+            :operation="record?.request.operation ?? null"
+            :detail-loading="detailLoading"
+            :detail-error="detailError"
+            :metadata-loading="payloadMetadataLoading"
+            :metadata-error="payloadMetadataError"
+            :metadata-loaded="payloadMetadataLoaded"
+            :metadata="payloadMetadata"
+            :downstream-state="payloadDownstreamState"
+            :upstream-state="payloadUpstreamState"
+            @retry-detail="$emit('retry-detail')"
+            @retry-metadata="$emit('retry-payload-metadata')"
+            @retry-content="$emit('retry-payload-content', $event)"
+            @preview="$emit('preview-payload', $event)"
+            @download="$emit('download-payload', $event)"
+          />
+        </TabsContent>
       </Tabs>
 
       <DrawerFooter class="flex-none border-t border-gray-100 px-4 py-3 sm:flex-row sm:justify-end sm:px-6">
@@ -115,6 +136,8 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import type {
+  RequestArtifactKind,
+  RequestArtifactList,
   RequestDiagnosticTimeline,
   RequestRecordDetail,
 } from "@/services/types";
@@ -126,8 +149,10 @@ import {
 } from "../composables/useRecordQuery";
 import RecordOverviewPanel from "./RecordOverviewPanel.vue";
 import RecordPatchPanel from "./RecordPatchPanel.vue";
+import RecordPayloadPanel from "./RecordPayloadPanel.vue";
 import RecordTimelinePanel from "./RecordTimelinePanel.vue";
 import RecordTransformPanel from "./RecordTransformPanel.vue";
+import type { RequestArtifactContentState } from "../composables/useRecordPayload";
 
 const props = defineProps<{
   open: boolean;
@@ -139,6 +164,12 @@ const props = defineProps<{
   diagnosticsLoading: boolean;
   diagnosticsError: string | null;
   diagnostics: RequestDiagnosticTimeline | null;
+  payloadMetadataLoading: boolean;
+  payloadMetadataError: string | null;
+  payloadMetadataLoaded: boolean;
+  payloadMetadata: RequestArtifactList | null;
+  payloadDownstreamState: RequestArtifactContentState;
+  payloadUpstreamState: RequestArtifactContentState;
 }>();
 
 const emit = defineEmits<{
@@ -146,6 +177,10 @@ const emit = defineEmits<{
   "update-tab": [tab: RecordTab];
   "retry-detail": [];
   "retry-diagnostics": [];
+  "retry-payload-metadata": [];
+  "retry-payload-content": [kind: RequestArtifactKind];
+  "preview-payload": [kind: RequestArtifactKind];
+  "download-payload": [kind: RequestArtifactKind];
 }>();
 
 const { t } = useI18n();

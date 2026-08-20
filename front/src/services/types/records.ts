@@ -189,6 +189,76 @@ export interface RequestRecordDetail {
   } | null;
 }
 
+export type RequestArtifactKind =
+  | "DOWNSTREAM_REQUEST"
+  | "UPSTREAM_REQUEST";
+export type RequestArtifactPathKind =
+  | "downstream-request"
+  | "upstream-request";
+export type RequestArtifactCaptureOutcome = "COMPLETE" | "FAILED";
+export type RequestArtifactFailureCode =
+  | "BODY_READ_FAILED"
+  | "BODY_LIMIT_EXCEEDED"
+  | "ITEM_CAPACITY_EXHAUSTED"
+  | "BYTE_CAPACITY_EXHAUSTED"
+  | "DISK_RESERVE_EXHAUSTED"
+  | "WRITER_UNAVAILABLE"
+  | "COMPRESSION_FAILED"
+  | "OBJECT_WRITE_FAILED"
+  | "OBJECT_FINALIZE_FAILED"
+  | "OBJECT_CONFLICT"
+  | "COMPLETION_TIMEOUT"
+  | "SHUTDOWN_INTERRUPTED";
+export type RequestArtifactContentType =
+  | "JSON"
+  | "TEXT"
+  | "BINARY"
+  | "UNKNOWN";
+export type RequestArtifactContentEncoding = "IDENTITY" | "GZIP" | "OTHER";
+export type RequestArtifactObjectState =
+  | "PRESENT"
+  | "NOT_CREATED"
+  | "MISSING"
+  | "CORRUPT";
+
+export interface RequestArtifactMetadata {
+  artifact_kind: RequestArtifactKind;
+  capture_outcome: RequestArtifactCaptureOutcome;
+  failure_code: RequestArtifactFailureCode | null;
+  body_representation: "EXACT_APPLICATION_BODY_V1";
+  storage_format: "GZIP_V1" | null;
+  content_type: RequestArtifactContentType;
+  content_encoding: RequestArtifactContentEncoding;
+  original_size_bytes: number | null;
+  stored_size_bytes: number | null;
+  content_sha256: string | null;
+  object_sha256: string | null;
+  storage_backend: "LOCAL" | null;
+  object_state: RequestArtifactObjectState;
+  captured_at: number;
+  object_state_updated_at: number;
+  last_verified_at: number | null;
+}
+
+export interface RequestArtifactList {
+  artifact_schema_version: 1;
+  request_id: string;
+  artifacts: RequestArtifactMetadata[];
+}
+
+export interface RequestArtifactContentHeaders {
+  content_type: string;
+  content_encoding: string | null;
+  content_length: number | null;
+  content_disposition: string;
+}
+
+export interface RequestArtifactContentResponse {
+  body: ArrayBuffer;
+  status: number;
+  headers: RequestArtifactContentHeaders;
+}
+
 export type DiagnosticScope =
   | "SOURCE"
   | "API_KEY_ACL"

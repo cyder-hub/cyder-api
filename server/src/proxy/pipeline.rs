@@ -10,7 +10,7 @@ use super::{
     cancellation::ProxyCancellationContext,
     generation::{GenerationExecutionInput, execute_generation_proxy, extract_model_from_request},
     models::execute_models_listing,
-    request::parse_json_request,
+    request::{ParsedProxyRequest, parse_json_request},
     request_context::{ProxyRequestContext, ProxyRouteMetadata},
     runtime::{
         log_writer::{finish_request_evidence_error, finish_request_evidence_error_async},
@@ -23,6 +23,7 @@ use crate::{
     schema::enum_def::{DownstreamProtocol, ModelKind, RequestOperation, RequestStreamMode},
     service::{
         app_state::AppState,
+        artifact::ArtifactKindV1,
         cache::types::CacheApiKey,
         request_evidence::{
             ApiKeySnapshot, RequestEvidenceHandle, RequestEvidenceStart, normalize_url,
@@ -304,8 +305,9 @@ impl OperationAdapter {
         let route_metadata = request_context
             .route_metadata()
             .expect("registered proxy route metadata should be attached");
-        let evidence = RequestEvidenceHandle::try_new(
+        let evidence = RequestEvidenceHandle::try_new_supervised(
             Arc::clone(&app_state.evidence_writer),
+            Arc::clone(&app_state.evidence_finalizer),
             RequestEvidenceStart {
                 request_id: request_context.request_id.as_str().to_string(),
                 client_request_id: request_context
@@ -453,8 +455,7 @@ async fn execute_generation_operation(
     request: Request<Body>,
 ) -> Result<Response<Body>, ProxyError> {
     cancellation.set_stage(ExecutionStage::Parse);
-    let max_body_size = context.app_state.max_body_size;
-    let parsed_request = parse_json_request(request, max_body_size).await?;
+    let parsed_request = parse_downstream_request(&context, request).await?;
     let requested_model = resolve_model_source(&operation.model_source, &parsed_request.data)?;
     context
         .request_context
@@ -518,8 +519,7 @@ async fn execute_utility_operation(
     request: Request<Body>,
 ) -> Result<Response<Body>, ProxyError> {
     cancellation.set_stage(ExecutionStage::Parse);
-    let max_body_size = context.app_state.max_body_size;
-    let parsed_request = parse_json_request(request, max_body_size).await?;
+    let parsed_request = parse_downstream_request(&context, request).await?;
     let requested_model = resolve_model_source(&operation.model_source, &parsed_request.data)?;
     context
         .request_context
@@ -564,6 +564,31 @@ async fn execute_utility_operation(
         },
     )
     .await
+}
+
+async fn parse_downstream_request(
+    context: &ProxyPipelineContext,
+    request: Request<Body>,
+) -> Result<ParsedProxyRequest, ProxyError> {
+    let evidence = context
+        .request_context
+        .evidence()
+        .expect("authenticated request evidence should be attached");
+    let outcome = parse_json_request(
+        request,
+        context.app_state.max_body_size,
+        evidence.request_record_id(),
+        context.app_state.artifact_writer.as_ref(),
+    )
+    .await?;
+    let (parsed, artifact_capture) = outcome.into_parts();
+    if !evidence.record_artifact_capture(ArtifactKindV1::DownstreamRequest, artifact_capture) {
+        crate::error_event!(
+            "artifact.capture_slot_rejected",
+            artifact_kind = ArtifactKindV1::DownstreamRequest.as_str(),
+        );
+    }
+    parsed
 }
 
 fn log_execution_plan(requested_model: &str, execution_plan: &ExecutionPlan) {

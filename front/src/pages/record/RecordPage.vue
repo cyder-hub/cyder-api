@@ -42,16 +42,26 @@
       :diagnostics-loading="diagnostics.loading.value"
       :diagnostics-error="diagnostics.error.value"
       :diagnostics="diagnostics.diagnostics.value"
+      :payload-metadata-loading="payload.metadataLoading.value"
+      :payload-metadata-error="payload.metadataError.value"
+      :payload-metadata-loaded="payload.metadataLoaded.value"
+      :payload-metadata="payload.metadata.value"
+      :payload-downstream-state="payload.downstream"
+      :payload-upstream-state="payload.upstream"
       @close="closeRecord"
       @update-tab="changeRecordTab"
       @retry-detail="detail.retry"
       @retry-diagnostics="diagnostics.retry"
+      @retry-payload-metadata="payload.retryMetadata"
+      @retry-payload-content="payload.retryContent"
+      @preview-payload="payload.previewArtifact"
+      @download-payload="payload.downloadArtifact"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, reactive, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
@@ -62,6 +72,7 @@ import RecordTable from "./components/RecordTable.vue";
 import { useRecordDetail } from "./composables/useRecordDetail";
 import { useRecordDiagnostics } from "./composables/useRecordDiagnostics";
 import { useRecordList } from "./composables/useRecordList";
+import { useRecordPayload } from "./composables/useRecordPayload";
 import {
   DEFAULT_RECORD_LIMIT,
   DEFAULT_RECORD_FILTERS,
@@ -101,6 +112,7 @@ const {
 } = list;
 const detail = useRecordDetail(t, recordService);
 const diagnostics = useRecordDiagnostics(t, recordService);
+const payload = useRecordPayload(t, recordService);
 
 const restoreScroll = async () => {
   await nextTick();
@@ -132,10 +144,12 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
   let diagnosticsRequest: Promise<void> | undefined;
   if (parsed.selectedRequestId && parsed.selectedRequestId !== previousRequestId) {
     diagnostics.reset();
+    payload.reset();
     detailRequest = detail.load(parsed.selectedRequestId);
   } else if (!parsed.selectedRequestId && previousRequestId) {
     detail.reset();
     diagnostics.reset();
+    payload.reset();
     await restoreScroll();
   }
   if (
@@ -187,6 +201,7 @@ const openRecord = async (requestId: string) => {
 
 const closeRecord = async () => {
   diagnostics.reset();
+  payload.reset();
   const historyState = (globalThis.history?.state || {}) as Record<string, unknown>;
   if (historyState.requestRecordDrawerFromList === true) {
     router.back();
@@ -215,10 +230,25 @@ watch(
   },
 );
 
+watch(
+  [
+    selectedRequestId,
+    activeRecordTab,
+    () => detail.record.value?.request.operation,
+  ],
+  async ([requestId, tab, operation]) => {
+    if (tab !== "payload" || !requestId || !operation) return;
+    if (operation === "MODELS_LIST") return;
+    await payload.loadMetadata(requestId);
+  },
+);
+
 onMounted(async () => {
   await normalizeInvalidTab();
   await applyRouteState({ forceListRefresh: true });
   ready.value = true;
   await restoreScroll();
 });
+
+onBeforeUnmount(payload.reset);
 </script>

@@ -694,6 +694,7 @@ mod tests {
                 "/manager/api/request-records",
                 &format!("/manager/api/request-records/{request_id}"),
                 &format!("/manager/api/request-records/{request_id}/diagnostics"),
+                &format!("/manager/api/request-records/{request_id}/artifacts"),
             ] {
                 let response = send(
                     &app_state,
@@ -702,22 +703,47 @@ mod tests {
                 .await;
                 assert_eq!(response.status(), StatusCode::OK);
                 assert_no_store(&response);
+                assert_manager_security(&response);
             }
 
-            let diagnostics_without_manager_auth = send(
+            let artifact_content = send(
                 &app_state,
                 request(
                     Method::GET,
-                    &format!("/manager/api/request-records/{request_id}/diagnostics"),
-                    None,
+                    &format!(
+                        "/manager/api/request-records/{request_id}/artifacts/downstream-request/content"
+                    ),
+                    Some(&tokens.access_token),
                     Body::empty(),
                 ),
             )
             .await;
-            assert_eq!(
-                diagnostics_without_manager_auth.status(),
-                StatusCode::UNAUTHORIZED
-            );
+            assert_eq!(artifact_content.status(), StatusCode::NOT_FOUND);
+            assert_no_store(&artifact_content);
+            assert_manager_security(&artifact_content);
+            let artifact_error = to_bytes(artifact_content.into_body(), usize::MAX)
+                .await
+                .expect("Artifact error should read");
+            let artifact_error: serde_json::Value = serde_json::from_slice(&artifact_error)
+                .expect("Artifact error should remain JSON");
+            assert_eq!(artifact_error["code"], 1303);
+
+            for uri in [
+                format!("/manager/api/request-records/{request_id}/diagnostics"),
+                format!("/manager/api/request-records/{request_id}/artifacts"),
+                format!(
+                    "/manager/api/request-records/{request_id}/artifacts/downstream-request/content"
+                ),
+            ] {
+                let without_manager_auth = send(
+                    &app_state,
+                    request(Method::GET, &uri, None, Body::empty()),
+                )
+                .await;
+                assert_eq!(without_manager_auth.status(), StatusCode::UNAUTHORIZED);
+                assert_no_store(&without_manager_auth);
+                assert_manager_security(&without_manager_auth);
+            }
 
             for uri in [
                 "/manager/api/request_log/list",

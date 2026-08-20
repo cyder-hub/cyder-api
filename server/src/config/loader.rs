@@ -165,6 +165,9 @@ fn load_effective_config_inner(
         .validate()
         .map_err(ConfigLoadError::DeserializeEffective)?;
     final_config
+        .validate_request_artifact()
+        .map_err(ConfigLoadError::DeserializeEffective)?;
+    final_config
         .outbound_http
         .validate()
         .map_err(ConfigLoadError::DeserializeEffective)?;
@@ -172,7 +175,8 @@ fn load_effective_config_inner(
         .proxy_request
         .validate()
         .map_err(ConfigLoadError::DeserializeEffective)?;
-    let final_config = finalize_loaded_config(final_config);
+    let final_config = finalize_loaded_config(final_config, paths)
+        .map_err(ConfigLoadError::DeserializeEffective)?;
 
     Ok(final_config)
 }
@@ -607,6 +611,172 @@ mod tests {
                 "unexpected error for {yaml:?}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn request_artifact_defaults_yaml_and_resolved_root_match_the_contract() {
+        let programmatic = crate::config::programmatic_default_config();
+        let artifact = &programmatic.request_artifact;
+        assert_eq!(artifact.local_root, None);
+        assert_eq!(artifact.queue_capacity, 256);
+        assert_eq!(artifact.worker_concurrency, 2);
+        assert_eq!(artifact.max_buffered_plaintext_bytes, 536_870_912);
+        assert_eq!(artifact.completion_timeout_seconds, 120);
+        assert_eq!(artifact.shutdown_drain_timeout_seconds, 120);
+        assert_eq!(artifact.orphan_grace_seconds, 3_600);
+        assert_eq!(artifact.reconcile_interval_seconds, 300);
+        assert_eq!(artifact.reconcile_batch_size, 128);
+        assert_eq!(artifact.min_free_bytes, 1_073_741_824);
+        assert_eq!(artifact.min_free_percent, 5);
+
+        let temp_dir = tempfile::tempdir().expect("config test directory should be created");
+        let paths = ConfigPaths::for_test(temp_dir.path());
+        fs::create_dir_all(
+            paths
+                .default_config_path
+                .parent()
+                .expect("default config should have a parent"),
+        )
+        .expect("config directory should be created");
+        fs::write(
+            &paths.default_config_path,
+            format!("secret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"),
+        )
+        .expect("managed config should be written");
+        let effective = load_effective_config(
+            &paths,
+            ConfigLoadOptions {
+                include_environment: false,
+            },
+        )
+        .expect("default request Artifact config should load");
+        assert_eq!(
+            effective.request_artifact.local_root.as_deref(),
+            Some(
+                paths
+                    .persistence
+                    .data_dir
+                    .as_deref()
+                    .expect("test data dir should be resolved")
+                    .join("artifacts")
+                    .as_path()
+            )
+        );
+
+        let generated = load_default_config(&paths).expect("default snapshot should serialize");
+        for expected in [
+            "request_artifact:",
+            "local_root: null",
+            "queue_capacity: 256",
+            "worker_concurrency: 2",
+            "max_buffered_plaintext_bytes: 536870912",
+            "completion_timeout_seconds: 120",
+            "shutdown_drain_timeout_seconds: 120",
+            "orphan_grace_seconds: 3600",
+            "reconcile_interval_seconds: 300",
+            "reconcile_batch_size: 128",
+            "min_free_bytes: 1073741824",
+            "min_free_percent: 5",
+        ] {
+            assert!(
+                generated.merged_yaml.contains(expected),
+                "generated config is missing {expected}"
+            );
+        }
+
+        let sample: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../config.sample.yaml"))
+                .expect("tracked config sample should parse");
+        assert_eq!(sample["max_body_size"], 104_857_600);
+        assert!(sample["request_artifact"]["local_root"].is_null());
+        assert_eq!(sample["request_artifact"]["queue_capacity"], 256);
+        assert_eq!(sample["request_artifact"]["worker_concurrency"], 2);
+        assert_eq!(
+            sample["request_artifact"]["max_buffered_plaintext_bytes"],
+            536_870_912
+        );
+        assert_eq!(sample["request_artifact"]["min_free_percent"], 5);
+    }
+
+    #[test]
+    fn request_artifact_custom_yaml_is_exact_and_has_no_storage_switch_aliases() {
+        let config = load_user_yaml(
+            "max_body_size: 1048576\nrequest_artifact:\n  local_root: /srv/cyder-artifacts\n  queue_capacity: 65536\n  worker_concurrency: 32\n  max_buffered_plaintext_bytes: 1048576\n  completion_timeout_seconds: 3600\n  shutdown_drain_timeout_seconds: 3600\n  orphan_grace_seconds: 604800\n  reconcile_interval_seconds: 3600\n  reconcile_batch_size: 4096\n  min_free_bytes: 1\n  min_free_percent: 50\n  backend: S3\n  enabled: false\n  retry_attempts: 99\n",
+        )
+        .expect("inclusive request Artifact boundaries should load");
+        let artifact = config.request_artifact;
+        assert_eq!(
+            artifact.local_root.as_deref(),
+            Some(std::path::Path::new("/srv/cyder-artifacts"))
+        );
+        assert_eq!(artifact.queue_capacity, 65_536);
+        assert_eq!(artifact.worker_concurrency, 32);
+        assert_eq!(artifact.max_buffered_plaintext_bytes, 1_048_576);
+        assert_eq!(artifact.completion_timeout_seconds, 3_600);
+        assert_eq!(artifact.shutdown_drain_timeout_seconds, 3_600);
+        assert_eq!(artifact.orphan_grace_seconds, 604_800);
+        assert_eq!(artifact.reconcile_interval_seconds, 3_600);
+        assert_eq!(artifact.reconcile_batch_size, 4_096);
+        assert_eq!(artifact.min_free_bytes, 1);
+        assert_eq!(artifact.min_free_percent, 50);
+
+        let serialized = serde_yaml::to_string(&artifact).expect("config should serialize");
+        for forbidden in ["backend", "S3", "enabled", "retry_attempts"] {
+            assert!(!serialized.contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn request_artifact_rejects_invalid_types_ranges_and_cross_field_values() {
+        for yaml in [
+            "max_body_size: 1048575\n",
+            "max_body_size: 536870913\n",
+            "request_artifact: null\n",
+            "request_artifact:\n  local_root: relative/artifacts\n",
+            "request_artifact:\n  local_root: 123\n",
+            "request_artifact:\n  queue_capacity: 0\n",
+            "request_artifact:\n  queue_capacity: 65537\n",
+            "request_artifact:\n  worker_concurrency: 0\n",
+            "request_artifact:\n  worker_concurrency: 33\n",
+            "max_body_size: 2097152\nrequest_artifact:\n  max_buffered_plaintext_bytes: 2097151\n",
+            "request_artifact:\n  completion_timeout_seconds: 0\n",
+            "request_artifact:\n  completion_timeout_seconds: 3601\n",
+            "request_artifact:\n  shutdown_drain_timeout_seconds: 0\n",
+            "request_artifact:\n  orphan_grace_seconds: 59\n",
+            "request_artifact:\n  orphan_grace_seconds: 604801\n",
+            "request_artifact:\n  reconcile_interval_seconds: 59\n",
+            "request_artifact:\n  reconcile_interval_seconds: 3601\n",
+            "request_artifact:\n  reconcile_batch_size: 0\n",
+            "request_artifact:\n  reconcile_batch_size: 4097\n",
+            "request_artifact:\n  min_free_bytes: 0\n",
+            "request_artifact:\n  min_free_percent: 0\n",
+            "request_artifact:\n  min_free_percent: 51\n",
+            "request_artifact:\n  min_free_percent: five\n",
+            "request_artifact:\n  min_free_bytes: 18446744073709551616\n",
+        ] {
+            let error = load_user_yaml(yaml)
+                .expect_err("invalid request Artifact configuration must fail startup");
+            assert!(
+                error.to_string().contains("request_artifact")
+                    || error.to_string().contains("max_body_size"),
+                "unexpected error for {yaml:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_artifact_debug_and_errors_do_not_disclose_explicit_root() {
+        let secret_root = "/srv/tenant-secret/artifacts";
+        let config = load_user_yaml(&format!("request_artifact:\n  local_root: {secret_root}\n"))
+            .expect("absolute request Artifact root should load");
+        assert!(!format!("{:?}", config.request_artifact).contains(secret_root));
+
+        let secret_relative = "tenant-secret/artifacts";
+        let error = load_user_yaml(&format!(
+            "request_artifact:\n  local_root: {secret_relative}\n"
+        ))
+        .expect_err("relative request Artifact root should fail");
+        assert!(!error.to_string().contains(secret_relative));
     }
 
     #[test]

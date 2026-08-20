@@ -110,7 +110,7 @@ evidence:
   - id: r4-4-relational-security
     kind: test
     reference: "proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed"
-    summary: "Pins Envelope V3 and Event V2 to eleven typed relational detail families, receipt v3, cascade deletion, and a payload/SafeSummary/hash/raw-error-free persistence and API boundary without retired product contracts."
+    summary: "Pins active Envelope V4 and Event V2 to eleven typed relational detail families, validates the historical R4.4 receipt boundary, cascade deletion, and a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts."
   - id: r4-4-sqlite-migration
     kind: test
     reference: "database::r4_4_migration_tests::sqlite_r44_clean_populated_constraints_cascade_and_up_down_up_are_exact"
@@ -121,8 +121,8 @@ evidence:
     summary: "Executes the equivalent R4.4 clean/populated/Up-Down-Up/negative/rollback contract against real PostgreSQL 17."
   - id: r4-4-envelope-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v3_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Executes Envelope V3 RequestRecord/Event V2/detail/receipt v3 atomicity, single canonical digest, exact duplicate idempotency, rollback, and first-writer-wins races."
+    reference: "database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Executes Envelope V4 RequestRecord/Event V2/detail/request Artifact/receipt v4 atomicity, canonical digest and artifact-count idempotency, rollback, and first-writer-wins races."
   - id: r4-4-writer-runtime
     kind: test
     reference: "service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract"
@@ -187,6 +187,62 @@ evidence:
     kind: test
     reference: "node --test front/tests/record-diagnostics-state.test.mjs front/tests/record-diagnostics-view.test.mjs front/tests/record-workbench.test.mjs"
     summary: "Executes four-tab routing, shared Timeline/Patch/Transform lazy state, stale-response guards, four Transform context states, typed Issue/omission presentation, responsive shell, and bilingual contracts."
+  - id: r4-5-artifact-config
+    kind: test
+    reference: "config::loader::tests::request_artifact_defaults_yaml_and_resolved_root_match_the_contract"
+    summary: "Pins the YAML-only Local request Artifact defaults, the data-directory-derived root, generated default config, tracked sample, and the bounded max-body cross-field contract."
+  - id: r4-5-sqlite-migration
+    kind: test
+    reference: "database::r4_5_migration_tests::sqlite_r45_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"
+    summary: "Executes the SQLite R4.5 destructive boundary across clean and populated upgrade, typed request Artifact constraints, immutable initial facts, lifecycle updates, cascade cleanup, rollback, and Up/Down/Up."
+  - id: r4-5-postgres-migration
+    kind: test
+    reference: "database::r4_5_migration_tests::postgres_r45_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"
+    summary: "Executes the equivalent R4.5 migration and constraint contract against real PostgreSQL 17."
+  - id: r4-5-envelope-artifact-transaction
+    kind: test
+    reference: "database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins Envelope V4 RequestRecord, Event V2, zero-to-two typed request Artifact manifests, and receipt v4 to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction."
+  - id: r4-5-local-path-safety
+    kind: test
+    reference: "service::artifact::local::root::tests::production_local_adapter_uses_only_safe_rustix_path_primitives"
+    summary: "Pins the Linux Local adapter to dirfd-relative nofollow, create-new, no-replace rename, fsync, exact permissions, managed-root marker, and fail-closed path primitives."
+  - id: r4-5-writer-resource-boundary
+    kind: test
+    reference: "service::artifact::writer::tests::item_and_plaintext_admission_are_immediate_bounded_and_raii_released"
+    summary: "Proves request Artifact item and plaintext admission is immediate, bounded, non-waiting, and releases every reservation after completion."
+  - id: r4-5-reader-integrity
+    kind: test
+    reference: "service::artifact::reader::tests::same_size_hash_corruption_withholds_tail_marks_corrupt_and_next_open_is_stable"
+    summary: "Proves streamed reads withhold the final integrity tail, detect same-size corruption, update lifecycle state, and make later reads fail before a successful response starts."
+  - id: r4-5-orphan-reconciliation
+    kind: test
+    reference: "service::artifact::reconciler::tests::finalized_orphan_is_deleted_only_after_database_confirms_absence"
+    summary: "Proves a finalized Local object is reclaimed only after the grace boundary and an authoritative database absence check."
+  - id: r4-5-four-wire-request-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell"
+    summary: "Executes all sixteen downstream-to-upstream wire cells and verifies exact DownstreamRequest and final UpstreamRequest sizes and content hashes against the bytes parsed and sent."
+  - id: r4-5-terminal-finalization
+    kind: test
+    reference: "service::request_evidence::handle::tests::terminal_hook_and_response_finish_before_ordered_artifact_finalization"
+    summary: "Pins terminal governance and proxy completion ahead of bounded supervised DownstreamRequest-to-UpstreamRequest Artifact finalization without changing the response."
+  - id: r4-5-manager-artifact-metadata
+    kind: test
+    reference: "controller::request_record::tests::artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_body"
+    summary: "Executes ordinary Manager Session metadata access with canonical ordering, zero-to-two bounds, typed capture/lifecycle facts, and no object locator or Body disclosure."
+  - id: r4-5-manager-artifact-content
+    kind: test
+    reference: "controller::request_record::tests::artifact_content_maps_all_preflight_failures_to_numeric_safe_errors"
+    summary: "Executes request Artifact content preflight across not formed, failed, missing, corrupt, unsupported range/encoding, and unavailable storage with numeric safe errors."
+  - id: r4-5-record-payload-workbench
+    kind: test
+    reference: "node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs"
+    summary: "Executes the five-tab Record drawer, lazy two-panel Payload state, exact 2 MiB preview boundary, explicit full download, cancellation, and bounded binary Manager auth recovery."
+  - id: r4-5-request-artifact-log-security
+    kind: test
+    reference: "cargo run -p cyder-api --bin log_lint"
+    summary: "Scans backend structured logs for raw request payload patterns, request Body hashes, Artifact content/object hashes, and Local object locators while retaining only low-cardinality operational facts."
   - id: r3-9-primary-source-aggregate
     kind: test
     reference: "database::provider::tests::provider_aggregate_reads_fail_closed_for_missing_or_ambiguous_source"

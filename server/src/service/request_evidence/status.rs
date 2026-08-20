@@ -220,6 +220,8 @@ pub(crate) struct EvidenceWriterSnapshot {
     pub(crate) notification_completed: u64,
     pub(crate) notification_deferred: u64,
     pub(crate) notification_failed: u64,
+    pub(crate) finalizations_active: usize,
+    pub(crate) finalizations_high_water: usize,
     pub(crate) worker_panics: u64,
     pub(crate) last_success_at: Option<i64>,
     pub(crate) last_error_at: Option<i64>,

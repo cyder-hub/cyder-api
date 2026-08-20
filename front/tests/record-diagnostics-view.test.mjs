@@ -383,11 +383,13 @@ test("Drawer integrates complete responsive panels without raw JSON rendering", 
   assert.match(drawer, /TabsTrigger value="timeline"/);
   assert.match(drawer, /TabsTrigger value="patch"/);
   assert.match(drawer, /TabsTrigger value="transform"/);
-  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 4);
+  assert.match(drawer, /TabsTrigger value="payload"/);
+  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 5);
   assert.match(drawer, /RecordOverviewPanel/);
   assert.match(drawer, /RecordTimelinePanel/);
   assert.match(drawer, /RecordPatchPanel/);
   assert.match(drawer, /RecordTransformPanel/);
+  assert.match(drawer, /RecordPayloadPanel/);
 
   for (const section of ["identity", "request", "target", "upstream", "outcome", "timing", "usage", "cost"]) {
     assert.match(overview, new RegExp(`sections\\.${section}`));

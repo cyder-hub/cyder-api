@@ -25,6 +25,7 @@ use flate2::{Compression, write::GzEncoder};
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     net::TcpListener,
     sync::{Mutex as AsyncMutex, Notify, oneshot},
@@ -70,6 +71,7 @@ use crate::{
     service::{
         admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
         app_state::{AppState, create_test_app_state},
+        artifact::ArtifactFailureCodeV1,
         infra::AppInfra,
         request_evidence::{
             ApiKeySnapshot, EvidenceGapReason, EvidenceWriter, RequestEvidenceFinish,
@@ -2324,6 +2326,19 @@ async fn wait_for_evidence_writer_gauges(
     .expect("Evidence writer gauges should reach the expected state");
 }
 
+async fn wait_for_artifact_success(app_state: &AppState, minimum_success_total: u64) {
+    timeout(WAIT_TIMEOUT, async {
+        loop {
+            if app_state.artifact_writer.runtime_snapshot().success_total >= minimum_success_total {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Artifact writer should complete the expected capture");
+}
+
 pub(super) fn render_value(value: &Value, requested_model: &str) -> Value {
     match value {
         Value::String(value) if value == "$REQUESTED_MODEL" => {
@@ -3390,6 +3405,16 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("invalid model response");
+            wait_for_artifact_success(&router.app_state, 1).await;
+            assert_eq!(
+                router
+                    .app_state
+                    .artifact_writer
+                    .runtime_snapshot()
+                    .success_total,
+                1,
+                "pre-materialization failure must capture only DownstreamRequest"
+            );
             assert!(!String::from_utf8_lossy(&body).contains(SENTINEL));
             assert_eq!(
                 router.app_state.secret_encryption.decrypt_call_count(),
@@ -3401,6 +3426,17 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
             assert_eq!(
                 log.error_code.as_deref(),
                 Some("provider_configuration_error")
+            );
+            let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                &router.app_state.database,
+                &log.request_id,
+            )
+            .await
+            .expect("pre-materialization failure Artifact metadata should query");
+            assert_eq!(artifacts.len(), 1);
+            assert_eq!(
+                artifacts[0].initial_manifest.artifact_kind(),
+                crate::service::artifact::ArtifactKindV1::DownstreamRequest
             );
             assert!(!log.error_summary.unwrap_or_default().contains(SENTINEL));
             router.wait_for_api_key_lease_release().await;
@@ -3587,6 +3623,7 @@ fn r3_19_four_downstreams_materialize_native_gemini_nonstream_and_stream_once() 
                 axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
                     .expect("downstream response should complete");
+                wait_for_artifact_success(&router.app_state, 2).await;
                 let captured = upstream.requests().await;
                 assert_eq!(captured.len(), 1, "{name} stream={is_stream}");
                 let request = &captured[0];
@@ -7709,6 +7746,7 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_
                 let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
                     .expect("CountTokens response body should read");
+                wait_for_artifact_success(&router.app_state, 2).await;
                 assert_eq!(
                     response_body.as_ref(),
                     upstream_response.as_slice(),
@@ -10977,6 +11015,7 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
             .expect("parse error response body should read");
         let body: Value =
             serde_json::from_slice(&body).expect("parse error response should be JSON");
+        wait_for_artifact_success(&router.app_state, 1).await;
         assert_eq!(
             downstream_error_code(&body, fixture.protocol),
             Some("invalid_request_error")
@@ -11023,6 +11062,17 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         assert!(record.total_tokens.is_none());
         assert!(record.estimated_cost_nanos.is_none());
         assert!(upstream.requests().await.is_empty());
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("parse failure Artifact metadata should query");
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(
+            artifacts[0].initial_manifest.artifact_kind(),
+            crate::service::artifact::ArtifactKindV1::DownstreamRequest
+        );
         upstream.shutdown().await;
     });
 }
@@ -11075,6 +11125,10 @@ fn authentication_failure_does_not_create_request_record() {
             "authentication failures are outside the RequestRecord boundary"
         );
         assert!(upstream.requests().await.is_empty());
+        let artifact = router.app_state.artifact_writer.runtime_snapshot();
+        assert_eq!(artifact.success_total, 0);
+        assert_eq!(artifact.failure_total, 0);
+        assert_eq!(artifact.queue_depth, 0);
         upstream.shutdown().await;
     });
 }
@@ -15703,6 +15757,7 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("provider decryption failure should be readable");
+        wait_for_artifact_success(&router.app_state, 2).await;
         router.app_state.flush_request_records().await;
         let record =
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
@@ -15728,6 +15783,13 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         assert!(record.total_tokens.is_none());
         assert!(record.estimated_cost_nanos.is_none());
         assert!(upstream.requests().await.is_empty());
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("post-materialization credential failure Artifact metadata should query");
+        assert_eq!(artifacts.len(), 2);
         upstream.shutdown().await;
     });
 }
@@ -15771,6 +15833,7 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("provider key selection failure response should be readable");
+        wait_for_artifact_success(&router.app_state, 2).await;
         router.app_state.flush_request_records().await;
         let record =
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
@@ -15901,6 +15964,7 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
         let downstream_body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("upstream status error response should be readable");
+        wait_for_artifact_success(&router.app_state, 2).await;
         assert!(!downstream_body.is_empty());
         router.app_state.flush_request_records().await;
         let record =
@@ -15952,6 +16016,11 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 .await;
                 let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
                 let sink = router.install_recording_persisted_sink();
+                let downstream_bytes = serde_json::to_vec(&render_value(
+                    &fixture.request.downstream,
+                    &router.requested_model(),
+                ))
+                .expect("matrix downstream request should serialize");
 
                 let response = router
                     .send(&fixture, false, &fixture.request.downstream)
@@ -15961,6 +16030,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
                     .expect("matrix response should be readable");
+                wait_for_artifact_success(&router.app_state, 2).await;
                 sink.wait_for_count(1).await;
                 router.app_state.flush_request_records().await;
                 let record = RequestRecordRepository::get_by_request_id(
@@ -15969,6 +16039,49 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 )
                 .await
                 .expect("matrix cell should persist one RequestRecord");
+                let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("matrix cell should persist two Artifact manifests");
+                let captured_requests = upstream.requests().await;
+                assert_eq!(artifacts.len(), 2, "{cell_name}");
+                assert_eq!(captured_requests.len(), 1, "{cell_name}");
+                for (artifact, kind, expected_body) in [
+                    (
+                        &artifacts[0],
+                        crate::service::artifact::ArtifactKindV1::DownstreamRequest,
+                        downstream_bytes.as_slice(),
+                    ),
+                    (
+                        &artifacts[1],
+                        crate::service::artifact::ArtifactKindV1::UpstreamRequest,
+                        captured_requests[0].body.as_ref(),
+                    ),
+                ] {
+                    assert_eq!(
+                        artifact.initial_manifest.artifact_kind(),
+                        kind,
+                        "{cell_name}"
+                    );
+                    assert_eq!(
+                        artifact.initial_manifest.capture_outcome(),
+                        crate::service::artifact::ArtifactCaptureOutcomeV1::Complete,
+                        "{cell_name}"
+                    );
+                    assert_eq!(
+                        artifact.initial_manifest.original_size_bytes(),
+                        i64::try_from(expected_body.len()).ok(),
+                        "{cell_name}"
+                    );
+                    let expected_sha256 = format!("{:x}", Sha256::digest(expected_body));
+                    assert_eq!(
+                        artifact.initial_manifest.content_sha256(),
+                        Some(expected_sha256.as_str()),
+                        "{cell_name}"
+                    );
+                }
 
                 let upstream_protocol =
                     upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
@@ -16035,7 +16148,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 assert_eq!(record.upstream_method.as_deref(), Some("POST"));
                 assert!(record.upstream_request_url.is_some(), "{cell_name}");
                 assert_eq!(record.upstream_http_status, Some(200), "{cell_name}");
-                assert_eq!(upstream.requests().await.len(), 1, "{cell_name}");
+                assert_eq!(captured_requests.len(), 1, "{cell_name}");
                 assert_eq!(sink.contexts.lock().await.len(), 1, "{cell_name}");
                 upstream.shutdown().await;
             });
@@ -16169,6 +16282,12 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
                 },
                 sink,
             ));
+            app_state.evidence_finalizer = Arc::new(
+                crate::service::request_evidence::EvidenceFinalizer::new(
+                    Arc::clone(&app_state.evidence_writer),
+                    8,
+                ),
+            );
             router.app_state = Arc::new(app_state);
             let writer = Arc::clone(&router.app_state.evidence_writer);
 
@@ -16695,6 +16814,10 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             assert!(record.upstream_http_status.is_none(), "{path}");
             assert!(record.total_tokens.is_none(), "{path}");
             assert!(record.estimated_cost_nanos.is_none(), "{path}");
+            let artifact = router.app_state.artifact_writer.runtime_snapshot();
+            assert_eq!(artifact.success_total, 0, "{path}");
+            assert_eq!(artifact.failure_total, 0, "{path}");
+            assert_eq!(artifact.queue_depth, 0, "{path}");
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database,
                 &request_id,
@@ -17029,6 +17152,7 @@ fn request_record_writer_rejection_does_not_change_non_stream_http_result() {
             .await
             .expect("writer rejection must not change the successful response body");
         assert!(!body.is_empty());
+        router.app_state.flush_request_records().await;
         assert!(
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id,)
                 .await
@@ -17040,6 +17164,68 @@ fn request_record_writer_rejection_does_not_change_non_stream_http_result() {
             evidence.gaps_by_reason[&EvidenceGapReason::WriterNotAccepting],
             1
         );
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn artifact_writer_unavailable_records_two_failures_without_changing_transport() {
+    let (name, fixture) = openai_target_fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Json {
+            status: StatusCode::OK,
+            body: fixture.non_stream.upstream_response.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router.app_state.artifact_writer.close_and_drain().await;
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("Artifact failure must not change the successful response body");
+        assert!(!body.is_empty());
+        let captured = upstream.requests().await;
+        assert_upstream(
+            name,
+            &fixture,
+            &captured,
+            &fixture.request.upstream_path,
+            None,
+            &fixture.request.upstream,
+            &router.requested_model(),
+            &request_id,
+        );
+        let snapshot = router.app_state.artifact_writer.runtime_snapshot();
+        assert_eq!(snapshot.success_total, 0);
+        assert_eq!(snapshot.failure_total, 2);
+        assert_eq!(
+            snapshot.failures_by_reason[&ArtifactFailureCodeV1::WriterUnavailable],
+            2
+        );
+        router.wait_for_record(RequestRecordStatus::Success).await;
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("FAILED Artifact manifests should persist with the successful RequestRecord");
+        assert_eq!(artifacts.len(), 2);
+        assert!(artifacts.iter().all(|artifact| {
+            artifact.initial_manifest.capture_outcome()
+                == crate::service::artifact::ArtifactCaptureOutcomeV1::Failed
+                && artifact.initial_manifest.failure_code()
+                    == Some(ArtifactFailureCodeV1::WriterUnavailable)
+        }));
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -17074,6 +17260,7 @@ fn request_record_writer_rejection_does_not_change_sse_result() {
             .expect("writer rejection must not change the successful SSE body");
         assert_eq!(body, Bytes::from_static(b"data: [DONE]\n\n"));
         dropped.wait().await;
+        router.app_state.flush_request_records().await;
         assert!(
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id,)
                 .await
@@ -18181,6 +18368,7 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
             let downstream_body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("embeddings response should be readable");
+            wait_for_artifact_success(&router.app_state, 2).await;
             assert_eq!(downstream_body.as_ref(), upstream_response.as_slice());
 
             let requests = upstream.requests().await;

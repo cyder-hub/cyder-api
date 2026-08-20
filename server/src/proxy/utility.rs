@@ -560,7 +560,7 @@ pub(super) async fn execute_utility_proxy(
         request_context,
         parsed_request,
     } = input;
-    let ParsedProxyRequest { data } = parsed_request;
+    let ParsedProxyRequest { data, body: _body } = parsed_request;
 
     execute_utility(
         app_state,

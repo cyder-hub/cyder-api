@@ -1,4 +1,9 @@
-import axios from "axios";
+import axios, {
+  type AxiosRequestConfig,
+  type AxiosResponse,
+  type RawAxiosResponseHeaders,
+  type AxiosResponseHeaders,
+} from "axios";
 import { useAuthStore } from "@/store/authStore";
 import {
   recoverManagerAccess,
@@ -20,6 +25,19 @@ const apiClient = axios.create({
     "Content-Type": "application/json",
   },
 });
+
+const PRESERVE_RAW_RESPONSE = "_cyderPreserveRawResponse";
+
+interface RawManagerHttpRequestConfig extends AxiosRequestConfig {
+  _cyderPreserveRawResponse: true;
+}
+
+export interface RawManagerHttpResponse<T> {
+  data: T;
+  status: number;
+  statusText: string;
+  headers: RawAxiosResponseHeaders | AxiosResponseHeaders;
+}
 
 const authHttpDependencies = {
   getAccessToken,
@@ -49,6 +67,11 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => {
     if (
+      (response.config as RawManagerHttpRequestConfig)[PRESERVE_RAW_RESPONSE]
+    ) {
+      return response;
+    }
+    if (
       response.config.responseType &&
       response.config.responseType !== "json"
     ) {
@@ -67,3 +90,14 @@ apiClient.interceptors.response.use(
 );
 
 export const request = apiClient;
+
+export function getRawManagerResponse<T>(
+  url: string,
+  config: Omit<AxiosRequestConfig, "url" | "method"> = {},
+): Promise<RawManagerHttpResponse<T>> {
+  const rawConfig: RawManagerHttpRequestConfig = {
+    ...config,
+    _cyderPreserveRawResponse: true,
+  };
+  return apiClient.get<T, AxiosResponse<T>>(url, rawConfig);
+}

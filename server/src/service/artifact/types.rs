@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use crate::service::request_evidence::RequestRecordId;
 
-pub(crate) const ARTIFACT_SCHEMA_VERSION_V3: u32 = 3;
+pub(crate) const ARTIFACT_SCHEMA_VERSION_V4: u32 = 4;
 
 macro_rules! closed_enum {
     (
@@ -50,8 +50,8 @@ macro_rules! closed_enum {
 }
 
 closed_enum! {
-    /// Canonical payload stages implemented by Artifact schema v3.
-    pub(crate) enum ArtifactKindV3 {
+    /// Canonical payload stages implemented by Artifact schema v4.
+    pub(crate) enum ArtifactKindV4 {
         DownstreamRequest => "DOWNSTREAM_REQUEST",
         UpstreamRequest => "UPSTREAM_REQUEST",
         UpstreamResponse => "UPSTREAM_RESPONSE",
@@ -59,7 +59,7 @@ closed_enum! {
     }
 }
 
-impl ArtifactKindV3 {
+impl ArtifactKindV4 {
     pub(crate) const fn file_token(self) -> &'static str {
         match self {
             Self::DownstreamRequest => "downstream-request",
@@ -89,7 +89,7 @@ impl ArtifactKindV3 {
 }
 
 closed_enum! {
-    pub(crate) enum ArtifactCaptureOutcomeV3 {
+    pub(crate) enum ArtifactCaptureOutcomeV4 {
         Complete => "COMPLETE",
         Partial => "PARTIAL",
         Failed => "FAILED",
@@ -97,7 +97,7 @@ closed_enum! {
 }
 
 closed_enum! {
-    pub(crate) enum ArtifactPartialReasonV3 {
+    pub(crate) enum ArtifactPartialReasonV4 {
         ExecutionInterrupted => "EXECUTION_INTERRUPTED",
         ClientCancelled => "CLIENT_CANCELLED",
         Timeout => "TIMEOUT",
@@ -121,13 +121,14 @@ closed_enum! {
 }
 
 closed_enum! {
-    pub(crate) enum ArtifactStorageBackendV1 {
+    pub(crate) enum ArtifactStorageBackendV4 {
         Local => "LOCAL",
+        S3 => "S3",
     }
 }
 
 closed_enum! {
-    pub(crate) enum ArtifactContentTypeV3 {
+    pub(crate) enum ArtifactContentTypeV4 {
         Json => "JSON",
         Text => "TEXT",
         Binary => "BINARY",
@@ -135,7 +136,7 @@ closed_enum! {
     }
 }
 
-impl ArtifactContentTypeV3 {
+impl ArtifactContentTypeV4 {
     pub(crate) fn classify(raw_content_type: Option<&str>) -> Self {
         let Some(raw_content_type) = raw_content_type else {
             return Self::Unknown;
@@ -157,14 +158,14 @@ impl ArtifactContentTypeV3 {
 }
 
 closed_enum! {
-    pub(crate) enum ArtifactContentEncodingV3 {
+    pub(crate) enum ArtifactContentEncodingV4 {
         Identity => "IDENTITY",
         Gzip => "GZIP",
         Other => "OTHER",
     }
 }
 
-impl ArtifactContentEncodingV3 {
+impl ArtifactContentEncodingV4 {
     pub(crate) fn classify(raw_content_encoding: Option<&str>) -> Self {
         let Some(raw_content_encoding) = raw_content_encoding else {
             return Self::Identity;
@@ -181,7 +182,7 @@ impl ArtifactContentEncodingV3 {
 }
 
 closed_enum! {
-    pub(crate) enum ArtifactFailureCodeV3 {
+    pub(crate) enum ArtifactFailureCodeV4 {
         BodyReadFailed => "BODY_READ_FAILED",
         BodyDecodeFailed => "BODY_DECODE_FAILED",
         BodyLimitExceeded => "BODY_LIMIT_EXCEEDED",
@@ -200,7 +201,7 @@ closed_enum! {
 }
 
 closed_enum! {
-    pub(crate) enum ArtifactObjectStateV3 {
+    pub(crate) enum ArtifactObjectStateV4 {
         Present => "PRESENT",
         NotCreated => "NOT_CREATED",
         Missing => "MISSING",
@@ -213,7 +214,7 @@ closed_enum! {
 pub(crate) struct ArtifactObjectKeyV1(String);
 
 impl ArtifactObjectKeyV1 {
-    pub(crate) fn for_request(request_id: &RequestRecordId, kind: ArtifactKindV3) -> Self {
+    pub(crate) fn for_request(request_id: &RequestRecordId, kind: ArtifactKindV4) -> Self {
         let request_id = request_id.as_str();
         Self(format!(
             "objects/v1/{}/{}/{request_id}/{}.body.gz",
@@ -225,7 +226,7 @@ impl ArtifactObjectKeyV1 {
 
     pub(crate) fn parse_for_request(
         request_id: &RequestRecordId,
-        kind: ArtifactKindV3,
+        kind: ArtifactKindV4,
         value: impl Into<String>,
     ) -> Result<Self, ArtifactManifestValidationError> {
         let value = value.into();
@@ -248,39 +249,41 @@ impl fmt::Debug for ArtifactObjectKeyV1 {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct CompleteArtifactManifestInputV3 {
+pub(crate) struct CompleteArtifactManifestInputV4 {
     pub(crate) request_id: RequestRecordId,
-    pub(crate) artifact_kind: ArtifactKindV3,
-    pub(crate) content_type: ArtifactContentTypeV3,
-    pub(crate) content_encoding: ArtifactContentEncodingV3,
+    pub(crate) artifact_kind: ArtifactKindV4,
+    pub(crate) content_type: ArtifactContentTypeV4,
+    pub(crate) content_encoding: ArtifactContentEncodingV4,
     pub(crate) original_size_bytes: i64,
     pub(crate) stored_size_bytes: i64,
     pub(crate) content_sha256: String,
     pub(crate) object_sha256: String,
+    pub(crate) storage_backend: ArtifactStorageBackendV4,
     pub(crate) object_key: ArtifactObjectKeyV1,
     pub(crate) captured_at: i64,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct PartialArtifactManifestInputV3 {
+pub(crate) struct PartialArtifactManifestInputV4 {
     pub(crate) request_id: RequestRecordId,
-    pub(crate) artifact_kind: ArtifactKindV3,
-    pub(crate) partial_reason: ArtifactPartialReasonV3,
-    pub(crate) content_type: ArtifactContentTypeV3,
-    pub(crate) content_encoding: ArtifactContentEncodingV3,
+    pub(crate) artifact_kind: ArtifactKindV4,
+    pub(crate) partial_reason: ArtifactPartialReasonV4,
+    pub(crate) content_type: ArtifactContentTypeV4,
+    pub(crate) content_encoding: ArtifactContentEncodingV4,
     pub(crate) original_size_bytes: i64,
     pub(crate) stored_size_bytes: i64,
     pub(crate) content_sha256: String,
     pub(crate) object_sha256: String,
+    pub(crate) storage_backend: ArtifactStorageBackendV4,
     pub(crate) object_key: ArtifactObjectKeyV1,
     pub(crate) captured_at: i64,
 }
 
-impl fmt::Debug for PartialArtifactManifestInputV3 {
+impl fmt::Debug for PartialArtifactManifestInputV4 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("PartialArtifactManifestInputV3")
+            .debug_struct("PartialArtifactManifestInputV4")
             .field("artifact_kind", &self.artifact_kind)
             .field("partial_reason", &self.partial_reason)
             .field("content_type", &self.content_type)
@@ -292,10 +295,10 @@ impl fmt::Debug for PartialArtifactManifestInputV3 {
     }
 }
 
-impl fmt::Debug for CompleteArtifactManifestInputV3 {
+impl fmt::Debug for CompleteArtifactManifestInputV4 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("CompleteArtifactManifestInputV3")
+            .debug_struct("CompleteArtifactManifestInputV4")
             .field("artifact_kind", &self.artifact_kind)
             .field("content_type", &self.content_type)
             .field("content_encoding", &self.content_encoding)
@@ -307,47 +310,47 @@ impl fmt::Debug for CompleteArtifactManifestInputV3 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FailedArtifactManifestInputV3 {
+pub(crate) struct FailedArtifactManifestInputV4 {
     pub(crate) request_id: RequestRecordId,
-    pub(crate) artifact_kind: ArtifactKindV3,
-    pub(crate) failure_code: ArtifactFailureCodeV3,
-    pub(crate) content_type: ArtifactContentTypeV3,
-    pub(crate) content_encoding: ArtifactContentEncodingV3,
+    pub(crate) artifact_kind: ArtifactKindV4,
+    pub(crate) failure_code: ArtifactFailureCodeV4,
+    pub(crate) content_type: ArtifactContentTypeV4,
+    pub(crate) content_encoding: ArtifactContentEncodingV4,
     pub(crate) original_size_bytes: Option<i64>,
     pub(crate) captured_at: i64,
 }
 
-/// Immutable initial Artifact manifest persisted in Evidence Envelope V6.
+/// Immutable initial Artifact manifest persisted in Evidence Envelope V7.
 #[derive(Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct ArtifactInitialManifestV3 {
+pub(crate) struct ArtifactInitialManifestV4 {
     request_id: RequestRecordId,
-    artifact_kind: ArtifactKindV3,
-    capture_outcome: ArtifactCaptureOutcomeV3,
-    partial_reason: Option<ArtifactPartialReasonV3>,
-    failure_code: Option<ArtifactFailureCodeV3>,
+    artifact_kind: ArtifactKindV4,
+    capture_outcome: ArtifactCaptureOutcomeV4,
+    partial_reason: Option<ArtifactPartialReasonV4>,
+    failure_code: Option<ArtifactFailureCodeV4>,
     body_representation: ArtifactBodyRepresentationV1,
     storage_format: Option<ArtifactStorageFormatV1>,
-    content_type: ArtifactContentTypeV3,
-    content_encoding: ArtifactContentEncodingV3,
+    content_type: ArtifactContentTypeV4,
+    content_encoding: ArtifactContentEncodingV4,
     original_size_bytes: Option<i64>,
     stored_size_bytes: Option<i64>,
     content_sha256: Option<String>,
     object_sha256: Option<String>,
-    storage_backend: Option<ArtifactStorageBackendV1>,
+    storage_backend: Option<ArtifactStorageBackendV4>,
     object_key: Option<ArtifactObjectKeyV1>,
     captured_at: i64,
     #[serde(skip)]
     _sealed: (),
 }
 
-impl ArtifactInitialManifestV3 {
+impl ArtifactInitialManifestV4 {
     pub(crate) fn try_complete(
-        input: CompleteArtifactManifestInputV3,
+        input: CompleteArtifactManifestInputV4,
     ) -> Result<Self, ArtifactManifestValidationError> {
         let manifest = Self {
             request_id: input.request_id,
             artifact_kind: input.artifact_kind,
-            capture_outcome: ArtifactCaptureOutcomeV3::Complete,
+            capture_outcome: ArtifactCaptureOutcomeV4::Complete,
             partial_reason: None,
             failure_code: None,
             body_representation: ArtifactBodyRepresentationV1::ExactApplicationBodyV1,
@@ -358,7 +361,7 @@ impl ArtifactInitialManifestV3 {
             stored_size_bytes: Some(input.stored_size_bytes),
             content_sha256: Some(input.content_sha256),
             object_sha256: Some(input.object_sha256),
-            storage_backend: Some(ArtifactStorageBackendV1::Local),
+            storage_backend: Some(input.storage_backend),
             object_key: Some(input.object_key),
             captured_at: input.captured_at,
             _sealed: (),
@@ -369,12 +372,12 @@ impl ArtifactInitialManifestV3 {
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn try_partial(
-        input: PartialArtifactManifestInputV3,
+        input: PartialArtifactManifestInputV4,
     ) -> Result<Self, ArtifactManifestValidationError> {
         let manifest = Self {
             request_id: input.request_id,
             artifact_kind: input.artifact_kind,
-            capture_outcome: ArtifactCaptureOutcomeV3::Partial,
+            capture_outcome: ArtifactCaptureOutcomeV4::Partial,
             partial_reason: Some(input.partial_reason),
             failure_code: None,
             body_representation: ArtifactBodyRepresentationV1::ExactApplicationBodyV1,
@@ -385,7 +388,7 @@ impl ArtifactInitialManifestV3 {
             stored_size_bytes: Some(input.stored_size_bytes),
             content_sha256: Some(input.content_sha256),
             object_sha256: Some(input.object_sha256),
-            storage_backend: Some(ArtifactStorageBackendV1::Local),
+            storage_backend: Some(input.storage_backend),
             object_key: Some(input.object_key),
             captured_at: input.captured_at,
             _sealed: (),
@@ -395,12 +398,12 @@ impl ArtifactInitialManifestV3 {
     }
 
     pub(crate) fn try_failed(
-        input: FailedArtifactManifestInputV3,
+        input: FailedArtifactManifestInputV4,
     ) -> Result<Self, ArtifactManifestValidationError> {
         let manifest = Self {
             request_id: input.request_id,
             artifact_kind: input.artifact_kind,
-            capture_outcome: ArtifactCaptureOutcomeV3::Failed,
+            capture_outcome: ArtifactCaptureOutcomeV4::Failed,
             partial_reason: None,
             failure_code: Some(input.failure_code),
             body_representation: ArtifactBodyRepresentationV1::ExactApplicationBodyV1,
@@ -428,24 +431,24 @@ impl ArtifactInitialManifestV3 {
             return Err(ArtifactManifestValidationError::OriginalSizeInvalid);
         }
         if self.artifact_kind.is_response()
-            && self.content_encoding != ArtifactContentEncodingV3::Identity
+            && self.content_encoding != ArtifactContentEncodingV4::Identity
         {
             return Err(ArtifactManifestValidationError::FieldCombinationInvalid);
         }
 
         match self.capture_outcome {
-            ArtifactCaptureOutcomeV3::Complete | ArtifactCaptureOutcomeV3::Partial => {
+            ArtifactCaptureOutcomeV4::Complete | ArtifactCaptureOutcomeV4::Partial => {
                 let partial_reason_is_valid = match self.capture_outcome {
-                    ArtifactCaptureOutcomeV3::Complete => self.partial_reason.is_none(),
-                    ArtifactCaptureOutcomeV3::Partial => self.partial_reason.is_some(),
-                    ArtifactCaptureOutcomeV3::Failed => false,
+                    ArtifactCaptureOutcomeV4::Complete => self.partial_reason.is_none(),
+                    ArtifactCaptureOutcomeV4::Partial => self.partial_reason.is_some(),
+                    ArtifactCaptureOutcomeV4::Failed => false,
                 };
                 if !partial_reason_is_valid
                     || self.failure_code.is_some()
                     || self.storage_format != Some(ArtifactStorageFormatV1::GzipV1)
                     || self.original_size_bytes.is_none()
                     || self.stored_size_bytes.is_none_or(|size| size <= 0)
-                    || self.storage_backend != Some(ArtifactStorageBackendV1::Local)
+                    || self.storage_backend.is_none()
                     || self.object_key.is_none()
                 {
                     return Err(ArtifactManifestValidationError::FieldCombinationInvalid);
@@ -462,7 +465,7 @@ impl ArtifactInitialManifestV3 {
                     object_key.as_str(),
                 )?;
             }
-            ArtifactCaptureOutcomeV3::Failed => {
+            ArtifactCaptureOutcomeV4::Failed => {
                 if self.partial_reason.is_some()
                     || self.failure_code.is_none()
                     || self.storage_format.is_some()
@@ -477,10 +480,10 @@ impl ArtifactInitialManifestV3 {
                 let body_never_formed = matches!(
                     self.failure_code,
                     Some(
-                        ArtifactFailureCodeV3::BodyReadFailed
-                            | ArtifactFailureCodeV3::BodyDecodeFailed
-                            | ArtifactFailureCodeV3::BodyLimitExceeded
-                            | ArtifactFailureCodeV3::BodyBuildFailed
+                        ArtifactFailureCodeV4::BodyReadFailed
+                            | ArtifactFailureCodeV4::BodyDecodeFailed
+                            | ArtifactFailureCodeV4::BodyLimitExceeded
+                            | ArtifactFailureCodeV4::BodyBuildFailed
                     )
                 );
                 if body_never_formed != self.original_size_bytes.is_none() {
@@ -488,15 +491,15 @@ impl ArtifactInitialManifestV3 {
                 }
                 if matches!(
                     self.failure_code,
-                    Some(ArtifactFailureCodeV3::BodyDecodeFailed)
-                ) && self.artifact_kind != ArtifactKindV3::UpstreamResponse
+                    Some(ArtifactFailureCodeV4::BodyDecodeFailed)
+                ) && self.artifact_kind != ArtifactKindV4::UpstreamResponse
                 {
                     return Err(ArtifactManifestValidationError::FieldCombinationInvalid);
                 }
                 if matches!(
                     self.failure_code,
-                    Some(ArtifactFailureCodeV3::BodyBuildFailed)
-                ) && self.artifact_kind != ArtifactKindV3::DownstreamResponse
+                    Some(ArtifactFailureCodeV4::BodyBuildFailed)
+                ) && self.artifact_kind != ArtifactKindV4::DownstreamResponse
                 {
                     return Err(ArtifactManifestValidationError::FieldCombinationInvalid);
                 }
@@ -509,20 +512,20 @@ impl ArtifactInitialManifestV3 {
         &self.request_id
     }
 
-    pub(crate) const fn artifact_kind(&self) -> ArtifactKindV3 {
+    pub(crate) const fn artifact_kind(&self) -> ArtifactKindV4 {
         self.artifact_kind
     }
 
-    pub(crate) const fn capture_outcome(&self) -> ArtifactCaptureOutcomeV3 {
+    pub(crate) const fn capture_outcome(&self) -> ArtifactCaptureOutcomeV4 {
         self.capture_outcome
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) const fn partial_reason(&self) -> Option<ArtifactPartialReasonV3> {
+    pub(crate) const fn partial_reason(&self) -> Option<ArtifactPartialReasonV4> {
         self.partial_reason
     }
 
-    pub(crate) const fn failure_code(&self) -> Option<ArtifactFailureCodeV3> {
+    pub(crate) const fn failure_code(&self) -> Option<ArtifactFailureCodeV4> {
         self.failure_code
     }
 
@@ -534,11 +537,11 @@ impl ArtifactInitialManifestV3 {
         self.storage_format
     }
 
-    pub(crate) const fn content_type(&self) -> ArtifactContentTypeV3 {
+    pub(crate) const fn content_type(&self) -> ArtifactContentTypeV4 {
         self.content_type
     }
 
-    pub(crate) const fn content_encoding(&self) -> ArtifactContentEncodingV3 {
+    pub(crate) const fn content_encoding(&self) -> ArtifactContentEncodingV4 {
         self.content_encoding
     }
 
@@ -558,7 +561,7 @@ impl ArtifactInitialManifestV3 {
         self.object_sha256.as_deref()
     }
 
-    pub(crate) const fn storage_backend(&self) -> Option<ArtifactStorageBackendV1> {
+    pub(crate) const fn storage_backend(&self) -> Option<ArtifactStorageBackendV4> {
         self.storage_backend
     }
 
@@ -570,20 +573,20 @@ impl ArtifactInitialManifestV3 {
         self.captured_at
     }
 
-    pub(crate) const fn initial_object_state(&self) -> ArtifactObjectStateV3 {
+    pub(crate) const fn initial_object_state(&self) -> ArtifactObjectStateV4 {
         match self.capture_outcome {
-            ArtifactCaptureOutcomeV3::Complete | ArtifactCaptureOutcomeV3::Partial => {
-                ArtifactObjectStateV3::Present
+            ArtifactCaptureOutcomeV4::Complete | ArtifactCaptureOutcomeV4::Partial => {
+                ArtifactObjectStateV4::Present
             }
-            ArtifactCaptureOutcomeV3::Failed => ArtifactObjectStateV3::NotCreated,
+            ArtifactCaptureOutcomeV4::Failed => ArtifactObjectStateV4::NotCreated,
         }
     }
 
     pub(crate) fn failed_with(
         &self,
-        failure_code: ArtifactFailureCodeV3,
-    ) -> ArtifactInitialManifestV3 {
-        ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
+        failure_code: ArtifactFailureCodeV4,
+    ) -> ArtifactInitialManifestV4 {
+        ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
             request_id: self.request_id.clone(),
             artifact_kind: self.artifact_kind,
             failure_code,
@@ -596,10 +599,10 @@ impl ArtifactInitialManifestV3 {
     }
 }
 
-impl fmt::Debug for ArtifactInitialManifestV3 {
+impl fmt::Debug for ArtifactInitialManifestV4 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ArtifactInitialManifestV3")
+            .debug_struct("ArtifactInitialManifestV4")
             .field("artifact_kind", &self.artifact_kind)
             .field("capture_outcome", &self.capture_outcome)
             .field("partial_reason", &self.partial_reason)
@@ -616,7 +619,7 @@ impl fmt::Debug for ArtifactInitialManifestV3 {
     }
 }
 
-impl ArtifactObjectStateV3 {
+impl ArtifactObjectStateV4 {
     pub(crate) const fn can_transition_to(self, next: Self) -> bool {
         matches!(
             (self, next),
@@ -666,42 +669,44 @@ mod tests {
         RequestRecordId::parse(REQUEST_ID).expect("fixture request id should be canonical")
     }
 
-    fn complete_manifest() -> ArtifactInitialManifestV3 {
+    fn complete_manifest() -> ArtifactInitialManifestV4 {
         let request_id = request_id();
-        ArtifactInitialManifestV3::try_complete(CompleteArtifactManifestInputV3 {
+        ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
             object_key: ArtifactObjectKeyV1::for_request(
                 &request_id,
-                ArtifactKindV3::DownstreamRequest,
+                ArtifactKindV4::DownstreamRequest,
             ),
             request_id,
-            artifact_kind: ArtifactKindV3::DownstreamRequest,
-            content_type: ArtifactContentTypeV3::Json,
-            content_encoding: ArtifactContentEncodingV3::Identity,
+            artifact_kind: ArtifactKindV4::DownstreamRequest,
+            content_type: ArtifactContentTypeV4::Json,
+            content_encoding: ArtifactContentEncodingV4::Identity,
             original_size_bytes: 0,
             stored_size_bytes: 20,
             content_sha256: SHA_A.to_string(),
             object_sha256: SHA_B.to_string(),
+            storage_backend: ArtifactStorageBackendV4::Local,
             captured_at: 1_724_000_000_000,
         })
         .expect("complete fixture should be valid")
     }
 
-    fn partial_manifest(reason: ArtifactPartialReasonV3) -> ArtifactInitialManifestV3 {
+    fn partial_manifest(reason: ArtifactPartialReasonV4) -> ArtifactInitialManifestV4 {
         let request_id = request_id();
-        ArtifactInitialManifestV3::try_partial(PartialArtifactManifestInputV3 {
+        ArtifactInitialManifestV4::try_partial(PartialArtifactManifestInputV4 {
             object_key: ArtifactObjectKeyV1::for_request(
                 &request_id,
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
             ),
             request_id,
-            artifact_kind: ArtifactKindV3::UpstreamResponse,
+            artifact_kind: ArtifactKindV4::UpstreamResponse,
             partial_reason: reason,
-            content_type: ArtifactContentTypeV3::Text,
-            content_encoding: ArtifactContentEncodingV3::Identity,
+            content_type: ArtifactContentTypeV4::Text,
+            content_encoding: ArtifactContentEncodingV4::Identity,
             original_size_bytes: 0,
             stored_size_bytes: 20,
             content_sha256: SHA_A.to_string(),
             object_sha256: SHA_B.to_string(),
+            storage_backend: ArtifactStorageBackendV4::Local,
             captured_at: 1_724_000_000_002,
         })
         .expect("partial fixture should be valid")
@@ -709,7 +714,7 @@ mod tests {
 
     #[test]
     fn all_closed_enums_have_stable_exhaustive_wire_values() {
-        assert_eq!(ARTIFACT_SCHEMA_VERSION_V3, 3);
+        assert_eq!(ARTIFACT_SCHEMA_VERSION_V4, 4);
 
         fn assert_wire<T>(values: &[T], expected: &[&str])
         where
@@ -729,7 +734,7 @@ mod tests {
         }
 
         assert_wire(
-            &ArtifactKindV3::ALL,
+            &ArtifactKindV4::ALL,
             &[
                 "DOWNSTREAM_REQUEST",
                 "UPSTREAM_REQUEST",
@@ -738,11 +743,11 @@ mod tests {
             ],
         );
         assert_wire(
-            &ArtifactCaptureOutcomeV3::ALL,
+            &ArtifactCaptureOutcomeV4::ALL,
             &["COMPLETE", "PARTIAL", "FAILED"],
         );
         assert_wire(
-            &ArtifactPartialReasonV3::ALL,
+            &ArtifactPartialReasonV4::ALL,
             &[
                 "EXECUTION_INTERRUPTED",
                 "CLIENT_CANCELLED",
@@ -753,9 +758,9 @@ mod tests {
                 "SHUTDOWN_INTERRUPTED",
             ],
         );
-        for reason in ArtifactPartialReasonV3::ALL {
+        for reason in ArtifactPartialReasonV4::ALL {
             assert_eq!(
-                ArtifactPartialReasonV3::parse(reason.as_str()),
+                ArtifactPartialReasonV4::parse(reason.as_str()),
                 Some(reason)
             );
         }
@@ -764,17 +769,17 @@ mod tests {
             &["EXACT_APPLICATION_BODY_V1"],
         );
         assert_wire(&ArtifactStorageFormatV1::ALL, &["GZIP_V1"]);
-        assert_wire(&ArtifactStorageBackendV1::ALL, &["LOCAL"]);
+        assert_wire(&ArtifactStorageBackendV4::ALL, &["LOCAL", "S3"]);
         assert_wire(
-            &ArtifactContentTypeV3::ALL,
+            &ArtifactContentTypeV4::ALL,
             &["JSON", "TEXT", "BINARY", "UNKNOWN"],
         );
         assert_wire(
-            &ArtifactContentEncodingV3::ALL,
+            &ArtifactContentEncodingV4::ALL,
             &["IDENTITY", "GZIP", "OTHER"],
         );
         assert_wire(
-            &ArtifactFailureCodeV3::ALL,
+            &ArtifactFailureCodeV4::ALL,
             &[
                 "BODY_READ_FAILED",
                 "BODY_DECODE_FAILED",
@@ -793,23 +798,27 @@ mod tests {
             ],
         );
         assert_wire(
-            &ArtifactObjectStateV3::ALL,
+            &ArtifactObjectStateV4::ALL,
             &["PRESENT", "NOT_CREATED", "MISSING", "CORRUPT"],
         );
     }
 
     #[test]
-    fn schema_v3_rejects_future_or_retired_enum_values() {
-        for value in ["TRUNCATED", "S3", "DELETED", "EXPIRED"] {
-            assert!(serde_json::from_str::<ArtifactKindV3>(&format!("\"{value}\"")).is_err());
+    fn schema_v4_rejects_future_or_retired_enum_values() {
+        assert_eq!(
+            serde_json::from_str::<ArtifactStorageBackendV4>("\"S3\"").unwrap(),
+            ArtifactStorageBackendV4::S3
+        );
+        for value in ["TRUNCATED", "GCS", "DELETED", "EXPIRED"] {
+            assert!(serde_json::from_str::<ArtifactKindV4>(&format!("\"{value}\"")).is_err());
             assert!(
-                serde_json::from_str::<ArtifactCaptureOutcomeV3>(&format!("\"{value}\"")).is_err()
+                serde_json::from_str::<ArtifactCaptureOutcomeV4>(&format!("\"{value}\"")).is_err()
             );
             assert!(
-                serde_json::from_str::<ArtifactStorageBackendV1>(&format!("\"{value}\"")).is_err()
+                serde_json::from_str::<ArtifactStorageBackendV4>(&format!("\"{value}\"")).is_err()
             );
             assert!(
-                serde_json::from_str::<ArtifactObjectStateV3>(&format!("\"{value}\"")).is_err()
+                serde_json::from_str::<ArtifactObjectStateV4>(&format!("\"{value}\"")).is_err()
             );
         }
     }
@@ -817,10 +826,10 @@ mod tests {
     #[test]
     fn artifact_kind_order_and_file_tokens_are_fixed() {
         for (kind, order, token) in [
-            (ArtifactKindV3::DownstreamRequest, 0, "downstream-request"),
-            (ArtifactKindV3::UpstreamRequest, 1, "upstream-request"),
-            (ArtifactKindV3::UpstreamResponse, 2, "upstream-response"),
-            (ArtifactKindV3::DownstreamResponse, 3, "downstream-response"),
+            (ArtifactKindV4::DownstreamRequest, 0, "downstream-request"),
+            (ArtifactKindV4::UpstreamRequest, 1, "upstream-request"),
+            (ArtifactKindV4::UpstreamResponse, 2, "upstream-response"),
+            (ArtifactKindV4::DownstreamResponse, 3, "downstream-response"),
         ] {
             assert_eq!(kind.canonical_order(), order);
             assert_eq!(kind.file_token(), token);
@@ -831,30 +840,30 @@ mod tests {
     #[test]
     fn media_type_and_content_encoding_classification_is_closed() {
         for (raw, expected) in [
-            (Some("application/json"), ArtifactContentTypeV3::Json),
+            (Some("application/json"), ArtifactContentTypeV4::Json),
             (
                 Some("application/problem+json; charset=utf-8"),
-                ArtifactContentTypeV3::Json,
+                ArtifactContentTypeV4::Json,
             ),
             (
                 Some("text/plain; charset=utf-8"),
-                ArtifactContentTypeV3::Text,
+                ArtifactContentTypeV4::Text,
             ),
-            (Some("image/png"), ArtifactContentTypeV3::Binary),
-            (Some("not a media type"), ArtifactContentTypeV3::Unknown),
-            (None, ArtifactContentTypeV3::Unknown),
+            (Some("image/png"), ArtifactContentTypeV4::Binary),
+            (Some("not a media type"), ArtifactContentTypeV4::Unknown),
+            (None, ArtifactContentTypeV4::Unknown),
         ] {
-            assert_eq!(ArtifactContentTypeV3::classify(raw), expected);
+            assert_eq!(ArtifactContentTypeV4::classify(raw), expected);
         }
         for (raw, expected) in [
-            (None, ArtifactContentEncodingV3::Identity),
-            (Some("identity"), ArtifactContentEncodingV3::Identity),
-            (Some(" GZIP "), ArtifactContentEncodingV3::Gzip),
-            (Some("br"), ArtifactContentEncodingV3::Other),
-            (Some("gzip, br"), ArtifactContentEncodingV3::Other),
-            (Some(""), ArtifactContentEncodingV3::Other),
+            (None, ArtifactContentEncodingV4::Identity),
+            (Some("identity"), ArtifactContentEncodingV4::Identity),
+            (Some(" GZIP "), ArtifactContentEncodingV4::Gzip),
+            (Some("br"), ArtifactContentEncodingV4::Other),
+            (Some("gzip, br"), ArtifactContentEncodingV4::Other),
+            (Some(""), ArtifactContentEncodingV4::Other),
         ] {
-            assert_eq!(ArtifactContentEncodingV3::classify(raw), expected);
+            assert_eq!(ArtifactContentEncodingV4::classify(raw), expected);
         }
     }
 
@@ -863,78 +872,78 @@ mod tests {
         let complete = complete_manifest();
         assert_eq!(
             complete.capture_outcome(),
-            ArtifactCaptureOutcomeV3::Complete
+            ArtifactCaptureOutcomeV4::Complete
         );
         assert_eq!(
             complete.initial_object_state(),
-            ArtifactObjectStateV3::Present
+            ArtifactObjectStateV4::Present
         );
         assert_eq!(complete.original_size_bytes(), Some(0));
         assert_eq!(complete.stored_size_bytes(), Some(20));
         assert_eq!(
             complete.storage_backend(),
-            Some(ArtifactStorageBackendV1::Local)
+            Some(ArtifactStorageBackendV4::Local)
         );
         assert!(complete.validate().is_ok());
 
-        for reason in ArtifactPartialReasonV3::ALL {
+        for reason in ArtifactPartialReasonV4::ALL {
             let partial = partial_manifest(reason);
-            assert_eq!(partial.capture_outcome(), ArtifactCaptureOutcomeV3::Partial);
+            assert_eq!(partial.capture_outcome(), ArtifactCaptureOutcomeV4::Partial);
             assert_eq!(partial.partial_reason(), Some(reason));
             assert_eq!(partial.failure_code(), None);
             assert_eq!(partial.original_size_bytes(), Some(0));
             assert_eq!(partial.stored_size_bytes(), Some(20));
             assert_eq!(
                 partial.initial_object_state(),
-                ArtifactObjectStateV3::Present
+                ArtifactObjectStateV4::Present
             );
             assert!(partial.validate().is_ok());
         }
 
-        let failed = ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
+        let failed = ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
             request_id: request_id(),
-            artifact_kind: ArtifactKindV3::UpstreamRequest,
-            failure_code: ArtifactFailureCodeV3::ByteCapacityExhausted,
-            content_type: ArtifactContentTypeV3::Json,
-            content_encoding: ArtifactContentEncodingV3::Identity,
+            artifact_kind: ArtifactKindV4::UpstreamRequest,
+            failure_code: ArtifactFailureCodeV4::ByteCapacityExhausted,
+            content_type: ArtifactContentTypeV4::Json,
+            content_encoding: ArtifactContentEncodingV4::Identity,
             original_size_bytes: Some(42),
             captured_at: 1_724_000_000_001,
         })
         .expect("failed fixture should be valid");
-        assert_eq!(failed.capture_outcome(), ArtifactCaptureOutcomeV3::Failed);
+        assert_eq!(failed.capture_outcome(), ArtifactCaptureOutcomeV4::Failed);
         assert_eq!(failed.partial_reason(), None);
         assert_eq!(
             failed.initial_object_state(),
-            ArtifactObjectStateV3::NotCreated
+            ArtifactObjectStateV4::NotCreated
         );
         assert_eq!(
             failed.failure_code(),
-            Some(ArtifactFailureCodeV3::ByteCapacityExhausted)
+            Some(ArtifactFailureCodeV4::ByteCapacityExhausted)
         );
         assert_eq!(failed.stored_size_bytes(), None);
         assert_eq!(failed.storage_backend(), None);
         assert!(failed.object_key().is_none());
 
         for failure_code in [
-            ArtifactFailureCodeV3::BodyReadFailed,
-            ArtifactFailureCodeV3::BodyDecodeFailed,
-            ArtifactFailureCodeV3::BodyLimitExceeded,
-            ArtifactFailureCodeV3::BodyBuildFailed,
+            ArtifactFailureCodeV4::BodyReadFailed,
+            ArtifactFailureCodeV4::BodyDecodeFailed,
+            ArtifactFailureCodeV4::BodyLimitExceeded,
+            ArtifactFailureCodeV4::BodyBuildFailed,
         ] {
             let artifact_kind = match failure_code {
-                ArtifactFailureCodeV3::BodyDecodeFailed => ArtifactKindV3::UpstreamResponse,
-                ArtifactFailureCodeV3::BodyBuildFailed => ArtifactKindV3::DownstreamResponse,
-                _ => ArtifactKindV3::DownstreamRequest,
+                ArtifactFailureCodeV4::BodyDecodeFailed => ArtifactKindV4::UpstreamResponse,
+                ArtifactFailureCodeV4::BodyBuildFailed => ArtifactKindV4::DownstreamResponse,
+                _ => ArtifactKindV4::DownstreamRequest,
             };
-            ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
+            ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
                 request_id: request_id(),
                 artifact_kind,
                 failure_code,
-                content_type: ArtifactContentTypeV3::Unknown,
+                content_type: ArtifactContentTypeV4::Unknown,
                 content_encoding: if artifact_kind.is_response() {
-                    ArtifactContentEncodingV3::Identity
+                    ArtifactContentEncodingV4::Identity
                 } else {
-                    ArtifactContentEncodingV3::Other
+                    ArtifactContentEncodingV4::Other
                 },
                 original_size_bytes: None,
                 captured_at: 1,
@@ -943,21 +952,22 @@ mod tests {
         }
 
         for artifact_kind in [
-            ArtifactKindV3::UpstreamResponse,
-            ArtifactKindV3::DownstreamResponse,
+            ArtifactKindV4::UpstreamResponse,
+            ArtifactKindV4::DownstreamResponse,
         ] {
             let request_id = request_id();
             let manifest =
-                ArtifactInitialManifestV3::try_complete(CompleteArtifactManifestInputV3 {
+                ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
                     object_key: ArtifactObjectKeyV1::for_request(&request_id, artifact_kind),
                     request_id,
                     artifact_kind,
-                    content_type: ArtifactContentTypeV3::Json,
-                    content_encoding: ArtifactContentEncodingV3::Identity,
+                    content_type: ArtifactContentTypeV4::Json,
+                    content_encoding: ArtifactContentEncodingV4::Identity,
                     original_size_bytes: 0,
                     stored_size_bytes: 20,
                     content_sha256: SHA_A.to_string(),
                     object_sha256: SHA_B.to_string(),
+                    storage_backend: ArtifactStorageBackendV4::Local,
                     captured_at: 1,
                 })
                 .expect("finite response application bytes should form a COMPLETE manifest");
@@ -1003,40 +1013,40 @@ mod tests {
         );
 
         let mut manifest = complete_manifest();
-        manifest.failure_code = Some(ArtifactFailureCodeV3::ObjectWriteFailed);
+        manifest.failure_code = Some(ArtifactFailureCodeV4::ObjectWriteFailed);
         assert_eq!(
             manifest.validate(),
             Err(ArtifactManifestValidationError::FieldCombinationInvalid)
         );
 
         let mut complete_with_reason = complete_manifest();
-        complete_with_reason.partial_reason = Some(ArtifactPartialReasonV3::Timeout);
+        complete_with_reason.partial_reason = Some(ArtifactPartialReasonV4::Timeout);
         assert_eq!(
             complete_with_reason.validate(),
             Err(ArtifactManifestValidationError::FieldCombinationInvalid)
         );
 
-        let mut partial_without_reason = partial_manifest(ArtifactPartialReasonV3::Timeout);
+        let mut partial_without_reason = partial_manifest(ArtifactPartialReasonV4::Timeout);
         partial_without_reason.partial_reason = None;
         assert_eq!(
             partial_without_reason.validate(),
             Err(ArtifactManifestValidationError::FieldCombinationInvalid)
         );
 
-        let mut partial_with_failure = partial_manifest(ArtifactPartialReasonV3::Timeout);
-        partial_with_failure.failure_code = Some(ArtifactFailureCodeV3::ObjectWriteFailed);
+        let mut partial_with_failure = partial_manifest(ArtifactPartialReasonV4::Timeout);
+        partial_with_failure.failure_code = Some(ArtifactFailureCodeV4::ObjectWriteFailed);
         assert_eq!(
             partial_with_failure.validate(),
             Err(ArtifactManifestValidationError::FieldCombinationInvalid)
         );
 
         let failed_with_unknown_size =
-            ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
+            ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
                 request_id: request_id(),
-                artifact_kind: ArtifactKindV3::DownstreamRequest,
-                failure_code: ArtifactFailureCodeV3::WriterUnavailable,
-                content_type: ArtifactContentTypeV3::Json,
-                content_encoding: ArtifactContentEncodingV3::Identity,
+                artifact_kind: ArtifactKindV4::DownstreamRequest,
+                failure_code: ArtifactFailureCodeV4::WriterUnavailable,
+                content_type: ArtifactContentTypeV4::Json,
+                content_encoding: ArtifactContentEncodingV4::Identity,
                 original_size_bytes: None,
                 captured_at: 1,
             });
@@ -1046,12 +1056,12 @@ mod tests {
         );
 
         let failed_with_incomplete_body_size =
-            ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
+            ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
                 request_id: request_id(),
-                artifact_kind: ArtifactKindV3::DownstreamRequest,
-                failure_code: ArtifactFailureCodeV3::BodyReadFailed,
-                content_type: ArtifactContentTypeV3::Unknown,
-                content_encoding: ArtifactContentEncodingV3::Identity,
+                artifact_kind: ArtifactKindV4::DownstreamRequest,
+                failure_code: ArtifactFailureCodeV4::BodyReadFailed,
+                content_type: ArtifactContentTypeV4::Unknown,
+                content_encoding: ArtifactContentEncodingV4::Identity,
                 original_size_bytes: Some(1),
                 captured_at: 1,
             });
@@ -1060,12 +1070,12 @@ mod tests {
             Err(ArtifactManifestValidationError::FieldCombinationInvalid)
         );
 
-        let mut failed = ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
+        let mut failed = ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
             request_id: request_id(),
-            artifact_kind: ArtifactKindV3::UpstreamRequest,
-            failure_code: ArtifactFailureCodeV3::ObjectWriteFailed,
-            content_type: ArtifactContentTypeV3::Json,
-            content_encoding: ArtifactContentEncodingV3::Identity,
+            artifact_kind: ArtifactKindV4::UpstreamRequest,
+            failure_code: ArtifactFailureCodeV4::ObjectWriteFailed,
+            content_type: ArtifactContentTypeV4::Json,
+            content_encoding: ArtifactContentEncodingV4::Identity,
             original_size_bytes: Some(42),
             captured_at: 1,
         })
@@ -1078,7 +1088,7 @@ mod tests {
 
         let mut failed_with_reason = failed.clone();
         failed_with_reason.storage_format = None;
-        failed_with_reason.partial_reason = Some(ArtifactPartialReasonV3::ExecutionInterrupted);
+        failed_with_reason.partial_reason = Some(ArtifactPartialReasonV4::ExecutionInterrupted);
         assert_eq!(
             failed_with_reason.validate(),
             Err(ArtifactManifestValidationError::FieldCombinationInvalid)
@@ -1087,46 +1097,46 @@ mod tests {
 
     #[test]
     fn failed_manifest_original_size_and_stage_matrix_is_exhaustive() {
-        for failure_code in ArtifactFailureCodeV3::ALL {
+        for failure_code in ArtifactFailureCodeV4::ALL {
             let (artifact_kind, original_size_bytes) = match failure_code {
-                ArtifactFailureCodeV3::BodyReadFailed
-                | ArtifactFailureCodeV3::BodyLimitExceeded => {
-                    (ArtifactKindV3::DownstreamRequest, None)
+                ArtifactFailureCodeV4::BodyReadFailed
+                | ArtifactFailureCodeV4::BodyLimitExceeded => {
+                    (ArtifactKindV4::DownstreamRequest, None)
                 }
-                ArtifactFailureCodeV3::BodyDecodeFailed => (ArtifactKindV3::UpstreamResponse, None),
-                ArtifactFailureCodeV3::BodyBuildFailed => {
-                    (ArtifactKindV3::DownstreamResponse, None)
+                ArtifactFailureCodeV4::BodyDecodeFailed => (ArtifactKindV4::UpstreamResponse, None),
+                ArtifactFailureCodeV4::BodyBuildFailed => {
+                    (ArtifactKindV4::DownstreamResponse, None)
                 }
-                ArtifactFailureCodeV3::ItemCapacityExhausted
-                | ArtifactFailureCodeV3::ByteCapacityExhausted
-                | ArtifactFailureCodeV3::DiskReserveExhausted
-                | ArtifactFailureCodeV3::WriterUnavailable
-                | ArtifactFailureCodeV3::CompressionFailed
-                | ArtifactFailureCodeV3::ObjectWriteFailed
-                | ArtifactFailureCodeV3::ObjectFinalizeFailed
-                | ArtifactFailureCodeV3::ObjectConflict
-                | ArtifactFailureCodeV3::CompletionTimeout
-                | ArtifactFailureCodeV3::ShutdownInterrupted => {
-                    (ArtifactKindV3::UpstreamResponse, Some(42))
+                ArtifactFailureCodeV4::ItemCapacityExhausted
+                | ArtifactFailureCodeV4::ByteCapacityExhausted
+                | ArtifactFailureCodeV4::DiskReserveExhausted
+                | ArtifactFailureCodeV4::WriterUnavailable
+                | ArtifactFailureCodeV4::CompressionFailed
+                | ArtifactFailureCodeV4::ObjectWriteFailed
+                | ArtifactFailureCodeV4::ObjectFinalizeFailed
+                | ArtifactFailureCodeV4::ObjectConflict
+                | ArtifactFailureCodeV4::CompletionTimeout
+                | ArtifactFailureCodeV4::ShutdownInterrupted => {
+                    (ArtifactKindV4::UpstreamResponse, Some(42))
                 }
             };
-            let input = FailedArtifactManifestInputV3 {
+            let input = FailedArtifactManifestInputV4 {
                 request_id: request_id(),
                 artifact_kind,
                 failure_code,
-                content_type: ArtifactContentTypeV3::Unknown,
+                content_type: ArtifactContentTypeV4::Unknown,
                 content_encoding: if artifact_kind.is_response() {
-                    ArtifactContentEncodingV3::Identity
+                    ArtifactContentEncodingV4::Identity
                 } else {
-                    ArtifactContentEncodingV3::Other
+                    ArtifactContentEncodingV4::Other
                 },
                 original_size_bytes,
                 captured_at: 1,
             };
-            ArtifactInitialManifestV3::try_failed(input.clone())
+            ArtifactInitialManifestV4::try_failed(input.clone())
                 .expect("the canonical failure field combination should be accepted");
 
-            let invalid = FailedArtifactManifestInputV3 {
+            let invalid = FailedArtifactManifestInputV4 {
                 original_size_bytes: if original_size_bytes.is_some() {
                     None
                 } else {
@@ -1135,7 +1145,7 @@ mod tests {
                 ..input
             };
             assert_eq!(
-                ArtifactInitialManifestV3::try_failed(invalid),
+                ArtifactInitialManifestV4::try_failed(invalid),
                 Err(ArtifactManifestValidationError::FieldCombinationInvalid),
                 "failure code {failure_code:?} accepted the wrong original-size shape"
             );
@@ -1143,21 +1153,21 @@ mod tests {
 
         for (failure_code, invalid_kind) in [
             (
-                ArtifactFailureCodeV3::BodyDecodeFailed,
-                ArtifactKindV3::DownstreamRequest,
+                ArtifactFailureCodeV4::BodyDecodeFailed,
+                ArtifactKindV4::DownstreamRequest,
             ),
             (
-                ArtifactFailureCodeV3::BodyBuildFailed,
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactFailureCodeV4::BodyBuildFailed,
+                ArtifactKindV4::UpstreamResponse,
             ),
         ] {
             assert_eq!(
-                ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
+                ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
                     request_id: request_id(),
                     artifact_kind: invalid_kind,
                     failure_code,
-                    content_type: ArtifactContentTypeV3::Unknown,
-                    content_encoding: ArtifactContentEncodingV3::Identity,
+                    content_type: ArtifactContentTypeV4::Unknown,
+                    content_encoding: ArtifactContentEncodingV4::Identity,
                     original_size_bytes: None,
                     captured_at: 1,
                 }),
@@ -1170,30 +1180,31 @@ mod tests {
     fn response_manifests_only_accept_decoded_identity_application_bytes() {
         let response_request_id = request_id();
         assert_eq!(
-            ArtifactInitialManifestV3::try_complete(CompleteArtifactManifestInputV3 {
+            ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
                 object_key: ArtifactObjectKeyV1::for_request(
                     &response_request_id,
-                    ArtifactKindV3::UpstreamResponse,
+                    ArtifactKindV4::UpstreamResponse,
                 ),
                 request_id: response_request_id,
-                artifact_kind: ArtifactKindV3::UpstreamResponse,
-                content_type: ArtifactContentTypeV3::Json,
-                content_encoding: ArtifactContentEncodingV3::Gzip,
+                artifact_kind: ArtifactKindV4::UpstreamResponse,
+                content_type: ArtifactContentTypeV4::Json,
+                content_encoding: ArtifactContentEncodingV4::Gzip,
                 original_size_bytes: 1,
                 stored_size_bytes: 20,
                 content_sha256: SHA_A.to_string(),
                 object_sha256: SHA_B.to_string(),
+                storage_backend: ArtifactStorageBackendV4::Local,
                 captured_at: 1,
             }),
             Err(ArtifactManifestValidationError::FieldCombinationInvalid)
         );
         assert_eq!(
-            ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
+            ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
                 request_id: request_id(),
-                artifact_kind: ArtifactKindV3::DownstreamResponse,
-                failure_code: ArtifactFailureCodeV3::BodyBuildFailed,
-                content_type: ArtifactContentTypeV3::Unknown,
-                content_encoding: ArtifactContentEncodingV3::Other,
+                artifact_kind: ArtifactKindV4::DownstreamResponse,
+                failure_code: ArtifactFailureCodeV4::BodyBuildFailed,
+                content_type: ArtifactContentTypeV4::Unknown,
+                content_encoding: ArtifactContentEncodingV4::Other,
                 original_size_bytes: None,
                 captured_at: 1,
             }),
@@ -1201,20 +1212,21 @@ mod tests {
         );
         let partial_request_id = request_id();
         assert_eq!(
-            ArtifactInitialManifestV3::try_partial(PartialArtifactManifestInputV3 {
+            ArtifactInitialManifestV4::try_partial(PartialArtifactManifestInputV4 {
                 object_key: ArtifactObjectKeyV1::for_request(
                     &partial_request_id,
-                    ArtifactKindV3::UpstreamResponse,
+                    ArtifactKindV4::UpstreamResponse,
                 ),
                 request_id: partial_request_id,
-                artifact_kind: ArtifactKindV3::UpstreamResponse,
-                partial_reason: ArtifactPartialReasonV3::ExecutionInterrupted,
-                content_type: ArtifactContentTypeV3::Text,
-                content_encoding: ArtifactContentEncodingV3::Gzip,
+                artifact_kind: ArtifactKindV4::UpstreamResponse,
+                partial_reason: ArtifactPartialReasonV4::ExecutionInterrupted,
+                content_type: ArtifactContentTypeV4::Text,
+                content_encoding: ArtifactContentEncodingV4::Gzip,
                 original_size_bytes: 0,
                 stored_size_bytes: 20,
                 content_sha256: SHA_A.to_string(),
                 object_sha256: SHA_B.to_string(),
+                storage_backend: ArtifactStorageBackendV4::Local,
                 captured_at: 1,
             }),
             Err(ArtifactManifestValidationError::FieldCombinationInvalid)
@@ -1223,23 +1235,23 @@ mod tests {
 
     #[test]
     fn object_state_lifecycle_allows_only_the_r4_5_transitions() {
-        for state in ArtifactObjectStateV3::ALL {
+        for state in ArtifactObjectStateV4::ALL {
             assert!(!state.can_transition_to(state));
         }
-        assert!(ArtifactObjectStateV3::Present.can_transition_to(ArtifactObjectStateV3::Missing));
-        assert!(ArtifactObjectStateV3::Present.can_transition_to(ArtifactObjectStateV3::Corrupt));
-        assert!(ArtifactObjectStateV3::Missing.can_transition_to(ArtifactObjectStateV3::Present));
-        assert!(ArtifactObjectStateV3::Missing.can_transition_to(ArtifactObjectStateV3::Corrupt));
-        for next in ArtifactObjectStateV3::ALL {
-            assert!(!ArtifactObjectStateV3::NotCreated.can_transition_to(next));
-            assert!(!ArtifactObjectStateV3::Corrupt.can_transition_to(next));
+        assert!(ArtifactObjectStateV4::Present.can_transition_to(ArtifactObjectStateV4::Missing));
+        assert!(ArtifactObjectStateV4::Present.can_transition_to(ArtifactObjectStateV4::Corrupt));
+        assert!(ArtifactObjectStateV4::Missing.can_transition_to(ArtifactObjectStateV4::Present));
+        assert!(ArtifactObjectStateV4::Missing.can_transition_to(ArtifactObjectStateV4::Corrupt));
+        for next in ArtifactObjectStateV4::ALL {
+            assert!(!ArtifactObjectStateV4::NotCreated.can_transition_to(next));
+            assert!(!ArtifactObjectStateV4::Corrupt.can_transition_to(next));
         }
     }
 
     #[test]
     fn deterministic_object_key_is_tied_to_typed_request_and_kind() {
         let request_id = request_id();
-        let key = ArtifactObjectKeyV1::for_request(&request_id, ArtifactKindV3::DownstreamRequest);
+        let key = ArtifactObjectKeyV1::for_request(&request_id, ArtifactKindV4::DownstreamRequest);
         assert_eq!(
             key.as_str(),
             "objects/v1/01/8f/018f0f52-9f87-7d6b-bc11-493b7a1a4fb2/downstream-request.body.gz"
@@ -1247,7 +1259,7 @@ mod tests {
         assert!(
             ArtifactObjectKeyV1::parse_for_request(
                 &request_id,
-                ArtifactKindV3::UpstreamRequest,
+                ArtifactKindV4::UpstreamRequest,
                 key.as_str(),
             )
             .is_err()
@@ -1264,7 +1276,7 @@ mod tests {
 
         let error = ArtifactObjectKeyV1::parse_for_request(
             &request_id(),
-            ArtifactKindV3::DownstreamRequest,
+            ArtifactKindV4::DownstreamRequest,
             "objects/v1/secret-path",
         )
         .expect_err("invalid key should fail");

@@ -270,7 +270,7 @@ export function validateArtifactList(
         value.downstream_http_status != null &&
         statusIsValid;
   if (
-    value.artifact_schema_version !== 3 ||
+    value.artifact_schema_version !== 4 ||
     value.request_id !== requestId ||
     value.artifacts.length > REQUEST_ARTIFACT_KINDS.length ||
     !actualFactsAreValid
@@ -299,7 +299,7 @@ export function validateArtifactList(
     throw new Error("request Artifact metadata is not canonically ordered");
   }
   if (value.artifacts.some((artifact) => !artifactContractIsValid(artifact))) {
-    throw new Error("request Artifact metadata contains an invalid v3 manifest");
+    throw new Error("request Artifact metadata contains an invalid v4 manifest");
   }
   return {
     ...value,
@@ -361,7 +361,7 @@ function artifactContractIsValid(artifact: RequestArtifactMetadata): boolean {
     SHA256.test(artifact.content_sha256) &&
     artifact.object_sha256 != null &&
     SHA256.test(artifact.object_sha256) &&
-    artifact.storage_backend === "LOCAL" &&
+    (artifact.storage_backend === "LOCAL" || artifact.storage_backend === "S3") &&
     artifact.object_state !== "NOT_CREATED"
   );
 }

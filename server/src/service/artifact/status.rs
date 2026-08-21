@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{ArtifactFailureCodeV3, ArtifactPartialReasonV3};
+use super::{ArtifactFailureCodeV4, ArtifactPartialReasonV4, ArtifactRuntimeErrorClass};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArtifactRuntimeLifecycle {
@@ -10,6 +10,18 @@ pub(crate) enum ArtifactRuntimeLifecycle {
     Degraded,
     Draining,
     Closed,
+}
+
+impl ArtifactRuntimeLifecycle {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "STARTING",
+            Self::Open => "OPEN",
+            Self::Degraded => "DEGRADED",
+            Self::Draining => "DRAINING",
+            Self::Closed => "CLOSED",
+        }
+    }
 }
 
 /// Low-cardinality, process-local Artifact runtime state.
@@ -26,6 +38,8 @@ pub(crate) struct ArtifactRuntimeSnapshot {
     pub(crate) max_buffered_plaintext_bytes: usize,
     pub(crate) buffered_plaintext_bytes: usize,
     pub(crate) buffered_plaintext_high_water: usize,
+    pub(crate) buffered_s3_compressed_bytes: usize,
+    pub(crate) buffered_s3_compressed_high_water: usize,
     pub(crate) in_flight: usize,
     pub(crate) in_flight_high_water: usize,
     pub(crate) active_stream_sessions: usize,
@@ -36,7 +50,9 @@ pub(crate) struct ArtifactRuntimeSnapshot {
     pub(crate) buffered_stream_batch_bytes_high_water: usize,
     pub(crate) success_total: u64,
     pub(crate) failure_total: u64,
-    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCodeV3, u64>,
+    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCodeV4, u64>,
+    pub(crate) backend_errors_by_class: BTreeMap<ArtifactRuntimeErrorClass, u64>,
+    pub(crate) last_backend_error_class: Option<ArtifactRuntimeErrorClass>,
     pub(crate) disk_reserved_bytes: u64,
     pub(crate) disk_reserved_high_water: u64,
     pub(crate) stream_disk_reserved_bytes: u64,
@@ -44,7 +60,7 @@ pub(crate) struct ArtifactRuntimeSnapshot {
     pub(crate) stream_complete_total: u64,
     pub(crate) stream_partial_total: u64,
     pub(crate) stream_failed_total: u64,
-    pub(crate) stream_partial_by_reason: BTreeMap<ArtifactPartialReasonV3, u64>,
+    pub(crate) stream_partial_by_reason: BTreeMap<ArtifactPartialReasonV4, u64>,
     pub(crate) disk_free_bytes: Option<u64>,
     pub(crate) disk_free_threshold_bytes: u64,
     pub(crate) last_success_at: Option<i64>,
@@ -74,11 +90,26 @@ mod tests {
         };
         snapshot
             .failures_by_reason
-            .insert(ArtifactFailureCodeV3::DiskReserveExhausted, 2);
+            .insert(ArtifactFailureCodeV4::DiskReserveExhausted, 2);
+        snapshot
+            .backend_errors_by_class
+            .insert(ArtifactRuntimeErrorClass::Transport, 3);
+        snapshot.last_backend_error_class = Some(ArtifactRuntimeErrorClass::Transport);
 
         let debug = format!("{snapshot:?}");
         assert!(debug.contains("DiskReserveExhausted"));
-        for forbidden in ["request_id", "object_key", "sha256", "local_root"] {
+        assert!(debug.contains("Transport"));
+        for forbidden in [
+            "request_id",
+            "object_key",
+            "sha256",
+            "local_root",
+            "endpoint_url",
+            "bucket",
+            "key_prefix",
+            "credential",
+            "secret_access_key",
+        ] {
             assert!(!debug.contains(forbidden));
         }
     }

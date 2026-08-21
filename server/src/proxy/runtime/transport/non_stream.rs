@@ -30,9 +30,9 @@ use crate::{
     },
     service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV3, ArtifactContentEncodingV3,
-            ArtifactContentTypeV3, ArtifactFailureCodeV3, ArtifactKindV3,
-            ArtifactPlaintextReservation, ArtifactStore, FailedArtifactManifestInputV3,
+            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactContentEncodingV4,
+            ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
+            ArtifactPlaintextReservation, ArtifactStore, FailedArtifactManifestInputV4,
         },
         cache::types::CacheCostCatalogVersion,
         request_evidence::{RequestEvidenceHandle, RequestRecordId, TransformSegmentV2},
@@ -50,9 +50,9 @@ use crate::{
 };
 use tokio::sync::Mutex as TokioMutex;
 
-fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> ArtifactContentTypeV3 {
+fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> ArtifactContentTypeV4 {
     let normalized = normalize_content_type(headers);
-    ArtifactContentTypeV3::classify(
+    ArtifactContentTypeV4::classify(
         normalized
             .as_ref()
             .map(|content_type| content_type.value.as_str()),
@@ -61,17 +61,17 @@ fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> Artif
 
 fn ready_failed_upstream_response_capture(
     request_id: &str,
-    content_type: ArtifactContentTypeV3,
-    failure_code: ArtifactFailureCodeV3,
+    content_type: ArtifactContentTypeV4,
+    failure_code: ArtifactFailureCodeV4,
     original_size_bytes: Option<i64>,
 ) -> ArtifactCaptureHandle {
-    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV3 {
+    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
         request_id: RequestRecordId::parse(request_id)
             .expect("authenticated proxy request id must remain valid"),
-        artifact_kind: ArtifactKindV3::UpstreamResponse,
+        artifact_kind: ArtifactKindV4::UpstreamResponse,
         failure_code,
         content_type,
-        content_encoding: ArtifactContentEncodingV3::Identity,
+        content_encoding: ArtifactContentEncodingV4::Identity,
         original_size_bytes,
         captured_at: Utc::now().timestamp_millis().max(0),
     })
@@ -81,28 +81,28 @@ fn ready_failed_upstream_response_capture(
 fn complete_upstream_response_capture(
     artifact_store: &dyn ArtifactStore,
     request_id: &str,
-    content_type: ArtifactContentTypeV3,
+    content_type: ArtifactContentTypeV4,
     bytes: bytes::Bytes,
     plaintext_reservation: Option<ArtifactPlaintextReservation>,
 ) -> ArtifactCaptureHandle {
     let original_size_bytes = i64::try_from(bytes.len()).ok();
-    let request = ArtifactCaptureRequestV3::try_new(
+    let request = ArtifactCaptureRequestV4::try_new(
         request_id,
-        ArtifactKindV3::UpstreamResponse,
+        ArtifactKindV4::UpstreamResponse,
         content_type,
-        ArtifactContentEncodingV3::Identity,
+        ArtifactContentEncodingV4::Identity,
         bytes,
         Utc::now().timestamp_millis().max(0),
     );
     let Ok(request) = request else {
         crate::error_event!(
             "artifact.upstream_response_capture_contract_invalid",
-            failure_code = ArtifactFailureCodeV3::WriterUnavailable.as_str(),
+            failure_code = ArtifactFailureCodeV4::WriterUnavailable.as_str(),
         );
         return ready_failed_upstream_response_capture(
             request_id,
             content_type,
-            ArtifactFailureCodeV3::WriterUnavailable,
+            ArtifactFailureCodeV4::WriterUnavailable,
             original_size_bytes,
         );
     };
@@ -118,10 +118,10 @@ fn record_upstream_response_capture(
     evidence: &RequestEvidenceHandle,
     capture: ArtifactCaptureHandle,
 ) {
-    if !evidence.record_artifact_capture(ArtifactKindV3::UpstreamResponse, capture) {
+    if !evidence.record_artifact_capture(ArtifactKindV4::UpstreamResponse, capture) {
         crate::warn_event!(
             "artifact.upstream_response_capture_not_recorded",
-            artifact_kind = ArtifactKindV3::UpstreamResponse.as_str(),
+            artifact_kind = ArtifactKindV4::UpstreamResponse.as_str(),
             reason = "duplicate_or_terminal",
         );
     }

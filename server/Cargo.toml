@@ -8,6 +8,7 @@ default-run = "cyder-api"
 async-stream = "0.3.6"
 async-trait = "0.1.89"
 argon2 = "0.5.3"
+aws-sdk-s3 = { version = "=1.122.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 axum = { version = "0.8.8", features = ["macros"] }
 base64 = "0.22.1"
 bincode = "2.0.1"

@@ -691,6 +691,7 @@ mod tests {
             .expect("manager route fixture should insert");
 
             for uri in [
+                "/manager/api/request-artifacts/runtime",
                 "/manager/api/request-records",
                 &format!("/manager/api/request-records/{request_id}"),
                 &format!("/manager/api/request-records/{request_id}/diagnostics"),
@@ -756,6 +757,7 @@ mod tests {
             assert_eq!(response_artifact_error["code"], 1311);
 
             for uri in [
+                "/manager/api/request-artifacts/runtime".to_string(),
                 format!("/manager/api/request-records/{request_id}/diagnostics"),
                 format!("/manager/api/request-records/{request_id}/artifacts"),
                 format!(

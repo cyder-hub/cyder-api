@@ -42,7 +42,7 @@ const artifact = (kind, overrides = {}) => ({
 });
 
 const artifactList = (requestId, artifacts, overrides = {}) => ({
-  artifact_schema_version: 3,
+  artifact_schema_version: 4,
   request_id: requestId,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,
@@ -139,6 +139,9 @@ test("2 MiB boundary, JSON fallback, UTF-8, and opaque payload rules are exact",
     false,
   );
   assert.equal(canDownloadArtifact(atLimit), true);
+  const s3Artifact = artifact("DOWNSTREAM_REQUEST", { storage_backend: "S3" });
+  assert.equal(canPreviewArtifact(s3Artifact), true);
+  assert.equal(canDownloadArtifact(s3Artifact), true);
   const partial = artifact("UPSTREAM_RESPONSE", {
     capture_outcome: "PARTIAL",
     partial_reason: "TIMEOUT",
@@ -225,7 +228,7 @@ test("2 MiB boundary, JSON fallback, UTF-8, and opaque payload rules are exact",
   );
 });
 
-test("schema v3 metadata validates all partial reasons, field matrices, actual facts, and order", () => {
+test("schema v4 metadata accepts Local/S3/null, rejects unknown backends, and validates all field matrices", () => {
   const requestId = "018f0f55-0000-7000-8000-000000000000";
   const four = REQUEST_ARTIFACT_KINDS.map((kind) => artifact(kind));
   assert.deepEqual(
@@ -244,10 +247,27 @@ test("schema v3 metadata validates all partial reasons, field matrices, actual f
     ).actual_response_mode,
     "STREAMING",
   );
+  assert.equal(
+    validateArtifactList(
+      requestId,
+      artifactList(requestId, [
+        artifact("DOWNSTREAM_REQUEST", { storage_backend: "S3" }),
+      ]),
+    ).artifacts[0].storage_backend,
+    "S3",
+  );
+  assert.throws(() =>
+    validateArtifactList(
+      requestId,
+      artifactList(requestId, [
+        artifact("DOWNSTREAM_REQUEST", { storage_backend: "UNKNOWN" }),
+      ]),
+    ),
+  );
   assert.throws(() =>
     validateArtifactList(requestId, {
       ...artifactList(requestId, four),
-      artifact_schema_version: 2,
+      artifact_schema_version: 3,
     }),
   );
   assert.throws(() =>

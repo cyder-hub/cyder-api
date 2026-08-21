@@ -22,6 +22,7 @@ use super::{
 const R45_VERSION: &str = "20260820120000";
 const R46_VERSION: &str = "20260820180000";
 const R47_VERSION: &str = "20260821090000";
+const R48_VERSION: &str = "20260821120000";
 const POSTGRES_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
 const POSTGRES_DATABASE: &str = "cyder_r1_migration_smoke";
 const REQUEST_ID: &str = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
@@ -95,6 +96,8 @@ fn migrate_sqlite_to_before_r45(connection: &mut SqliteConnection) -> Box<dyn Mi
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite pending migrations should load");
+    let r48 = pending.pop().expect("R4.8 SQLite migration should exist");
+    assert_eq!(r48.name().version().to_string(), R48_VERSION);
     let r47 = pending.pop().expect("R4.7 SQLite migration should exist");
     assert_eq!(r47.name().version().to_string(), R47_VERSION);
     let r46 = pending.pop().expect("R4.6 SQLite migration should exist");
@@ -116,6 +119,10 @@ fn migrate_postgres_to_before_r45(connection: &mut PgConnection) -> Box<dyn Migr
     let mut pending = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("PostgreSQL pending migrations should load");
+    let r48 = pending
+        .pop()
+        .expect("R4.8 PostgreSQL migration should exist");
+    assert_eq!(r48.name().version().to_string(), R48_VERSION);
     let r47 = pending
         .pop()
         .expect("R4.7 PostgreSQL migration should exist");
@@ -809,27 +816,28 @@ fn request_artifact_row_mapping_is_typed_and_safe() {
         database::request_artifact::{NewRequestArtifactRow, RequestArtifactRow},
         service::{
             artifact::{
-                ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactInitialManifestV3,
-                ArtifactKindV3, ArtifactObjectKeyV1, CompleteArtifactManifestInputV3,
+                ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactInitialManifestV4,
+                ArtifactKindV4, ArtifactObjectKeyV1, CompleteArtifactManifestInputV4,
             },
             request_evidence::RequestRecordId,
         },
     };
 
     let request_id = RequestRecordId::parse(REQUEST_ID).expect("request id should parse");
-    let manifest = ArtifactInitialManifestV3::try_complete(CompleteArtifactManifestInputV3 {
+    let manifest = ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
         object_key: ArtifactObjectKeyV1::for_request(
             &request_id,
-            ArtifactKindV3::DownstreamRequest,
+            ArtifactKindV4::DownstreamRequest,
         ),
         request_id,
-        artifact_kind: ArtifactKindV3::DownstreamRequest,
-        content_type: ArtifactContentTypeV3::Json,
-        content_encoding: ArtifactContentEncodingV3::Identity,
+        artifact_kind: ArtifactKindV4::DownstreamRequest,
+        content_type: ArtifactContentTypeV4::Json,
+        content_encoding: ArtifactContentEncodingV4::Identity,
         original_size_bytes: 0,
         stored_size_bytes: 20,
         content_sha256: DIGEST.to_string(),
         object_sha256: OBJECT_DIGEST.to_string(),
+        storage_backend: crate::service::artifact::ArtifactStorageBackendV4::Local,
         captured_at: 200,
     })
     .expect("manifest should be valid");

@@ -1,22 +1,23 @@
-use std::{fmt, io, io::Write, os::fd::OwnedFd};
+use std::{fmt, io, io::Read, io::Write, os::fd::OwnedFd};
 
 use bytes::Bytes;
-use flate2::{Compression, GzBuilder, write::GzEncoder};
 use rustix::{
     fs::{fstat, fstatvfs},
-    io::{Errno, read, write},
+    io::{Errno, write},
 };
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
-    ArtifactStagingNonceV1, LocalArtifactFileError, LocalArtifactFinalization, LocalArtifactRoot,
-    LocalFinalObjectKeyV1, LocalStagingKeyV1,
+    ArtifactStagingNonceV1, LocalArtifactFileError, LocalArtifactFinalization,
+    LocalArtifactObjectReader, LocalArtifactRoot, LocalFinalObjectKeyV1, LocalStagingKeyV1,
 };
-use crate::service::{artifact::ArtifactKindV3, request_evidence::RequestRecordId};
+use crate::service::{
+    artifact::{ArtifactCodecError, ArtifactCodecWriter, ArtifactHashingReader, ArtifactKindV4},
+    request_evidence::RequestRecordId,
+};
 
-const GZIP_LEVEL: u32 = 6;
-const GZIP_OS_UNKNOWN: u8 = 255;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,9 +38,7 @@ pub(crate) struct LocalArtifactWriteSuccess {
 pub(crate) struct LocalArtifactStreamWriter {
     staging_key: LocalStagingKeyV1,
     final_key: LocalFinalObjectKeyV1,
-    encoder: GzEncoder<HashingFdWriter>,
-    content_digest: Sha256,
-    original_size_bytes: u64,
+    codec: ArtifactCodecWriter<LocalFdWriter>,
 }
 
 impl fmt::Debug for LocalArtifactStreamWriter {
@@ -47,7 +46,6 @@ impl fmt::Debug for LocalArtifactStreamWriter {
         formatter
             .debug_struct("LocalArtifactStreamWriter")
             .field("artifact_kind", &self.final_key.artifact_kind())
-            .field("original_size_bytes", &self.original_size_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -76,7 +74,7 @@ impl LocalArtifactRoot {
     pub(crate) fn write_artifact(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV3,
+        artifact_kind: ArtifactKindV4,
         body: &Bytes,
         nonce: ArtifactStagingNonceV1,
     ) -> Result<LocalArtifactWriteSuccess, LocalArtifactWriteError> {
@@ -86,7 +84,7 @@ impl LocalArtifactRoot {
     pub(crate) fn start_artifact_stream(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV3,
+        artifact_kind: ArtifactKindV4,
         nonce: ArtifactStagingNonceV1,
     ) -> Result<LocalArtifactStreamWriter, LocalArtifactWriteError> {
         let staging_key = LocalStagingKeyV1::for_request(request_id.clone(), artifact_kind, nonce);
@@ -94,24 +92,18 @@ impl LocalArtifactRoot {
         let created = self
             .create_staging_new(&staging_key)
             .map_err(LocalArtifactWriteError::Create)?;
-        let writer = HashingFdWriter::new(created.into_fd());
-        let encoder = GzBuilder::new()
-            .mtime(0)
-            .operating_system(GZIP_OS_UNKNOWN)
-            .write(writer, Compression::new(GZIP_LEVEL));
+        let codec = ArtifactCodecWriter::new(LocalFdWriter::new(created.into_fd()));
         Ok(LocalArtifactStreamWriter {
             staging_key,
             final_key,
-            encoder,
-            content_digest: Sha256::new(),
-            original_size_bytes: 0,
+            codec,
         })
     }
 
     fn write_artifact_observed<O: LocalArtifactWriteObserver>(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV3,
+        artifact_kind: ArtifactKindV4,
         body: &Bytes,
         nonce: ArtifactStagingNonceV1,
         observer: &O,
@@ -125,24 +117,13 @@ impl LocalArtifactRoot {
             .map_err(LocalArtifactWriteError::Create)?;
 
         observer.check(LocalArtifactWriteStage::Write)?;
-        let writer = HashingFdWriter::new(created.into_fd());
-        let mut encoder = GzBuilder::new()
-            .mtime(0)
-            .operating_system(GZIP_OS_UNKNOWN)
-            .write(writer, Compression::new(GZIP_LEVEL));
-        let mut content_digest = Sha256::new();
+        let mut codec = ArtifactCodecWriter::new(LocalFdWriter::new(created.into_fd()));
         for chunk in body.chunks(READ_BUFFER_BYTES) {
-            content_digest.update(chunk);
-            encoder
-                .write_all(chunk)
-                .map_err(|_| LocalArtifactWriteError::Write)?;
+            codec.append(chunk).map_err(LocalArtifactWriteError::from)?;
         }
-        let content_sha256 = lower_digest(content_digest.finalize());
         observer.check(LocalArtifactWriteStage::Flush)?;
-        let writer = encoder
-            .finish()
-            .map_err(|_| LocalArtifactWriteError::Compression)?;
-        let (fd, stored_size_bytes, object_sha256) = writer.finish()?;
+        let (writer, completion) = codec.finish().map_err(LocalArtifactWriteError::from)?;
+        let fd = writer.into_fd();
 
         observer.check(LocalArtifactWriteStage::SyncFile)?;
         Self::sync_file(&fd).map_err(LocalArtifactWriteError::SyncFile)?;
@@ -158,26 +139,26 @@ impl LocalArtifactRoot {
                 self.sync_finalization_parents(&staging_key, &final_key)
                     .map_err(LocalArtifactWriteError::Finalize)?;
                 Ok(LocalArtifactWriteSuccess {
-                    stored_size_bytes,
-                    content_sha256,
-                    object_sha256,
+                    stored_size_bytes: completion.stored_size_bytes,
+                    content_sha256: completion.content_sha256,
+                    object_sha256: completion.object_sha256,
                     final_key,
                     reused_existing: false,
                 })
             }
             LocalArtifactFinalization::FinalAlreadyExists => {
                 let existing = self.inspect_final_object(&final_key)?;
-                if existing.stored_size_bytes != stored_size_bytes
-                    || existing.object_sha256 != object_sha256
+                if existing.stored_size_bytes != completion.stored_size_bytes
+                    || existing.object_sha256 != completion.object_sha256
                 {
                     return Err(LocalArtifactWriteError::ObjectConflict);
                 }
                 self.remove_staging(&staging_key)
                     .map_err(LocalArtifactWriteError::Finalize)?;
                 Ok(LocalArtifactWriteSuccess {
-                    stored_size_bytes,
-                    content_sha256,
-                    object_sha256,
+                    stored_size_bytes: completion.stored_size_bytes,
+                    content_sha256: completion.content_sha256,
+                    object_sha256: completion.object_sha256,
                     final_key,
                     reused_existing: true,
                 })
@@ -196,46 +177,32 @@ impl LocalArtifactRoot {
             fstat(&fd).map_err(|errno| LocalArtifactWriteError::InspectExistingIo { errno })?;
         let stored_size_bytes =
             i64::try_from(stat.st_size).map_err(|_| LocalArtifactWriteError::SizeOverflow)?;
-        let mut digest = Sha256::new();
-        let mut observed_size = 0_i64;
+        let mut reader = ArtifactHashingReader::new(LocalArtifactObjectReader::new(fd));
         let mut buffer = [0_u8; READ_BUFFER_BYTES];
         loop {
-            let count = read(&fd, &mut buffer)
-                .map_err(|errno| LocalArtifactWriteError::InspectExistingIo { errno })?;
+            let count = reader
+                .read(&mut buffer)
+                .map_err(LocalArtifactWriteError::InspectExistingRead)?;
             if count == 0 {
                 break;
             }
-            digest.update(&buffer[..count]);
-            observed_size = observed_size
-                .checked_add(
-                    i64::try_from(count).map_err(|_| LocalArtifactWriteError::SizeOverflow)?,
-                )
-                .ok_or(LocalArtifactWriteError::SizeOverflow)?;
         }
-        if observed_size != stored_size_bytes {
+        let (observed_size, object_sha256) = reader.finish();
+        if observed_size != u64::try_from(stored_size_bytes).unwrap_or(u64::MAX) {
             return Err(LocalArtifactWriteError::InspectExistingChanged);
         }
         Ok(InspectedObject {
             stored_size_bytes,
-            object_sha256: lower_digest(digest.finalize()),
+            object_sha256,
         })
     }
 }
 
 impl LocalArtifactStreamWriter {
     pub(crate) fn append(&mut self, batch: &Bytes) -> Result<(), LocalArtifactWriteError> {
-        let batch_size =
-            u64::try_from(batch.len()).map_err(|_| LocalArtifactWriteError::SizeOverflow)?;
-        let original_size_bytes = self
-            .original_size_bytes
-            .checked_add(batch_size)
-            .ok_or(LocalArtifactWriteError::SizeOverflow)?;
-        self.encoder
-            .write_all(batch)
-            .map_err(|_| LocalArtifactWriteError::Write)?;
-        self.content_digest.update(batch);
-        self.original_size_bytes = original_size_bytes;
-        Ok(())
+        self.codec
+            .append(batch)
+            .map_err(LocalArtifactWriteError::from)
     }
 
     pub(crate) fn finalize(
@@ -245,19 +212,12 @@ impl LocalArtifactStreamWriter {
         let Self {
             staging_key,
             final_key,
-            encoder,
-            content_digest,
-            original_size_bytes,
+            codec,
         } = self;
-        let writer = encoder
-            .finish()
-            .map_err(|_| LocalArtifactWriteError::Compression)?;
-        let (fd, stored_size_bytes, object_sha256) = writer.finish()?;
+        let (writer, completion) = codec.finish().map_err(LocalArtifactWriteError::from)?;
+        let fd = writer.into_fd();
         LocalArtifactRoot::sync_file(&fd).map_err(LocalArtifactWriteError::SyncFile)?;
         drop(fd);
-        let content_sha256 = lower_digest(content_digest.finalize());
-        let original_size_bytes = i64::try_from(original_size_bytes)
-            .map_err(|_| LocalArtifactWriteError::SizeOverflow)?;
 
         let reused_existing = match root
             .rename_staging_noreplace(&staging_key, &final_key)
@@ -270,8 +230,8 @@ impl LocalArtifactStreamWriter {
             }
             LocalArtifactFinalization::FinalAlreadyExists => {
                 let existing = root.inspect_final_object(&final_key)?;
-                if existing.stored_size_bytes != stored_size_bytes
-                    || existing.object_sha256 != object_sha256
+                if existing.stored_size_bytes != completion.stored_size_bytes
+                    || existing.object_sha256 != completion.object_sha256
                 {
                     return Err(LocalArtifactWriteError::ObjectConflict);
                 }
@@ -283,13 +243,13 @@ impl LocalArtifactStreamWriter {
 
         Ok((
             LocalArtifactWriteSuccess {
-                stored_size_bytes,
-                content_sha256,
-                object_sha256,
+                stored_size_bytes: completion.stored_size_bytes,
+                content_sha256: completion.content_sha256,
+                object_sha256: completion.object_sha256,
                 final_key,
                 reused_existing,
             },
-            original_size_bytes,
+            completion.original_size_bytes,
         ))
     }
 
@@ -306,41 +266,23 @@ struct InspectedObject {
     object_sha256: String,
 }
 
-struct HashingFdWriter {
+struct LocalFdWriter {
     fd: OwnedFd,
-    digest: Sha256,
-    stored_size_bytes: u64,
 }
 
-impl HashingFdWriter {
+impl LocalFdWriter {
     fn new(fd: OwnedFd) -> Self {
-        Self {
-            fd,
-            digest: Sha256::new(),
-            stored_size_bytes: 0,
-        }
+        Self { fd }
     }
 
-    fn finish(self) -> Result<(OwnedFd, i64, String), LocalArtifactWriteError> {
-        let stored_size_bytes = i64::try_from(self.stored_size_bytes)
-            .map_err(|_| LocalArtifactWriteError::SizeOverflow)?;
-        Ok((
-            self.fd,
-            stored_size_bytes,
-            lower_digest(self.digest.finalize()),
-        ))
+    fn into_fd(self) -> OwnedFd {
+        self.fd
     }
 }
 
-impl Write for HashingFdWriter {
+impl Write for LocalFdWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let written = write(&self.fd, bytes).map_err(errno_to_io)?;
-        self.digest.update(&bytes[..written]);
-        self.stored_size_bytes = self
-            .stored_size_bytes
-            .checked_add(written as u64)
-            .ok_or_else(|| io::Error::other("Local Artifact stored size overflow"))?;
-        Ok(written)
+        write(&self.fd, bytes).map_err(errno_to_io)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -354,18 +296,7 @@ fn errno_to_io(errno: Errno) -> io::Error {
 
 #[cfg(test)]
 fn lower_sha256(bytes: &[u8]) -> String {
-    lower_digest(Sha256::digest(bytes))
-}
-
-fn lower_digest(digest: impl AsRef<[u8]>) -> String {
-    const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = digest.as_ref();
-    let mut encoded = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        encoded.push(char::from(LOWER_HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(LOWER_HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
+    crate::service::artifact::lower_digest(Sha256::digest(bytes))
 }
 
 trait LocalArtifactWriteObserver {
@@ -414,6 +345,8 @@ pub(crate) enum LocalArtifactWriteError {
     InspectExisting(#[source] LocalArtifactFileError),
     #[error("Local Artifact existing object inspection failed")]
     InspectExistingIo { errno: Errno },
+    #[error("Local Artifact existing object read failed")]
+    InspectExistingRead(#[source] io::Error),
     #[error("Local Artifact existing object changed while inspected")]
     InspectExistingChanged,
     #[error("Local Artifact object conflicts with an existing final object")]
@@ -423,6 +356,16 @@ pub(crate) enum LocalArtifactWriteError {
     #[cfg(test)]
     #[error("Local Artifact injected write stage failed")]
     Injected { stage: &'static str },
+}
+
+impl From<ArtifactCodecError> for LocalArtifactWriteError {
+    fn from(error: ArtifactCodecError) -> Self {
+        match error {
+            ArtifactCodecError::Write => Self::Write,
+            ArtifactCodecError::Compression => Self::Compression,
+            ArtifactCodecError::SizeOverflow => Self::SizeOverflow,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -489,9 +432,9 @@ mod tests {
 
         for (index, body) in bodies.into_iter().enumerate() {
             let kind = if index == 1 {
-                ArtifactKindV3::UpstreamRequest
+                ArtifactKindV4::UpstreamRequest
             } else {
-                ArtifactKindV3::DownstreamRequest
+                ArtifactKindV4::DownstreamRequest
             };
             let result = root
                 .write_artifact(request_id_at(index), kind, &body, nonce(index as u8 + 1))
@@ -518,7 +461,10 @@ mod tests {
             let mut decoder = GzDecoder::new(Cursor::new(stored.as_slice()));
             let header: &GzHeader = decoder.header().unwrap();
             assert_eq!(header.mtime(), 0);
-            assert_eq!(header.operating_system(), GZIP_OS_UNKNOWN);
+            assert_eq!(
+                header.operating_system(),
+                crate::service::artifact::ARTIFACT_GZIP_OS_UNKNOWN
+            );
             assert_eq!(header.filename(), None);
             assert_eq!(header.comment(), None);
             let mut decoded = Vec::new();
@@ -543,7 +489,7 @@ mod tests {
         let one_shot = root
             .write_artifact(
                 request_id_at(0),
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
                 &Bytes::from(complete_body.clone()),
                 nonce(0x31),
             )
@@ -551,7 +497,7 @@ mod tests {
         let mut stream = root
             .start_artifact_stream(
                 request_id_at(1),
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
                 nonce(0x32),
             )
             .unwrap();
@@ -583,11 +529,11 @@ mod tests {
         let request_id = request_id_at(2);
         let staging_key = LocalStagingKeyV1::for_request(
             request_id.clone(),
-            ArtifactKindV3::DownstreamResponse,
+            ArtifactKindV4::DownstreamResponse,
             nonce(0x41),
         );
         let mut stream = root
-            .start_artifact_stream(request_id, ArtifactKindV3::DownstreamResponse, nonce(0x41))
+            .start_artifact_stream(request_id, ArtifactKindV4::DownstreamResponse, nonce(0x41))
             .unwrap();
         stream
             .append(&Bytes::from_static(b"data: prefix\n\n"))
@@ -603,7 +549,7 @@ mod tests {
         let request_id = request_id();
         let mut object_keys = std::collections::HashSet::new();
 
-        for (index, kind) in ArtifactKindV3::ALL.into_iter().enumerate() {
+        for (index, kind) in ArtifactKindV4::ALL.into_iter().enumerate() {
             let body = Bytes::from(format!("stage-{index}"));
             let result = root
                 .write_artifact(request_id.clone(), kind, &body, nonce(index as u8 + 10))
@@ -632,7 +578,7 @@ mod tests {
         let first = root
             .write_artifact(
                 request_id(),
-                ArtifactKindV3::DownstreamRequest,
+                ArtifactKindV4::DownstreamRequest,
                 &body,
                 nonce(1),
             )
@@ -640,7 +586,7 @@ mod tests {
         let reused = root
             .write_artifact(
                 request_id(),
-                ArtifactKindV3::DownstreamRequest,
+                ArtifactKindV4::DownstreamRequest,
                 &body,
                 nonce(2),
             )
@@ -650,7 +596,7 @@ mod tests {
 
         let conflict = root.write_artifact(
             request_id(),
-            ArtifactKindV3::DownstreamRequest,
+            ArtifactKindV4::DownstreamRequest,
             &Bytes::from_static(b"different body"),
             nonce(3),
         );
@@ -718,7 +664,7 @@ mod tests {
             };
             let result = root.write_artifact_observed(
                 request_id(),
-                ArtifactKindV3::DownstreamRequest,
+                ArtifactKindV4::DownstreamRequest,
                 &Bytes::from_static(b"body"),
                 nonce(index as u8),
                 &observer,
@@ -729,7 +675,7 @@ mod tests {
             ));
             assert!(observer.observed.load(Ordering::SeqCst));
             let final_path = root_path.join(
-                LocalFinalObjectKeyV1::for_request(request_id(), ArtifactKindV3::DownstreamRequest)
+                LocalFinalObjectKeyV1::for_request(request_id(), ArtifactKindV4::DownstreamRequest)
                     .object_key()
                     .as_str(),
             );

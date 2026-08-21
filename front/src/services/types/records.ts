@@ -256,7 +256,7 @@ export interface RequestArtifactMetadata {
   stored_size_bytes: number | null;
   content_sha256: string | null;
   object_sha256: string | null;
-  storage_backend: "LOCAL" | null;
+  storage_backend: "LOCAL" | "S3" | null;
   object_state: RequestArtifactObjectState;
   captured_at: number;
   object_state_updated_at: number;
@@ -264,7 +264,7 @@ export interface RequestArtifactMetadata {
 }
 
 export interface RequestArtifactList {
-  artifact_schema_version: 3;
+  artifact_schema_version: 4;
   request_id: string;
   actual_response_mode: ActualResponseMode;
   downstream_http_status: number | null;

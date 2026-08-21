@@ -337,7 +337,7 @@ mod tests {
     use rustix::io::write;
 
     use super::*;
-    use crate::service::artifact::{ArtifactKindV3, local::LocalArtifactRootPolicy};
+    use crate::service::artifact::{ArtifactKindV4, local::LocalArtifactRootPolicy};
 
     const REQUEST_ID: &str = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
 
@@ -382,7 +382,7 @@ mod tests {
     fn strict_files_are_candidates_but_unknown_and_symlink_entries_are_preserved() {
         let (_temp, root, root_path) = root();
         let request_id = RequestRecordId::parse(REQUEST_ID).unwrap();
-        let staging_keys = ArtifactKindV3::ALL
+        let staging_keys = ArtifactKindV4::ALL
             .into_iter()
             .enumerate()
             .map(|(index, kind)| {
@@ -400,7 +400,7 @@ mod tests {
         let symlink = root_path.join("staging/v1/unknown-link");
         std::os::unix::fs::symlink(&unknown, &symlink).unwrap();
 
-        let final_keys = ArtifactKindV3::ALL
+        let final_keys = ArtifactKindV4::ALL
             .into_iter()
             .enumerate()
             .map(|(index, kind)| {

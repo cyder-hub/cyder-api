@@ -1,5 +1,7 @@
 //! Linux-only, dirfd-relative Local Artifact adapter foundations.
 
+pub(crate) use super::ArtifactStagingNonceV1;
+
 mod file;
 mod key;
 mod reader;

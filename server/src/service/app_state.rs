@@ -11,17 +11,21 @@ use chrono::Utc;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::CONFIG;
 #[cfg(not(test))]
 use crate::config::CONFIG_PATHS;
 #[cfg(test)]
 use crate::config::RequestArtifactConfig;
+use crate::config::{CONFIG, RequestArtifactBackendConfig};
+use crate::database::request_record::RequestRecordRepository;
 use crate::database::runtime::DatabaseRuntime;
 use crate::service::artifact::local::{
     LocalArtifactRoot, LocalArtifactRootError, LocalArtifactRootPolicy,
 };
 use crate::service::artifact::{
-    ArtifactReader, ArtifactReconciler, ArtifactReconcilerError, ArtifactWriter,
+    ArtifactObjectBackend, ArtifactObjectBackendInitializationError, ArtifactReader,
+    ArtifactReconciler, ArtifactReconcilerError, ArtifactS3Client, ArtifactS3ClientOptions,
+    ArtifactS3ClientOptionsError, ArtifactS3ClientOptionsInput, ArtifactS3Secret,
+    ArtifactS3StartupError, ArtifactWriter,
 };
 use crate::service::cache::CacheError;
 use crate::service::metrics::MetricsService;
@@ -52,6 +56,16 @@ enum AppStateInitializationError {
     LocalArtifactRoot(#[from] LocalArtifactRootError),
     #[error("Local Artifact reconciler initialization failed")]
     ArtifactReconciler(#[from] ArtifactReconcilerError),
+    #[error("Artifact S3 configuration is invalid")]
+    ArtifactS3Config(#[from] ArtifactS3ClientOptionsError),
+    #[error("Artifact S3 startup gate failed")]
+    ArtifactS3Startup(#[from] ArtifactS3StartupError),
+    #[error("Artifact backend initialization failed")]
+    ArtifactBackend(#[from] ArtifactObjectBackendInitializationError),
+    #[error("database contains request Artifact rows for a different backend")]
+    ArtifactBackendMismatch,
+    #[error("request Artifact backend consistency query failed")]
+    ArtifactBackendConsistency,
     #[error("resolved data directory is unavailable")]
     DataDirectoryUnavailable,
 }
@@ -157,7 +171,8 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) request_artifact_config: RequestArtifactConfig,
     #[cfg(test)]
-    pub(crate) local_artifact_root: Arc<LocalArtifactRoot>,
+    pub(crate) artifact_backend: Arc<ArtifactObjectBackend>,
+    pub(crate) artifact_shutdown_timeout: Duration,
     pub(crate) artifact_writer: Arc<ArtifactWriter>,
     pub(crate) artifact_reader: Arc<ArtifactReader>,
     pub(crate) artifact_reconciler: Arc<ArtifactReconciler>,
@@ -217,38 +232,79 @@ impl AppState {
         );
         #[cfg(test)]
         {
-            config.request_artifact.local_root =
-                Some(test_artifact_temp_dir.path().join("artifacts"));
+            config
+                .request_artifact
+                .local_backend_mut()
+                .expect("test Artifact backend must be Local")
+                .root = Some(test_artifact_temp_dir.path().join("artifacts"));
         }
-        let local_root_path = config
-            .request_artifact
-            .local_root
-            .clone()
-            .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?;
-        #[cfg(test)]
-        let local_root_policy = LocalArtifactRootPolicy::new(
-            local_root_path,
-            test_artifact_temp_dir.path().join("data"),
-            test_artifact_temp_dir.path().join("config"),
-            test_artifact_temp_dir.path().join("db"),
-            test_artifact_temp_dir.path().join("repo"),
-            Some(test_artifact_temp_dir.path().join("home")),
-        );
-        #[cfg(not(test))]
-        let local_root_policy = LocalArtifactRootPolicy::for_current_process(
-            local_root_path,
-            CONFIG_PATHS
-                .persistence
-                .data_dir
-                .clone()
-                .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?,
-            CONFIG_PATHS.persistence.config_dir.clone(),
-            CONFIG_PATHS.persistence.db_dir.clone(),
-        );
-        let local_artifact_root = Arc::new(LocalArtifactRoot::bootstrap(&local_root_policy)?);
+        let artifact_backend = match &config.request_artifact.backend {
+            RequestArtifactBackendConfig::Local(local) => {
+                let local_root_path = local
+                    .root
+                    .clone()
+                    .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?;
+                #[cfg(test)]
+                let local_root_policy = LocalArtifactRootPolicy::new(
+                    local_root_path,
+                    test_artifact_temp_dir.path().join("data"),
+                    test_artifact_temp_dir.path().join("config"),
+                    test_artifact_temp_dir.path().join("db"),
+                    test_artifact_temp_dir.path().join("repo"),
+                    Some(test_artifact_temp_dir.path().join("home")),
+                );
+                #[cfg(not(test))]
+                let local_root_policy = LocalArtifactRootPolicy::for_current_process(
+                    local_root_path,
+                    CONFIG_PATHS
+                        .persistence
+                        .data_dir
+                        .clone()
+                        .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?,
+                    CONFIG_PATHS.persistence.config_dir.clone(),
+                    CONFIG_PATHS.persistence.db_dir.clone(),
+                );
+                let local_artifact_root =
+                    Arc::new(LocalArtifactRoot::bootstrap(&local_root_policy)?);
+                Arc::new(ArtifactObjectBackend::local(local_artifact_root))
+            }
+            RequestArtifactBackendConfig::S3(s3) => {
+                let options = ArtifactS3ClientOptions::try_new(ArtifactS3ClientOptionsInput {
+                    endpoint_url: s3.endpoint_url.expose().to_string(),
+                    region: s3.region.expose().to_string(),
+                    bucket: s3.bucket.expose().to_string(),
+                    key_prefix: s3
+                        .key_prefix
+                        .as_ref()
+                        .map_or_else(String::new, |prefix| prefix.expose().to_string()),
+                    access_key_id: ArtifactS3Secret::new(s3.access_key_id.expose()),
+                    secret_access_key: ArtifactS3Secret::new(s3.secret_access_key.expose()),
+                    connect_timeout_seconds: s3.connect_timeout_seconds,
+                    operation_attempt_timeout_seconds: s3.operation_attempt_timeout_seconds,
+                    operation_timeout_seconds: s3.operation_timeout_seconds,
+                    stream_idle_timeout_seconds: s3.stream_idle_timeout_seconds,
+                    completion_timeout_seconds: config.request_artifact.completion_timeout_seconds,
+                })?;
+                let client = Arc::new(ArtifactS3Client::new(options));
+                let startup = client.startup_gate().await?;
+                Arc::new(ArtifactObjectBackend::s3(
+                    client,
+                    usize::try_from(startup.namespace.unknown_objects).unwrap_or(usize::MAX),
+                )?)
+            }
+        };
+        if RequestRecordRepository::artifact_backend_mismatch_exists(
+            &database,
+            artifact_backend.storage_backend(),
+        )
+        .await
+        .map_err(|_| AppStateInitializationError::ArtifactBackendConsistency)?
+        {
+            return Err(AppStateInitializationError::ArtifactBackendMismatch);
+        }
         let artifact_writer = Arc::new(
             ArtifactWriter::start(
-                Arc::clone(&local_artifact_root),
+                Arc::clone(&artifact_backend),
                 config.request_artifact.clone(),
             )
             .await,
@@ -256,11 +312,12 @@ impl AppState {
         let artifact_reader = Arc::new(ArtifactReader::new(
             Arc::clone(&database),
             Arc::clone(&artifact_writer),
+            Arc::clone(&artifact_backend),
         ));
         let artifact_reconciler = Arc::new(ArtifactReconciler::new(
             Arc::clone(&database),
             Arc::clone(&artifact_writer),
-            Arc::clone(&local_artifact_root),
+            Arc::clone(&artifact_backend),
             &config.request_artifact,
         )?);
 
@@ -334,7 +391,8 @@ impl AppState {
             #[cfg(test)]
             request_artifact_config: config.request_artifact.clone(),
             #[cfg(test)]
-            local_artifact_root,
+            artifact_backend,
+            artifact_shutdown_timeout: config.request_artifact.shutdown_drain_timeout(),
             artifact_writer,
             artifact_reader,
             artifact_reconciler,
@@ -377,11 +435,27 @@ impl AppState {
             phase = "request_cleanup",
         );
 
+        let artifact_shutdown_deadline =
+            tokio::time::Instant::now() + self.artifact_shutdown_timeout;
+        crate::info_event!(
+            "persistence.shutdown_phase_started",
+            phase = "request_artifact_reconciler",
+        );
+        self.artifact_reconciler
+            .shutdown_until(artifact_shutdown_deadline)
+            .await;
+        crate::info_event!(
+            "persistence.shutdown_phase_completed",
+            phase = "request_artifact_reconciler",
+        );
+
         crate::info_event!(
             "persistence.shutdown_phase_started",
             phase = "request_artifact_drain",
         );
-        self.artifact_writer.close_and_drain().await;
+        self.artifact_writer
+            .close_and_drain_until(artifact_shutdown_deadline)
+            .await;
         crate::info_event!(
             "persistence.shutdown_phase_completed",
             phase = "request_artifact_drain",
@@ -405,16 +479,6 @@ impl AppState {
         crate::info_event!(
             "persistence.shutdown_phase_completed",
             phase = "request_record_drain",
-        );
-
-        crate::info_event!(
-            "persistence.shutdown_phase_started",
-            phase = "request_artifact_reconciler",
-        );
-        self.artifact_reconciler.shutdown().await;
-        crate::info_event!(
-            "persistence.shutdown_phase_completed",
-            phase = "request_artifact_reconciler",
         );
 
         crate::info_event!(
@@ -628,11 +692,16 @@ mod tests {
         let catalog = Arc::new(CatalogService::new(Arc::clone(&database), true).await);
         let mut config = CONFIG.clone();
         let test_artifact_temp_dir = Arc::new(tempfile::tempdir().unwrap());
-        config.request_artifact.local_root = Some(test_artifact_temp_dir.path().join("artifacts"));
+        config.request_artifact.local_backend_mut().unwrap().root =
+            Some(test_artifact_temp_dir.path().join("artifacts"));
         let local_artifact_root = Arc::new(
             crate::service::artifact::local::LocalArtifactRoot::bootstrap(
                 &crate::service::artifact::local::LocalArtifactRootPolicy::new(
-                    config.request_artifact.local_root.clone().unwrap(),
+                    config
+                        .request_artifact
+                        .local_backend()
+                        .and_then(|local| local.root.clone())
+                        .unwrap(),
                     test_artifact_temp_dir.path().join("data"),
                     test_artifact_temp_dir.path().join("config"),
                     test_artifact_temp_dir.path().join("db"),
@@ -642,9 +711,12 @@ mod tests {
             )
             .unwrap(),
         );
+        let artifact_backend = Arc::new(crate::service::artifact::ArtifactObjectBackend::local(
+            local_artifact_root,
+        ));
         let artifact_writer = Arc::new(
             crate::service::artifact::ArtifactWriter::start(
-                Arc::clone(&local_artifact_root),
+                Arc::clone(&artifact_backend),
                 config.request_artifact.clone(),
             )
             .await,
@@ -652,12 +724,13 @@ mod tests {
         let artifact_reader = Arc::new(crate::service::artifact::ArtifactReader::new(
             Arc::clone(&database),
             Arc::clone(&artifact_writer),
+            Arc::clone(&artifact_backend),
         ));
         let artifact_reconciler = Arc::new(
             crate::service::artifact::ArtifactReconciler::new(
                 Arc::clone(&database),
                 Arc::clone(&artifact_writer),
-                Arc::clone(&local_artifact_root),
+                Arc::clone(&artifact_backend),
                 &config.request_artifact,
             )
             .unwrap(),
@@ -720,7 +793,8 @@ mod tests {
             base_path: config.base_path.clone(),
             max_body_size: config.max_body_size,
             request_artifact_config: config.request_artifact.clone(),
-            local_artifact_root,
+            artifact_backend,
+            artifact_shutdown_timeout: config.request_artifact.shutdown_drain_timeout(),
             artifact_writer,
             artifact_reader,
             artifact_reconciler,
@@ -741,11 +815,11 @@ mod tests {
         assert!(
             app_state
                 .request_artifact_config
-                .local_root
-                .as_deref()
+                .local_backend()
+                .and_then(|local| local.root.as_deref())
                 .is_some_and(std::path::Path::is_absolute)
         );
-        assert_eq!(app_state.local_artifact_root.unknown_root_entries(), 0);
+        assert_eq!(app_state.artifact_backend.unknown_root_entries(), 0);
         assert!(matches!(
             app_state.artifact_writer.runtime_snapshot().lifecycle,
             crate::service::artifact::ArtifactRuntimeLifecycle::Open

@@ -4,28 +4,28 @@ use bytes::Bytes;
 use thiserror::Error;
 
 use super::{
-    ArtifactCaptureHandle, ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactFailureCodeV3,
-    ArtifactKindV3, ArtifactPartialReasonV3, ArtifactPlaintextReservation,
-    FailedArtifactManifestInputV3,
+    ArtifactCaptureHandle, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
+    ArtifactKindV4, ArtifactPartialReasonV4, ArtifactPlaintextReservation,
+    FailedArtifactManifestInputV4,
 };
 use crate::service::request_evidence::{RequestRecordId, RequestRecordValidationError};
 
-pub(crate) struct ArtifactCaptureRequestV3 {
+pub(crate) struct ArtifactCaptureRequestV4 {
     request_id: RequestRecordId,
-    artifact_kind: ArtifactKindV3,
-    content_type: ArtifactContentTypeV3,
-    content_encoding: ArtifactContentEncodingV3,
+    artifact_kind: ArtifactKindV4,
+    content_type: ArtifactContentTypeV4,
+    content_encoding: ArtifactContentEncodingV4,
     body: Bytes,
     original_size_bytes: i64,
     captured_at: i64,
 }
 
-impl ArtifactCaptureRequestV3 {
+impl ArtifactCaptureRequestV4 {
     pub(crate) fn try_new(
         request_id: impl Into<String>,
-        artifact_kind: ArtifactKindV3,
-        content_type: ArtifactContentTypeV3,
-        content_encoding: ArtifactContentEncodingV3,
+        artifact_kind: ArtifactKindV4,
+        content_type: ArtifactContentTypeV4,
+        content_encoding: ArtifactContentEncodingV4,
         body: Bytes,
         captured_at: i64,
     ) -> Result<Self, ArtifactCaptureRequestValidationError> {
@@ -36,7 +36,7 @@ impl ArtifactCaptureRequestV3 {
         if captured_at < 0 {
             return Err(ArtifactCaptureRequestValidationError::CapturedAtInvalid);
         }
-        if artifact_kind.is_response() && content_encoding != ArtifactContentEncodingV3::Identity {
+        if artifact_kind.is_response() && content_encoding != ArtifactContentEncodingV4::Identity {
             return Err(ArtifactCaptureRequestValidationError::ResponseContentEncodingInvalid);
         }
         Ok(Self {
@@ -60,8 +60,8 @@ impl ArtifactCaptureRequestV3 {
         self.original_size_bytes
     }
 
-    pub(crate) fn into_parts(self) -> ArtifactCaptureRequestPartsV3 {
-        ArtifactCaptureRequestPartsV3 {
+    pub(crate) fn into_parts(self) -> ArtifactCaptureRequestPartsV4 {
+        ArtifactCaptureRequestPartsV4 {
             request_id: self.request_id,
             artifact_kind: self.artifact_kind,
             content_type: self.content_type,
@@ -73,30 +73,30 @@ impl ArtifactCaptureRequestV3 {
     }
 }
 
-pub(crate) struct ArtifactCaptureRequestPartsV3 {
+pub(crate) struct ArtifactCaptureRequestPartsV4 {
     pub(crate) request_id: RequestRecordId,
-    pub(crate) artifact_kind: ArtifactKindV3,
-    pub(crate) content_type: ArtifactContentTypeV3,
-    pub(crate) content_encoding: ArtifactContentEncodingV3,
+    pub(crate) artifact_kind: ArtifactKindV4,
+    pub(crate) content_type: ArtifactContentTypeV4,
+    pub(crate) content_encoding: ArtifactContentEncodingV4,
     pub(crate) body: Bytes,
     pub(crate) original_size_bytes: i64,
     pub(crate) captured_at: i64,
 }
 
-pub(crate) struct ArtifactStreamCaptureRequestV3 {
+pub(crate) struct ArtifactStreamCaptureRequestV4 {
     request_id: RequestRecordId,
-    artifact_kind: ArtifactKindV3,
-    content_type: ArtifactContentTypeV3,
-    content_encoding: ArtifactContentEncodingV3,
+    artifact_kind: ArtifactKindV4,
+    content_type: ArtifactContentTypeV4,
+    content_encoding: ArtifactContentEncodingV4,
     captured_at: i64,
 }
 
-impl ArtifactStreamCaptureRequestV3 {
+impl ArtifactStreamCaptureRequestV4 {
     pub(crate) fn try_new(
         request_id: impl Into<String>,
-        artifact_kind: ArtifactKindV3,
-        content_type: ArtifactContentTypeV3,
-        content_encoding: ArtifactContentEncodingV3,
+        artifact_kind: ArtifactKindV4,
+        content_type: ArtifactContentTypeV4,
+        content_encoding: ArtifactContentEncodingV4,
         captured_at: i64,
     ) -> Result<Self, ArtifactCaptureRequestValidationError> {
         let request_id = RequestRecordId::parse(request_id)
@@ -107,7 +107,7 @@ impl ArtifactStreamCaptureRequestV3 {
         if captured_at < 0 {
             return Err(ArtifactCaptureRequestValidationError::CapturedAtInvalid);
         }
-        if content_encoding != ArtifactContentEncodingV3::Identity {
+        if content_encoding != ArtifactContentEncodingV4::Identity {
             return Err(ArtifactCaptureRequestValidationError::ResponseContentEncodingInvalid);
         }
         Ok(Self {
@@ -119,8 +119,8 @@ impl ArtifactStreamCaptureRequestV3 {
         })
     }
 
-    pub(crate) fn into_parts(self) -> ArtifactStreamCaptureRequestPartsV3 {
-        ArtifactStreamCaptureRequestPartsV3 {
+    pub(crate) fn into_parts(self) -> ArtifactStreamCaptureRequestPartsV4 {
+        ArtifactStreamCaptureRequestPartsV4 {
             request_id: self.request_id,
             artifact_kind: self.artifact_kind,
             content_type: self.content_type,
@@ -130,10 +130,10 @@ impl ArtifactStreamCaptureRequestV3 {
     }
 }
 
-impl fmt::Debug for ArtifactStreamCaptureRequestV3 {
+impl fmt::Debug for ArtifactStreamCaptureRequestV4 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ArtifactStreamCaptureRequestV3")
+            .debug_struct("ArtifactStreamCaptureRequestV4")
             .field("artifact_kind", &self.artifact_kind)
             .field("content_type", &self.content_type)
             .field("content_encoding", &self.content_encoding)
@@ -142,30 +142,30 @@ impl fmt::Debug for ArtifactStreamCaptureRequestV3 {
     }
 }
 
-pub(crate) struct ArtifactStreamCaptureRequestPartsV3 {
+pub(crate) struct ArtifactStreamCaptureRequestPartsV4 {
     pub(crate) request_id: RequestRecordId,
-    pub(crate) artifact_kind: ArtifactKindV3,
-    pub(crate) content_type: ArtifactContentTypeV3,
-    pub(crate) content_encoding: ArtifactContentEncodingV3,
+    pub(crate) artifact_kind: ArtifactKindV4,
+    pub(crate) content_type: ArtifactContentTypeV4,
+    pub(crate) content_encoding: ArtifactContentEncodingV4,
     pub(crate) captured_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ArtifactStreamFinalOutcomeV3 {
+pub(crate) enum ArtifactStreamFinalOutcomeV4 {
     Complete,
-    Partial(ArtifactPartialReasonV3),
+    Partial(ArtifactPartialReasonV4),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ArtifactStreamAppendErrorV3 {
-    partial_reason: ArtifactPartialReasonV3,
-    failure_code: ArtifactFailureCodeV3,
+pub(crate) struct ArtifactStreamAppendErrorV4 {
+    partial_reason: ArtifactPartialReasonV4,
+    failure_code: ArtifactFailureCodeV4,
 }
 
-impl ArtifactStreamAppendErrorV3 {
+impl ArtifactStreamAppendErrorV4 {
     pub(crate) const fn new(
-        partial_reason: ArtifactPartialReasonV3,
-        failure_code: ArtifactFailureCodeV3,
+        partial_reason: ArtifactPartialReasonV4,
+        failure_code: ArtifactFailureCodeV4,
     ) -> Self {
         Self {
             partial_reason,
@@ -173,19 +173,19 @@ impl ArtifactStreamAppendErrorV3 {
         }
     }
 
-    pub(crate) const fn partial_reason(self) -> ArtifactPartialReasonV3 {
+    pub(crate) const fn partial_reason(self) -> ArtifactPartialReasonV4 {
         self.partial_reason
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) const fn failure_code(self) -> ArtifactFailureCodeV3 {
+    pub(crate) const fn failure_code(self) -> ArtifactFailureCodeV4 {
         self.failure_code
     }
 }
 
 pub(super) trait ArtifactStreamSessionBackend: Send {
-    fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendErrorV3>;
-    fn finish(self: Box<Self>, outcome: ArtifactStreamFinalOutcomeV3);
+    fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendErrorV4>;
+    fn finish(self: Box<Self>, outcome: ArtifactStreamFinalOutcomeV4);
     fn abort(self: Box<Self>);
 }
 
@@ -208,14 +208,14 @@ impl ArtifactStreamSession {
         self.backend.is_some()
     }
 
-    pub(crate) fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendErrorV3> {
+    pub(crate) fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendErrorV4> {
         match self.backend.as_mut() {
             Some(backend) => backend.try_append(batch),
             None => Ok(()),
         }
     }
 
-    pub(crate) fn finish(mut self, outcome: ArtifactStreamFinalOutcomeV3) {
+    pub(crate) fn finish(mut self, outcome: ArtifactStreamFinalOutcomeV4) {
         if let Some(backend) = self.backend.take() {
             backend.finish(outcome);
         }
@@ -260,10 +260,10 @@ impl ArtifactStreamCapture {
     }
 }
 
-impl fmt::Debug for ArtifactCaptureRequestV3 {
+impl fmt::Debug for ArtifactCaptureRequestV4 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ArtifactCaptureRequestV3")
+            .debug_struct("ArtifactCaptureRequestV4")
             .field("artifact_kind", &self.artifact_kind)
             .field("content_type", &self.content_type)
             .field("content_encoding", &self.content_encoding)
@@ -287,29 +287,29 @@ pub(crate) enum ArtifactCaptureRequestValidationError {
     StreamKindInvalid,
 }
 
-/// Shared storage port for all Artifact schema v3 payload stages.
+/// Shared storage port for all Artifact schema v4 payload stages.
 pub(crate) trait ArtifactStore: Send + Sync {
     #[cfg_attr(not(test), allow(dead_code))]
     fn try_reserve_plaintext(
         &self,
         plaintext_bytes: usize,
-    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3>;
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4>;
 
-    fn capture(&self, request: ArtifactCaptureRequestV3) -> ArtifactCaptureHandle;
+    fn capture(&self, request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle;
 
     #[cfg_attr(not(test), allow(dead_code))]
     fn capture_with_plaintext_reservation(
         &self,
-        request: ArtifactCaptureRequestV3,
+        request: ArtifactCaptureRequestV4,
         reservation: ArtifactPlaintextReservation,
     ) -> ArtifactCaptureHandle;
 
-    fn start_stream(&self, request: ArtifactStreamCaptureRequestV3) -> ArtifactStreamCapture {
+    fn start_stream(&self, request: ArtifactStreamCaptureRequestV4) -> ArtifactStreamCapture {
         let parts = request.into_parts();
-        let handle = ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV3 {
+        let handle = ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
             request_id: parts.request_id,
             artifact_kind: parts.artifact_kind,
-            failure_code: ArtifactFailureCodeV3::WriterUnavailable,
+            failure_code: ArtifactFailureCodeV4::WriterUnavailable,
             content_type: parts.content_type,
             content_encoding: parts.content_encoding,
             original_size_bytes: Some(0),
@@ -330,11 +330,11 @@ mod tests {
     fn capture_request_keeps_reference_counted_body_and_redacts_debug() {
         let body = Bytes::from_static(b"secret");
         let retained = body.clone();
-        let request = ArtifactCaptureRequestV3::try_new(
+        let request = ArtifactCaptureRequestV4::try_new(
             REQUEST_ID,
-            ArtifactKindV3::DownstreamRequest,
-            ArtifactContentTypeV3::Json,
-            ArtifactContentEncodingV3::Identity,
+            ArtifactKindV4::DownstreamRequest,
+            ArtifactContentTypeV4::Json,
+            ArtifactContentEncodingV4::Identity,
             body,
             1,
         )
@@ -347,12 +347,12 @@ mod tests {
 
     #[test]
     fn capture_request_accepts_all_four_stages_and_requires_identity_for_responses() {
-        for artifact_kind in ArtifactKindV3::ALL {
-            let request = ArtifactCaptureRequestV3::try_new(
+        for artifact_kind in ArtifactKindV4::ALL {
+            let request = ArtifactCaptureRequestV4::try_new(
                 REQUEST_ID,
                 artifact_kind,
-                ArtifactContentTypeV3::Json,
-                ArtifactContentEncodingV3::Identity,
+                ArtifactContentTypeV4::Json,
+                ArtifactContentEncodingV4::Identity,
                 Bytes::new(),
                 1,
             )
@@ -360,11 +360,11 @@ mod tests {
             assert_eq!(request.into_parts().artifact_kind, artifact_kind);
         }
 
-        let error = ArtifactCaptureRequestV3::try_new(
+        let error = ArtifactCaptureRequestV4::try_new(
             REQUEST_ID,
-            ArtifactKindV3::UpstreamResponse,
-            ArtifactContentTypeV3::Json,
-            ArtifactContentEncodingV3::Gzip,
+            ArtifactKindV4::UpstreamResponse,
+            ArtifactContentTypeV4::Json,
+            ArtifactContentEncodingV4::Gzip,
             Bytes::from_static(b"compressed transport bytes"),
             1,
         )
@@ -378,14 +378,14 @@ mod tests {
     #[test]
     fn stream_capture_request_is_response_only_identity_and_redacted() {
         for artifact_kind in [
-            ArtifactKindV3::UpstreamResponse,
-            ArtifactKindV3::DownstreamResponse,
+            ArtifactKindV4::UpstreamResponse,
+            ArtifactKindV4::DownstreamResponse,
         ] {
-            let request = ArtifactStreamCaptureRequestV3::try_new(
+            let request = ArtifactStreamCaptureRequestV4::try_new(
                 REQUEST_ID,
                 artifact_kind,
-                ArtifactContentTypeV3::Text,
-                ArtifactContentEncodingV3::Identity,
+                ArtifactContentTypeV4::Text,
+                ArtifactContentEncodingV4::Identity,
                 1,
             )
             .expect("response stream metadata should be valid");
@@ -396,21 +396,21 @@ mod tests {
         }
 
         assert!(matches!(
-            ArtifactStreamCaptureRequestV3::try_new(
+            ArtifactStreamCaptureRequestV4::try_new(
                 REQUEST_ID,
-                ArtifactKindV3::UpstreamRequest,
-                ArtifactContentTypeV3::Text,
-                ArtifactContentEncodingV3::Identity,
+                ArtifactKindV4::UpstreamRequest,
+                ArtifactContentTypeV4::Text,
+                ArtifactContentEncodingV4::Identity,
                 1,
             ),
             Err(ArtifactCaptureRequestValidationError::StreamKindInvalid)
         ));
         assert!(matches!(
-            ArtifactStreamCaptureRequestV3::try_new(
+            ArtifactStreamCaptureRequestV4::try_new(
                 REQUEST_ID,
-                ArtifactKindV3::UpstreamResponse,
-                ArtifactContentTypeV3::Text,
-                ArtifactContentEncodingV3::Gzip,
+                ArtifactKindV4::UpstreamResponse,
+                ArtifactContentTypeV4::Text,
+                ArtifactContentEncodingV4::Gzip,
                 1,
             ),
             Err(ArtifactCaptureRequestValidationError::ResponseContentEncodingInvalid)

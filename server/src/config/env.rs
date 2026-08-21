@@ -341,6 +341,11 @@ mod tests {
             ("CYDER_EVIDENCE_WRITER_MAX_BUFFERED_BYTES", "536870912"),
             ("CYDER_REQUEST_ARTIFACT_LOCAL_ROOT", "/tmp/ignored"),
             ("CYDER_REQUEST_ARTIFACT_QUEUE_CAPACITY", "1024"),
+            ("CYDER_REQUEST_ARTIFACT_BACKEND_TYPE", "S3"),
+            (
+                "CYDER_REQUEST_ARTIFACT_BACKEND_SECRET_ACCESS_KEY",
+                "ignored-secret",
+            ),
         ])
         .expect("environment should parse");
 
@@ -360,6 +365,10 @@ mod tests {
         assert!(!values.contains_key("proxy_request.sse_response.downstream_body_limit_bytes"));
         assert!(!values.contains_key("evidence_writer.max_buffered_bytes"));
         assert!(!values.contains_key("request_artifact.local_root"));
+        assert!(!values.contains_key("request_artifact.backend.type"));
+        assert!(!values.contains_key("request_artifact.backend.endpoint_url"));
+        assert!(!values.contains_key("request_artifact.backend.access_key_id"));
+        assert!(!values.contains_key("request_artifact.backend.secret_access_key"));
         assert!(!values.contains_key("request_artifact.queue_capacity"));
     }
 
@@ -408,6 +417,11 @@ mod tests {
             ("CYDER_EVIDENCE_WRITER_QUEUE_CAPACITY", "512"),
             ("CYDER_REQUEST_ARTIFACT_LOCAL_ROOT", "/tmp/ignored"),
             ("CYDER_REQUEST_ARTIFACT_QUEUE_CAPACITY", "1024"),
+            ("CYDER_REQUEST_ARTIFACT_BACKEND_TYPE", "S3"),
+            (
+                "CYDER_REQUEST_ARTIFACT_BACKEND_SECRET_ACCESS_KEY",
+                "ignored-secret",
+            ),
             (CYDER_LOG_LEVEL_ENV, "info"),
             (CYDER_DATA_DIR_ENV, "/data/cyder"),
         ]);
@@ -423,7 +437,9 @@ mod tests {
                 "CYDER_PROXY_REQUEST_UPSTREAM_ERROR_BODY_LIMIT_BYTES",
                 "CYDER_EVIDENCE_WRITER_QUEUE_CAPACITY",
                 "CYDER_REQUEST_ARTIFACT_LOCAL_ROOT",
-                "CYDER_REQUEST_ARTIFACT_QUEUE_CAPACITY"
+                "CYDER_REQUEST_ARTIFACT_QUEUE_CAPACITY",
+                "CYDER_REQUEST_ARTIFACT_BACKEND_TYPE",
+                "CYDER_REQUEST_ARTIFACT_BACKEND_SECRET_ACCESS_KEY"
             ]
         );
     }

@@ -12,7 +12,7 @@ use crate::{
         runtime::transport::lifecycle::{ProxyTerminationCause, TotalWatchdogResult},
     },
     service::{
-        artifact::{ArtifactFailureCodeV3, ArtifactStore},
+        artifact::{ArtifactFailureCodeV4, ArtifactStore},
         upstream_response::{
             CapturedErrorBody, CompleteResponseBody, ResponseBodyReadTimeouts,
             UpstreamResponseReadError, capture_error_response_body_with_timeouts,
@@ -138,7 +138,7 @@ pub(crate) async fn send_with_deadline(
 
 pub(super) struct ProxyResponseReadFailure {
     pub(super) error: ProxyError,
-    pub(super) artifact_failure_code: ArtifactFailureCodeV3,
+    pub(super) artifact_failure_code: ArtifactFailureCodeV4,
 }
 
 impl std::ops::Deref for ProxyResponseReadFailure {
@@ -186,7 +186,7 @@ async fn cancellation_read_failure(
                 ResponseVisibility::NotVisible,
             )
             .await,
-        artifact_failure_code: ArtifactFailureCodeV3::BodyReadFailed,
+        artifact_failure_code: ArtifactFailureCodeV4::BodyReadFailed,
     }
 }
 
@@ -259,7 +259,7 @@ pub(super) async fn read_complete_response_with_cancellation(
             coordinator.try_terminate_error(&proxy_error);
             Err(ProxyResponseReadFailure {
                 error: proxy_error,
-                artifact_failure_code: ArtifactFailureCodeV3::BodyReadFailed,
+                artifact_failure_code: ArtifactFailureCodeV4::BodyReadFailed,
             })
         }
     }
@@ -341,7 +341,7 @@ pub(super) async fn capture_error_response_with_deadline(
             coordinator.try_terminate_error(&proxy_error);
             Err(ProxyResponseReadFailure {
                 error: proxy_error,
-                artifact_failure_code: ArtifactFailureCodeV3::BodyReadFailed,
+                artifact_failure_code: ArtifactFailureCodeV4::BodyReadFailed,
             })
         }
     }
@@ -364,7 +364,7 @@ mod tests {
     };
     use crate::service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV3, ArtifactFailureCodeV3,
+            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactFailureCodeV4,
             ArtifactPlaintextReservation, ArtifactStore,
         },
         infra::HttpClientBundle,
@@ -386,17 +386,17 @@ mod tests {
         fn try_reserve_plaintext(
             &self,
             _plaintext_bytes: usize,
-        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3> {
-            Err(ArtifactFailureCodeV3::ByteCapacityExhausted)
+        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
+            Err(ArtifactFailureCodeV4::ByteCapacityExhausted)
         }
 
-        fn capture(&self, _request: ArtifactCaptureRequestV3) -> ArtifactCaptureHandle {
+        fn capture(&self, _request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle {
             panic!("client supervisor must not submit Artifact captures")
         }
 
         fn capture_with_plaintext_reservation(
             &self,
-            _request: ArtifactCaptureRequestV3,
+            _request: ArtifactCaptureRequestV4,
             _reservation: ArtifactPlaintextReservation,
         ) -> ArtifactCaptureHandle {
             panic!("client supervisor must not submit Artifact captures")
@@ -661,7 +661,7 @@ mod tests {
         );
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV3::BodyReadFailed
+            ArtifactFailureCodeV4::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -744,7 +744,7 @@ mod tests {
         );
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV3::BodyReadFailed
+            ArtifactFailureCodeV4::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -800,7 +800,7 @@ mod tests {
         assert_timeout_contract(&error, TimeoutPhase::Total, ResponseVisibility::NotVisible);
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV3::BodyReadFailed
+            ArtifactFailureCodeV4::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -860,7 +860,7 @@ mod tests {
         assert_timeout_contract(&error, TimeoutPhase::Total, ResponseVisibility::NotVisible);
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV3::BodyReadFailed
+            ArtifactFailureCodeV4::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -904,7 +904,7 @@ mod tests {
         assert_eq!(error.timeout_phase(), Some(TimeoutPhase::ResponseIdle));
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV3::BodyReadFailed
+            ArtifactFailureCodeV4::BodyReadFailed
         );
     }
 
@@ -958,7 +958,7 @@ mod tests {
         assert_eq!(error.response_visibility(), ResponseVisibility::NotVisible);
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV3::BodyReadFailed
+            ArtifactFailureCodeV4::BodyReadFailed
         );
         assert!(
             timeout(Duration::from_secs(2), socket_dropped_rx)

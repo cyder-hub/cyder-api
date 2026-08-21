@@ -60,6 +60,7 @@ use crate::{
             RequestPatchRuleInput, RequestPatchVariantInput, RequestPatchVariantRepository,
         },
         request_record::{RequestRecordRepository, RequestRecordRow},
+        test_support::TestPostgresAdvisoryLock,
         upstream_source::{NewUpstreamSource, UpdateUpstreamSourceData, UpstreamSource},
     },
     ingress::client_identity::ClientIdentityResolver,
@@ -72,8 +73,9 @@ use crate::{
         admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
         app_state::{AppState, create_test_app_state},
         artifact::{
-            ArtifactCaptureOutcomeV3, ArtifactFailureCodeV3, ArtifactKindV3,
-            ArtifactPartialReasonV3, ArtifactReadEncoding,
+            ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4, ArtifactInitialManifestV4,
+            ArtifactKindV4, ArtifactPartialReasonV4, ArtifactReadEncoding,
+            ArtifactStorageBackendV4, CompleteArtifactManifestInputV4,
         },
         infra::AppInfra,
         request_evidence::{
@@ -2346,7 +2348,7 @@ async fn wait_for_artifact_success(app_state: &AppState, minimum_success_total: 
 #[derive(Clone, Copy)]
 enum ExpectedStreamArtifact {
     Complete,
-    Partial(ArtifactPartialReasonV3),
+    Partial(ArtifactPartialReasonV4),
 }
 
 async fn assert_stream_response_facts_with_registered_response_artifacts(
@@ -2372,19 +2374,19 @@ async fn assert_stream_response_facts_with_registered_response_artifacts(
     assert_eq!(artifacts.len(), 4, "actual SSE must register four stages");
     assert_eq!(
         artifacts[0].initial_manifest.artifact_kind(),
-        crate::service::artifact::ArtifactKindV3::DownstreamRequest
+        crate::service::artifact::ArtifactKindV4::DownstreamRequest
     );
     assert_eq!(
         artifacts[1].initial_manifest.artifact_kind(),
-        crate::service::artifact::ArtifactKindV3::UpstreamRequest
+        crate::service::artifact::ArtifactKindV4::UpstreamRequest
     );
     let upstream = &artifacts[2].initial_manifest;
-    assert_eq!(upstream.artifact_kind(), ArtifactKindV3::UpstreamResponse);
+    assert_eq!(upstream.artifact_kind(), ArtifactKindV4::UpstreamResponse);
     match expected_upstream {
         ExpectedStreamArtifact::Complete => {
             assert_eq!(
                 upstream.capture_outcome(),
-                ArtifactCaptureOutcomeV3::Complete,
+                ArtifactCaptureOutcomeV4::Complete,
                 "unexpected upstream manifest: {upstream:?}"
             );
             assert_eq!(upstream.partial_reason(), None);
@@ -2392,7 +2394,7 @@ async fn assert_stream_response_facts_with_registered_response_artifacts(
         ExpectedStreamArtifact::Partial(reason) => {
             assert_eq!(
                 upstream.capture_outcome(),
-                ArtifactCaptureOutcomeV3::Partial
+                ArtifactCaptureOutcomeV4::Partial
             );
             assert_eq!(upstream.partial_reason(), Some(reason));
         }
@@ -2403,13 +2405,13 @@ async fn assert_stream_response_facts_with_registered_response_artifacts(
     let downstream = &artifacts[3].initial_manifest;
     assert_eq!(
         downstream.artifact_kind(),
-        ArtifactKindV3::DownstreamResponse
+        ArtifactKindV4::DownstreamResponse
     );
     match expected_downstream {
         ExpectedStreamArtifact::Complete => {
             assert_eq!(
                 downstream.capture_outcome(),
-                ArtifactCaptureOutcomeV3::Complete,
+                ArtifactCaptureOutcomeV4::Complete,
                 "unexpected downstream manifest: {downstream:?}"
             );
             assert_eq!(downstream.partial_reason(), None);
@@ -2417,7 +2419,7 @@ async fn assert_stream_response_facts_with_registered_response_artifacts(
         ExpectedStreamArtifact::Partial(reason) => {
             assert_eq!(
                 downstream.capture_outcome(),
-                ArtifactCaptureOutcomeV3::Partial,
+                ArtifactCaptureOutcomeV4::Partial,
                 "unexpected downstream manifest: {downstream:?}"
             );
             assert_eq!(downstream.partial_reason(), Some(reason));
@@ -2431,7 +2433,7 @@ async fn assert_stream_response_facts_with_registered_response_artifacts(
 async fn read_artifact_identity(
     app_state: &AppState,
     request_id: &str,
-    kind: ArtifactKindV3,
+    kind: ArtifactKindV4,
 ) -> Bytes {
     let mut stream = app_state
         .artifact_reader
@@ -2465,12 +2467,12 @@ async fn assert_complete_stream_response_artifacts(
     )
     .await;
     assert_eq!(
-        read_artifact_identity(app_state, request_id, ArtifactKindV3::UpstreamResponse).await,
+        read_artifact_identity(app_state, request_id, ArtifactKindV4::UpstreamResponse).await,
         expected_upstream,
         "upstream response Artifact must preserve the exact application SSE bytes"
     );
     assert_eq!(
-        read_artifact_identity(app_state, request_id, ArtifactKindV3::DownstreamResponse).await,
+        read_artifact_identity(app_state, request_id, ArtifactKindV4::DownstreamResponse).await,
         expected_downstream,
         "downstream response Artifact must equal the exact produced SSE bytes"
     );
@@ -2488,10 +2490,10 @@ async fn assert_artifact_runtime_released(app_state: &AppState, request_id: &str
     assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
     let request_id = RequestRecordId::parse(request_id).expect("test request id must be valid");
     for kind in [
-        crate::service::artifact::ArtifactKindV3::DownstreamRequest,
-        crate::service::artifact::ArtifactKindV3::UpstreamRequest,
-        crate::service::artifact::ArtifactKindV3::UpstreamResponse,
-        crate::service::artifact::ArtifactKindV3::DownstreamResponse,
+        crate::service::artifact::ArtifactKindV4::DownstreamRequest,
+        crate::service::artifact::ArtifactKindV4::UpstreamRequest,
+        crate::service::artifact::ArtifactKindV4::UpstreamResponse,
+        crate::service::artifact::ArtifactKindV4::DownstreamResponse,
     ] {
         assert!(
             !app_state.artifact_writer.owns_artifact(&request_id, kind),
@@ -2503,7 +2505,7 @@ async fn assert_artifact_runtime_released(app_state: &AppState, request_id: &str
 async fn assert_upstream_response_artifact_failure(
     app_state: &AppState,
     request_id: &str,
-    expected_failure: ArtifactFailureCodeV3,
+    expected_failure: ArtifactFailureCodeV4,
 ) {
     let artifacts =
         RequestRecordRepository::get_artifacts_by_request_id(&app_state.database, request_id)
@@ -2513,11 +2515,11 @@ async fn assert_upstream_response_artifact_failure(
     let manifest = &artifacts[2].initial_manifest;
     assert_eq!(
         manifest.artifact_kind(),
-        crate::service::artifact::ArtifactKindV3::UpstreamResponse
+        crate::service::artifact::ArtifactKindV4::UpstreamResponse
     );
     assert_eq!(
         manifest.capture_outcome(),
-        crate::service::artifact::ArtifactCaptureOutcomeV3::Failed
+        crate::service::artifact::ArtifactCaptureOutcomeV4::Failed
     );
     assert_eq!(manifest.failure_code(), Some(expected_failure));
     assert_eq!(manifest.original_size_bytes(), None);
@@ -2526,11 +2528,11 @@ async fn assert_upstream_response_artifact_failure(
     assert_eq!(manifest.object_key(), None);
     assert_eq!(
         artifacts[3].initial_manifest.artifact_kind(),
-        crate::service::artifact::ArtifactKindV3::DownstreamResponse
+        crate::service::artifact::ArtifactKindV4::DownstreamResponse
     );
     assert_eq!(
         artifacts[3].initial_manifest.capture_outcome(),
-        crate::service::artifact::ArtifactCaptureOutcomeV3::Complete
+        crate::service::artifact::ArtifactCaptureOutcomeV4::Complete
     );
 }
 
@@ -3702,11 +3704,11 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
             assert_eq!(artifacts.len(), 2);
             assert_eq!(
                 artifacts[0].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV3::DownstreamRequest
+                crate::service::artifact::ArtifactKindV4::DownstreamRequest
             );
             assert_eq!(
                 artifacts[1].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV3::DownstreamResponse
+                crate::service::artifact::ArtifactKindV4::DownstreamResponse
             );
             assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
             assert_eq!(log.downstream_http_status, Some(500));
@@ -6536,7 +6538,7 @@ fn r3_19_gemini_stream_application_failures_are_raw_same_wire_and_safe_cross_wir
                 read_artifact_identity(
                     &router.app_state,
                     &request_id,
-                    ArtifactKindV3::DownstreamResponse,
+                    ArtifactKindV4::DownstreamResponse,
                 )
                 .await,
                 body,
@@ -11391,11 +11393,11 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         assert_eq!(artifacts.len(), 2);
         assert_eq!(
             artifacts[0].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::DownstreamRequest
+            crate::service::artifact::ArtifactKindV4::DownstreamRequest
         );
         assert_eq!(
             artifacts[1].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::DownstreamResponse
+            crate::service::artifact::ArtifactKindV4::DownstreamResponse
         );
         upstream.shutdown().await;
     });
@@ -14167,11 +14169,11 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::UpstreamResponse
+            crate::service::artifact::ArtifactKindV4::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::DownstreamResponse
+            crate::service::artifact::ArtifactKindV4::DownstreamResponse
         );
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
@@ -16155,7 +16157,7 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         assert_eq!(artifacts.len(), 3);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::DownstreamResponse
+            crate::service::artifact::ArtifactKindV4::DownstreamResponse
         );
         upstream.shutdown().await;
     });
@@ -16361,6 +16363,39 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
     });
 }
 
+fn assert_s3_manifest_projection_equivalent(local: &ArtifactInitialManifestV4, cell_name: &str) {
+    assert_eq!(
+        local.storage_backend(),
+        Some(ArtifactStorageBackendV4::Local),
+        "{cell_name}: production matrix fixture must start from Local"
+    );
+    let s3 = ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
+        request_id: local.request_id().clone(),
+        artifact_kind: local.artifact_kind(),
+        content_type: local.content_type(),
+        content_encoding: local.content_encoding(),
+        original_size_bytes: local.original_size_bytes().unwrap(),
+        stored_size_bytes: local.stored_size_bytes().unwrap(),
+        content_sha256: local.content_sha256().unwrap().to_string(),
+        object_sha256: local.object_sha256().unwrap().to_string(),
+        storage_backend: ArtifactStorageBackendV4::S3,
+        object_key: local.object_key().unwrap().clone(),
+        captured_at: local.captured_at(),
+    })
+    .expect("Local COMPLETE evidence must project to the S3 backend contract");
+    let normalize = |manifest: &ArtifactInitialManifestV4| {
+        let mut value = serde_json::to_value(manifest).unwrap();
+        value.as_object_mut().unwrap().remove("storage_backend");
+        value
+    };
+    assert_eq!(
+        normalize(local),
+        normalize(&s3),
+        "{cell_name}: backend must be the only Local/S3 manifest difference"
+    );
+    assert_eq!(s3.storage_backend(), Some(ArtifactStorageBackendV4::S3));
+}
+
 #[test]
 fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell() {
     let target_fixtures = [
@@ -16422,22 +16457,22 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 for (artifact, kind, expected_body) in [
                     (
                         &artifacts[0],
-                        crate::service::artifact::ArtifactKindV3::DownstreamRequest,
+                        crate::service::artifact::ArtifactKindV4::DownstreamRequest,
                         downstream_bytes.as_slice(),
                     ),
                     (
                         &artifacts[1],
-                        crate::service::artifact::ArtifactKindV3::UpstreamRequest,
+                        crate::service::artifact::ArtifactKindV4::UpstreamRequest,
                         captured_requests[0].body.as_ref(),
                     ),
                     (
                         &artifacts[2],
-                        crate::service::artifact::ArtifactKindV3::UpstreamResponse,
+                        crate::service::artifact::ArtifactKindV4::UpstreamResponse,
                         upstream_response_bytes.as_slice(),
                     ),
                     (
                         &artifacts[3],
-                        crate::service::artifact::ArtifactKindV3::DownstreamResponse,
+                        crate::service::artifact::ArtifactKindV4::DownstreamResponse,
                         downstream_response_bytes.as_ref(),
                     ),
                 ] {
@@ -16448,7 +16483,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     );
                     assert_eq!(
                         artifact.initial_manifest.capture_outcome(),
-                        crate::service::artifact::ArtifactCaptureOutcomeV3::Complete,
+                        crate::service::artifact::ArtifactCaptureOutcomeV4::Complete,
                         "{cell_name}"
                     );
                     assert_eq!(
@@ -16461,6 +16496,10 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                         artifact.initial_manifest.content_sha256(),
                         Some(expected_sha256.as_str()),
                         "{cell_name}"
+                    );
+                    assert_s3_manifest_projection_equivalent(
+                        &artifact.initial_manifest,
+                        &cell_name,
                     );
                 }
 
@@ -16613,7 +16652,7 @@ fn postgres_proxy_persists_request_record_by_canonical_id() {
 #[test]
 #[ignore = "requires the destructive dedicated R4.2 PostgreSQL 17 database"]
 fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
-    use diesel::{Connection, PgConnection, connection::SimpleConnection};
+    use diesel::connection::SimpleConnection;
 
     const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
     const DATABASE_NAME: &str = "cyder_r42_migration_test";
@@ -16692,26 +16731,11 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
             router.app_state = Arc::new(app_state);
             let writer = Arc::clone(&router.app_state.evidence_writer);
 
-            let (lock_started_tx, lock_started_rx) = tokio::sync::oneshot::channel();
-            let (lock_release_tx, lock_release_rx) = std::sync::mpsc::channel();
-            let lock_database_url = database_url.clone();
-            let advisory_lock = tokio::task::spawn_blocking(move || {
-                let mut connection = PgConnection::establish(&lock_database_url)
-                    .expect("PostgreSQL proxy advisory lock connection should establish");
-                connection
-                    .batch_execute(&format!("SELECT pg_advisory_lock({ADVISORY_LOCK_ID});"))
-                    .expect("PostgreSQL proxy advisory lock should acquire");
-                let _ = lock_started_tx.send(());
-                lock_release_rx
-                    .recv()
-                    .expect("PostgreSQL proxy advisory lock release should arrive");
-                connection
-                    .batch_execute(&format!("SELECT pg_advisory_unlock({ADVISORY_LOCK_ID});"))
-                    .expect("PostgreSQL proxy advisory lock should release");
-            });
-            lock_started_rx
-                .await
-                .expect("PostgreSQL proxy advisory lock holder should start");
+            let advisory_lock = TestPostgresAdvisoryLock::acquire(
+                database_url.clone(),
+                ADVISORY_LOCK_ID,
+            )
+            .await;
 
             for item_index in 0..6 {
                 let request_id = format!(
@@ -16816,12 +16840,7 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
                 "{name}"
             );
 
-            lock_release_tx
-                .send(())
-                .expect("PostgreSQL proxy advisory lock holder should remain alive");
-            advisory_lock
-                .await
-                .expect("PostgreSQL proxy advisory lock task should join");
+            advisory_lock.release().await;
             let report = writer.close_and_drain().await;
             assert_eq!(report.inserted, 6, "{name}");
             assert_eq!(report.gaps, 1, "{name}");
@@ -16993,11 +17012,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(artifacts.len(), 4);
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV3::UpstreamResponse
+                    crate::service::artifact::ArtifactKindV4::UpstreamResponse
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV3::DownstreamResponse
+                    crate::service::artifact::ArtifactKindV4::DownstreamResponse
                 );
                 assert_artifact_runtime_released(&router.app_state, &request_id).await;
             }
@@ -17084,11 +17103,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(artifacts.len(), 4);
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV3::UpstreamResponse
+                    crate::service::artifact::ArtifactKindV4::UpstreamResponse
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV3::DownstreamResponse
+                    crate::service::artifact::ArtifactKindV4::DownstreamResponse
                 );
                 assert_artifact_runtime_released(&router.app_state, &request_id).await;
             }
@@ -17155,11 +17174,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
             assert_eq!(artifacts.len(), 4);
             assert_eq!(
                 artifacts[2].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV3::UpstreamResponse
+                crate::service::artifact::ArtifactKindV4::UpstreamResponse
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV3::DownstreamResponse
+                crate::service::artifact::ArtifactKindV4::DownstreamResponse
             );
             assert_artifact_runtime_released(&router.app_state, &request_id).await;
         }
@@ -17428,7 +17447,7 @@ fn request_record_stream_eof_finishes_success_once() {
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::DownstreamResponse,
+                ArtifactKindV4::DownstreamResponse,
             )
             .await,
             body
@@ -17488,14 +17507,14 @@ fn upstream_stream_artifact_preserves_raw_records_and_normal_eof_tail() {
             &request_id,
             200,
             ExpectedStreamArtifact::Complete,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
         )
         .await;
         assert_eq!(
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
             )
             .await,
             Bytes::from(raw)
@@ -17504,7 +17523,7 @@ fn upstream_stream_artifact_preserves_raw_records_and_normal_eof_tail() {
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::DownstreamResponse,
+                ArtifactKindV4::DownstreamResponse,
             )
             .await,
             Bytes::from(produced)
@@ -17551,15 +17570,15 @@ fn upstream_stream_artifact_discards_unclosed_tail_on_client_cancel() {
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
         )
         .await;
         assert_eq!(
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
             )
             .await,
             Bytes::from(complete)
@@ -17568,7 +17587,7 @@ fn upstream_stream_artifact_discards_unclosed_tail_on_client_cancel() {
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::DownstreamResponse,
+                ArtifactKindV4::DownstreamResponse,
             )
             .await,
             first
@@ -17623,7 +17642,7 @@ fn upstream_stream_body_limit_allows_an_exact_complete_terminal() {
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
             )
             .await,
             Bytes::from(raw)
@@ -17632,7 +17651,7 @@ fn upstream_stream_body_limit_allows_an_exact_complete_terminal() {
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::DownstreamResponse,
+                ArtifactKindV4::DownstreamResponse,
             )
             .await,
             body
@@ -17686,15 +17705,15 @@ fn upstream_stream_body_limit_rejects_the_crossing_record_as_one_unit() {
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::BodyLimitExceeded),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::BodyLimitExceeded),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
         )
         .await;
         assert_eq!(
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
             )
             .await,
             Bytes::from(expected_artifact)
@@ -17750,7 +17769,7 @@ fn downstream_stream_body_limit_allows_an_exact_complete_terminal() {
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::DownstreamResponse,
+                ArtifactKindV4::DownstreamResponse,
             )
             .await,
             body
@@ -17796,15 +17815,15 @@ fn downstream_stream_body_limit_rejects_the_crossing_event_as_one_unit() {
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::BodyLimitExceeded),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::BodyLimitExceeded),
         )
         .await;
         assert!(
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::DownstreamResponse,
+                ArtifactKindV4::DownstreamResponse,
             )
             .await
             .is_empty()
@@ -17863,11 +17882,11 @@ fn streaming_request_with_provider_http_error_records_a_finite_response() {
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::UpstreamResponse
+            crate::service::artifact::ArtifactKindV4::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::DownstreamResponse
+            crate::service::artifact::ArtifactKindV4::DownstreamResponse
         );
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -17967,15 +17986,15 @@ fn four_public_protocols_capture_finite_gateway_decode_errors_once() {
             assert_eq!(artifacts.len(), 4, "{name}");
             assert_eq!(
                 artifacts[2].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV3::UpstreamResponse
+                crate::service::artifact::ArtifactKindV4::UpstreamResponse
             );
             assert_eq!(
                 artifacts[2].initial_manifest.failure_code(),
-                Some(ArtifactFailureCodeV3::BodyDecodeFailed)
+                Some(ArtifactFailureCodeV4::BodyDecodeFailed)
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV3::DownstreamResponse
+                crate::service::artifact::ArtifactKindV4::DownstreamResponse
             );
             assert_eq!(upstream.requests().await.len(), 1, "{name}");
             assert_eq!(sink.contexts.lock().await.len(), 1, "{name}");
@@ -18031,8 +18050,8 @@ fn request_record_stream_interruption_finishes_error_once() {
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
         )
         .await;
         assert_eq!(sink.contexts.lock().await.len(), 1);
@@ -18084,8 +18103,8 @@ fn request_record_body_drop_finishes_cancelled_once() {
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
         )
         .await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -18167,8 +18186,8 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ClientCancelled),
         )
         .await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -18277,7 +18296,7 @@ fn artifact_writer_unavailable_records_four_failures_without_changing_transport(
         assert_eq!(snapshot.success_total, 0);
         assert_eq!(snapshot.failure_total, 4);
         assert_eq!(
-            snapshot.failures_by_reason[&ArtifactFailureCodeV3::WriterUnavailable],
+            snapshot.failures_by_reason[&ArtifactFailureCodeV4::WriterUnavailable],
             4
         );
         router.wait_for_record(RequestRecordStatus::Success).await;
@@ -18290,17 +18309,17 @@ fn artifact_writer_unavailable_records_four_failures_without_changing_transport(
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::UpstreamResponse
+            crate::service::artifact::ArtifactKindV4::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV3::DownstreamResponse
+            crate::service::artifact::ArtifactKindV4::DownstreamResponse
         );
         assert!(artifacts.iter().all(|artifact| {
             artifact.initial_manifest.capture_outcome()
-                == crate::service::artifact::ArtifactCaptureOutcomeV3::Failed
+                == crate::service::artifact::ArtifactCaptureOutcomeV4::Failed
                 && artifact.initial_manifest.failure_code()
-                    == Some(ArtifactFailureCodeV3::WriterUnavailable)
+                    == Some(ArtifactFailureCodeV4::WriterUnavailable)
         }));
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -18346,9 +18365,9 @@ fn artifact_writer_unavailable_does_not_change_stream_transport() {
         .expect("stream FAILED Artifact manifests should persist");
         assert_eq!(artifacts.len(), 4);
         assert!(artifacts.iter().all(|artifact| {
-            artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV3::Failed
+            artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV4::Failed
                 && artifact.initial_manifest.failure_code()
-                    == Some(ArtifactFailureCodeV3::WriterUnavailable)
+                    == Some(ArtifactFailureCodeV4::WriterUnavailable)
         }));
         let snapshot = router.app_state.artifact_writer.runtime_snapshot();
         assert_eq!(snapshot.failure_total, 4);
@@ -18405,9 +18424,9 @@ fn artifact_capture_failure_does_not_disable_downstream_body_limit() {
         .expect("capture failures should persist independently from the hard-limit result");
         assert_eq!(artifacts.len(), 4);
         assert!(artifacts.iter().all(|artifact| {
-            artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV3::Failed
+            artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV4::Failed
                 && artifact.initial_manifest.failure_code()
-                    == Some(ArtifactFailureCodeV3::WriterUnavailable)
+                    == Some(ArtifactFailureCodeV4::WriterUnavailable)
         }));
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -18442,7 +18461,7 @@ fn rejected_upstream_error_reservation_records_one_failure_without_double_counti
         assert_eq!(snapshot.success_total, 0);
         assert_eq!(snapshot.failure_total, 4);
         assert_eq!(
-            snapshot.failures_by_reason[&ArtifactFailureCodeV3::WriterUnavailable],
+            snapshot.failures_by_reason[&ArtifactFailureCodeV4::WriterUnavailable],
             4
         );
         assert!(snapshot.last_error_at.is_some());
@@ -18458,9 +18477,9 @@ fn rejected_upstream_error_reservation_records_one_failure_without_double_counti
         assert_eq!(artifacts.len(), 4);
         assert!(artifacts.iter().all(|artifact| {
             artifact.initial_manifest.capture_outcome()
-                == crate::service::artifact::ArtifactCaptureOutcomeV3::Failed
+                == crate::service::artifact::ArtifactCaptureOutcomeV4::Failed
                 && artifact.initial_manifest.failure_code()
-                    == Some(ArtifactFailureCodeV3::WriterUnavailable)
+                    == Some(ArtifactFailureCodeV4::WriterUnavailable)
         }));
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -23074,14 +23093,14 @@ fn unconsumed_transform_terminal_times_out_after_snapshot_without_double_finish(
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
             ExpectedStreamArtifact::Complete,
         )
         .await;
         let produced_terminal = read_artifact_identity(
             &router.app_state,
             &request_id,
-            ArtifactKindV3::DownstreamResponse,
+            ArtifactKindV4::DownstreamResponse,
         )
         .await;
         let produced_events = parse_downstream_events(fixture.protocol, &produced_terminal);
@@ -23897,7 +23916,7 @@ fn direct_execution_non_stream_body_interruption_is_an_upstream_response_error()
         assert_upstream_response_artifact_failure(
             &router.app_state,
             &request_id,
-            ArtifactFailureCodeV3::BodyReadFailed,
+            ArtifactFailureCodeV4::BodyReadFailed,
         )
         .await;
         upstream.shutdown().await;
@@ -24008,12 +24027,12 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 assert_eq!(artifacts.len(), 4, "{case_name}");
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV3::UpstreamResponse,
+                    crate::service::artifact::ArtifactKindV4::UpstreamResponse,
                     "{case_name}"
                 );
                 assert_eq!(
                     artifacts[2].initial_manifest.capture_outcome(),
-                    crate::service::artifact::ArtifactCaptureOutcomeV3::Complete,
+                    crate::service::artifact::ArtifactCaptureOutcomeV4::Complete,
                     "{case_name}"
                 );
                 assert_eq!(
@@ -24023,12 +24042,12 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV3::DownstreamResponse,
+                    crate::service::artifact::ArtifactKindV4::DownstreamResponse,
                     "{case_name}"
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.capture_outcome(),
-                    crate::service::artifact::ArtifactCaptureOutcomeV3::Complete,
+                    crate::service::artifact::ArtifactCaptureOutcomeV4::Complete,
                     "{case_name}"
                 );
                 assert_eq!(
@@ -24040,7 +24059,7 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 assert_upstream_response_artifact_failure(
                     &router.app_state,
                     &request_id,
-                    ArtifactFailureCodeV3::BodyLimitExceeded,
+                    ArtifactFailureCodeV4::BodyLimitExceeded,
                 )
                 .await;
             }
@@ -24093,7 +24112,7 @@ fn four_public_protocols_use_existing_envelopes_for_non_stream_response_limit() 
             assert_upstream_response_artifact_failure(
                 &router.app_state,
                 &request_id,
-                ArtifactFailureCodeV3::BodyLimitExceeded,
+                ArtifactFailureCodeV4::BodyLimitExceeded,
             )
             .await;
             router.wait_for_api_key_lease_release().await;
@@ -24153,7 +24172,7 @@ fn four_public_protocols_use_existing_envelopes_for_decoded_response_limit() {
             assert_upstream_response_artifact_failure(
                 &router.app_state,
                 &request_id,
-                ArtifactFailureCodeV3::BodyLimitExceeded,
+                ArtifactFailureCodeV4::BodyLimitExceeded,
             )
             .await;
             router.wait_for_api_key_lease_release().await;
@@ -24400,7 +24419,7 @@ fn direct_execution_invalid_gzip_never_falls_back_to_compressed_bytes() {
             assert_upstream_response_artifact_failure(
                 &router.app_state,
                 &request_id,
-                ArtifactFailureCodeV3::BodyDecodeFailed,
+                ArtifactFailureCodeV4::BodyDecodeFailed,
             )
             .await;
             router.wait_for_api_key_lease_release().await;
@@ -25436,15 +25455,15 @@ fn stream_first_byte_timeout_records_two_empty_partial_artifacts() {
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::Timeout),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::Timeout),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::Timeout),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::Timeout),
         )
         .await;
         assert!(
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
             )
             .await
             .is_empty()
@@ -25453,7 +25472,7 @@ fn stream_first_byte_timeout_records_two_empty_partial_artifacts() {
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::DownstreamResponse,
+                ArtifactKindV4::DownstreamResponse,
             )
             .await
             .is_empty()
@@ -25519,8 +25538,8 @@ fn cross_wire_stream_response_idle_timeout_preserves_only_formed_transform_facts
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::Timeout),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::Timeout),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::Timeout),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::Timeout),
         )
         .await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -25672,15 +25691,15 @@ fn direct_execution_stream_interruption_before_first_chunk_is_headers_committed(
             &router.app_state,
             &request_id,
             200,
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
-            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
         )
         .await;
         assert!(
             read_artifact_identity(
                 &router.app_state,
                 &request_id,
-                ArtifactKindV3::UpstreamResponse,
+                ArtifactKindV4::UpstreamResponse,
             )
             .await
             .is_empty()

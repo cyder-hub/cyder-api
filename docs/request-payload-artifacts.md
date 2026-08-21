@@ -1,40 +1,40 @@
 # Request and Response Payload Artifacts
 
-Cyder R4.7 stores complete application-Body evidence and readable atomic stream prefixes in one managed Local Artifact root. Artifact schema v3 has four canonical stages:
+Cyder R4.8 stores complete application-Body evidence and readable atomic stream prefixes in exactly one startup-selected Artifact backend: Local or S3. Artifact schema v4 has four canonical stages:
 
 1. `DOWNSTREAM_REQUEST`: exact application bytes collected after downstream API-key authentication and before protocol parsing.
 2. `UPSTREAM_REQUEST`: final serialized bytes passed to the selected upstream transport after Transform, Request Patch, and validation.
-3. `UPSTREAM_RESPONSE`: for finite responses, complete upstream application bytes after Content-Encoding decoding and integrity/limit validation; for actual SSE, the exact accepted raw SSE records and normal-EOF tail received from the selected upstream.
-4. `DOWNSTREAM_RESPONSE`: for finite responses, final application bytes materialized by the gateway; for actual SSE, the exact serialized events produced after Transform and hard-limit admission and before guarded delivery.
+3. `UPSTREAM_RESPONSE`: a finite decoded application Body, or the exact accepted upstream SSE records and normal-EOF tail.
+4. `DOWNSTREAM_RESPONSE`: a finite Body materialized by the gateway, or the exact serialized downstream events accepted before guarded delivery.
 
-Generation, Embedding, Rerank, and CountTokens attempt the stages they reach. A legal zero-length finite Body is COMPLETE. A stage that never forms has no placeholder row. Models List creates no Artifact because it is a local authenticated GET operation, but its actual response mode and downstream status are still recorded.
+Generation, Embedding, Rerank, and CountTokens attempt the stages they reach. A legal zero-length Body is `COMPLETE`; a stage that never forms has no placeholder row. Models List is a local authenticated operation and creates no Artifact. Actual response shape, not request `stream` intent, owns response capture. A normal terminal forms `COMPLETE`, an atomically readable prefix may form `PARTIAL`, and a capture failure forms `FAILED`.
 
-Response capture follows the actual response shape, not the request `stream` intent. A finite success or finite error uses the R4.6 complete-body path. Actual SSE atomically registers both response handles with `actual_response_mode=STREAMING` and the HTTP status before the worker is released. Normal protocol completion forms `COMPLETE`; interruption can preserve a finalized `PARTIAL` prefix with one typed reason; storage failure forms `FAILED`. `DownstreamResponse` proves only what the gateway produced, not what a client fully received or consumed. Transform may split or merge events, so the two response Artifacts are not an event-by-event mapping and are not a network capture.
-
-For Provider non-2xx responses, `UpstreamResponse` can retain the complete decoded Body for Manager evidence while the caller continues to receive only the existing bounded Provider disclosure. A no-wait shared plaintext reservation prevents that evidence path from bypassing the Artifact memory budget. Admission failure degrades the relevant manifest without changing the Provider status, downstream envelope, or disclosure boundary.
-
-Artifact failure is evidence degradation, not an execution dependency. Admission, capacity, read/decode, compression, file, timeout, reconciliation, or database failure never changes the already-selected proxy response. Cyder does not retry, backfill, or sample an Artifact business write.
+Artifact failure is evidence degradation, not an execution dependency. Admission, capacity, compression, storage, timeout, reconciliation, read, or database failure does not change the already-selected proxy response. Cyder does not retry, backfill, sample, mirror, or fall back to another backend for an Artifact business write.
 
 ## Security boundary
 
-Captured bodies can contain prompts, tool arguments, Base64 or data-URL media, application secrets, generated content, and complete Provider error details. R4.7 deliberately preserves the application bytes without field deletion, reserialization, or sanitization.
+Captured bodies can contain prompts, tool arguments, embedded media, application secrets, generated content, and complete Provider error details. Cyder preserves those application bytes without field deletion, reserialization, or sanitization.
 
-- Protect the data directory, filesystem backups, and Manager session as sensitive data.
-- Artifact gzip is compression, not encryption or sanitization.
-- Complete Body bytes exist only in managed Local object files. They are not stored in RequestRecord, DiagnosticEvent, receipt, metrics, ordinary logs, localStorage, sessionStorage, or Pinia.
-- The relational database stores only closed typed metadata, including sizes and integrity hashes.
-- Authentication headers, cookies, query parameters, original URLs, downstream API keys, Provider credentials, and upstream response headers are structurally outside all four capture points.
-- Ordinary logs may retain status, size, actual mode, and low-cardinality failure classes. They must not contain Body bytes, request/response Body hashes, Artifact hashes, or object locators.
-- Ordinary Manager Session access can read COMPLETE bodies and PARTIAL prefixes. R4.7 adds no RBAC, step-up, presigned URL, static-file route, or arbitrary object-key/path access.
+- Artifact gzip is compression, not encryption or sanitization. Protect the Local root or S3 bucket, backups, and Manager Session as sensitive data.
+- Body bytes exist only in the selected object backend. They are not stored in RequestRecord, DiagnosticEvent, receipt, metrics, ordinary logs, browser storage, or Pinia.
+- The relational database stores closed typed metadata, including logical `objects/v1/...` identity, sizes, hashes, and `LOCAL | S3`; it never stores a Local absolute path or physical S3 endpoint, bucket, prefix, credential, upload ID, or fully joined key.
+- Authentication headers, cookies, query parameters, original URLs, downstream API keys, Provider credentials, and upstream response headers are outside all four capture points.
+- Ordinary logs may retain backend, operation, low-cardinality error class, status, attempt, and retryability. They must not contain Body bytes or hashes, Artifact hashes, request IDs from the Artifact runtime, object locators, credentials, or full SDK errors.
+- Manager content always passes through the authenticated gateway. There is no presigned URL, static object route, arbitrary object-key/path access, or direct S3 download.
 
 ## Startup configuration
 
-`request_artifact` is startup-only and YAML-only. Put it in the resolved base `config.yaml` and restart the server. No `CYDER_REQUEST_ARTIFACT_*` environment variables are supported.
+`request_artifact` is startup-only and YAML-only. Put one discriminated backend mapping in the resolved base `config.yaml`, then restart. There are no `CYDER_REQUEST_ARTIFACT_*` overrides and no runtime backend switch.
+
+Local default:
 
 ```yaml
-max_body_size: 104857600
 request_artifact:
-  local_root: null
+  backend:
+    type: LOCAL
+    root: null
+    min_free_bytes: 1073741824
+    min_free_percent: 5
   queue_capacity: 256
   worker_concurrency: 2
   max_buffered_plaintext_bytes: 536870912
@@ -43,108 +43,129 @@ request_artifact:
   orphan_grace_seconds: 3600
   reconcile_interval_seconds: 300
   reconcile_batch_size: 128
-  min_free_bytes: 1073741824
-  min_free_percent: 5
-proxy_request:
-  non_stream_response:
-    raw_body_limit_bytes: 33554432
-    decoded_body_limit_bytes: 67108864
-  sse_response:
-    line_limit_bytes: 4194304
-    event_limit_bytes: 8388608
-    buffer_limit_bytes: 16777216
-    frame_count_limit: 1000000
-    upstream_body_limit_bytes: 67108864
-    downstream_body_limit_bytes: 67108864
 ```
 
-`local_root: null` resolves once at startup to `<resolved data_dir>/artifacts`. An explicit value must be an absolute path. The Local adapter accepts only a safely managed root with its exact marker, directory layout, permissions, and same-filesystem staging/finalize contract. It fails closed for symlinks, substituted entries, dangerous paths, wrong types, unsafe permissions, or an unowned non-empty directory. Unknown content inside an otherwise owned root is preserved and marks runtime state degraded.
+S3 shape, with deliberately invalid placeholders:
 
-Validation bounds are:
+```yaml
+request_artifact:
+  backend:
+    type: S3
+    endpoint_url: https://s3.example.invalid
+    region: us-east-1
+    bucket: replace-with-a-dedicated-bucket
+    key_prefix: replace-with-a-dedicated-prefix
+    access_key_id: "<required access key id>"
+    secret_access_key: "<required secret access key>"
+    connect_timeout_seconds: 5
+    operation_attempt_timeout_seconds: 30
+    operation_timeout_seconds: 120
+    stream_idle_timeout_seconds: 30
+  queue_capacity: 256
+  worker_concurrency: 2
+  max_buffered_plaintext_bytes: 536870912
+  completion_timeout_seconds: 120
+  shutdown_drain_timeout_seconds: 120
+  orphan_grace_seconds: 3600
+  reconcile_interval_seconds: 300
+  reconcile_batch_size: 128
+```
+
+`LOCAL` and `S3` are mutually exclusive. Retired flat `local_root`, `min_free_bytes`, and `min_free_percent` fields are rejected with a migration error. `root: null` resolves once to `<resolved data_dir>/artifacts`; an explicit Local root must be absolute. The Local adapter fails closed for unsafe permissions, symlinks, wrong types, substituted entries, dangerous paths, or an unowned non-empty directory.
+
+Common validation bounds are:
 
 | Setting | Contract |
 | --- | --- |
 | `max_body_size` | 1 MiB–512 MiB |
-| `proxy_request.non_stream_response.decoded_body_limit_bytes` | 1 MiB–512 MiB |
-| `proxy_request.sse_response.upstream_body_limit_bytes` | 1 MiB–512 MiB and at least `event_limit_bytes` |
-| `proxy_request.sse_response.downstream_body_limit_bytes` | 1 MiB–512 MiB |
 | `queue_capacity` | 1–65,536 |
 | `worker_concurrency` | 1–32 |
 | `max_buffered_plaintext_bytes` | At least `max(max_body_size, proxy_request.non_stream_response.decoded_body_limit_bytes)` |
-| completion and drain timeouts | 1–3,600 seconds |
+| completion and shutdown-drain timeouts | 1–3,600 seconds |
 | `orphan_grace_seconds` | 60–604,800 seconds |
 | `reconcile_interval_seconds` | 60–3,600 seconds |
 | `reconcile_batch_size` | 1–4,096 examined entries or rows per pass |
-| `min_free_bytes` | Positive integer |
-| `min_free_percent` | 1–50 |
+| Local `min_free_bytes` | Positive integer |
+| Local `min_free_percent` | 1–50 |
 
-Disk admission preserves the stricter result of `min_free_bytes` and `min_free_percent`. Item, plaintext-byte, and disk reservations are immediate and non-waiting. Finite response capture can reserve up to the decoded hard limit before reading an unknown-length or gzip Body, then shrink and transfer that reservation into the same Writer. Streaming response batches use the same queue, plaintext budget and blocking workers, plus incrementally grown disk leases; an idle stream owns staging state but does not pin a worker. R4.7 does not add a response-specific queue, budget, worker pool, or priority.
+### S3 locator and timeout grammar
 
-## Storage and lifecycle
+- `endpoint_url`, `region`, `bucket`, `access_key_id`, and `secret_access_key` are required. `key_prefix` omitted, null, or empty selects the whole dedicated bucket. Session tokens are unsupported.
+- Endpoint is exactly `scheme://host[:port]`: no userinfo, query, fragment, or non-root path. Non-loopback endpoints require HTTPS. HTTP is accepted only for literal `localhost`, `127.0.0.0/8`, or `::1`; a DNS name that happens to resolve to loopback is not exempt. Redirects are rejected.
+- Bucket length is 3–63 and uses lowercase ASCII letters, digits, dots, and hyphens with alphanumeric edges. Consecutive dots, IP-address form, and AWS-reserved prefixes/suffixes are rejected.
+- Region length is 1–64 and uses lowercase ASCII letters, digits, and hyphens with alphanumeric edges.
+- A non-empty key prefix is at most 512 ASCII bytes and uses letters, digits, `.`, `_`, `-`, and `/`. It cannot start/end with `/`, contain `//`, or contain `.` or `..` segments. Cyder performs no normalization.
+- Connect timeout defaults to 5 seconds and allows 1–60; attempt defaults to 30 and allows 1–300; operation defaults to 120 and allows 1–3,600; stream-idle defaults to 30 and allows 5–300. Operation must be at least attempt and no greater than `completion_timeout_seconds`.
+- Credentials come only from this YAML. Cyder does not use AWS environment variables, profiles/shared config, IMDS/ECS, Web Identity, SSO, or an `aws-config` default chain. Rotate credentials by updating the base YAML and restarting; there is no live reload or overlap mechanism.
 
-A successful finite or streaming capture writes one deterministic standard gzip level 6 object. Incremental writes move one encoder and hash state across short ordered jobs and finalize exactly one ordinary single-member `.body.gz`; there is no member split, index, segment file, sidecar, or Range contract. Cyder records SHA-256 for both the application bytes or retained prefix and the physical gzip object. Staging uses create-new files and same-filesystem no-replace atomic finalize; an identical existing final object is idempotent, while different bytes at the same deterministic key are an object conflict. Response Artifact `content_encoding` is always `IDENTITY` because the captured bytes are application content after transport decoding.
+## S3 bucket and namespace preflight
 
-The initial capture outcome is immutable:
+The administrator must create the bucket and credentials before starting Cyder. Production code never creates or deletes a bucket, changes a bucket policy, or enables/disables Versioning, Object Lock, or Lifecycle.
 
-- `COMPLETE`: the finalized object and all required metadata were produced.
-- `PARTIAL`: one finalized, readable atomic prefix was produced; `partial_reason` is exactly one of `EXECUTION_INTERRUPTED`, `CLIENT_CANCELLED`, `TIMEOUT`, `BODY_LIMIT_EXCEEDED`, `CAPTURE_CAPACITY_EXHAUSTED`, `CAPTURE_STORAGE_INTERRUPTED`, or `SHUTDOWN_INTERRUPTED`.
-- `FAILED`: no readable finalized object is claimed; `failure_code` explains the bounded failure class.
+Use a bucket and namespace dedicated to one Cyder instance. The namespace marker is `.cyder-request-artifact-root-v1` under the selected prefix. First claim succeeds only for an empty namespace; an existing marker must have the exact managed content. Unknown objects are preserved and make observation degraded. The marker is not a lock, so two writers must never share the namespace.
 
-The current object state is maintained separately:
+Startup fails closed unless all of these checks pass in fixed order:
 
-- `PRESENT`: the object is available or has been exactly recovered.
-- `NOT_CREATED`: capture failed before a complete object existed.
-- `MISSING`: an expected object is absent.
-- `CORRUPT`: size, gzip CRC/decoded size, content hash, or object hash verification failed.
+1. HeadBucket and explicit authorization.
+2. Versioning has never been enabled; both `Enabled` and `Suspended` are rejected.
+3. Object Lock is absent or disabled.
+4. Every enabled Lifecycle rule is provably disjoint from a non-empty namespace. Empty-prefix deployments reject all enabled rules; tag, `And`, empty, complex, or overlapping filters are rejected.
+5. Namespace listing/marker ownership.
+6. Conditional Put, Head, full Get, and Delete probe.
+7. Create, UploadPart, exact ListMultipartUploads, and Abort probe.
 
-Only COMPLETE/PARTIAL may be `PRESENT`, `MISSING`, or `CORRUPT`; FAILED is `NOT_CREATED`. COMPLETE has neither reason nor failure code, PARTIAL has exactly one reason and no failure code, and FAILED has exactly one failure code and no partial reason. `BODY_READ_FAILED`, `BODY_DECODE_FAILED`, `BODY_LIMIT_EXCEEDED`, and `BODY_BUILD_FAILED` distinguish finite response formation failures. A complete finite Body followed by admission or storage failure can retain its exact original size; read, decode, limit, or build failures do not claim a complete size. Streaming capture degradation retains only fully admitted upstream raw records or downstream serialized events; an abnormal unterminated upstream tail is discarded.
+The client uses path-style requests, fixed standard retry with at most three attempts, and required-only SDK checksum behavior. The deterministic Artifact SHA-256 values—not ETag, provider checksum, or object metadata—remain integrity authority. Fixed MinIO is an archived amd64 CI protocol fixture only; it is not a production deployment or security-update recommendation.
 
-The reconciler runs once at startup and then on the configured interval. It deletes an old staging orphan after the strict grace boundary. It deletes an old finalized orphan only after the database authoritatively confirms that no readable row owns it. Database uncertainty, unknown files, and symlinks are preserved. R4.7 does not delete valid owned Artifacts for retention or disk pressure.
+## Object publication and reads
 
-## Manager API
+Local and S3 use one deterministic standard gzip level-6, mtime-0, OS-255, single-member codec. The same application bytes produce the same gzip bytes, sizes, and SHA-256 values on both backends. Response `content_encoding` describes captured application content and remains `IDENTITY`.
 
-The living API contract is [manager-request-record.openapi.yaml](openapi/manager-request-record.openapi.yaml).
+S3 compressed output below 8 MiB, including empty input, uses conditional PutObject. Output at or above 8 MiB uses sequential 8 MiB multipart parts and conditional CompleteMultipartUpload. A duplicate with identical bytes converges through a complete Get; different bytes at the deterministic key are `OBJECT_CONFLICT`. Cyder never performs an unconditional overwrite. Failure, timeout, cancellation, and shutdown attempt AbortMultipartUpload; uncertain resources are left for reconciliation.
 
-- `GET /ai/manager/api/request-records/{request_id}/artifacts` returns schema version 3, actual response mode/status, and zero to four typed entries in canonical stage order. It never returns object keys, paths, database IDs, or Body bytes.
-- `GET /ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content` accepts `downstream-request`, `upstream-request`, `upstream-response`, or `downstream-response`.
+Manager reads use one sequential GetObject—never Range, parallel segments, or presigned access. The reader withholds up to the final 64 KiB until stored size and object SHA-256 pass. Internal identity verification also checks gzip, decoded size, and content hash. A 404 becomes `MISSING`; integrity failure becomes `CORRUPT`; transport, TLS, timeout, authorization, throttling, or service failures leave object state unchanged and make runtime health degraded.
 
-Content reads classify the manifest before storage negotiation:
+The immutable capture outcomes are `COMPLETE`, `PARTIAL`, and `FAILED`. COMPLETE/PARTIAL may be `PRESENT`, `MISSING`, or `CORRUPT`; FAILED is `NOT_CREATED`. PARTIAL has exactly one of `EXECUTION_INTERRUPTED`, `CLIENT_CANCELLED`, `TIMEOUT`, `BODY_LIMIT_EXCEEDED`, `CAPTURE_CAPACITY_EXHAUSTED`, `CAPTURE_STORAGE_INTERRUPTED`, or `SHUTDOWN_INTERRUPTED`.
 
-1. COMPLETE or PARTIAL continues to gzip negotiation and the verified stored-object reader.
-2. FAILED returns `1304/409`.
-3. A missing response manifest for actual STREAMING, or a missing DownstreamResponse for a formed non-ModelsList actual NON_STREAMING response, returns `1311/503` and a payload-free degraded event.
-4. Other stages that did not form return `1303/404`.
-5. `1309/503` is reserved for storage unavailability after a readable manifest is found.
+## Reconciliation and runtime health
 
-Content reads reject query parameters and Range. The stored gzip is the only HTTP representation: an absent `Accept-Encoding`, explicit `gzip;q>0`, or an applicable wildcard is accepted; explicit gzip rejection, identity-only, or another coding without an applicable wildcard returns `1307/406`. `Content-Encoding: gzip` is an HTTP content-coding and never replays captured source encoding. Browsers and ordinary gzip-aware clients expose the decoded application bytes. Opaque content is served as `application/octet-stream`.
+Reconciliation uses independent cursors for startup probe objects, multipart uploads, final objects, and database `PRESENT` rows. It advances cursors only after a successful page and processes only strict canonical keys older than the grace boundary.
 
-Successful responses use `no-store`, `nosniff`, exact stored-object `Content-Length`, `Content-Encoding: gzip`, and an ASCII attachment filename derived only from the canonical Request ID and typed kind. They do not emit `Vary` or `Accept-Ranges`. Browser APIs may retain the wire Content-Length header while exposing decoded bytes; consumers must use database `original_size_bytes` for application-size decisions. Structured errors always use `{code:number,msg:string}` and never expose a file path, object key, database error, or raw I/O error.
+- Unknown objects/uploads are never deleted or aborted.
+- Final objects require an authoritative database absence check before deletion.
+- Database uncertainty preserves objects.
+- S3 multipart enumeration is bucket-wide for MinIO compatibility, then canonical namespace parsing enforces known-only actions. This is why the bucket must be dedicated even when `key_prefix` is non-empty.
+- HeadObject patrol changes only 404 to `MISSING` and size mismatch to `CORRUPT`; it does not download every object.
+- Recovery re-runs the full namespace/policy/ordinary/multipart gate before reopening writes. There is no manual reset or Local fallback.
 
-The public stored-object reader withholds the final chunk, up to 64 KiB, until stored size and object SHA-256 pass. Corruption discovered before streaming returns 1306/409. If corruption is first discovered only at the end of an already-started 200 response, the withheld tail is discarded and that stream terminates incomplete; lifecycle state becomes `CORRUPT`, and later reads return 1306/409 before successful headers. Internal identity verification remains available for integrity and tests; it is not a second Manager representation.
+Authenticated `GET /ai/manager/api/request-artifacts/runtime` returns exactly schema version, `LOCAL | S3`, lifecycle, accepting, 14 low-cardinality error counts, last error class/time, and recovery time. It rejects query parameters and never returns a locator, credential, URL, full SDK error, object/request identity, or hash.
 
-## Record Payload tab
+## Backend and location changes
 
-The Record drawer opens Payload after Transform. Metadata is fetched only when the tab is selected; content is fetched only after an explicit View or Download action. Models List shows a distinct not-applicable state and performs no Artifact request.
+R4.8 is a direct startup cutover, not migration or replication. Before changing Local↔S3, Local root, or any S3 endpoint/bucket/prefix:
 
-- The UI fixes the four canonical stages into request and response comparison groups on desktop and mobile.
-- Actual response mode and final downstream HTTP status are visible without loading content.
-- A pair shows content-hash equal/different only when both initial captures are COMPLETE and both metadata hashes exist. Comparison never fetches Body bytes; PARTIAL prefixes are intentionally not compared.
-- An existing COMPLETE/PARTIAL/FAILED manifest always wins over an inferred empty state. A missing response stage that contradicts actual STREAMING or formed finite response facts is Evidence inconsistency; other absent stages are ordinary not-formed states.
-- All four panels have independent loading, error, retry, explicit cancel, and content-generation guards.
-- Closing the drawer, changing Request ID, or unmounting cancels active metadata/content requests and clears local preview state.
-- COMPLETE/PARTIAL Identity JSON or text whose metadata `original_size_bytes` is up to and including 2 MiB can be viewed. Valid JSON is pretty-printed and explicitly labelled as UI formatting; the stored bytes are unchanged. PARTIAL is always labelled as a saved prefix with its typed reason.
-- Invalid JSON with valid UTF-8 is shown as plain text. Non-UTF-8, binary, encoded, or larger content is not rendered inline.
-- Full downloads use the authenticated Manager request path and a short-lived browser Blob URL. Browser HTTP decoding supplies original application bytes; the UI performs no gzip decompression and ignores wire `Content-Length` for preview eligibility. Bytes are not persisted in application state.
+1. Stop the single Cyder instance and take the required database/object backup.
+2. Ensure all request-derived evidence is empty: RequestRecords, their Artifact/diagnostic/receipt rows, and derived request/rollup state. The R4.8 schema migration performs this destructive clearing for the initial upgrade; there is no runtime auto-clear command.
+3. Change the base YAML and restart. Startup rejects any Artifact row whose stored backend differs from the selected backend.
 
-If an object becomes missing or corrupt between metadata and content access, the panel shows the typed error and refreshes metadata. One stage's action or failure does not cancel, overwrite, or retain another stage's content.
+The switch does not copy, adopt, or delete physical objects. Local→S3 leaves old Local files; S3→Local or S3 location changes leave old S3 objects. Cleanup, retention, migration, and manual deletion remain separately designed future work. Do not point the new backend at those old objects and assume they have been adopted.
 
-## Operational response
+## Manager API and Record Payload tab
 
-- `FAILED / NOT_CREATED`: inspect the typed failure code and low-cardinality Artifact runtime logs; fix capacity, permissions, response limits, or storage availability. The original proxy request is not retried or backfilled.
-- `PARTIAL / PRESENT`: the saved prefix is valid and readable. Use its typed reason to distinguish execution interruption, cancellation, timeout, body limit, capture capacity/storage degradation, or shutdown; absence of later bytes is final and is not backfilled.
-- `MISSING`: restore the exact managed object if a trusted backup exists. A successful verified read can return the lifecycle to `PRESENT`.
-- `CORRUPT`: replace the object only with the exact original managed bytes from a trusted backup. Do not edit gzip files in place.
-- `ARTIFACT_EVIDENCE_INCONSISTENT`: investigate gateway diagnostics and persistence health. Actual STREAMING requires both response manifests; a formed finite DownstreamResponse requires one COMPLETE or FAILED manifest.
-- degraded or low-disk admission: restore free space or correct the managed root, then restart if startup configuration changed. Valid existing objects are never automatically evicted.
+The living contract is [manager-request-record.openapi.yaml](openapi/manager-request-record.openapi.yaml).
 
-R4.7 has no multi-member gzip, member/segment index, Range or segmented-read API, server-side stream event timeline/filter, S3 backend, retention/deletion product, response sanitizer or capture policy, structured diff/search/export, bundle, or replay. A future R4.9 event analysis must parse the existing standard gzip Artifact on demand and freeze its own resource and UI contract; it must not reinterpret R4.7 as having persisted an index.
+- `GET /ai/manager/api/request-records/{request_id}/artifacts` returns schema version 4, actual response facts, and zero to four canonical entries. `storage_backend` is `LOCAL`, `S3`, or null for FAILED.
+- `GET /ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content` accepts the four fixed lower-case kinds and serves the verified stored gzip representation.
+- `GET /ai/manager/api/request-artifacts/runtime` exposes only the frozen operational projection described above.
+
+Metadata and runtime responses never expose an object key, physical locator, database ID, or Body. Content rejects queries and Range. An absent `Accept-Encoding`, explicit acceptable gzip, or applicable wildcard succeeds; explicit gzip rejection returns `1307/406`. Success uses `no-store`, `nosniff`, exact stored `Content-Length`, `Content-Encoding: gzip`, and a canonical ASCII attachment filename.
+
+The Record drawer loads metadata only when Payload is selected and content only after explicit View or Download. The four stages keep independent loading/error/cancel state. Inline preview is limited to COMPLETE/PARTIAL identity JSON/text no larger than 2 MiB; browser decoding exposes application bytes without persisting them in frontend state. Metadata hash comparison is COMPLETE-only.
+
+## Operator response and non-goals
+
+- `FAILED / NOT_CREATED`: inspect the typed failure code and low-cardinality runtime status/logs. The proxy request is not retried or backfilled.
+- `PARTIAL / PRESENT`: the saved prefix is final and readable; use its typed reason.
+- `MISSING` or `CORRUPT`: restore only the exact managed object bytes from a trusted backup. Do not edit gzip objects in place.
+- `DEGRADED`: fix permissions, policy, capacity, network, TLS, service health, or unknown namespace contents. Historical reads remain allowed when safe; new capture stays closed until recovery succeeds.
+
+R4.8 has no multi-member gzip, index, Range API, presigned URL, cross-backend copy, dual write, automatic fallback, cleanup command, retention/deletion product, response sanitizer, diff/search/export, bundle, replay, or native MinIO runtime path.

@@ -129,10 +129,10 @@ fn load_effective_config_inner(
 
     if paths.user_config_path_required {
         validate_required_user_config_file(paths)?;
-        validate_retired_timeout_fields(paths)?;
+        validate_retired_fields(paths)?;
         builder = builder.add_source(File::from(paths.user_config_path.as_path()).required(true));
     } else if paths.user_config_path.exists() {
-        validate_retired_timeout_fields(paths)?;
+        validate_retired_fields(paths)?;
         builder = builder.add_source(File::from(paths.user_config_path.as_path()).required(false));
     }
 
@@ -181,7 +181,7 @@ fn load_effective_config_inner(
     Ok(final_config)
 }
 
-fn validate_retired_timeout_fields(paths: &ConfigPaths) -> Result<(), ConfigLoadError> {
+fn validate_retired_fields(paths: &ConfigPaths) -> Result<(), ConfigLoadError> {
     let raw = fs::read_to_string(&paths.user_config_path).map_err(|source| {
         ConfigLoadError::ReadUser {
             path: paths.user_config_path.clone(),
@@ -193,31 +193,42 @@ fn validate_retired_timeout_fields(paths: &ConfigPaths) -> Result<(), ConfigLoad
             "failed to parse user configuration for retired timeout migration: {error}"
         ))
     })?;
-    let Some(proxy_request) = value
+    if let Some(proxy_request) = value
         .get("proxy_request")
         .and_then(|value| value.as_mapping())
-    else {
-        return Ok(());
-    };
-    let migrations = [
-        (
-            "connect_timeout_seconds",
-            "outbound_http.connect_timeout_seconds",
-        ),
-        (
-            "first_byte_timeout_seconds",
-            "proxy_request.timeouts.first_byte_seconds",
-        ),
-        (
-            "total_timeout_seconds",
-            "proxy_request.timeouts.total_seconds",
-        ),
-    ];
-    for (old_field, new_path) in migrations {
-        if proxy_request.contains_key(serde_yaml::Value::String(old_field.to_string())) {
-            return Err(ConfigLoadError::DeserializeEffective(format!(
-                "retired configuration field 'proxy_request.{old_field}' is not supported; use '{new_path}'"
-            )));
+    {
+        let migrations = [
+            (
+                "connect_timeout_seconds",
+                "outbound_http.connect_timeout_seconds",
+            ),
+            (
+                "first_byte_timeout_seconds",
+                "proxy_request.timeouts.first_byte_seconds",
+            ),
+            (
+                "total_timeout_seconds",
+                "proxy_request.timeouts.total_seconds",
+            ),
+        ];
+        for (old_field, new_path) in migrations {
+            if proxy_request.contains_key(serde_yaml::Value::String(old_field.to_string())) {
+                return Err(ConfigLoadError::DeserializeEffective(format!(
+                    "retired configuration field 'proxy_request.{old_field}' is not supported; use '{new_path}'"
+                )));
+            }
+        }
+    }
+    if let Some(request_artifact) = value
+        .get("request_artifact")
+        .and_then(|value| value.as_mapping())
+    {
+        for old_field in ["local_root", "min_free_bytes", "min_free_percent"] {
+            if request_artifact.contains_key(serde_yaml::Value::String(old_field.to_string())) {
+                return Err(ConfigLoadError::DeserializeEffective(format!(
+                    "retired configuration field 'request_artifact.{old_field}' is not supported; use 'request_artifact.backend'"
+                )));
+            }
         }
     }
     Ok(())
@@ -617,7 +628,10 @@ mod tests {
     fn request_artifact_defaults_yaml_and_resolved_root_match_the_contract() {
         let programmatic = crate::config::programmatic_default_config();
         let artifact = &programmatic.request_artifact;
-        assert_eq!(artifact.local_root, None);
+        let local = artifact
+            .local_backend()
+            .expect("default backend must be Local");
+        assert_eq!(local.root, None);
         assert_eq!(artifact.queue_capacity, 256);
         assert_eq!(artifact.worker_concurrency, 2);
         assert_eq!(artifact.max_buffered_plaintext_bytes, 536_870_912);
@@ -626,8 +640,8 @@ mod tests {
         assert_eq!(artifact.orphan_grace_seconds, 3_600);
         assert_eq!(artifact.reconcile_interval_seconds, 300);
         assert_eq!(artifact.reconcile_batch_size, 128);
-        assert_eq!(artifact.min_free_bytes, 1_073_741_824);
-        assert_eq!(artifact.min_free_percent, 5);
+        assert_eq!(local.min_free_bytes, 1_073_741_824);
+        assert_eq!(local.min_free_percent, 5);
 
         let temp_dir = tempfile::tempdir().expect("config test directory should be created");
         let paths = ConfigPaths::for_test(temp_dir.path());
@@ -651,7 +665,10 @@ mod tests {
         )
         .expect("default request Artifact config should load");
         assert_eq!(
-            effective.request_artifact.local_root.as_deref(),
+            effective
+                .request_artifact
+                .local_backend()
+                .and_then(|local| local.root.as_deref()),
             Some(
                 paths
                     .persistence
@@ -666,7 +683,9 @@ mod tests {
         let generated = load_default_config(&paths).expect("default snapshot should serialize");
         for expected in [
             "request_artifact:",
-            "local_root: null",
+            "backend:",
+            "type: LOCAL",
+            "root: null",
             "queue_capacity: 256",
             "worker_concurrency: 2",
             "max_buffered_plaintext_bytes: 536870912",
@@ -688,25 +707,29 @@ mod tests {
             serde_yaml::from_str(include_str!("../../../config.sample.yaml"))
                 .expect("tracked config sample should parse");
         assert_eq!(sample["max_body_size"], 104_857_600);
-        assert!(sample["request_artifact"]["local_root"].is_null());
+        assert_eq!(sample["request_artifact"]["backend"]["type"], "LOCAL");
+        assert!(sample["request_artifact"]["backend"]["root"].is_null());
         assert_eq!(sample["request_artifact"]["queue_capacity"], 256);
         assert_eq!(sample["request_artifact"]["worker_concurrency"], 2);
         assert_eq!(
             sample["request_artifact"]["max_buffered_plaintext_bytes"],
             536_870_912
         );
-        assert_eq!(sample["request_artifact"]["min_free_percent"], 5);
+        assert_eq!(sample["request_artifact"]["backend"]["min_free_percent"], 5);
     }
 
     #[test]
-    fn request_artifact_custom_yaml_is_exact_and_has_no_storage_switch_aliases() {
+    fn request_artifact_local_and_s3_yaml_are_discriminated_and_redacted() {
         let config = load_user_yaml(
-            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 1048576\nrequest_artifact:\n  local_root: /srv/cyder-artifacts\n  queue_capacity: 65536\n  worker_concurrency: 32\n  max_buffered_plaintext_bytes: 1048576\n  completion_timeout_seconds: 3600\n  shutdown_drain_timeout_seconds: 3600\n  orphan_grace_seconds: 604800\n  reconcile_interval_seconds: 3600\n  reconcile_batch_size: 4096\n  min_free_bytes: 1\n  min_free_percent: 50\n  backend: S3\n  enabled: false\n  retry_attempts: 99\n",
+            "max_body_size: 1048576\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 1048576\nrequest_artifact:\n  backend:\n    type: LOCAL\n    root: /srv/cyder-artifacts\n    min_free_bytes: 1\n    min_free_percent: 50\n  queue_capacity: 65536\n  worker_concurrency: 32\n  max_buffered_plaintext_bytes: 1048576\n  completion_timeout_seconds: 3600\n  shutdown_drain_timeout_seconds: 3600\n  orphan_grace_seconds: 604800\n  reconcile_interval_seconds: 3600\n  reconcile_batch_size: 4096\n",
         )
         .expect("inclusive request Artifact boundaries should load");
         let artifact = config.request_artifact;
+        let local = artifact
+            .local_backend()
+            .expect("explicit backend must be Local");
         assert_eq!(
-            artifact.local_root.as_deref(),
+            local.root.as_deref(),
             Some(std::path::Path::new("/srv/cyder-artifacts"))
         );
         assert_eq!(artifact.queue_capacity, 65_536);
@@ -717,13 +740,29 @@ mod tests {
         assert_eq!(artifact.orphan_grace_seconds, 604_800);
         assert_eq!(artifact.reconcile_interval_seconds, 3_600);
         assert_eq!(artifact.reconcile_batch_size, 4_096);
-        assert_eq!(artifact.min_free_bytes, 1);
-        assert_eq!(artifact.min_free_percent, 50);
+        assert_eq!(local.min_free_bytes, 1);
+        assert_eq!(local.min_free_percent, 50);
 
-        let serialized = serde_yaml::to_string(&artifact).expect("config should serialize");
-        for forbidden in ["backend", "S3", "enabled", "retry_attempts"] {
+        let s3 = load_user_yaml(
+            "request_artifact:\n  backend:\n    type: S3\n    endpoint_url: https://secret-endpoint.internal\n    region: us-east-1\n    bucket: secret-bucket\n    key_prefix: secret/prefix\n    access_key_id: secret-access\n    secret_access_key: secret-value\n",
+        )
+        .expect("valid explicit S3 config should load");
+        assert!(s3.request_artifact.s3_backend().is_some());
+        let debug = format!("{:?}", s3.request_artifact);
+        let serialized =
+            serde_yaml::to_string(&s3.request_artifact).expect("S3 config should serialize safely");
+        for forbidden in [
+            "secret-endpoint",
+            "us-east-1",
+            "secret-bucket",
+            "secret/prefix",
+            "secret-access",
+            "secret-value",
+        ] {
+            assert!(!debug.contains(forbidden));
             assert!(!serialized.contains(forbidden));
         }
+        assert!(serialized.contains("<redacted>"));
     }
 
     #[test]
@@ -732,8 +771,8 @@ mod tests {
             "max_body_size: 1048575\n",
             "max_body_size: 536870913\n",
             "request_artifact: null\n",
-            "request_artifact:\n  local_root: relative/artifacts\n",
-            "request_artifact:\n  local_root: 123\n",
+            "request_artifact:\n  backend:\n    type: LOCAL\n    root: relative/artifacts\n",
+            "request_artifact:\n  backend:\n    type: LOCAL\n    root: 123\n",
             "request_artifact:\n  queue_capacity: 0\n",
             "request_artifact:\n  queue_capacity: 65537\n",
             "request_artifact:\n  worker_concurrency: 0\n",
@@ -748,11 +787,13 @@ mod tests {
             "request_artifact:\n  reconcile_interval_seconds: 3601\n",
             "request_artifact:\n  reconcile_batch_size: 0\n",
             "request_artifact:\n  reconcile_batch_size: 4097\n",
-            "request_artifact:\n  min_free_bytes: 0\n",
-            "request_artifact:\n  min_free_percent: 0\n",
-            "request_artifact:\n  min_free_percent: 51\n",
-            "request_artifact:\n  min_free_percent: five\n",
-            "request_artifact:\n  min_free_bytes: 18446744073709551616\n",
+            "request_artifact:\n  backend:\n    type: LOCAL\n    min_free_bytes: 0\n",
+            "request_artifact:\n  backend:\n    type: LOCAL\n    min_free_percent: 0\n",
+            "request_artifact:\n  backend:\n    type: LOCAL\n    min_free_percent: 51\n",
+            "request_artifact:\n  backend:\n    type: LOCAL\n    min_free_percent: five\n",
+            "request_artifact:\n  backend:\n    type: LOCAL\n    min_free_bytes: 18446744073709551616\n",
+            "request_artifact:\n  backend:\n    type: S3\n    endpoint_url: http://remote.example\n    region: us-east-1\n    bucket: bucket-name\n    access_key_id: access\n    secret_access_key: secret\n",
+            "request_artifact:\n  backend:\n    type: S3\n    endpoint_url: https://s3.example.internal\n    region: us-east-1\n    bucket: bucket-name\n    access_key_id: access\n    secret_access_key: secret\n    operation_attempt_timeout_seconds: 121\n",
         ] {
             let error = load_user_yaml(yaml)
                 .expect_err("invalid request Artifact configuration must fail startup");
@@ -761,6 +802,22 @@ mod tests {
                     || error.to_string().contains("max_body_size"),
                 "unexpected error for {yaml:?}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn request_artifact_rejects_retired_flat_local_fields_with_migration_error() {
+        for field in ["local_root", "min_free_bytes", "min_free_percent"] {
+            let value = if field == "local_root" {
+                "/srv/artifacts"
+            } else {
+                "1"
+            };
+            let error = load_user_yaml(&format!("request_artifact:\n  {field}: {value}\n"))
+                .expect_err("retired flat Artifact fields must fail startup");
+            let message = error.to_string();
+            assert!(message.contains(&format!("request_artifact.{field}")));
+            assert!(message.contains("request_artifact.backend"));
         }
     }
 
@@ -788,15 +845,47 @@ mod tests {
     }
 
     #[test]
+    fn request_artifact_s3_budget_reserves_gzip_output_headroom() {
+        let maximum_capture = 1_048_576_usize;
+        let required_budget = maximum_capture
+            + usize::try_from(
+                crate::service::artifact::gzip_worst_case_reservation(maximum_capture).unwrap(),
+            )
+            .unwrap();
+        let backend = "  backend:\n    type: S3\n    endpoint_url: https://s3.example.internal\n    region: us-east-1\n    bucket: bucket-name\n    access_key_id: access\n    secret_access_key: secret\n";
+
+        let error = load_user_yaml(&format!(
+            "max_body_size: {maximum_capture}\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: {maximum_capture}\nrequest_artifact:\n{backend}  max_buffered_plaintext_bytes: {maximum_capture}\n"
+        ))
+        .expect_err("S3 budget without compressed-output headroom must fail startup");
+        assert!(
+            error.to_string().contains(
+                "for S3 to hold the largest finite plaintext capture and its gzip output"
+            )
+        );
+
+        let config = load_user_yaml(&format!(
+            "max_body_size: {maximum_capture}\nproxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: {maximum_capture}\nrequest_artifact:\n{backend}  max_buffered_plaintext_bytes: {required_budget}\n"
+        ))
+        .expect("the exact conservative S3 memory requirement should load");
+        assert_eq!(
+            config.request_artifact.max_buffered_plaintext_bytes,
+            required_budget
+        );
+    }
+
+    #[test]
     fn request_artifact_debug_and_errors_do_not_disclose_explicit_root() {
         let secret_root = "/srv/tenant-secret/artifacts";
-        let config = load_user_yaml(&format!("request_artifact:\n  local_root: {secret_root}\n"))
-            .expect("absolute request Artifact root should load");
+        let config = load_user_yaml(&format!(
+            "request_artifact:\n  backend:\n    type: LOCAL\n    root: {secret_root}\n"
+        ))
+        .expect("absolute request Artifact root should load");
         assert!(!format!("{:?}", config.request_artifact).contains(secret_root));
 
         let secret_relative = "tenant-secret/artifacts";
         let error = load_user_yaml(&format!(
-            "request_artifact:\n  local_root: {secret_relative}\n"
+            "request_artifact:\n  backend:\n    type: LOCAL\n    root: {secret_relative}\n"
         ))
         .expect_err("relative request Artifact root should fail");
         assert!(!error.to_string().contains(secret_relative));

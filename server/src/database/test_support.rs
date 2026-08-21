@@ -40,6 +40,50 @@ pub(crate) struct TestDatabase {
     inner: Arc<TestDatabaseInner>,
 }
 
+pub(crate) struct TestPostgresAdvisoryLock {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl TestPostgresAdvisoryLock {
+    pub(crate) async fn acquire(database_url: String, lock_id: i64) -> Self {
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let task = tokio::task::spawn_blocking(move || {
+            let mut connection = PgConnection::establish(&database_url)
+                .expect("PostgreSQL test advisory lock connection should establish");
+            connection
+                .batch_execute(&format!("SELECT pg_advisory_lock({lock_id});"))
+                .expect("PostgreSQL test advisory lock should acquire");
+            let _ = started_tx.send(());
+            release_rx
+                .recv()
+                .expect("PostgreSQL test advisory lock release should arrive");
+            connection
+                .batch_execute(&format!("SELECT pg_advisory_unlock({lock_id});"))
+                .expect("PostgreSQL test advisory lock should release");
+        });
+        started_rx
+            .await
+            .expect("PostgreSQL test advisory lock holder should start");
+        Self {
+            release: Some(release_tx),
+            task,
+        }
+    }
+
+    pub(crate) async fn release(mut self) {
+        self.release
+            .take()
+            .expect("PostgreSQL test advisory lock release should be single-use")
+            .send(())
+            .expect("PostgreSQL test advisory lock holder should remain alive");
+        self.task
+            .await
+            .expect("PostgreSQL test advisory lock task should join");
+    }
+}
+
 impl TestDatabase {
     pub(crate) fn reset_dedicated_postgres_schema(
         database_url: &str,

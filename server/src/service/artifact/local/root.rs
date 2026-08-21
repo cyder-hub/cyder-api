@@ -12,8 +12,7 @@ use rustix::{
 };
 use thiserror::Error;
 
-pub(crate) const LOCAL_ARTIFACT_ROOT_MARKER_NAME: &str = ".cyder-request-artifact-root-v1";
-pub(crate) const LOCAL_ARTIFACT_ROOT_MARKER_CONTENT: &[u8] = b"cyder-request-artifact-root:v1\n";
+use crate::service::artifact::{ARTIFACT_ROOT_MARKER_CONTENT, ARTIFACT_ROOT_MARKER_NAME};
 
 const DIRECTORY_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
@@ -48,7 +47,7 @@ impl LocalArtifactRoot {
         let root_is_empty = root_entries.is_empty();
         let marker_exists = root_entries
             .iter()
-            .any(|name| name == OsStr::new(LOCAL_ARTIFACT_ROOT_MARKER_NAME));
+            .any(|name| name == OsStr::new(ARTIFACT_ROOT_MARKER_NAME));
         if !root_is_empty && !marker_exists {
             return Err(LocalArtifactRootError::MarkerMissingForNonEmptyRoot);
         }
@@ -86,7 +85,7 @@ impl LocalArtifactRoot {
         let unknown_root_entries = root_entries
             .iter()
             .filter(|name| {
-                name.as_os_str() != OsStr::new(LOCAL_ARTIFACT_ROOT_MARKER_NAME)
+                name.as_os_str() != OsStr::new(ARTIFACT_ROOT_MARKER_NAME)
                     && name.as_os_str() != OsStr::new("objects")
                     && name.as_os_str() != OsStr::new("staging")
             })
@@ -323,7 +322,7 @@ fn directory_entry_names(fd: &OwnedFd) -> Result<Vec<OsString>, LocalArtifactRoo
 fn validate_marker(root: &OwnedFd, filesystem_device: u64) -> Result<(), LocalArtifactRootError> {
     let marker = openat(
         root,
-        LOCAL_ARTIFACT_ROOT_MARKER_NAME,
+        ARTIFACT_ROOT_MARKER_NAME,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )
@@ -335,7 +334,7 @@ fn validate_marker(root: &OwnedFd, filesystem_device: u64) -> Result<(), LocalAr
         }
     })?;
     validate_managed_file(&marker, filesystem_device, true)?;
-    let mut bytes = [0_u8; LOCAL_ARTIFACT_ROOT_MARKER_CONTENT.len() + 1];
+    let mut bytes = [0_u8; ARTIFACT_ROOT_MARKER_CONTENT.len() + 1];
     let mut used = 0;
     loop {
         if used == bytes.len() {
@@ -348,7 +347,7 @@ fn validate_marker(root: &OwnedFd, filesystem_device: u64) -> Result<(), LocalAr
             Err(errno) => return Err(io_error(LocalFsOperation::ReadMarker, errno)),
         }
     }
-    if &bytes[..used] != LOCAL_ARTIFACT_ROOT_MARKER_CONTENT {
+    if &bytes[..used] != ARTIFACT_ROOT_MARKER_CONTENT {
         return Err(LocalArtifactRootError::MarkerContentInvalid);
     }
     Ok(())
@@ -357,13 +356,13 @@ fn validate_marker(root: &OwnedFd, filesystem_device: u64) -> Result<(), LocalAr
 fn create_marker(root: &OwnedFd, filesystem_device: u64) -> Result<(), LocalArtifactRootError> {
     let marker = openat(
         root,
-        LOCAL_ARTIFACT_ROOT_MARKER_NAME,
+        ARTIFACT_ROOT_MARKER_NAME,
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::from_raw_mode(FILE_MODE),
     )
     .map_err(|errno| io_error(LocalFsOperation::CreateMarker, errno))?;
     validate_managed_file(&marker, filesystem_device, true)?;
-    let mut remaining = LOCAL_ARTIFACT_ROOT_MARKER_CONTENT;
+    let mut remaining = ARTIFACT_ROOT_MARKER_CONTENT;
     while !remaining.is_empty() {
         match rustix::io::write(&marker, remaining) {
             Ok(0) => return Err(io_error(LocalFsOperation::WriteMarker, Errno::IO)),
@@ -481,8 +480,8 @@ mod tests {
             let root = LocalArtifactRoot::bootstrap(&policy(&temp, root_path.clone())).unwrap();
             assert_eq!(root.unknown_root_entries(), 0);
             assert_eq!(
-                fs::read(root_path.join(LOCAL_ARTIFACT_ROOT_MARKER_NAME)).unwrap(),
-                LOCAL_ARTIFACT_ROOT_MARKER_CONTENT
+                fs::read(root_path.join(ARTIFACT_ROOT_MARKER_NAME)).unwrap(),
+                ARTIFACT_ROOT_MARKER_CONTENT
             );
             for directory in [
                 root_path.clone(),
@@ -493,10 +492,7 @@ mod tests {
             ] {
                 assert_eq!(mode(&directory), 0o700);
             }
-            assert_eq!(
-                mode(&root_path.join(LOCAL_ARTIFACT_ROOT_MARKER_NAME)),
-                0o600
-            );
+            assert_eq!(mode(&root_path.join(ARTIFACT_ROOT_MARKER_NAME)), 0o600);
         }
     }
 
@@ -517,12 +513,12 @@ mod tests {
         );
 
         fs::write(
-            root_path.join(LOCAL_ARTIFACT_ROOT_MARKER_NAME),
+            root_path.join(ARTIFACT_ROOT_MARKER_NAME),
             b"cyder-request-artifact-root:v2\n",
         )
         .unwrap();
         fs::set_permissions(
-            root_path.join(LOCAL_ARTIFACT_ROOT_MARKER_NAME),
+            root_path.join(ARTIFACT_ROOT_MARKER_NAME),
             fs::Permissions::from_mode(0o600),
         )
         .unwrap();
@@ -615,7 +611,7 @@ mod tests {
         let root_path = temp.path().join("marker-mode");
         LocalArtifactRoot::bootstrap(&policy(&temp, root_path.clone())).unwrap();
         fs::set_permissions(
-            root_path.join(LOCAL_ARTIFACT_ROOT_MARKER_NAME),
+            root_path.join(ARTIFACT_ROOT_MARKER_NAME),
             fs::Permissions::from_mode(0o644),
         )
         .unwrap();
@@ -626,10 +622,10 @@ mod tests {
 
         let symlink_root = temp.path().join("marker-link");
         LocalArtifactRoot::bootstrap(&policy(&temp, symlink_root.clone())).unwrap();
-        fs::remove_file(symlink_root.join(LOCAL_ARTIFACT_ROOT_MARKER_NAME)).unwrap();
+        fs::remove_file(symlink_root.join(ARTIFACT_ROOT_MARKER_NAME)).unwrap();
         symlink(
             temp.path().join("outside-marker"),
-            symlink_root.join(LOCAL_ARTIFACT_ROOT_MARKER_NAME),
+            symlink_root.join(ARTIFACT_ROOT_MARKER_NAME),
         )
         .unwrap();
         assert!(LocalArtifactRoot::bootstrap(&policy(&temp, symlink_root)).is_err());

@@ -1,18 +1,35 @@
-use std::os::fd::OwnedFd;
+use std::{io, io::Read, os::fd::OwnedFd};
 
 use rustix::fs::fstat;
+use rustix::io::read;
 use thiserror::Error;
 
 use super::{LocalArtifactFileError, LocalArtifactRoot, LocalFinalObjectKeyV1};
 
 pub(crate) struct LocalArtifactOpenedObject {
-    fd: OwnedFd,
+    reader: LocalArtifactObjectReader,
     stored_size_bytes: u64,
 }
 
 impl LocalArtifactOpenedObject {
-    pub(crate) fn into_parts(self) -> (OwnedFd, u64) {
-        (self.fd, self.stored_size_bytes)
+    pub(crate) fn into_parts(self) -> (LocalArtifactObjectReader, u64) {
+        (self.reader, self.stored_size_bytes)
+    }
+}
+
+pub(crate) struct LocalArtifactObjectReader {
+    fd: OwnedFd,
+}
+
+impl LocalArtifactObjectReader {
+    pub(super) fn new(fd: OwnedFd) -> Self {
+        Self { fd }
+    }
+}
+
+impl Read for LocalArtifactObjectReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        read(&self.fd, buffer).map_err(|errno| io::Error::from_raw_os_error(errno.raw_os_error()))
     }
 }
 
@@ -33,7 +50,7 @@ impl LocalArtifactRoot {
             return Err(LocalArtifactReadOpenError::SizeMismatch);
         }
         Ok(LocalArtifactOpenedObject {
-            fd,
+            reader: LocalArtifactObjectReader::new(fd),
             stored_size_bytes,
         })
     }

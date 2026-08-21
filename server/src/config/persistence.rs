@@ -13,7 +13,7 @@ use std::os::unix::fs::OpenOptionsExt;
 
 use super::{SecretEncryptionConfig, paths::ConfigPaths, programmatic_default_config_for_paths};
 
-pub const DEFAULT_CONFIG_SNAPSHOT_VERSION: u32 = 3;
+pub const DEFAULT_CONFIG_SNAPSHOT_VERSION: u32 = 4;
 
 pub const CYDER_DATA_DIR_ENV: &str = "CYDER_DATA_DIR";
 pub const CYDER_CONFIG_PATH_ENV: &str = "CYDER_CONFIG_PATH";
@@ -874,7 +874,7 @@ mod tests {
     fn bootstrap_does_not_overwrite_existing_default_config() {
         let temp_dir = tempfile::tempdir().expect("temp dir should be created");
         let paths = ConfigPaths::for_test(temp_dir.path());
-        let existing = "config_snapshot_version: 3\nport: 9123\n";
+        let existing = "config_snapshot_version: 4\nport: 9123\n";
         write_test_config(&paths.default_config_path, existing);
 
         bootstrap_config_paths(&paths).expect("bootstrap should succeed");
@@ -901,9 +901,10 @@ mod tests {
         bootstrap_config_paths(&paths).expect("old default snapshot should be rebuilt");
         let rebuilt = fs::read_to_string(&paths.default_config_path)
             .expect("rebuilt default snapshot should read");
-        assert!(rebuilt.contains("config_snapshot_version: 3"));
+        assert!(rebuilt.contains("config_snapshot_version: 4"));
         assert!(rebuilt.contains("request_artifact:"));
-        assert!(rebuilt.contains("local_root: null"));
+        assert!(rebuilt.contains("type: LOCAL"));
+        assert!(rebuilt.contains("root: null"));
         assert!(rebuilt.contains("request_send_seconds: 7200"));
         assert!(rebuilt.contains("response_idle_seconds: 7200"));
         assert!(rebuilt.contains("total_seconds: 7200"));

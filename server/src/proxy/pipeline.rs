@@ -26,7 +26,7 @@ use crate::{
     },
     service::{
         app_state::AppState,
-        artifact::ArtifactKindV3,
+        artifact::ArtifactKindV4,
         cache::types::CacheApiKey,
         request_evidence::{
             ApiKeySnapshot, RequestEvidenceHandle, RequestEvidenceStart, normalize_url,
@@ -615,10 +615,10 @@ async fn parse_downstream_request(
     )
     .await?;
     let (parsed, artifact_capture) = outcome.into_parts();
-    if !evidence.record_artifact_capture(ArtifactKindV3::DownstreamRequest, artifact_capture) {
+    if !evidence.record_artifact_capture(ArtifactKindV4::DownstreamRequest, artifact_capture) {
         crate::error_event!(
             "artifact.capture_slot_rejected",
-            artifact_kind = ArtifactKindV3::DownstreamRequest.as_str(),
+            artifact_kind = ArtifactKindV4::DownstreamRequest.as_str(),
         );
     }
     parsed

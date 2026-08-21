@@ -150,6 +150,31 @@ fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
                 excerpt: compact_excerpt(&invocation.snippet),
             });
         }
+        if artifact_runtime_source
+            && contains_any(
+                &invocation.snippet,
+                &[
+                    "endpoint =",
+                    "endpoint_url =",
+                    "bucket =",
+                    "region =",
+                    "key_prefix =",
+                    "physical_key =",
+                    "upload_id =",
+                    "access_key_id =",
+                    "secret_access_key =",
+                    "sdk_error =",
+                    "SdkError",
+                ],
+            )
+        {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "Artifact S3 locator, credential, or full SDK error logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
         if contains_any(
             &invocation.snippet,
             &[
@@ -880,6 +905,36 @@ mod tests {
 
         let proxy_path = PathBuf::from("server/src/proxy/runtime/log_writer.rs");
         assert!(scan_log_invocations(&proxy_path, contents).is_empty());
+    }
+
+    #[test]
+    fn scan_log_invocations_rejects_s3_locators_credentials_and_full_sdk_errors() {
+        let path = PathBuf::from("server/src/service/artifact/s3/client.rs");
+        for contents in [
+            concat!("warn", r#"!("failed", endpoint = endpoint);"#),
+            concat!("warn", r#"!("failed", endpoint_url = endpoint);"#),
+            concat!("warn", r#"!("failed", bucket = bucket);"#),
+            concat!("warn", r#"!("failed", region = region);"#),
+            concat!("warn", r#"!("failed", key_prefix = prefix);"#),
+            concat!("warn", r#"!("failed", physical_key = key);"#),
+            concat!("warn", r#"!("failed", upload_id = upload_id);"#),
+            concat!("warn", r#"!("failed", access_key_id = access);"#),
+            concat!("warn", r#"!("failed", secret_access_key = secret);"#),
+            concat!("warn", r#"!("failed", sdk_error = ?error);"#),
+            concat!("warn", r#"!("failed {:?}", SdkError);"#),
+        ] {
+            let violations = scan_log_invocations(&path, contents);
+            assert!(violations.iter().any(|violation| {
+                violation.reason
+                    == "Artifact S3 locator, credential, or full SDK error logging is forbidden"
+            }));
+        }
+
+        let safe = concat!(
+            "warn",
+            r#"!("failed", backend = "S3", operation = operation, class = class, http_status = status, service_code = code, attempt = attempt, retryable = retryable);"#
+        );
+        assert!(scan_log_invocations(&path, safe).is_empty());
     }
 
     #[test]

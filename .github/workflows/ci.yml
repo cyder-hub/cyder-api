@@ -22,6 +22,7 @@ jobs:
       run_transform: ${{ steps.detect.outputs.run_transform }}
       run_docker_smoke: ${{ steps.detect.outputs.run_docker_smoke }}
       run_migration_smoke: ${{ steps.detect.outputs.run_migration_smoke }}
+      run_s3_conformance: ${{ steps.detect.outputs.run_s3_conformance }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -43,6 +44,7 @@ jobs:
           run_transform=false
           run_docker_smoke=false
           run_migration_smoke=false
+          run_s3_conformance=false
           changed_files="$(mktemp)"
           : > "$changed_files"
 
@@ -105,6 +107,12 @@ jobs:
                   run_migration_smoke=true
                   ;;
               esac
+
+              case "$file" in
+                Cargo.toml|Cargo.lock|server/Cargo.toml|config.sample.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
+                  run_s3_conformance=true
+                  ;;
+              esac
             done < "$changed_files"
 
             if [[ "$EVENT_NAME" == "push" ]]; then
@@ -118,6 +126,7 @@ jobs:
             run_transform=true
             run_docker_smoke=true
             run_migration_smoke=true
+            run_s3_conformance=true
           fi
 
           {
@@ -126,6 +135,7 @@ jobs:
             echo "run_transform=$run_transform"
             echo "run_docker_smoke=$run_docker_smoke"
             echo "run_migration_smoke=$run_migration_smoke"
+            echo "run_s3_conformance=$run_s3_conformance"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -136,6 +146,7 @@ jobs:
             echo "- run_transform: $run_transform"
             echo "- run_docker_smoke: $run_docker_smoke"
             echo "- run_migration_smoke: $run_migration_smoke"
+            echo "- run_s3_conformance: $run_s3_conformance"
             if [[ -s "$changed_files" ]]; then
               echo ""
               echo "Changed files:"
@@ -288,6 +299,84 @@ jobs:
         env:
           CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL: postgres://cyder:cyder@127.0.0.1:5432/cyder_r1_migration_smoke
         run: cargo test --locked -p cyder-api migration_smoke_tests::postgres_clean_upgrade_chain_from_empty -- --ignored --nocapture
+
+  s3-conformance:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_s3_conformance == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      # Archived MinIO is pinned only as an isolated amd64 S3 protocol fixture.
+      # It is not a production deployment recommendation or a security-update source.
+      # Digest release mapping: RELEASE.2025-09-07T16-13-09Z (linux/amd64).
+      MINIO_IMAGE: minio/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Resolve Rust cache key
+        id: rust-cache
+        shell: bash
+        run: echo "version=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: ${{ runner.os }}-cargo-s3-conformance-v1-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-s3-conformance-v1-${{ steps.rust-cache.outputs.version }}-
+            ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-
+
+      - name: Run fixed MinIO S3 conformance
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          container_name="cyder-s3-conformance-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          access_key="cyder$(openssl rand -hex 12)"
+          secret_key="$(openssl rand -hex 32)"
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run --detach --name "$container_name" \
+            --platform linux/amd64 \
+            --publish 127.0.0.1:9000:9000 \
+            --tmpfs /data:rw,nosuid,nodev,noexec,size=1g \
+            --env "MINIO_ROOT_USER=$access_key" \
+            --env "MINIO_ROOT_PASSWORD=$secret_key" \
+            "$MINIO_IMAGE" server /data
+
+          ready=false
+          for _ in $(seq 1 60); do
+            if curl --fail --silent --show-error \
+              http://127.0.0.1:9000/minio/health/ready >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != "true" ]]; then
+            docker logs "$container_name"
+            exit 1
+          fi
+
+          CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000 \
+          CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="$access_key" \
+          CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$secret_key" \
+            cargo test --locked -p cyder-api fixed_minio_s3_conformance -- --ignored --nocapture
 
   frontend:
     needs: detect-changes

@@ -373,11 +373,11 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
             let upstream_response = &artifacts[2].initial_manifest;
             assert_eq!(
                 upstream_response.artifact_kind(),
-                crate::service::artifact::ArtifactKindV3::UpstreamResponse
+                crate::service::artifact::ArtifactKindV4::UpstreamResponse
             );
             assert_eq!(
                 upstream_response.capture_outcome(),
-                crate::service::artifact::ArtifactCaptureOutcomeV3::Complete
+                crate::service::artifact::ArtifactCaptureOutcomeV4::Complete
             );
             let upstream_response_bytes =
                 serde_json::to_vec(&direct_fixture.error.upstream_response)
@@ -394,11 +394,11 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV3::DownstreamResponse
+                crate::service::artifact::ArtifactKindV4::DownstreamResponse
             );
             assert_eq!(
                 artifacts[3].initial_manifest.capture_outcome(),
-                crate::service::artifact::ArtifactCaptureOutcomeV3::Complete
+                crate::service::artifact::ArtifactCaptureOutcomeV4::Complete
             );
             upstream.shutdown().await;
         });

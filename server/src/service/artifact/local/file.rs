@@ -261,7 +261,7 @@ mod tests {
         os::unix::fs::{PermissionsExt, symlink},
     };
 
-    use crate::service::{artifact::ArtifactKindV3, request_evidence::RequestRecordId};
+    use crate::service::{artifact::ArtifactKindV4, request_evidence::RequestRecordId};
 
     use super::*;
     use crate::service::artifact::local::{ArtifactStagingNonceV1, LocalArtifactRootPolicy};
@@ -288,10 +288,10 @@ mod tests {
         (
             LocalStagingKeyV1::for_request(
                 request_id.clone(),
-                ArtifactKindV3::DownstreamRequest,
+                ArtifactKindV4::DownstreamRequest,
                 ArtifactStagingNonceV1::from_bytes([nonce; 16]),
             ),
-            LocalFinalObjectKeyV1::for_request(request_id, ArtifactKindV3::DownstreamRequest),
+            LocalFinalObjectKeyV1::for_request(request_id, ArtifactKindV4::DownstreamRequest),
         )
     }
 
@@ -408,7 +408,7 @@ mod tests {
         let (staging, _) = keys(0x66);
         let other = LocalFinalObjectKeyV1::for_request(
             staging.request_id().clone(),
-            ArtifactKindV3::UpstreamRequest,
+            ArtifactKindV4::UpstreamRequest,
         );
         assert!(matches!(
             root.finalize_staging(&staging, &other),

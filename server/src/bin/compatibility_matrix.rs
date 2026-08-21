@@ -579,6 +579,7 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_r45_executable_evidence(&evidence)?;
     validate_r46_executable_evidence(&evidence)?;
     validate_r47_executable_evidence(&evidence)?;
+    validate_r48_executable_evidence(&evidence)?;
     validate_downstream_error_contracts(&matrix.downstream_error_contracts, &evidence)?;
     validate_transform_runtime_contract(&matrix.transform_runtime_contract, &evidence)?;
     validate_upstream_source_contract(&matrix.upstream_source_contract, &evidence)?;
@@ -1508,6 +1509,79 @@ fn validate_r47_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Resu
         if item.kind != EvidenceKind::Test || item.reference != reference {
             return Err(format!(
                 "R4.7 evidence '{id}' must reference stable automated test '{reference}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const REQUIRED_R48_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
+    (
+        "r4-8-artifact-config",
+        "config::loader::tests::request_artifact_local_and_s3_yaml_are_discriminated_and_redacted",
+    ),
+    (
+        "r4-8-sqlite-migration",
+        "database::r4_8_migration_tests::sqlite_r48_clean_populated_constraints_transaction_cascade_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-8-postgres-migration",
+        "database::r4_8_migration_tests::postgres_r48_clean_populated_constraints_transaction_cascade_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-8-backend-switch-guard",
+        "database::request_record::tests::sqlite_artifact_backend_guard_rejects_only_a_different_selected_backend",
+    ),
+    (
+        "r4-8-s3-startup-gate",
+        "service::artifact::s3::probe::tests::successful_gate_runs_every_operation_in_order_and_leaves_no_probe_resource",
+    ),
+    (
+        "r4-8-local-s3-conformance",
+        "service::artifact::s3::conformance::local_and_s3_share_one_object_manifest_and_read_conformance_matrix",
+    ),
+    (
+        "r4-8-s3-reconciliation",
+        "service::artifact::s3::reconciler::tests::three_s3_cursors_are_independent_and_unknown_items_are_preserved",
+    ),
+    (
+        "r4-8-minio-conformance",
+        "service::artifact::s3::minio_conformance::fixed_minio_s3_conformance",
+    ),
+    (
+        "r4-8-four-wire-backend-equivalence",
+        "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell",
+    ),
+    (
+        "r4-8-manager-artifact-v4-runtime",
+        "controller::request_record::tests::artifact_runtime_projection_is_frozen_low_cardinality_and_rejects_queries",
+    ),
+    (
+        "r4-8-manager-openapi",
+        "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts",
+    ),
+    (
+        "r4-8-record-payload-v4",
+        "node --test front/tests/record-payload.test.mjs front/tests/record-workbench.test.mjs",
+    ),
+    (
+        "r4-8-artifact-log-security",
+        "cargo run -p cyder-api --bin log_lint",
+    ),
+    (
+        "r4-8-artifact-persistence-security",
+        "cargo run -p cyder-api --bin persistence_boundary_lint",
+    ),
+];
+
+fn validate_r48_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Result<(), String> {
+    for (id, reference) in REQUIRED_R48_EXECUTABLE_EVIDENCE {
+        let item = evidence
+            .get(id)
+            .ok_or_else(|| format!("R4.8 requires executable evidence '{id}'"))?;
+        if item.kind != EvidenceKind::Test || item.reference != reference {
+            return Err(format!(
+                "R4.8 evidence '{id}' must reference stable automated test '{reference}'"
             ));
         }
     }

@@ -45,9 +45,9 @@ use crate::{
     service::{
         app_state::AppState,
         artifact::{
-            ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactKindV3,
-            ArtifactPartialReasonV3, ArtifactStore, ArtifactStreamCaptureRequestV3,
-            ArtifactStreamFinalOutcomeV3, ArtifactStreamSession,
+            ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
+            ArtifactPartialReasonV4, ArtifactStore, ArtifactStreamCaptureRequestV4,
+            ArtifactStreamFinalOutcomeV4, ArtifactStreamSession,
         },
         cache::types::CacheCostCatalogVersion,
         request_evidence::{
@@ -119,14 +119,14 @@ impl StreamResponseArtifactCapture {
     }
 
     fn finish_complete(&mut self) {
-        self.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        self.finish(ArtifactStreamFinalOutcomeV4::Complete);
     }
 
-    fn finish_partial(&mut self, reason: ArtifactPartialReasonV3) {
-        self.finish(ArtifactStreamFinalOutcomeV3::Partial(reason));
+    fn finish_partial(&mut self, reason: ArtifactPartialReasonV4) {
+        self.finish(ArtifactStreamFinalOutcomeV4::Partial(reason));
     }
 
-    fn finish(&mut self, outcome: ArtifactStreamFinalOutcomeV3) {
+    fn finish(&mut self, outcome: ArtifactStreamFinalOutcomeV4) {
         if let Some(session) = self.session.take() {
             session.finish(outcome);
         }
@@ -135,7 +135,7 @@ impl StreamResponseArtifactCapture {
 
 impl Drop for StreamResponseArtifactCapture {
     fn drop(&mut self) {
-        self.finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+        self.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
     }
 }
 
@@ -155,7 +155,7 @@ impl DownstreamResponseArtifactCapture {
     fn try_append_event(&mut self, bytes: &Bytes, terminal: bool) -> bool {
         if !self.body_limit.try_accept_unit(bytes.len()) {
             self.capture
-                .finish_partial(ArtifactPartialReasonV3::BodyLimitExceeded);
+                .finish_partial(ArtifactPartialReasonV4::BodyLimitExceeded);
             return false;
         }
         self.capture.try_append(bytes.clone());
@@ -169,35 +169,35 @@ impl DownstreamResponseArtifactCapture {
         self.capture.finish_complete();
     }
 
-    fn finish_partial(&mut self, reason: ArtifactPartialReasonV3) {
+    fn finish_partial(&mut self, reason: ArtifactPartialReasonV4) {
         self.capture.finish_partial(reason);
     }
 }
 
-fn partial_reason_for_proxy_error(error: &ProxyError) -> ArtifactPartialReasonV3 {
+fn partial_reason_for_proxy_error(error: &ProxyError) -> ArtifactPartialReasonV4 {
     match error.code() {
-        ProxyErrorCode::ClientCancelledError => ArtifactPartialReasonV3::ClientCancelled,
-        ProxyErrorCode::UpstreamTimeoutError => ArtifactPartialReasonV3::Timeout,
-        _ => ArtifactPartialReasonV3::ExecutionInterrupted,
+        ProxyErrorCode::ClientCancelledError => ArtifactPartialReasonV4::ClientCancelled,
+        ProxyErrorCode::UpstreamTimeoutError => ArtifactPartialReasonV4::Timeout,
+        _ => ArtifactPartialReasonV4::ExecutionInterrupted,
     }
 }
 
-fn partial_reason_for_delivery_error(error: FrameDeliveryError) -> ArtifactPartialReasonV3 {
+fn partial_reason_for_delivery_error(error: FrameDeliveryError) -> ArtifactPartialReasonV4 {
     match error {
         FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
-            ArtifactPartialReasonV3::ClientCancelled
+            ArtifactPartialReasonV4::ClientCancelled
         }
-        FrameDeliveryError::Timeout { .. } => ArtifactPartialReasonV3::Timeout,
+        FrameDeliveryError::Timeout { .. } => ArtifactPartialReasonV4::Timeout,
     }
 }
 
-fn partial_reason_for_termination(cause: ProxyTerminationCause) -> ArtifactPartialReasonV3 {
+fn partial_reason_for_termination(cause: ProxyTerminationCause) -> ArtifactPartialReasonV4 {
     match cause {
-        ProxyTerminationCause::ClientCancelled => ArtifactPartialReasonV3::ClientCancelled,
-        ProxyTerminationCause::Timeout { .. } => ArtifactPartialReasonV3::Timeout,
+        ProxyTerminationCause::ClientCancelled => ArtifactPartialReasonV4::ClientCancelled,
+        ProxyTerminationCause::Timeout { .. } => ArtifactPartialReasonV4::Timeout,
         ProxyTerminationCause::UpstreamError
         | ProxyTerminationCause::DownstreamError
-        | ProxyTerminationCause::Success => ArtifactPartialReasonV3::ExecutionInterrupted,
+        | ProxyTerminationCause::Success => ArtifactPartialReasonV4::ExecutionInterrupted,
     }
 }
 
@@ -206,19 +206,19 @@ fn start_streaming_response_captures(
     request_id: &RequestId,
     captured_at: i64,
 ) -> PendingStreamingResponseCaptures {
-    let upstream_request = ArtifactStreamCaptureRequestV3::try_new(
+    let upstream_request = ArtifactStreamCaptureRequestV4::try_new(
         request_id.as_str(),
-        ArtifactKindV3::UpstreamResponse,
-        ArtifactContentTypeV3::Text,
-        ArtifactContentEncodingV3::Identity,
+        ArtifactKindV4::UpstreamResponse,
+        ArtifactContentTypeV4::Text,
+        ArtifactContentEncodingV4::Identity,
         captured_at,
     )
     .expect("authenticated proxy request id and stream Artifact metadata must be valid");
-    let downstream_request = ArtifactStreamCaptureRequestV3::try_new(
+    let downstream_request = ArtifactStreamCaptureRequestV4::try_new(
         request_id.as_str(),
-        ArtifactKindV3::DownstreamResponse,
-        ArtifactContentTypeV3::Text,
-        ArtifactContentEncodingV3::Identity,
+        ArtifactKindV4::DownstreamResponse,
+        ArtifactContentTypeV4::Text,
+        ArtifactContentEncodingV4::Identity,
         captured_at,
     )
     .expect("authenticated proxy request id and stream Artifact metadata must be valid");
@@ -946,8 +946,8 @@ async fn run_guarded_stream_worker(
         let read_result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
-                upstream_capture.finish_partial(ArtifactPartialReasonV3::ClientCancelled);
-                downstream_capture.finish_partial(ArtifactPartialReasonV3::ClientCancelled);
+                upstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
+                downstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
                 snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
                 return;
             },
@@ -992,9 +992,9 @@ async fn run_guarded_stream_worker(
                 )),
                 None => {
                     let partial_reason = if cancellation.is_cancelled() {
-                        ArtifactPartialReasonV3::ClientCancelled
+                        ArtifactPartialReasonV4::ClientCancelled
                     } else {
-                        ArtifactPartialReasonV3::ExecutionInterrupted
+                        ArtifactPartialReasonV4::ExecutionInterrupted
                     };
                     upstream_capture.finish_partial(partial_reason);
                     downstream_capture.finish_partial(partial_reason);
@@ -1039,7 +1039,7 @@ async fn run_guarded_stream_worker(
                         );
                         parser.finish_abnormally();
                         upstream_capture
-                            .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                            .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
                         snapshot_and_record_stream_transform_summary_once(
                             &evidence_context,
                             &transformer,
@@ -1098,7 +1098,7 @@ async fn run_guarded_stream_worker(
                 Ok(None) => break,
                 Err(parse_error) => {
                     parser.finish_abnormally();
-                    upstream_capture.finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                    upstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
                     let proxy_error = upstream_stream_error(
                         ProxyErrorCode::UpstreamResponseError,
                         &response_visibility,
@@ -1152,7 +1152,7 @@ async fn run_guarded_stream_worker(
                             upstream_capture.finish_complete();
                         } else {
                             upstream_capture
-                                .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                                .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
                         }
                         let proxy_error = transform_failure_to_proxy_error(
                             &failure,
@@ -1215,7 +1215,7 @@ async fn run_guarded_stream_worker(
                     {
                         parser.finish_abnormally();
                         upstream_capture
-                            .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                            .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
                         let proxy_error = downstream_body_limit_error(
                             &response_visibility,
                             sse_response_limits.downstream_body_limit_bytes,
@@ -1336,7 +1336,7 @@ async fn run_guarded_stream_worker(
                                 downstream_capture.finish_complete();
                             } else {
                                 downstream_capture
-                                    .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                                    .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
                             }
                             finalize_guarded_stream_success(
                                 &app_state,
@@ -1358,7 +1358,7 @@ async fn run_guarded_stream_worker(
                                 downstream_capture.finish_complete();
                             } else {
                                 downstream_capture
-                                    .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                                    .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
                             }
                             let proxy_error = upstream_stream_error(
                                 ProxyErrorCode::UpstreamResponseError,
@@ -1400,7 +1400,7 @@ async fn run_guarded_stream_worker(
         }
         if upstream_limit_exceeded {
             parser.finish_abnormally();
-            upstream_capture.finish_partial(ArtifactPartialReasonV3::BodyLimitExceeded);
+            upstream_capture.finish_partial(ArtifactPartialReasonV4::BodyLimitExceeded);
             let proxy_error = upstream_stream_error(
                 ProxyErrorCode::UpstreamResponseError,
                 &response_visibility,
@@ -1435,7 +1435,7 @@ async fn run_guarded_stream_worker(
     }
 
     if cancellation.is_cancelled() {
-        downstream_capture.finish_partial(ArtifactPartialReasonV3::ClientCancelled);
+        downstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
         snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
         return;
     }
@@ -1656,7 +1656,7 @@ async fn run_guarded_stream_worker(
     if downstream_terminal_observed {
         downstream_capture.finish_complete();
     } else {
-        downstream_capture.finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+        downstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
     }
     finalize_guarded_stream_success(
         &app_state,
@@ -1826,7 +1826,7 @@ mod tests {
     };
     use crate::service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV3, ArtifactFailureCodeV3,
+            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactFailureCodeV4,
             ArtifactPlaintextReservation, ArtifactStore, ArtifactWriter,
             local::{LocalArtifactRoot, LocalArtifactRootPolicy},
         },
@@ -1848,17 +1848,17 @@ mod tests {
         fn try_reserve_plaintext(
             &self,
             _plaintext_bytes: usize,
-        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3> {
-            Err(ArtifactFailureCodeV3::WriterUnavailable)
+        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
+            Err(ArtifactFailureCodeV4::WriterUnavailable)
         }
 
-        fn capture(&self, _request: ArtifactCaptureRequestV3) -> ArtifactCaptureHandle {
+        fn capture(&self, _request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle {
             unreachable!("stream commit test does not use finite capture")
         }
 
         fn capture_with_plaintext_reservation(
             &self,
-            _request: ArtifactCaptureRequestV3,
+            _request: ArtifactCaptureRequestV4,
             _reservation: ArtifactPlaintextReservation,
         ) -> ArtifactCaptureHandle {
             unreachable!("stream commit test does not use finite capture")
@@ -1905,10 +1905,10 @@ mod tests {
             pending,
             |sessions| {
                 assert!(evidence.has_artifact_capture_for_test(
-                    crate::service::artifact::ArtifactKindV3::UpstreamResponse
+                    crate::service::artifact::ArtifactKindV4::UpstreamResponse
                 ));
                 assert!(evidence.has_artifact_capture_for_test(
-                    crate::service::artifact::ArtifactKindV3::DownstreamResponse
+                    crate::service::artifact::ArtifactKindV4::DownstreamResponse
                 ));
                 conflicting_release_write.set(Some(
                     evidence.record_actual_response(ActualResponseMode::NotFormed, None),
@@ -1938,13 +1938,13 @@ mod tests {
                 .unwrap();
         assert_eq!(artifacts.len(), 2);
         for (artifact, kind) in artifacts.into_iter().zip([
-            crate::service::artifact::ArtifactKindV3::UpstreamResponse,
-            crate::service::artifact::ArtifactKindV3::DownstreamResponse,
+            crate::service::artifact::ArtifactKindV4::UpstreamResponse,
+            crate::service::artifact::ArtifactKindV4::DownstreamResponse,
         ]) {
             assert_eq!(artifact.initial_manifest.artifact_kind(), kind);
             assert_eq!(
                 artifact.initial_manifest.failure_code(),
-                Some(ArtifactFailureCodeV3::WriterUnavailable)
+                Some(ArtifactFailureCodeV4::WriterUnavailable)
             );
         }
         writer.close_and_drain().await;
@@ -1968,12 +1968,17 @@ mod tests {
             ArtifactWriter::start(
                 root,
                 RequestArtifactConfig {
+                    backend: crate::config::RequestArtifactBackendConfig::Local(
+                        crate::config::RequestArtifactLocalBackendConfig {
+                            min_free_bytes: 1,
+                            min_free_percent: 1,
+                            ..Default::default()
+                        },
+                    ),
                     queue_capacity: 8,
                     worker_concurrency: 1,
                     completion_timeout_seconds: 30,
                     shutdown_drain_timeout_seconds: 30,
-                    min_free_bytes: 1,
-                    min_free_percent: 1,
                     ..RequestArtifactConfig::default()
                 },
             )
@@ -2027,10 +2032,10 @@ mod tests {
         assert!(!released.get());
         assert_eq!(visibility.current(), ResponseVisibility::NotVisible);
         assert!(!evidence.has_artifact_capture_for_test(
-            crate::service::artifact::ArtifactKindV3::UpstreamResponse
+            crate::service::artifact::ArtifactKindV4::UpstreamResponse
         ));
         assert!(!evidence.has_artifact_capture_for_test(
-            crate::service::artifact::ArtifactKindV3::DownstreamResponse
+            crate::service::artifact::ArtifactKindV4::DownstreamResponse
         ));
 
         tokio::time::timeout(Duration::from_secs(5), async {

@@ -2,7 +2,11 @@ use std::{
     collections::{BTreeMap, HashMap},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex, mpsc as std_mpsc},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc as std_mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -11,31 +15,35 @@ use bytes::Bytes;
 use chrono::Utc;
 use rand::Rng;
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ArtifactCaptureCompletion, ArtifactCaptureHandle, ArtifactCaptureRequestPartsV2,
-    ArtifactCaptureRequestV2, ArtifactFailureCodeV2, ArtifactInitialManifestV2,
-    ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot, ArtifactStore,
-    CompleteArtifactManifestInputV2, FailedArtifactManifestInputV2,
+    ArtifactCaptureCompletion, ArtifactCaptureHandle, ArtifactCaptureRequestPartsV3,
+    ArtifactCaptureRequestV3, ArtifactFailureCodeV3, ArtifactInitialManifestV3,
+    ArtifactPartialReasonV3, ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot, ArtifactStore,
+    ArtifactStreamAppendErrorV3, ArtifactStreamCapture, ArtifactStreamCaptureRequestPartsV3,
+    ArtifactStreamCaptureRequestV3, ArtifactStreamFinalOutcomeV3, ArtifactStreamSession,
+    ArtifactStreamSessionBackend, CompleteArtifactManifestInputV3, FailedArtifactManifestInputV3,
+    PartialArtifactManifestInputV3,
     local::{
-        LocalArtifactRoot, LocalArtifactWriteError, LocalArtifactWriteSuccess,
-        LocalFilesystemCapacity,
+        LocalArtifactRoot, LocalArtifactStreamWriter, LocalArtifactWriteError,
+        LocalArtifactWriteSuccess, LocalFilesystemCapacity,
     },
 };
 use crate::{config::RequestArtifactConfig, service::request_evidence::RequestRecordId};
 
 pub(crate) struct ArtifactWriter {
-    sender: Mutex<Option<mpsc::Sender<ArtifactSubmission>>>,
+    sender: Mutex<Option<mpsc::Sender<ArtifactWriterCommand>>>,
     dispatcher: Mutex<Option<JoinHandle<()>>>,
     blocking_executor: Arc<ArtifactBlockingExecutor>,
     worker_capacity: Arc<Semaphore>,
     force_shutdown: CancellationToken,
     pub(super) root: Arc<LocalArtifactRoot>,
     shared: Arc<ArtifactWriterShared>,
+    stream_cores: Mutex<Vec<Weak<ArtifactStreamCore>>>,
     completion_timeout: Duration,
     shutdown_drain_timeout: Duration,
 }
@@ -88,6 +96,7 @@ impl ArtifactWriter {
             force_shutdown,
             root,
             shared,
+            stream_cores: Mutex::new(Vec::new()),
             completion_timeout,
             shutdown_drain_timeout: Duration::from_secs(config.shutdown_drain_timeout_seconds),
         }
@@ -100,7 +109,7 @@ impl ArtifactWriter {
     }
 
     #[cfg(test)]
-    pub(crate) fn capture(&self, request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
+    pub(crate) fn capture(&self, request: ArtifactCaptureRequestV3) -> ArtifactCaptureHandle {
         self.capture_inner(request, None)
     }
 
@@ -108,7 +117,7 @@ impl ArtifactWriter {
     pub(crate) fn try_reserve_plaintext(
         &self,
         plaintext_bytes: usize,
-    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3> {
         match self.shared.try_reserve_plaintext(plaintext_bytes) {
             Ok(reservation) => Ok(reservation),
             Err(code) => {
@@ -121,7 +130,7 @@ impl ArtifactWriter {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn capture_with_plaintext_reservation(
         &self,
-        request: ArtifactCaptureRequestV2,
+        request: ArtifactCaptureRequestV3,
         reservation: ArtifactPlaintextReservation,
     ) -> ArtifactCaptureHandle {
         self.capture_inner(request, Some(reservation))
@@ -131,10 +140,18 @@ impl ArtifactWriter {
         self.shared.snapshot()
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_stream(
+        &self,
+        request: ArtifactStreamCaptureRequestV3,
+    ) -> ArtifactStreamCapture {
+        self.start_stream_inner(request)
+    }
+
     pub(crate) fn owns_artifact(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV2,
+        artifact_kind: super::ArtifactKindV3,
     ) -> bool {
         self.shared.owns_artifact(request_id, artifact_kind)
     }
@@ -178,13 +195,14 @@ impl ArtifactWriter {
             self.force_shutdown.cancel();
             let _ = dispatcher.await;
         }
+        self.force_stream_sessions(ArtifactFailureCodeV3::ShutdownInterrupted);
         self.blocking_executor.close();
         self.shared.mark_closed();
     }
 
     fn capture_inner(
         &self,
-        request: ArtifactCaptureRequestV2,
+        request: ArtifactCaptureRequestV3,
         plaintext_reservation: Option<ArtifactPlaintextReservation>,
     ) -> ArtifactCaptureHandle {
         let parts = request.into_parts();
@@ -196,23 +214,23 @@ impl ArtifactWriter {
             .as_ref()
             .cloned()
         else {
-            return self.ready_failure(metadata, ArtifactFailureCodeV2::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCodeV3::WriterUnavailable);
         };
 
         if !self.shared.is_accepting() {
-            return self.ready_failure(metadata, ArtifactFailureCodeV2::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCodeV3::WriterUnavailable);
         }
 
         let item_permit = match Arc::clone(&self.shared.item_capacity).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV2::ItemCapacityExhausted);
+                return self.ready_failure(metadata, ArtifactFailureCodeV3::ItemCapacityExhausted);
             }
         };
         let disk_reservation = match gzip_worst_case_reservation(parts.body.len()) {
             Some(value) => value,
             None => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV2::DiskReserveExhausted);
+                return self.ready_failure(metadata, ArtifactFailureCodeV3::DiskReserveExhausted);
             }
         };
         let mut plaintext_reservation = match plaintext_reservation {
@@ -225,11 +243,11 @@ impl ArtifactWriter {
         if let Err(error) = plaintext_reservation.shrink_to(parts.body.len()) {
             let code = match error {
                 ArtifactPlaintextReservationError::CannotGrow => {
-                    ArtifactFailureCodeV2::ByteCapacityExhausted
+                    ArtifactFailureCodeV3::ByteCapacityExhausted
                 }
                 ArtifactPlaintextReservationError::AlreadyTransferred
                 | ArtifactPlaintextReservationError::DifferentWriter => {
-                    ArtifactFailureCodeV2::WriterUnavailable
+                    ArtifactFailureCodeV3::WriterUnavailable
                 }
             };
             return self.ready_failure(metadata, code);
@@ -237,7 +255,7 @@ impl ArtifactWriter {
         let plaintext_reservation = match plaintext_reservation.transfer_to(&self.shared) {
             Ok(reservation) => reservation,
             Err(_) => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV2::WriterUnavailable);
+                return self.ready_failure(metadata, ArtifactFailureCodeV3::WriterUnavailable);
             }
         };
         let disk_reservation = match self.shared.try_reserve_disk(disk_reservation) {
@@ -250,7 +268,7 @@ impl ArtifactWriter {
             metadata.request_id.clone(),
             metadata.artifact_kind,
         );
-        let fallback = metadata.failed_manifest(ArtifactFailureCodeV2::WriterUnavailable);
+        let fallback = metadata.failed_manifest(ArtifactFailureCodeV3::WriterUnavailable);
         let (completion, handle) =
             ArtifactCaptureHandle::pending_owned(fallback, ownership.clone());
         let submission = ArtifactSubmission {
@@ -264,15 +282,19 @@ impl ArtifactWriter {
             _queue: queue,
         };
 
-        match sender.try_send(submission) {
+        match sender.try_send(ArtifactWriterCommand::Finite(submission)) {
             Ok(()) => handle,
             Err(error) => {
                 let (code, submission) = match error {
-                    mpsc::error::TrySendError::Closed(submission) => {
-                        (ArtifactFailureCodeV2::WriterUnavailable, submission)
+                    mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Finite(
+                        submission,
+                    )) => (ArtifactFailureCodeV3::WriterUnavailable, submission),
+                    mpsc::error::TrySendError::Full(ArtifactWriterCommand::Finite(submission)) => {
+                        (ArtifactFailureCodeV3::ItemCapacityExhausted, submission)
                     }
-                    mpsc::error::TrySendError::Full(submission) => {
-                        (ArtifactFailureCodeV2::ItemCapacityExhausted, submission)
+                    mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Stream(_))
+                    | mpsc::error::TrySendError::Full(ArtifactWriterCommand::Stream(_)) => {
+                        unreachable!("finite submission must remain finite on send failure")
                     }
                 };
                 self.shared.record_failure(code);
@@ -282,13 +304,133 @@ impl ArtifactWriter {
         }
     }
 
+    fn start_stream_inner(&self, request: ArtifactStreamCaptureRequestV3) -> ArtifactStreamCapture {
+        let parts = request.into_parts();
+        let metadata = CaptureMetadata::from_stream_parts(&parts);
+        let Some(sender) = self
+            .sender
+            .lock()
+            .expect("Artifact Writer sender mutex poisoned")
+            .as_ref()
+            .cloned()
+        else {
+            let handle = self.ready_failure(metadata, ArtifactFailureCodeV3::WriterUnavailable);
+            return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+        };
+        if !self.shared.is_accepting() {
+            let handle = self.ready_failure(metadata, ArtifactFailureCodeV3::WriterUnavailable);
+            return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+        }
+        let item_permit = match Arc::clone(&self.shared.item_capacity).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                let handle =
+                    self.ready_failure(metadata, ArtifactFailureCodeV3::ItemCapacityExhausted);
+                return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+            }
+        };
+        let disk_bytes = match gzip_worst_case_reservation(0) {
+            Some(bytes) => bytes,
+            None => {
+                let handle =
+                    self.ready_failure(metadata, ArtifactFailureCodeV3::DiskReserveExhausted);
+                return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+            }
+        };
+        let disk_reservation = match self.shared.try_reserve_stream_disk(disk_bytes) {
+            Ok(reservation) => reservation,
+            Err(code) => {
+                let handle = self.ready_failure(metadata, code);
+                return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
+            }
+        };
+        let ownership = ArtifactOwnershipGuard::new(
+            Arc::clone(&self.shared),
+            metadata.request_id.clone(),
+            metadata.artifact_kind,
+        );
+        let fallback = metadata.failed_manifest(ArtifactFailureCodeV3::WriterUnavailable);
+        let (completion, handle) =
+            ArtifactCaptureHandle::pending_owned(fallback, ownership.clone());
+        let core = Arc::new(ArtifactStreamCore::new(
+            metadata,
+            Arc::clone(&self.shared),
+            completion,
+            ownership,
+            disk_reservation,
+        ));
+        self.shared.mark_stream_started();
+        {
+            let mut cores = self
+                .stream_cores
+                .lock()
+                .expect("Artifact stream registry mutex poisoned");
+            cores.retain(|core| core.strong_count() > 0);
+            cores.push(Arc::downgrade(&core));
+        }
+
+        let (successor, predecessor) = oneshot::channel();
+        let command = ArtifactStreamCommand {
+            core: Arc::clone(&core),
+            operation: ArtifactStreamOperation::Start,
+            predecessor: None,
+            _sequence_completion: StreamSequenceCompletion::new(successor),
+            _queue: StreamQueueReservation::operation(Arc::clone(&self.shared), item_permit),
+            _plaintext_reservation: None,
+            deadline: None,
+        };
+        match sender.try_send(ArtifactWriterCommand::Stream(command)) {
+            Ok(()) => {
+                let backend = ActiveArtifactStreamSession {
+                    sender,
+                    core,
+                    predecessor: Some(predecessor),
+                    accepted_plaintext_bytes: 0,
+                    degradation: None,
+                    completion_timeout: self.completion_timeout,
+                    force_shutdown: self.force_shutdown.clone(),
+                };
+                ArtifactStreamCapture::new(ArtifactStreamSession::active(backend), handle)
+            }
+            Err(error) => {
+                let code = match error {
+                    mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Stream(_)) => {
+                        ArtifactFailureCodeV3::WriterUnavailable
+                    }
+                    mpsc::error::TrySendError::Full(ArtifactWriterCommand::Stream(_)) => {
+                        ArtifactFailureCodeV3::ItemCapacityExhausted
+                    }
+                    mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Finite(_))
+                    | mpsc::error::TrySendError::Full(ArtifactWriterCommand::Finite(_)) => {
+                        unreachable!("stream submission must remain stream on send failure")
+                    }
+                };
+                core.complete_failed(code);
+                core.release_disk_lease();
+                ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle)
+            }
+        }
+    }
+
     fn ready_failure(
         &self,
         metadata: CaptureMetadata,
-        code: ArtifactFailureCodeV2,
+        code: ArtifactFailureCodeV3,
     ) -> ArtifactCaptureHandle {
         self.shared.record_failure(code);
         ArtifactCaptureHandle::ready(metadata.failed_manifest(code))
+    }
+
+    fn force_stream_sessions(&self, code: ArtifactFailureCodeV3) {
+        let mut cores = self
+            .stream_cores
+            .lock()
+            .expect("Artifact stream registry mutex poisoned");
+        for core in cores.iter().filter_map(Weak::upgrade) {
+            core.complete_failed(code);
+            core.release_disk_lease();
+        }
+        cores.clear();
     }
 }
 
@@ -296,20 +438,24 @@ impl ArtifactStore for ArtifactWriter {
     fn try_reserve_plaintext(
         &self,
         plaintext_bytes: usize,
-    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3> {
         ArtifactWriter::try_reserve_plaintext(self, plaintext_bytes)
     }
 
-    fn capture(&self, request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
+    fn capture(&self, request: ArtifactCaptureRequestV3) -> ArtifactCaptureHandle {
         self.capture_inner(request, None)
     }
 
     fn capture_with_plaintext_reservation(
         &self,
-        request: ArtifactCaptureRequestV2,
+        request: ArtifactCaptureRequestV3,
         reservation: ArtifactPlaintextReservation,
     ) -> ArtifactCaptureHandle {
         ArtifactWriter::capture_with_plaintext_reservation(self, request, reservation)
+    }
+
+    fn start_stream(&self, request: ArtifactStreamCaptureRequestV3) -> ArtifactStreamCapture {
+        self.start_stream_inner(request)
     }
 }
 
@@ -330,6 +476,7 @@ impl Drop for ArtifactWriter {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         self.force_shutdown.cancel();
+        self.force_stream_sessions(ArtifactFailureCodeV3::ShutdownInterrupted);
         self.blocking_executor.close();
     }
 }
@@ -424,7 +571,7 @@ async fn run_capacity_probe(
 }
 
 async fn run_dispatcher(
-    mut receiver: mpsc::Receiver<ArtifactSubmission>,
+    mut receiver: mpsc::Receiver<ArtifactWriterCommand>,
     worker_capacity: Arc<Semaphore>,
     blocking_executor: Arc<ArtifactBlockingExecutor>,
     force_shutdown: CancellationToken,
@@ -443,9 +590,11 @@ async fn run_dispatcher(
             biased;
             () = force_shutdown.cancelled() => {
                 receiver.close();
-                while let Ok(submission) = receiver.try_recv() {
-                    shared.record_failure(ArtifactFailureCodeV2::ShutdownInterrupted);
-                    submission.complete_failed(ArtifactFailureCodeV2::ShutdownInterrupted);
+                while let Ok(command) = receiver.try_recv() {
+                    command.complete_failed(
+                        ArtifactFailureCodeV3::ShutdownInterrupted,
+                        &shared,
+                    );
                 }
                 while tasks.join_next().await.is_some() {}
                 break;
@@ -455,29 +604,45 @@ async fn run_dispatcher(
                     shared.mark_degraded();
                 }
             }
-            submission = receiver.recv(), if intake_open => {
-                let Some(submission) = submission else {
+            command = receiver.recv(), if intake_open => {
+                let Some(command) = command else {
                     intake_open = false;
                     continue;
+                };
+                let submission = match command {
+                    ArtifactWriterCommand::Finite(submission) => submission,
+                    ArtifactWriterCommand::Stream(command) => {
+                        tasks.spawn(run_stream_command(
+                            command,
+                            Arc::clone(&worker_capacity),
+                            Arc::clone(&blocking_executor),
+                            Arc::clone(&shared),
+                            Arc::clone(&root),
+                            force_shutdown.clone(),
+                            #[cfg(test)]
+                            Arc::clone(&worker_hook),
+                        ));
+                        continue;
+                    }
                 };
                 let deadline = submission.deadline;
                 let permit = tokio::select! {
                     biased;
                     () = force_shutdown.cancelled() => {
-                        shared.record_failure(ArtifactFailureCodeV2::ShutdownInterrupted);
-                        submission.complete_failed(ArtifactFailureCodeV2::ShutdownInterrupted);
+                        shared.record_failure(ArtifactFailureCodeV3::ShutdownInterrupted);
+                        submission.complete_failed(ArtifactFailureCodeV3::ShutdownInterrupted);
                         continue;
                     }
                     () = tokio::time::sleep_until(deadline) => {
-                        shared.record_failure(ArtifactFailureCodeV2::CompletionTimeout);
-                        submission.complete_failed(ArtifactFailureCodeV2::CompletionTimeout);
+                        shared.record_failure(ArtifactFailureCodeV3::CompletionTimeout);
+                        submission.complete_failed(ArtifactFailureCodeV3::CompletionTimeout);
                         continue;
                     }
                     permit = Arc::clone(&worker_capacity).acquire_owned() => permit,
                 };
                 let Ok(permit) = permit else {
-                    shared.record_failure(ArtifactFailureCodeV2::WriterUnavailable);
-                    submission.complete_failed(ArtifactFailureCodeV2::WriterUnavailable);
+                    shared.record_failure(ArtifactFailureCodeV3::WriterUnavailable);
+                    submission.complete_failed(ArtifactFailureCodeV3::WriterUnavailable);
                     continue;
                 };
                 tasks.spawn(run_submission(
@@ -530,15 +695,15 @@ async fn run_submission(
     });
 
     let Ok(mut worker) = worker else {
-        shared.record_failure(ArtifactFailureCodeV2::WriterUnavailable);
+        shared.record_failure(ArtifactFailureCodeV3::WriterUnavailable);
         shared.mark_degraded();
         let _ =
-            completion.complete(metadata.failed_manifest(ArtifactFailureCodeV2::WriterUnavailable));
+            completion.complete(metadata.failed_manifest(ArtifactFailureCodeV3::WriterUnavailable));
         return;
     };
 
     enum CompletionResult {
-        Worker(Result<LocalArtifactWriteSuccess, ArtifactFailureCodeV2>),
+        Worker(Result<LocalArtifactWriteSuccess, ArtifactFailureCodeV3>),
         WorkerPanicked,
         Timeout,
         Shutdown,
@@ -564,21 +729,266 @@ async fn run_submission(
             metadata.failed_manifest(code)
         }
         CompletionResult::WorkerPanicked => {
-            shared.record_failure(ArtifactFailureCodeV2::WriterUnavailable);
+            shared.record_failure(ArtifactFailureCodeV3::WriterUnavailable);
             shared.mark_degraded();
-            metadata.failed_manifest(ArtifactFailureCodeV2::WriterUnavailable)
+            metadata.failed_manifest(ArtifactFailureCodeV3::WriterUnavailable)
         }
         CompletionResult::Timeout => {
-            shared.record_failure(ArtifactFailureCodeV2::CompletionTimeout);
+            shared.record_failure(ArtifactFailureCodeV3::CompletionTimeout);
             shared.mark_degraded();
-            metadata.failed_manifest(ArtifactFailureCodeV2::CompletionTimeout)
+            metadata.failed_manifest(ArtifactFailureCodeV3::CompletionTimeout)
         }
         CompletionResult::Shutdown => {
-            shared.record_failure(ArtifactFailureCodeV2::ShutdownInterrupted);
-            metadata.failed_manifest(ArtifactFailureCodeV2::ShutdownInterrupted)
+            shared.record_failure(ArtifactFailureCodeV3::ShutdownInterrupted);
+            metadata.failed_manifest(ArtifactFailureCodeV3::ShutdownInterrupted)
         }
     };
     let _ = completion.complete(manifest);
+}
+
+async fn run_stream_command(
+    mut command: ArtifactStreamCommand,
+    worker_capacity: Arc<Semaphore>,
+    blocking_executor: Arc<ArtifactBlockingExecutor>,
+    shared: Arc<ArtifactWriterShared>,
+    root: Arc<LocalArtifactRoot>,
+    force_shutdown: CancellationToken,
+    #[cfg(test)] worker_hook: Arc<dyn ArtifactWorkerHook>,
+) {
+    enum AwaitResult<T> {
+        Ready(T),
+        Timeout,
+        Shutdown,
+    }
+
+    let wait_for_turn = async {
+        if let Some(predecessor) = command.predecessor.take() {
+            let _ = predecessor.await;
+        }
+    };
+    let turn = match command.deadline {
+        Some(deadline) => tokio::select! {
+            biased;
+            () = force_shutdown.cancelled() => AwaitResult::Shutdown,
+            () = tokio::time::sleep_until(deadline) => AwaitResult::Timeout,
+            () = wait_for_turn => AwaitResult::Ready(()),
+        },
+        None => tokio::select! {
+            biased;
+            () = force_shutdown.cancelled() => AwaitResult::Shutdown,
+            () = wait_for_turn => AwaitResult::Ready(()),
+        },
+    };
+    match turn {
+        AwaitResult::Ready(()) => {}
+        AwaitResult::Timeout => {
+            command
+                .core
+                .complete_failed(ArtifactFailureCodeV3::CompletionTimeout);
+            return;
+        }
+        AwaitResult::Shutdown => {
+            command
+                .core
+                .complete_failed(ArtifactFailureCodeV3::ShutdownInterrupted);
+            return;
+        }
+    }
+
+    let acquire = Arc::clone(&worker_capacity).acquire_owned();
+    let permit = match command.deadline {
+        Some(deadline) => tokio::select! {
+            biased;
+            () = force_shutdown.cancelled() => AwaitResult::Shutdown,
+            () = tokio::time::sleep_until(deadline) => AwaitResult::Timeout,
+            permit = acquire => AwaitResult::Ready(permit),
+        },
+        None => tokio::select! {
+            biased;
+            () = force_shutdown.cancelled() => AwaitResult::Shutdown,
+            permit = acquire => AwaitResult::Ready(permit),
+        },
+    };
+    let permit = match permit {
+        AwaitResult::Ready(Ok(permit)) => permit,
+        AwaitResult::Ready(Err(_)) => {
+            command
+                .core
+                .complete_failed(ArtifactFailureCodeV3::WriterUnavailable);
+            return;
+        }
+        AwaitResult::Timeout => {
+            command
+                .core
+                .complete_failed(ArtifactFailureCodeV3::CompletionTimeout);
+            return;
+        }
+        AwaitResult::Shutdown => {
+            command
+                .core
+                .complete_failed(ArtifactFailureCodeV3::ShutdownInterrupted);
+            return;
+        }
+    };
+
+    let operation = command.operation;
+    let terminal = operation.is_terminal();
+    let stream_disk = if terminal {
+        command.core.take_disk_lease()
+    } else {
+        command.core.disk_lease()
+    };
+    let core = Arc::clone(&command.core);
+    let plaintext_reservation = command._plaintext_reservation.take();
+    drop(command._queue);
+    let in_flight = InFlightReservation::new(Arc::clone(&shared));
+    let worker_core = Arc::clone(&core);
+    let worker_shared = Arc::clone(&shared);
+    #[cfg(test)]
+    let operation_kind = operation.kind();
+    let worker = blocking_executor.submit(move || {
+        let _worker_permit = permit;
+        let _plaintext_reservation = plaintext_reservation;
+        let _stream_disk = stream_disk;
+        let _in_flight = in_flight;
+        #[cfg(test)]
+        {
+            worker_hook.before_execute();
+            if let Some(code) = worker_hook.stream_failure(operation_kind) {
+                return Err(code);
+            }
+        }
+        execute_blocking_stream_operation(root, worker_shared, worker_core, operation)
+    });
+    let Ok(mut worker) = worker else {
+        shared.mark_degraded();
+        core.complete_failed(ArtifactFailureCodeV3::WriterUnavailable);
+        return;
+    };
+
+    enum WorkerResult {
+        Completed(Result<Option<ArtifactInitialManifestV3>, ArtifactFailureCodeV3>),
+        Panicked,
+        Timeout,
+        Shutdown,
+    }
+    let result = match command.deadline {
+        Some(deadline) => tokio::select! {
+            biased;
+            () = force_shutdown.cancelled() => WorkerResult::Shutdown,
+            () = tokio::time::sleep_until(deadline) => WorkerResult::Timeout,
+            result = &mut worker => match result {
+                Ok(Ok(result)) => WorkerResult::Completed(result),
+                Ok(Err(_)) | Err(_) => WorkerResult::Panicked,
+            },
+        },
+        None => tokio::select! {
+            biased;
+            () = force_shutdown.cancelled() => WorkerResult::Shutdown,
+            result = &mut worker => match result {
+                Ok(Ok(result)) => WorkerResult::Completed(result),
+                Ok(Err(_)) | Err(_) => WorkerResult::Panicked,
+            },
+        },
+    };
+    match result {
+        WorkerResult::Completed(Ok(Some(manifest))) => core.complete_manifest(manifest),
+        WorkerResult::Completed(Ok(None)) => {}
+        WorkerResult::Completed(Err(code)) => core.complete_failed(code),
+        WorkerResult::Panicked => {
+            shared.mark_degraded();
+            core.complete_failed(ArtifactFailureCodeV3::WriterUnavailable);
+        }
+        WorkerResult::Timeout => {
+            shared.mark_degraded();
+            core.complete_failed(ArtifactFailureCodeV3::CompletionTimeout);
+        }
+        WorkerResult::Shutdown => {
+            core.complete_failed(ArtifactFailureCodeV3::ShutdownInterrupted);
+        }
+    }
+}
+
+fn execute_blocking_stream_operation(
+    root: Arc<LocalArtifactRoot>,
+    shared: Arc<ArtifactWriterShared>,
+    core: Arc<ArtifactStreamCore>,
+    operation: ArtifactStreamOperation,
+) -> Result<Option<ArtifactInitialManifestV3>, ArtifactFailureCodeV3> {
+    let mut state = core
+        .worker_state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match operation {
+        ArtifactStreamOperation::Start => {
+            if !matches!(*state, ArtifactStreamWorkerState::Pending) {
+                return Err(ArtifactFailureCodeV3::WriterUnavailable);
+            }
+            let capacity = root.filesystem_capacity().map_err(|_| {
+                shared.mark_degraded();
+                ArtifactFailureCodeV3::WriterUnavailable
+            })?;
+            shared.validate_worker_probe(capacity)?;
+            let nonce = super::local::ArtifactStagingNonceV1::from_bytes(rand::rng().random());
+            let writer = root
+                .start_artifact_stream(
+                    core.metadata.request_id.clone(),
+                    core.metadata.artifact_kind,
+                    nonce,
+                )
+                .map_err(map_local_write_error)?;
+            *state = ArtifactStreamWorkerState::Active(writer);
+            Ok(None)
+        }
+        ArtifactStreamOperation::Append(batch) => {
+            let ArtifactStreamWorkerState::Active(writer) = &mut *state else {
+                return match *state {
+                    ArtifactStreamWorkerState::Failed(code) => Err(code),
+                    _ => Err(ArtifactFailureCodeV3::WriterUnavailable),
+                };
+            };
+            if let Err(error) = writer.append(&batch) {
+                let code = map_local_write_error(error);
+                let previous =
+                    std::mem::replace(&mut *state, ArtifactStreamWorkerState::Failed(code));
+                if let ArtifactStreamWorkerState::Active(writer) = previous {
+                    let _ = writer.abort(&root);
+                }
+                return Err(code);
+            }
+            Ok(None)
+        }
+        ArtifactStreamOperation::Finish(outcome) => {
+            let previous = std::mem::replace(&mut *state, ArtifactStreamWorkerState::Finalized);
+            match previous {
+                ArtifactStreamWorkerState::Active(writer) => {
+                    let (success, original_size_bytes) =
+                        writer.finalize(&root).map_err(map_local_write_error)?;
+                    let manifest = match outcome {
+                        ArtifactStreamFinalOutcomeV3::Complete => core
+                            .metadata
+                            .complete_stream_manifest(success, original_size_bytes),
+                        ArtifactStreamFinalOutcomeV3::Partial(reason) => core
+                            .metadata
+                            .partial_stream_manifest(success, original_size_bytes, reason),
+                    };
+                    Ok(Some(manifest))
+                }
+                ArtifactStreamWorkerState::Failed(code) => Err(code),
+                ArtifactStreamWorkerState::Pending | ArtifactStreamWorkerState::Finalized => {
+                    Err(ArtifactFailureCodeV3::WriterUnavailable)
+                }
+            }
+        }
+        ArtifactStreamOperation::Abort(code) => {
+            let previous = std::mem::replace(&mut *state, ArtifactStreamWorkerState::Finalized);
+            if let ArtifactStreamWorkerState::Active(writer) = previous {
+                let _ = writer.abort(&root);
+            }
+            core.complete_aborted(code);
+            Ok(None)
+        }
+    }
 }
 
 fn execute_blocking_write(
@@ -586,10 +996,10 @@ fn execute_blocking_write(
     shared: Arc<ArtifactWriterShared>,
     metadata: CaptureMetadata,
     body: Bytes,
-) -> Result<LocalArtifactWriteSuccess, ArtifactFailureCodeV2> {
+) -> Result<LocalArtifactWriteSuccess, ArtifactFailureCodeV3> {
     let capacity = root.filesystem_capacity().map_err(|_| {
         shared.mark_degraded();
-        ArtifactFailureCodeV2::WriterUnavailable
+        ArtifactFailureCodeV3::WriterUnavailable
     })?;
     shared.validate_worker_probe(capacity)?;
     let nonce = super::local::ArtifactStagingNonceV1::from_bytes(rand::rng().random());
@@ -597,37 +1007,37 @@ fn execute_blocking_write(
         .map_err(map_local_write_error)
 }
 
-fn map_local_write_error(error: LocalArtifactWriteError) -> ArtifactFailureCodeV2 {
+fn map_local_write_error(error: LocalArtifactWriteError) -> ArtifactFailureCodeV3 {
     match error {
-        LocalArtifactWriteError::Compression => ArtifactFailureCodeV2::CompressionFailed,
-        LocalArtifactWriteError::ObjectConflict => ArtifactFailureCodeV2::ObjectConflict,
+        LocalArtifactWriteError::Compression => ArtifactFailureCodeV3::CompressionFailed,
+        LocalArtifactWriteError::ObjectConflict => ArtifactFailureCodeV3::ObjectConflict,
         LocalArtifactWriteError::Finalize(_)
         | LocalArtifactWriteError::InspectExisting(_)
         | LocalArtifactWriteError::InspectExistingIo { .. }
         | LocalArtifactWriteError::InspectExistingChanged => {
-            ArtifactFailureCodeV2::ObjectFinalizeFailed
+            ArtifactFailureCodeV3::ObjectFinalizeFailed
         }
         LocalArtifactWriteError::Create(_)
         | LocalArtifactWriteError::Write
         | LocalArtifactWriteError::SyncFile(_)
-        | LocalArtifactWriteError::SizeOverflow => ArtifactFailureCodeV2::ObjectWriteFailed,
+        | LocalArtifactWriteError::SizeOverflow => ArtifactFailureCodeV3::ObjectWriteFailed,
         #[cfg(test)]
-        LocalArtifactWriteError::Injected { .. } => ArtifactFailureCodeV2::ObjectWriteFailed,
+        LocalArtifactWriteError::Injected { .. } => ArtifactFailureCodeV3::ObjectWriteFailed,
     }
 }
 
 #[derive(Clone)]
 struct CaptureMetadata {
     request_id: RequestRecordId,
-    artifact_kind: super::ArtifactKindV2,
-    content_type: super::ArtifactContentTypeV2,
-    content_encoding: super::ArtifactContentEncodingV2,
+    artifact_kind: super::ArtifactKindV3,
+    content_type: super::ArtifactContentTypeV3,
+    content_encoding: super::ArtifactContentEncodingV3,
     original_size_bytes: i64,
     captured_at: i64,
 }
 
 impl CaptureMetadata {
-    fn from_parts(parts: &ArtifactCaptureRequestPartsV2) -> Self {
+    fn from_parts(parts: &ArtifactCaptureRequestPartsV3) -> Self {
         Self {
             request_id: parts.request_id.clone(),
             artifact_kind: parts.artifact_kind,
@@ -638,26 +1048,61 @@ impl CaptureMetadata {
         }
     }
 
-    fn failed_manifest(&self, failure_code: ArtifactFailureCodeV2) -> ArtifactInitialManifestV2 {
-        ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
+    fn from_stream_parts(parts: &ArtifactStreamCaptureRequestPartsV3) -> Self {
+        Self {
+            request_id: parts.request_id.clone(),
+            artifact_kind: parts.artifact_kind,
+            content_type: parts.content_type,
+            content_encoding: parts.content_encoding,
+            original_size_bytes: 0,
+            captured_at: parts.captured_at,
+        }
+    }
+
+    fn failed_manifest(&self, failure_code: ArtifactFailureCodeV3) -> ArtifactInitialManifestV3 {
+        self.failed_stream_manifest(failure_code, self.original_size_bytes)
+    }
+
+    fn failed_stream_manifest(
+        &self,
+        failure_code: ArtifactFailureCodeV3,
+        original_size_bytes: i64,
+    ) -> ArtifactInitialManifestV3 {
+        self.failed_manifest_with_original_size(failure_code, Some(original_size_bytes))
+    }
+
+    fn failed_manifest_with_original_size(
+        &self,
+        failure_code: ArtifactFailureCodeV3,
+        original_size_bytes: Option<i64>,
+    ) -> ArtifactInitialManifestV3 {
+        ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
             request_id: self.request_id.clone(),
             artifact_kind: self.artifact_kind,
             failure_code,
             content_type: self.content_type,
             content_encoding: self.content_encoding,
-            original_size_bytes: Some(self.original_size_bytes),
+            original_size_bytes,
             captured_at: self.captured_at,
         })
         .expect("validated capture metadata must create a failed Artifact manifest")
     }
 
-    fn complete_manifest(&self, success: LocalArtifactWriteSuccess) -> ArtifactInitialManifestV2 {
-        ArtifactInitialManifestV2::try_complete(CompleteArtifactManifestInputV2 {
+    fn complete_manifest(&self, success: LocalArtifactWriteSuccess) -> ArtifactInitialManifestV3 {
+        self.complete_stream_manifest(success, self.original_size_bytes)
+    }
+
+    fn complete_stream_manifest(
+        &self,
+        success: LocalArtifactWriteSuccess,
+        original_size_bytes: i64,
+    ) -> ArtifactInitialManifestV3 {
+        ArtifactInitialManifestV3::try_complete(CompleteArtifactManifestInputV3 {
             request_id: self.request_id.clone(),
             artifact_kind: self.artifact_kind,
             content_type: self.content_type,
             content_encoding: self.content_encoding,
-            original_size_bytes: self.original_size_bytes,
+            original_size_bytes,
             stored_size_bytes: success.stored_size_bytes,
             content_sha256: success.content_sha256,
             object_sha256: success.object_sha256,
@@ -665,6 +1110,45 @@ impl CaptureMetadata {
             captured_at: self.captured_at,
         })
         .expect("validated Local write result must create a complete Artifact manifest")
+    }
+
+    fn partial_stream_manifest(
+        &self,
+        success: LocalArtifactWriteSuccess,
+        original_size_bytes: i64,
+        partial_reason: ArtifactPartialReasonV3,
+    ) -> ArtifactInitialManifestV3 {
+        ArtifactInitialManifestV3::try_partial(PartialArtifactManifestInputV3 {
+            request_id: self.request_id.clone(),
+            artifact_kind: self.artifact_kind,
+            partial_reason,
+            content_type: self.content_type,
+            content_encoding: self.content_encoding,
+            original_size_bytes,
+            stored_size_bytes: success.stored_size_bytes,
+            content_sha256: success.content_sha256,
+            object_sha256: success.object_sha256,
+            object_key: success.final_key.object_key().clone(),
+            captured_at: self.captured_at,
+        })
+        .expect("validated Local stream result must create a partial Artifact manifest")
+    }
+}
+
+enum ArtifactWriterCommand {
+    Finite(ArtifactSubmission),
+    Stream(ArtifactStreamCommand),
+}
+
+impl ArtifactWriterCommand {
+    fn complete_failed(self, code: ArtifactFailureCodeV3, shared: &ArtifactWriterShared) {
+        match self {
+            Self::Finite(submission) => {
+                shared.record_failure(code);
+                submission.complete_failed(code);
+            }
+            Self::Stream(command) => command.core.complete_failed(code),
+        }
     }
 }
 
@@ -679,20 +1163,500 @@ struct ArtifactSubmission {
     _queue: QueueReservation,
 }
 
+struct ArtifactStreamCommand {
+    core: Arc<ArtifactStreamCore>,
+    operation: ArtifactStreamOperation,
+    predecessor: Option<oneshot::Receiver<()>>,
+    _sequence_completion: StreamSequenceCompletion,
+    _queue: StreamQueueReservation,
+    _plaintext_reservation: Option<ArtifactPlaintextTransfer>,
+    deadline: Option<tokio::time::Instant>,
+}
+
+enum ArtifactStreamOperation {
+    Start,
+    Append(Bytes),
+    Finish(ArtifactStreamFinalOutcomeV3),
+    Abort(ArtifactFailureCodeV3),
+}
+
+impl ArtifactStreamOperation {
+    const fn is_terminal(&self) -> bool {
+        matches!(self, Self::Finish(_) | Self::Abort(_))
+    }
+
+    #[cfg(test)]
+    const fn kind(&self) -> ArtifactStreamOperationKind {
+        match self {
+            Self::Start => ArtifactStreamOperationKind::Start,
+            Self::Append(_) => ArtifactStreamOperationKind::Append,
+            Self::Finish(_) => ArtifactStreamOperationKind::Finish,
+            Self::Abort(_) => ArtifactStreamOperationKind::Abort,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArtifactStreamOperationKind {
+    Start,
+    Append,
+    Finish,
+    Abort,
+}
+
+struct StreamSequenceCompletion(Option<oneshot::Sender<()>>);
+
+impl StreamSequenceCompletion {
+    const fn new(sender: oneshot::Sender<()>) -> Self {
+        Self(Some(sender))
+    }
+}
+
+impl Drop for StreamSequenceCompletion {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.send(());
+        }
+    }
+}
+
+enum ArtifactStreamWorkerState {
+    Pending,
+    Active(LocalArtifactStreamWriter),
+    Failed(ArtifactFailureCodeV3),
+    Finalized,
+}
+
+struct ArtifactStreamDiskLease {
+    reservation: Mutex<ArtifactDiskReservation>,
+}
+
+impl ArtifactStreamDiskLease {
+    fn grow_to(&self, target_bytes: u64) -> Result<(), ArtifactFailureCodeV3> {
+        self.reservation
+            .lock()
+            .expect("Artifact stream disk reservation mutex poisoned")
+            .grow_to(target_bytes)
+    }
+
+    fn shrink_to(&self, target_bytes: u64) {
+        self.reservation
+            .lock()
+            .expect("Artifact stream disk reservation mutex poisoned")
+            .shrink_to(target_bytes);
+    }
+}
+
+struct ArtifactStreamCore {
+    metadata: CaptureMetadata,
+    shared: Arc<ArtifactWriterShared>,
+    worker_state: Arc<Mutex<ArtifactStreamWorkerState>>,
+    completion: Mutex<Option<ArtifactCaptureCompletion>>,
+    disk_lease: Mutex<Option<Arc<ArtifactStreamDiskLease>>>,
+    _ownership: ArtifactOwnershipGuard,
+    accepted_plaintext_bytes: AtomicU64,
+    terminal: AtomicBool,
+}
+
+impl ArtifactStreamCore {
+    fn new(
+        metadata: CaptureMetadata,
+        shared: Arc<ArtifactWriterShared>,
+        completion: ArtifactCaptureCompletion,
+        ownership: ArtifactOwnershipGuard,
+        disk_reservation: ArtifactDiskReservation,
+    ) -> Self {
+        Self {
+            metadata,
+            shared,
+            worker_state: Arc::new(Mutex::new(ArtifactStreamWorkerState::Pending)),
+            completion: Mutex::new(Some(completion)),
+            disk_lease: Mutex::new(Some(Arc::new(ArtifactStreamDiskLease {
+                reservation: Mutex::new(disk_reservation),
+            }))),
+            _ownership: ownership,
+            accepted_plaintext_bytes: AtomicU64::new(0),
+            terminal: AtomicBool::new(false),
+        }
+    }
+
+    fn disk_lease(&self) -> Option<Arc<ArtifactStreamDiskLease>> {
+        self.disk_lease
+            .lock()
+            .expect("Artifact stream disk lease mutex poisoned")
+            .as_ref()
+            .map(Arc::clone)
+    }
+
+    fn take_disk_lease(&self) -> Option<Arc<ArtifactStreamDiskLease>> {
+        self.disk_lease
+            .lock()
+            .expect("Artifact stream disk lease mutex poisoned")
+            .take()
+    }
+
+    fn release_disk_lease(&self) {
+        self.take_disk_lease();
+    }
+
+    fn grow_disk_to(&self, target_bytes: u64) -> Result<(), ArtifactFailureCodeV3> {
+        self.disk_lease()
+            .ok_or(ArtifactFailureCodeV3::WriterUnavailable)?
+            .grow_to(target_bytes)
+    }
+
+    fn shrink_disk_to(&self, target_bytes: u64) {
+        if let Some(lease) = self.disk_lease() {
+            lease.shrink_to(target_bytes);
+        }
+    }
+
+    fn set_accepted_plaintext_bytes(&self, bytes: usize) {
+        self.accepted_plaintext_bytes
+            .store(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Release);
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.terminal.load(Ordering::Acquire)
+    }
+
+    fn complete_failed(&self, code: ArtifactFailureCodeV3) {
+        let original_size_bytes =
+            i64::try_from(self.accepted_plaintext_bytes.load(Ordering::Acquire))
+                .unwrap_or(i64::MAX);
+        self.complete_manifest(
+            self.metadata
+                .failed_stream_manifest(code, original_size_bytes),
+        );
+    }
+
+    fn complete_aborted(&self, code: ArtifactFailureCodeV3) {
+        let original_size_bytes =
+            i64::try_from(self.accepted_plaintext_bytes.load(Ordering::Acquire))
+                .unwrap_or(i64::MAX);
+        self.complete_manifest_inner(
+            self.metadata
+                .failed_stream_manifest(code, original_size_bytes),
+            false,
+        );
+    }
+
+    fn complete_manifest(&self, manifest: ArtifactInitialManifestV3) {
+        self.complete_manifest_inner(manifest, true);
+    }
+
+    fn complete_manifest_inner(
+        &self,
+        manifest: ArtifactInitialManifestV3,
+        degrade_storage_failure: bool,
+    ) {
+        let completion = self
+            .completion
+            .lock()
+            .expect("Artifact stream completion mutex poisoned")
+            .take();
+        let Some(completion) = completion else {
+            return;
+        };
+        if self.terminal.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.release_disk_lease();
+        if let Some(code) = manifest.failure_code() {
+            if degrade_storage_failure {
+                self.shared.record_failure(code);
+            } else {
+                self.shared.record_non_degrading_failure(code);
+            }
+        }
+        self.shared.record_stream_outcome(&manifest);
+        self.shared.release_stream_active();
+        let _ = completion.complete(manifest);
+    }
+}
+
+struct ActiveArtifactStreamSession {
+    sender: mpsc::Sender<ArtifactWriterCommand>,
+    core: Arc<ArtifactStreamCore>,
+    predecessor: Option<oneshot::Receiver<()>>,
+    accepted_plaintext_bytes: usize,
+    degradation: Option<ArtifactStreamAppendErrorV3>,
+    completion_timeout: Duration,
+    force_shutdown: CancellationToken,
+}
+
+impl ActiveArtifactStreamSession {
+    fn degrade(
+        &mut self,
+        partial_reason: ArtifactPartialReasonV3,
+        failure_code: ArtifactFailureCodeV3,
+    ) -> ArtifactStreamAppendErrorV3 {
+        if let Some(error) = self.degradation {
+            return error;
+        }
+        let error = ArtifactStreamAppendErrorV3::new(partial_reason, failure_code);
+        self.core.shared.record_failure(failure_code);
+        self.degradation = Some(error);
+        error
+    }
+
+    fn schedule_terminal(self, requested_outcome: ArtifactStreamFinalOutcomeV3) {
+        let outcome = self.degradation.map_or(requested_outcome, |error| {
+            ArtifactStreamFinalOutcomeV3::Partial(error.partial_reason())
+        });
+        self.spawn_terminal(ArtifactStreamOperation::Finish(outcome));
+    }
+
+    fn schedule_abort(self) {
+        self.spawn_terminal(ArtifactStreamOperation::Abort(
+            ArtifactFailureCodeV3::WriterUnavailable,
+        ));
+    }
+
+    fn spawn_terminal(mut self, operation: ArtifactStreamOperation) {
+        let deadline = tokio::time::Instant::now() + self.completion_timeout;
+        let sender = self.sender.clone();
+        let shared = Arc::clone(&self.core.shared);
+        let core = Arc::clone(&self.core);
+        let predecessor = self.predecessor.take();
+        let force_shutdown = self.force_shutdown.clone();
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            core.complete_failed(ArtifactFailureCodeV3::WriterUnavailable);
+            core.release_disk_lease();
+            return;
+        };
+        runtime.spawn(async move {
+            let permit = tokio::select! {
+                biased;
+                () = force_shutdown.cancelled() => {
+                    core.complete_failed(ArtifactFailureCodeV3::ShutdownInterrupted);
+                    return;
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    core.complete_failed(ArtifactFailureCodeV3::CompletionTimeout);
+                    return;
+                }
+                permit = Arc::clone(&shared.item_capacity).acquire_owned() => permit,
+            };
+            let Ok(permit) = permit else {
+                core.complete_failed(ArtifactFailureCodeV3::WriterUnavailable);
+                return;
+            };
+            let (successor, _tail) = oneshot::channel();
+            let command = ArtifactStreamCommand {
+                core: Arc::clone(&core),
+                operation,
+                predecessor,
+                _sequence_completion: StreamSequenceCompletion::new(successor),
+                _queue: StreamQueueReservation::operation(Arc::clone(&shared), permit),
+                _plaintext_reservation: None,
+                deadline: Some(deadline),
+            };
+            if sender
+                .send(ArtifactWriterCommand::Stream(command))
+                .await
+                .is_err()
+            {
+                core.complete_failed(if force_shutdown.is_cancelled() {
+                    ArtifactFailureCodeV3::ShutdownInterrupted
+                } else {
+                    ArtifactFailureCodeV3::WriterUnavailable
+                });
+            }
+        });
+    }
+}
+
+impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
+    fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendErrorV3> {
+        if let Some(error) = self.degradation {
+            return Err(error);
+        }
+        if self.core.is_terminal() {
+            let error = ArtifactStreamAppendErrorV3::new(
+                ArtifactPartialReasonV3::CaptureStorageInterrupted,
+                ArtifactFailureCodeV3::WriterUnavailable,
+            );
+            self.degradation = Some(error);
+            return Err(error);
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        if self.force_shutdown.is_cancelled() {
+            return Err(self.degrade(
+                ArtifactPartialReasonV3::ShutdownInterrupted,
+                ArtifactFailureCodeV3::ShutdownInterrupted,
+            ));
+        }
+        let item_permit = Arc::clone(&self.core.shared.item_capacity)
+            .try_acquire_owned()
+            .map_err(|_| {
+                self.degrade(
+                    ArtifactPartialReasonV3::CaptureCapacityExhausted,
+                    ArtifactFailureCodeV3::ItemCapacityExhausted,
+                )
+            })?;
+        let mut plaintext = self
+            .core
+            .shared
+            .try_reserve_plaintext(batch.len())
+            .map_err(|code| {
+                let reason = if code == ArtifactFailureCodeV3::ByteCapacityExhausted {
+                    ArtifactPartialReasonV3::CaptureCapacityExhausted
+                } else {
+                    ArtifactPartialReasonV3::CaptureStorageInterrupted
+                };
+                self.degrade(reason, code)
+            })?;
+        let plaintext = plaintext.transfer_to(&self.core.shared).map_err(|_| {
+            self.degrade(
+                ArtifactPartialReasonV3::CaptureStorageInterrupted,
+                ArtifactFailureCodeV3::WriterUnavailable,
+            )
+        })?;
+        let previous_disk =
+            gzip_worst_case_reservation(self.accepted_plaintext_bytes).ok_or_else(|| {
+                self.degrade(
+                    ArtifactPartialReasonV3::CaptureStorageInterrupted,
+                    ArtifactFailureCodeV3::DiskReserveExhausted,
+                )
+            })?;
+        let accepted_plaintext_bytes = self
+            .accepted_plaintext_bytes
+            .checked_add(batch.len())
+            .ok_or_else(|| {
+                self.degrade(
+                    ArtifactPartialReasonV3::CaptureCapacityExhausted,
+                    ArtifactFailureCodeV3::ByteCapacityExhausted,
+                )
+            })?;
+        let target_disk =
+            gzip_worst_case_reservation(accepted_plaintext_bytes).ok_or_else(|| {
+                self.degrade(
+                    ArtifactPartialReasonV3::CaptureStorageInterrupted,
+                    ArtifactFailureCodeV3::DiskReserveExhausted,
+                )
+            })?;
+        self.core.grow_disk_to(target_disk).map_err(|code| {
+            self.degrade(ArtifactPartialReasonV3::CaptureStorageInterrupted, code)
+        })?;
+
+        let predecessor = self
+            .predecessor
+            .take()
+            .expect("active Artifact stream must keep a sequence predecessor");
+        let (successor, next_predecessor) = oneshot::channel();
+        let command = ArtifactStreamCommand {
+            core: Arc::clone(&self.core),
+            operation: ArtifactStreamOperation::Append(batch.clone()),
+            predecessor: Some(predecessor),
+            _sequence_completion: StreamSequenceCompletion::new(successor),
+            _queue: StreamQueueReservation::batch(
+                Arc::clone(&self.core.shared),
+                item_permit,
+                batch.len(),
+            ),
+            _plaintext_reservation: Some(plaintext),
+            deadline: None,
+        };
+        match self.sender.try_send(ArtifactWriterCommand::Stream(command)) {
+            Ok(()) => {
+                self.predecessor = Some(next_predecessor);
+                self.accepted_plaintext_bytes = accepted_plaintext_bytes;
+                self.core
+                    .set_accepted_plaintext_bytes(accepted_plaintext_bytes);
+                Ok(())
+            }
+            Err(error) => {
+                let (code, command) = match error {
+                    mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Stream(command)) => {
+                        (ArtifactFailureCodeV3::WriterUnavailable, command)
+                    }
+                    mpsc::error::TrySendError::Full(ArtifactWriterCommand::Stream(command)) => {
+                        (ArtifactFailureCodeV3::ItemCapacityExhausted, command)
+                    }
+                    mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Finite(_))
+                    | mpsc::error::TrySendError::Full(ArtifactWriterCommand::Finite(_)) => {
+                        unreachable!("stream append must remain stream on send failure")
+                    }
+                };
+                self.predecessor = command.predecessor;
+                self.core.shrink_disk_to(previous_disk);
+                let reason = if code == ArtifactFailureCodeV3::ItemCapacityExhausted {
+                    ArtifactPartialReasonV3::CaptureCapacityExhausted
+                } else {
+                    ArtifactPartialReasonV3::CaptureStorageInterrupted
+                };
+                Err(self.degrade(reason, code))
+            }
+        }
+    }
+
+    fn finish(self: Box<Self>, outcome: ArtifactStreamFinalOutcomeV3) {
+        (*self).schedule_terminal(outcome);
+    }
+
+    fn abort(self: Box<Self>) {
+        (*self).schedule_abort();
+    }
+}
+
+struct StreamQueueReservation {
+    shared: Arc<ArtifactWriterShared>,
+    _permit: OwnedSemaphorePermit,
+    batch_bytes: Option<usize>,
+}
+
+impl StreamQueueReservation {
+    fn operation(shared: Arc<ArtifactWriterShared>, permit: OwnedSemaphorePermit) -> Self {
+        shared.mark_queued();
+        Self {
+            shared,
+            _permit: permit,
+            batch_bytes: None,
+        }
+    }
+
+    fn batch(
+        shared: Arc<ArtifactWriterShared>,
+        permit: OwnedSemaphorePermit,
+        batch_bytes: usize,
+    ) -> Self {
+        shared.mark_queued();
+        shared.mark_stream_batch_queued(batch_bytes);
+        Self {
+            shared,
+            _permit: permit,
+            batch_bytes: Some(batch_bytes),
+        }
+    }
+}
+
+impl Drop for StreamQueueReservation {
+    fn drop(&mut self) {
+        if let Some(batch_bytes) = self.batch_bytes {
+            self.shared.release_stream_batch_queued(batch_bytes);
+        }
+        self.shared.release_queue();
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ArtifactOwnershipGuard(Arc<ArtifactOwnershipLease>);
 
 struct ArtifactOwnershipLease {
     shared: Arc<ArtifactWriterShared>,
     request_id: RequestRecordId,
-    artifact_kind: super::ArtifactKindV2,
+    artifact_kind: super::ArtifactKindV3,
 }
 
 impl ArtifactOwnershipGuard {
     fn new(
         shared: Arc<ArtifactWriterShared>,
         request_id: RequestRecordId,
-        artifact_kind: super::ArtifactKindV2,
+        artifact_kind: super::ArtifactKindV3,
     ) -> Self {
         shared.mark_artifact_owned(&request_id, artifact_kind);
         Self(Arc::new(ArtifactOwnershipLease {
@@ -705,7 +1669,7 @@ impl ArtifactOwnershipGuard {
     pub(crate) fn matches(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV2,
+        artifact_kind: super::ArtifactKindV3,
     ) -> bool {
         self.0.request_id == *request_id && self.0.artifact_kind == artifact_kind
     }
@@ -737,7 +1701,7 @@ impl Drop for ArtifactOwnershipLease {
 }
 
 impl ArtifactSubmission {
-    fn complete_failed(self, code: ArtifactFailureCodeV2) {
+    fn complete_failed(self, code: ArtifactFailureCodeV3) {
         let manifest = self.metadata.failed_manifest(code);
         let _ = self.completion.complete(manifest);
     }
@@ -855,11 +1819,33 @@ impl Drop for ArtifactPlaintextTransfer {
 struct ArtifactDiskReservation {
     shared: Arc<ArtifactWriterShared>,
     disk_bytes: u64,
+    stream: bool,
+}
+
+impl ArtifactDiskReservation {
+    fn grow_to(&mut self, target_bytes: u64) -> Result<(), ArtifactFailureCodeV3> {
+        if target_bytes <= self.disk_bytes {
+            return Ok(());
+        }
+        self.shared
+            .try_grow_disk(self.disk_bytes, target_bytes, self.stream)?;
+        self.disk_bytes = target_bytes;
+        Ok(())
+    }
+
+    fn shrink_to(&mut self, target_bytes: u64) {
+        if target_bytes >= self.disk_bytes {
+            return;
+        }
+        let released = self.disk_bytes - target_bytes;
+        self.shared.release_disk(released, self.stream);
+        self.disk_bytes = target_bytes;
+    }
 }
 
 impl Drop for ArtifactDiskReservation {
     fn drop(&mut self) {
-        self.shared.release_disk(self.disk_bytes);
+        self.shared.release_disk(self.disk_bytes, self.stream);
     }
 }
 
@@ -899,12 +1885,24 @@ struct ArtifactWriterRuntimeState {
     buffered_plaintext_high_water: usize,
     in_flight: usize,
     in_flight_high_water: usize,
-    owned_artifacts: HashMap<(RequestRecordId, super::ArtifactKindV2), usize>,
+    active_stream_sessions: usize,
+    active_stream_sessions_high_water: usize,
+    queued_stream_batches: usize,
+    queued_stream_batches_high_water: usize,
+    buffered_stream_batch_bytes: usize,
+    buffered_stream_batch_bytes_high_water: usize,
+    owned_artifacts: HashMap<(RequestRecordId, super::ArtifactKindV3), usize>,
     success_total: u64,
     failure_total: u64,
-    failures_by_reason: BTreeMap<ArtifactFailureCodeV2, u64>,
+    failures_by_reason: BTreeMap<ArtifactFailureCodeV3, u64>,
     disk_reserved_bytes: u64,
     disk_reserved_high_water: u64,
+    stream_disk_reserved_bytes: u64,
+    stream_disk_reserved_high_water: u64,
+    stream_complete_total: u64,
+    stream_partial_total: u64,
+    stream_failed_total: u64,
+    stream_partial_by_reason: BTreeMap<ArtifactPartialReasonV3, u64>,
     disk_free_threshold_bytes: u64,
     filesystem_capacity: Option<LocalFilesystemCapacity>,
     last_success_at: Option<i64>,
@@ -939,12 +1937,24 @@ impl ArtifactWriterShared {
                 buffered_plaintext_high_water: 0,
                 in_flight: 0,
                 in_flight_high_water: 0,
+                active_stream_sessions: 0,
+                active_stream_sessions_high_water: 0,
+                queued_stream_batches: 0,
+                queued_stream_batches_high_water: 0,
+                buffered_stream_batch_bytes: 0,
+                buffered_stream_batch_bytes_high_water: 0,
                 owned_artifacts: HashMap::new(),
                 success_total: 0,
                 failure_total: 0,
                 failures_by_reason: BTreeMap::new(),
                 disk_reserved_bytes: 0,
                 disk_reserved_high_water: 0,
+                stream_disk_reserved_bytes: 0,
+                stream_disk_reserved_high_water: 0,
+                stream_complete_total: 0,
+                stream_partial_total: 0,
+                stream_failed_total: 0,
+                stream_partial_by_reason: BTreeMap::new(),
                 disk_free_threshold_bytes: 0,
                 filesystem_capacity: None,
                 last_success_at: None,
@@ -1027,20 +2037,20 @@ impl ArtifactWriterShared {
     fn try_reserve_plaintext(
         self: &Arc<Self>,
         plaintext_bytes: usize,
-    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3> {
         let mut state = self
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
         if !state.accepting {
-            return Err(ArtifactFailureCodeV2::WriterUnavailable);
+            return Err(ArtifactFailureCodeV3::WriterUnavailable);
         }
         let buffered = state
             .buffered_plaintext_bytes
             .checked_add(plaintext_bytes)
-            .ok_or(ArtifactFailureCodeV2::ByteCapacityExhausted)?;
+            .ok_or(ArtifactFailureCodeV3::ByteCapacityExhausted)?;
         if buffered > self.max_buffered_plaintext_bytes {
-            return Err(ArtifactFailureCodeV2::ByteCapacityExhausted);
+            return Err(ArtifactFailureCodeV3::ByteCapacityExhausted);
         }
         state.buffered_plaintext_bytes = buffered;
         state.buffered_plaintext_high_water = state.buffered_plaintext_high_water.max(buffered);
@@ -1053,40 +2063,109 @@ impl ArtifactWriterShared {
     fn try_reserve_disk(
         self: &Arc<Self>,
         disk_bytes: u64,
-    ) -> Result<ArtifactDiskReservation, ArtifactFailureCodeV2> {
+    ) -> Result<ArtifactDiskReservation, ArtifactFailureCodeV3> {
+        self.try_reserve_disk_inner(disk_bytes, false)
+    }
+
+    fn try_reserve_stream_disk(
+        self: &Arc<Self>,
+        disk_bytes: u64,
+    ) -> Result<ArtifactDiskReservation, ArtifactFailureCodeV3> {
+        self.try_reserve_disk_inner(disk_bytes, true)
+    }
+
+    fn try_reserve_disk_inner(
+        self: &Arc<Self>,
+        disk_bytes: u64,
+        stream: bool,
+    ) -> Result<ArtifactDiskReservation, ArtifactFailureCodeV3> {
         let mut state = self
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
         if !state.accepting {
-            return Err(ArtifactFailureCodeV2::WriterUnavailable);
+            return Err(ArtifactFailureCodeV3::WriterUnavailable);
         }
         let reserved = state
             .disk_reserved_bytes
             .checked_add(disk_bytes)
-            .ok_or(ArtifactFailureCodeV2::DiskReserveExhausted)?;
+            .ok_or(ArtifactFailureCodeV3::DiskReserveExhausted)?;
         let capacity = state
             .filesystem_capacity
-            .ok_or(ArtifactFailureCodeV2::WriterUnavailable)?;
+            .ok_or(ArtifactFailureCodeV3::WriterUnavailable)?;
         if capacity
             .free_bytes
             .checked_sub(reserved)
             .is_none_or(|remaining| remaining < state.disk_free_threshold_bytes)
         {
-            return Err(ArtifactFailureCodeV2::DiskReserveExhausted);
+            return Err(ArtifactFailureCodeV3::DiskReserveExhausted);
         }
         state.disk_reserved_bytes = reserved;
         state.disk_reserved_high_water = state.disk_reserved_high_water.max(reserved);
+        if stream {
+            state.stream_disk_reserved_bytes = state
+                .stream_disk_reserved_bytes
+                .checked_add(disk_bytes)
+                .ok_or(ArtifactFailureCodeV3::DiskReserveExhausted)?;
+            state.stream_disk_reserved_high_water = state
+                .stream_disk_reserved_high_water
+                .max(state.stream_disk_reserved_bytes);
+        }
         Ok(ArtifactDiskReservation {
             shared: Arc::clone(self),
             disk_bytes,
+            stream,
         })
+    }
+
+    fn try_grow_disk(
+        &self,
+        current_bytes: u64,
+        target_bytes: u64,
+        stream: bool,
+    ) -> Result<(), ArtifactFailureCodeV3> {
+        let growth = target_bytes
+            .checked_sub(current_bytes)
+            .ok_or(ArtifactFailureCodeV3::DiskReserveExhausted)?;
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
+        if !state.accepting {
+            return Err(ArtifactFailureCodeV3::WriterUnavailable);
+        }
+        let reserved = state
+            .disk_reserved_bytes
+            .checked_add(growth)
+            .ok_or(ArtifactFailureCodeV3::DiskReserveExhausted)?;
+        let capacity = state
+            .filesystem_capacity
+            .ok_or(ArtifactFailureCodeV3::WriterUnavailable)?;
+        if capacity
+            .free_bytes
+            .checked_sub(reserved)
+            .is_none_or(|remaining| remaining < state.disk_free_threshold_bytes)
+        {
+            return Err(ArtifactFailureCodeV3::DiskReserveExhausted);
+        }
+        state.disk_reserved_bytes = reserved;
+        state.disk_reserved_high_water = state.disk_reserved_high_water.max(reserved);
+        if stream {
+            state.stream_disk_reserved_bytes = state
+                .stream_disk_reserved_bytes
+                .checked_add(growth)
+                .ok_or(ArtifactFailureCodeV3::DiskReserveExhausted)?;
+            state.stream_disk_reserved_high_water = state
+                .stream_disk_reserved_high_water
+                .max(state.stream_disk_reserved_bytes);
+        }
+        Ok(())
     }
 
     fn validate_worker_probe(
         &self,
         capacity: LocalFilesystemCapacity,
-    ) -> Result<(), ArtifactFailureCodeV2> {
+    ) -> Result<(), ArtifactFailureCodeV3> {
         let mut state = self
             .state
             .lock()
@@ -1096,7 +2175,7 @@ impl ArtifactWriterShared {
             self.min_free_bytes,
             self.min_free_percent,
         )
-        .ok_or(ArtifactFailureCodeV2::DiskReserveExhausted)?;
+        .ok_or(ArtifactFailureCodeV3::DiskReserveExhausted)?;
         state.filesystem_capacity = Some(capacity);
         state.disk_free_threshold_bytes = threshold;
         if capacity
@@ -1107,7 +2186,7 @@ impl ArtifactWriterShared {
             state.lifecycle = ArtifactRuntimeLifecycle::Degraded;
             state.accepting = false;
             state.last_error_at = Some(now_millis());
-            return Err(ArtifactFailureCodeV2::DiskReserveExhausted);
+            return Err(ArtifactFailureCodeV3::DiskReserveExhausted);
         }
         Ok(())
     }
@@ -1123,7 +2202,7 @@ impl ArtifactWriterShared {
             .expect("Artifact plaintext reservation underflow");
     }
 
-    fn release_disk(&self, disk_bytes: u64) {
+    fn release_disk(&self, disk_bytes: u64, stream: bool) {
         let mut state = self
             .state
             .lock()
@@ -1132,6 +2211,92 @@ impl ArtifactWriterShared {
             .disk_reserved_bytes
             .checked_sub(disk_bytes)
             .expect("Artifact disk reservation underflow");
+        if stream {
+            state.stream_disk_reserved_bytes = state
+                .stream_disk_reserved_bytes
+                .checked_sub(disk_bytes)
+                .expect("Artifact stream disk reservation underflow");
+        }
+    }
+
+    fn mark_stream_started(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
+        state.active_stream_sessions += 1;
+        state.active_stream_sessions_high_water = state
+            .active_stream_sessions_high_water
+            .max(state.active_stream_sessions);
+    }
+
+    fn release_stream_active(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
+        state.active_stream_sessions = state
+            .active_stream_sessions
+            .checked_sub(1)
+            .expect("Artifact active stream session underflow");
+    }
+
+    fn mark_stream_batch_queued(&self, batch_bytes: usize) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
+        state.queued_stream_batches += 1;
+        state.queued_stream_batches_high_water = state
+            .queued_stream_batches_high_water
+            .max(state.queued_stream_batches);
+        state.buffered_stream_batch_bytes = state
+            .buffered_stream_batch_bytes
+            .checked_add(batch_bytes)
+            .expect("Artifact buffered stream batch bytes overflow");
+        state.buffered_stream_batch_bytes_high_water = state
+            .buffered_stream_batch_bytes_high_water
+            .max(state.buffered_stream_batch_bytes);
+    }
+
+    fn release_stream_batch_queued(&self, batch_bytes: usize) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
+        state.queued_stream_batches = state
+            .queued_stream_batches
+            .checked_sub(1)
+            .expect("Artifact queued stream batch underflow");
+        state.buffered_stream_batch_bytes = state
+            .buffered_stream_batch_bytes
+            .checked_sub(batch_bytes)
+            .expect("Artifact buffered stream batch bytes underflow");
+    }
+
+    fn record_stream_outcome(&self, manifest: &ArtifactInitialManifestV3) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("Artifact Writer state mutex poisoned");
+        match manifest.capture_outcome() {
+            super::ArtifactCaptureOutcomeV3::Complete => {
+                state.stream_complete_total = state.stream_complete_total.saturating_add(1);
+                state.success_total = state.success_total.saturating_add(1);
+                state.last_success_at = Some(now_millis());
+            }
+            super::ArtifactCaptureOutcomeV3::Partial => {
+                state.stream_partial_total = state.stream_partial_total.saturating_add(1);
+                if let Some(reason) = manifest.partial_reason() {
+                    let count = state.stream_partial_by_reason.entry(reason).or_default();
+                    *count = count.saturating_add(1);
+                }
+                state.last_error_at = Some(now_millis());
+            }
+            super::ArtifactCaptureOutcomeV3::Failed => {
+                state.stream_failed_total = state.stream_failed_total.saturating_add(1);
+            }
+        }
     }
 
     fn mark_queued(&self) {
@@ -1177,7 +2342,7 @@ impl ArtifactWriterShared {
     fn mark_artifact_owned(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV2,
+        artifact_kind: super::ArtifactKindV3,
     ) {
         let mut state = self
             .state
@@ -1192,7 +2357,7 @@ impl ArtifactWriterShared {
     fn release_artifact_owned(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV2,
+        artifact_kind: super::ArtifactKindV3,
     ) {
         let mut state = self
             .state
@@ -1214,7 +2379,7 @@ impl ArtifactWriterShared {
     fn owns_artifact(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV2,
+        artifact_kind: super::ArtifactKindV3,
     ) -> bool {
         self.state
             .lock()
@@ -1232,7 +2397,15 @@ impl ArtifactWriterShared {
         state.last_success_at = Some(now_millis());
     }
 
-    fn record_failure(&self, code: ArtifactFailureCodeV2) {
+    fn record_failure(&self, code: ArtifactFailureCodeV3) {
+        self.record_failure_inner(code, true);
+    }
+
+    fn record_non_degrading_failure(&self, code: ArtifactFailureCodeV3) {
+        self.record_failure_inner(code, false);
+    }
+
+    fn record_failure_inner(&self, code: ArtifactFailureCodeV3, degrade_storage: bool) {
         let mut state = self
             .state
             .lock()
@@ -1241,7 +2414,8 @@ impl ArtifactWriterShared {
         let count = state.failures_by_reason.entry(code).or_default();
         *count = count.saturating_add(1);
         state.last_error_at = Some(now_millis());
-        if is_storage_degrading_failure(code)
+        if degrade_storage
+            && is_storage_degrading_failure(code)
             && !matches!(
                 state.lifecycle,
                 ArtifactRuntimeLifecycle::Draining | ArtifactRuntimeLifecycle::Closed
@@ -1333,11 +2507,23 @@ impl ArtifactWriterShared {
             buffered_plaintext_high_water: state.buffered_plaintext_high_water,
             in_flight: state.in_flight,
             in_flight_high_water: state.in_flight_high_water,
+            active_stream_sessions: state.active_stream_sessions,
+            active_stream_sessions_high_water: state.active_stream_sessions_high_water,
+            queued_stream_batches: state.queued_stream_batches,
+            queued_stream_batches_high_water: state.queued_stream_batches_high_water,
+            buffered_stream_batch_bytes: state.buffered_stream_batch_bytes,
+            buffered_stream_batch_bytes_high_water: state.buffered_stream_batch_bytes_high_water,
             success_total: state.success_total,
             failure_total: state.failure_total,
             failures_by_reason: state.failures_by_reason.clone(),
             disk_reserved_bytes: state.disk_reserved_bytes,
             disk_reserved_high_water: state.disk_reserved_high_water,
+            stream_disk_reserved_bytes: state.stream_disk_reserved_bytes,
+            stream_disk_reserved_high_water: state.stream_disk_reserved_high_water,
+            stream_complete_total: state.stream_complete_total,
+            stream_partial_total: state.stream_partial_total,
+            stream_failed_total: state.stream_failed_total,
+            stream_partial_by_reason: state.stream_partial_by_reason.clone(),
             disk_free_bytes: state
                 .filesystem_capacity
                 .map(|capacity| capacity.free_bytes),
@@ -1385,16 +2571,16 @@ pub(crate) struct ArtifactReconcileTick {
     pub(crate) errors: u64,
 }
 
-fn is_storage_degrading_failure(code: ArtifactFailureCodeV2) -> bool {
+fn is_storage_degrading_failure(code: ArtifactFailureCodeV3) -> bool {
     matches!(
         code,
-        ArtifactFailureCodeV2::DiskReserveExhausted
-            | ArtifactFailureCodeV2::WriterUnavailable
-            | ArtifactFailureCodeV2::CompressionFailed
-            | ArtifactFailureCodeV2::ObjectWriteFailed
-            | ArtifactFailureCodeV2::ObjectFinalizeFailed
-            | ArtifactFailureCodeV2::ObjectConflict
-            | ArtifactFailureCodeV2::CompletionTimeout
+        ArtifactFailureCodeV3::DiskReserveExhausted
+            | ArtifactFailureCodeV3::WriterUnavailable
+            | ArtifactFailureCodeV3::CompressionFailed
+            | ArtifactFailureCodeV3::ObjectWriteFailed
+            | ArtifactFailureCodeV3::ObjectFinalizeFailed
+            | ArtifactFailureCodeV3::ObjectConflict
+            | ArtifactFailureCodeV3::CompletionTimeout
     )
 }
 
@@ -1429,6 +2615,13 @@ enum CapacityProbeFailure {
 #[cfg(test)]
 trait ArtifactWorkerHook: Send + Sync {
     fn before_execute(&self);
+
+    fn stream_failure(
+        &self,
+        _operation: ArtifactStreamOperationKind,
+    ) -> Option<ArtifactFailureCodeV3> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1442,7 +2635,7 @@ impl ArtifactWorkerHook for NoopArtifactWorkerHook {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::Write,
+        io::{Read, Write},
         sync::{
             Condvar,
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -1450,11 +2643,11 @@ mod tests {
         time::Duration,
     };
 
-    use flate2::{Compression, GzBuilder};
+    use flate2::{Compression, GzBuilder, read::GzDecoder};
 
     use super::*;
     use crate::service::artifact::{
-        ArtifactCaptureOutcomeV2, ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactKindV2,
+        ArtifactCaptureOutcomeV3, ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactKindV3,
         local::LocalArtifactRootPolicy,
     };
 
@@ -1498,13 +2691,24 @@ mod tests {
         (temp, root)
     }
 
-    fn request(index: usize, body: Bytes) -> ArtifactCaptureRequestV2 {
-        ArtifactCaptureRequestV2::try_new(
+    fn request(index: usize, body: Bytes) -> ArtifactCaptureRequestV3 {
+        ArtifactCaptureRequestV3::try_new(
             REQUEST_IDS[index],
-            ArtifactKindV2::DownstreamRequest,
-            ArtifactContentTypeV2::Json,
-            ArtifactContentEncodingV2::Identity,
+            ArtifactKindV3::DownstreamRequest,
+            ArtifactContentTypeV3::Json,
+            ArtifactContentEncodingV3::Identity,
             body,
+            1_724_000_000_000 + index as i64,
+        )
+        .unwrap()
+    }
+
+    fn stream_request(index: usize) -> ArtifactStreamCaptureRequestV3 {
+        ArtifactStreamCaptureRequestV3::try_new(
+            REQUEST_IDS[index],
+            ArtifactKindV3::UpstreamResponse,
+            ArtifactContentTypeV3::Text,
+            ArtifactContentEncodingV3::Identity,
             1_724_000_000_000 + index as i64,
         )
         .unwrap()
@@ -1570,6 +2774,20 @@ mod tests {
         }
     }
 
+    struct FailStreamAppendHook;
+
+    impl ArtifactWorkerHook for FailStreamAppendHook {
+        fn before_execute(&self) {}
+
+        fn stream_failure(
+            &self,
+            operation: ArtifactStreamOperationKind,
+        ) -> Option<ArtifactFailureCodeV3> {
+            (operation == ArtifactStreamOperationKind::Append)
+                .then_some(ArtifactFailureCodeV3::ObjectWriteFailed)
+        }
+    }
+
     #[tokio::test]
     async fn successful_capture_returns_complete_manifest_and_releases_all_budgets() {
         let (_temp, root) = root_fixture();
@@ -1582,7 +2800,7 @@ mod tests {
         let manifest = writer.capture(capture).resolve().await.unwrap();
         assert_eq!(
             manifest.capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         assert_eq!(manifest.original_size_bytes(), Some(retained.len() as i64));
         assert!(manifest.stored_size_bytes().is_some_and(|size| size > 0));
@@ -1604,6 +2822,470 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stream_batches_are_ordered_single_member_and_idle_session_releases_worker() {
+        let (_temp, root) = root_fixture();
+        let writer = ArtifactWriter::start(Arc::clone(&root), config()).await;
+        let (mut session, handle) = writer.start_stream(stream_request(0)).into_parts();
+        assert!(session.is_active());
+        let batches = [
+            Bytes::from_static(b"data: first\r\n\r\n"),
+            Bytes::from_static(b":comment\n"),
+            Bytes::from_static(b"data: second\n\n"),
+        ];
+        for batch in &batches {
+            session.try_append(batch.clone()).unwrap();
+        }
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.queue_depth == 0
+                && snapshot.in_flight == 0
+                && snapshot.buffered_plaintext_bytes == 0
+        })
+        .await;
+        let active = writer.runtime_snapshot();
+        assert_eq!(active.active_stream_sessions, 1);
+        assert!(active.stream_disk_reserved_bytes > 0);
+
+        let finite = writer.capture(request(1, Bytes::from_static(b"finite while stream idle")));
+        assert_eq!(
+            finite.resolve().await.unwrap().capture_outcome(),
+            ArtifactCaptureOutcomeV3::Complete
+        );
+
+        session.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        let manifest = handle.resolve().await.unwrap();
+        assert_eq!(
+            manifest.capture_outcome(),
+            ArtifactCaptureOutcomeV3::Complete
+        );
+        let expected = batches.concat();
+        assert_eq!(manifest.original_size_bytes(), Some(expected.len() as i64));
+        let final_key = super::super::local::LocalFinalObjectKeyV1::for_request(
+            RequestRecordId::parse(REQUEST_IDS[0]).unwrap(),
+            ArtifactKindV3::UpstreamResponse,
+        );
+        let mut decoder = GzDecoder::new(std::fs::File::from(root.open_final(&final_key).unwrap()));
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, expected);
+
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.active_stream_sessions == 0
+                && snapshot.queued_stream_batches == 0
+                && snapshot.buffered_stream_batch_bytes == 0
+                && snapshot.buffered_plaintext_bytes == 0
+                && snapshot.stream_disk_reserved_bytes == 0
+                && snapshot.disk_reserved_bytes == 0
+                && snapshot.in_flight == 0
+        })
+        .await;
+        let snapshot = writer.runtime_snapshot();
+        assert_eq!(snapshot.stream_complete_total, 1);
+        assert_eq!(snapshot.stream_partial_total, 0);
+        assert_eq!(snapshot.stream_failed_total, 0);
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn two_workers_interleave_stream_batches_and_finite_capture_without_reordering() {
+        let (_temp, root) = root_fixture();
+        let mut test_config = config();
+        test_config.queue_capacity = 16;
+        test_config.worker_concurrency = 2;
+        let writer = ArtifactWriter::start(Arc::clone(&root), test_config).await;
+        let (mut first, first_handle) = writer.start_stream(stream_request(0)).into_parts();
+        let (mut second, second_handle) = writer.start_stream(stream_request(1)).into_parts();
+        first.try_append(Bytes::from_static(b"first-a|")).unwrap();
+        second.try_append(Bytes::from_static(b"second-a|")).unwrap();
+        first.try_append(Bytes::from_static(b"first-b")).unwrap();
+        second.try_append(Bytes::from_static(b"second-b")).unwrap();
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.queue_depth == 0 && snapshot.in_flight == 0
+        })
+        .await;
+        let active = writer.runtime_snapshot();
+        assert_eq!(active.active_stream_sessions, 2);
+        assert_eq!(active.active_stream_sessions_high_water, 2);
+
+        assert_eq!(
+            writer
+                .capture(request(2, Bytes::from_static(b"finite")))
+                .resolve()
+                .await
+                .unwrap()
+                .capture_outcome(),
+            ArtifactCaptureOutcomeV3::Complete
+        );
+        first.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        second.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        assert_eq!(
+            first_handle.resolve().await.unwrap().original_size_bytes(),
+            Some(15)
+        );
+        assert_eq!(
+            second_handle.resolve().await.unwrap().original_size_bytes(),
+            Some(17)
+        );
+
+        for (index, expected) in [
+            (0, b"first-a|first-b".as_slice()),
+            (1, b"second-a|second-b"),
+        ] {
+            let key = super::super::local::LocalFinalObjectKeyV1::for_request(
+                RequestRecordId::parse(REQUEST_IDS[index]).unwrap(),
+                ArtifactKindV3::UpstreamResponse,
+            );
+            let mut decoder = GzDecoder::new(std::fs::File::from(root.open_final(&key).unwrap()));
+            let mut decoded = Vec::new();
+            decoder.read_to_end(&mut decoded).unwrap();
+            assert_eq!(decoded, expected);
+        }
+        wait_until(|| writer.runtime_snapshot().active_stream_sessions == 0).await;
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn all_planned_partial_reasons_finalize_readable_zero_byte_prefixes() {
+        let (_temp, root) = root_fixture();
+        let mut test_config = config();
+        test_config.queue_capacity = 16;
+        test_config.worker_concurrency = 2;
+        let writer = ArtifactWriter::start(root, test_config).await;
+
+        let mut handles = Vec::new();
+        for (index, reason) in ArtifactPartialReasonV3::ALL.into_iter().enumerate() {
+            let (session, handle) = writer.start_stream(stream_request(index)).into_parts();
+            session.finish(ArtifactStreamFinalOutcomeV3::Partial(reason));
+            handles.push((reason, handle));
+        }
+        for (reason, handle) in handles {
+            let manifest = handle.resolve().await.unwrap();
+            assert_eq!(
+                manifest.capture_outcome(),
+                ArtifactCaptureOutcomeV3::Partial
+            );
+            assert_eq!(manifest.partial_reason(), Some(reason));
+            assert_eq!(manifest.original_size_bytes(), Some(0));
+            assert!(manifest.stored_size_bytes().is_some_and(|bytes| bytes > 0));
+        }
+        wait_until(|| writer.runtime_snapshot().active_stream_sessions == 0).await;
+        let snapshot = writer.runtime_snapshot();
+        assert_eq!(snapshot.stream_partial_total, 7);
+        for reason in ArtifactPartialReasonV3::ALL {
+            assert_eq!(snapshot.stream_partial_by_reason.get(&reason), Some(&1));
+        }
+        assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn stream_queue_capacity_failure_preserves_prior_prefix_as_partial() {
+        let (_temp, root) = root_fixture();
+        let mut test_config = config();
+        test_config.queue_capacity = 1;
+        let hook = Arc::new(BlockingHook::new());
+        let writer = ArtifactWriter::start_inner(root, test_config, hook.clone()).await;
+        let (mut session, handle) = writer.start_stream(stream_request(0)).into_parts();
+        hook.wait_started().await;
+        session
+            .try_append(Bytes::from_static(b"data: retained\n\n"))
+            .unwrap();
+        let error = session
+            .try_append(Bytes::from_static(b"data: rejected\n\n"))
+            .unwrap_err();
+        assert_eq!(
+            error.partial_reason(),
+            ArtifactPartialReasonV3::CaptureCapacityExhausted
+        );
+        assert_eq!(
+            error.failure_code(),
+            ArtifactFailureCodeV3::ItemCapacityExhausted
+        );
+        session.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        hook.release();
+        let manifest = handle.resolve().await.unwrap();
+        assert_eq!(
+            manifest.capture_outcome(),
+            ArtifactCaptureOutcomeV3::Partial
+        );
+        assert_eq!(
+            manifest.partial_reason(),
+            Some(ArtifactPartialReasonV3::CaptureCapacityExhausted)
+        );
+        assert_eq!(manifest.original_size_bytes(), Some(16));
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.active_stream_sessions == 0
+                && snapshot.queue_depth == 0
+                && snapshot.buffered_plaintext_bytes == 0
+                && snapshot.disk_reserved_bytes == 0
+        })
+        .await;
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn stream_plaintext_failure_is_immediate_and_injected_write_failure_is_typed() {
+        let (_temp, root) = root_fixture();
+        let mut test_config = config();
+        test_config.max_buffered_plaintext_bytes = 4;
+        let writer = ArtifactWriter::start(root, test_config).await;
+        let (mut session, handle) = writer.start_stream(stream_request(0)).into_parts();
+        let error = session
+            .try_append(Bytes::from_static(b"12345"))
+            .unwrap_err();
+        assert_eq!(
+            error.partial_reason(),
+            ArtifactPartialReasonV3::CaptureCapacityExhausted
+        );
+        assert_eq!(
+            error.failure_code(),
+            ArtifactFailureCodeV3::ByteCapacityExhausted
+        );
+        session.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        let manifest = handle.resolve().await.unwrap();
+        assert_eq!(
+            manifest.capture_outcome(),
+            ArtifactCaptureOutcomeV3::Partial
+        );
+        assert_eq!(manifest.original_size_bytes(), Some(0));
+        wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
+        writer.close_and_drain().await;
+
+        let (_temp, root) = root_fixture();
+        let writer =
+            ArtifactWriter::start_inner(root, config(), Arc::new(FailStreamAppendHook)).await;
+        let (mut session, handle) = writer.start_stream(stream_request(0)).into_parts();
+        session.try_append(Bytes::from_static(b"write")).unwrap();
+        assert_eq!(
+            handle.resolve().await.unwrap().failure_code(),
+            Some(ArtifactFailureCodeV3::ObjectWriteFailed)
+        );
+        assert_eq!(writer.runtime_snapshot().stream_disk_reserved_bytes, 0);
+        assert_eq!(writer.runtime_snapshot().disk_reserved_bytes, 0);
+        writer.probe_and_recover().await;
+        assert!(writer.runtime_snapshot().accepting);
+        let terminal_error = session.try_append(Bytes::new()).unwrap_err();
+        assert_eq!(
+            terminal_error.partial_reason(),
+            ArtifactPartialReasonV3::CaptureStorageInterrupted
+        );
+        assert_eq!(
+            terminal_error.failure_code(),
+            ArtifactFailureCodeV3::WriterUnavailable
+        );
+        assert!(writer.runtime_snapshot().accepting);
+        drop(session);
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.active_stream_sessions == 0
+                && snapshot.buffered_plaintext_bytes == 0
+                && snapshot.disk_reserved_bytes == 0
+        })
+        .await;
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn stream_disk_growth_failure_happens_before_batch_acceptance() {
+        let (_temp, root) = root_fixture();
+        let writer = ArtifactWriter::start(root, config()).await;
+        let (mut session, handle) = writer.start_stream(stream_request(0)).into_parts();
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.queue_depth == 0 && snapshot.in_flight == 0
+        })
+        .await;
+        writer
+            .shared
+            .set_capacity_for_test(LocalFilesystemCapacity {
+                total_bytes: 1_000,
+                free_bytes: 40,
+            });
+        let error = session.try_append(Bytes::from_static(b"x")).unwrap_err();
+        assert_eq!(
+            error.partial_reason(),
+            ArtifactPartialReasonV3::CaptureStorageInterrupted
+        );
+        assert_eq!(
+            error.failure_code(),
+            ArtifactFailureCodeV3::DiskReserveExhausted
+        );
+        session.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        let manifest = handle.resolve().await.unwrap();
+        assert_eq!(
+            manifest.capture_outcome(),
+            ArtifactCaptureOutcomeV3::Partial
+        );
+        assert_eq!(manifest.original_size_bytes(), Some(0));
+        wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn stream_conflict_and_missing_staging_finalize_fail_typed_and_release_resources() {
+        let (_temp, root) = root_fixture();
+        let writer = ArtifactWriter::start(Arc::clone(&root), config()).await;
+        let (mut first, first_handle) = writer.start_stream(stream_request(0)).into_parts();
+        first.try_append(Bytes::from_static(b"stable")).unwrap();
+        first.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        assert_eq!(
+            first_handle.resolve().await.unwrap().capture_outcome(),
+            ArtifactCaptureOutcomeV3::Complete
+        );
+
+        let (mut conflict, conflict_handle) = writer.start_stream(stream_request(0)).into_parts();
+        conflict.try_append(Bytes::from_static(b"changed")).unwrap();
+        conflict.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        assert_eq!(
+            conflict_handle.resolve().await.unwrap().failure_code(),
+            Some(ArtifactFailureCodeV3::ObjectConflict)
+        );
+        wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
+        assert!(!writer.runtime_snapshot().accepting);
+        writer.close_and_drain().await;
+
+        let (_temp, root) = root_fixture();
+        let writer = ArtifactWriter::start(Arc::clone(&root), config()).await;
+        let (mut missing, missing_handle) = writer.start_stream(stream_request(1)).into_parts();
+        missing
+            .try_append(Bytes::from_static(b"finalize without staging"))
+            .unwrap();
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.queue_depth == 0 && snapshot.in_flight == 0
+        })
+        .await;
+        let mut cursor = root.staging_scan_cursor().unwrap();
+        let staging_key = root
+            .scan_batch(&mut cursor, 32)
+            .unwrap()
+            .entries
+            .into_iter()
+            .find_map(|entry| match entry {
+                super::super::local::LocalArtifactScannedEntry::Staging { key, .. }
+                    if key.request_id().as_str() == REQUEST_IDS[1] =>
+                {
+                    Some(key)
+                }
+                _ => None,
+            })
+            .expect("active stream staging should be discoverable");
+        root.remove_staging(&staging_key).unwrap();
+        missing.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        assert_eq!(
+            missing_handle.resolve().await.unwrap().failure_code(),
+            Some(ArtifactFailureCodeV3::ObjectFinalizeFailed)
+        );
+        wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stream_completion_timeout_starts_only_when_terminal_is_requested() {
+        let (_temp, root) = root_fixture();
+        let hook = Arc::new(BlockingHook::new());
+        let mut writer_config = config();
+        writer_config.completion_timeout_seconds = 120;
+        let writer = ArtifactWriter::start_inner(root, writer_config, hook.clone()).await;
+        let (session, handle) = writer.start_stream(stream_request(0)).into_parts();
+        hook.wait_started().await;
+        tokio::time::advance(Duration::from_secs(121)).await;
+        assert_eq!(
+            writer.runtime_snapshot().active_stream_sessions,
+            1,
+            "an open stream has no completion deadline"
+        );
+        session.finish(ArtifactStreamFinalOutcomeV3::Complete);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(121)).await;
+        assert_eq!(
+            handle.resolve().await.unwrap().failure_code(),
+            Some(ArtifactFailureCodeV3::CompletionTimeout)
+        );
+        hook.release();
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.active_stream_sessions == 0
+                && snapshot.disk_reserved_bytes == 0
+                && snapshot.buffered_plaintext_bytes == 0
+        })
+        .await;
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn stream_worker_panic_resolves_once_and_unwinds_session_reservations() {
+        let (_temp, root) = root_fixture();
+        let hook = Arc::new(PanicHook(AtomicBool::new(false)));
+        let writer = ArtifactWriter::start_inner(root, config(), hook).await;
+        let (session, handle) = writer.start_stream(stream_request(0)).into_parts();
+        assert_eq!(
+            handle.resolve().await.unwrap().failure_code(),
+            Some(ArtifactFailureCodeV3::WriterUnavailable)
+        );
+        drop(session);
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.active_stream_sessions == 0
+                && snapshot.disk_reserved_bytes == 0
+                && snapshot.buffered_plaintext_bytes == 0
+        })
+        .await;
+        assert_eq!(writer.runtime_snapshot().stream_failed_total, 1);
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn dropped_stream_aborts_once_and_forced_shutdown_releases_idle_session_resources() {
+        let (_temp, root) = root_fixture();
+        let mut test_config = config();
+        test_config.shutdown_drain_timeout_seconds = 1;
+        let writer = ArtifactWriter::start(root, test_config).await;
+        let (mut dropped, dropped_handle) = writer.start_stream(stream_request(0)).into_parts();
+        dropped
+            .try_append(Bytes::from_static(b"data: abandoned\n\n"))
+            .unwrap();
+        drop(dropped);
+        let dropped_manifest = dropped_handle.resolve().await.unwrap();
+        assert_eq!(
+            dropped_manifest.capture_outcome(),
+            ArtifactCaptureOutcomeV3::Failed
+        );
+        assert_eq!(
+            dropped_manifest.failure_code(),
+            Some(ArtifactFailureCodeV3::WriterUnavailable)
+        );
+
+        let (idle, idle_handle) = writer.start_stream(stream_request(1)).into_parts();
+        wait_until(|| {
+            let snapshot = writer.runtime_snapshot();
+            snapshot.active_stream_sessions == 1
+                && snapshot.queue_depth == 0
+                && snapshot.in_flight == 0
+        })
+        .await;
+        writer.close_and_drain().await;
+        let idle_manifest = idle_handle.resolve().await.unwrap();
+        assert_eq!(
+            idle_manifest.capture_outcome(),
+            ArtifactCaptureOutcomeV3::Failed
+        );
+        assert_eq!(
+            idle_manifest.failure_code(),
+            Some(ArtifactFailureCodeV3::ShutdownInterrupted)
+        );
+        let snapshot = writer.runtime_snapshot();
+        assert_eq!(snapshot.active_stream_sessions, 0);
+        assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
+        assert_eq!(snapshot.disk_reserved_bytes, 0);
+        drop(idle);
+        assert_eq!(writer.runtime_snapshot().stream_failed_total, 2);
+    }
+
+    #[tokio::test]
     async fn plaintext_reservation_is_immediate_exact_shrinkable_and_drop_released() {
         let (_temp, root) = root_fixture();
         let mut writer_config = config();
@@ -1617,7 +3299,7 @@ mod tests {
         assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 10);
         assert_eq!(
             writer.try_reserve_plaintext(1).unwrap_err(),
-            ArtifactFailureCodeV2::ByteCapacityExhausted
+            ArtifactFailureCodeV3::ByteCapacityExhausted
         );
 
         decoded_limit_reservation
@@ -1644,7 +3326,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             shutdown_manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::WriterUnavailable)
+            Some(ArtifactFailureCodeV3::WriterUnavailable)
         );
         assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 0);
     }
@@ -1661,12 +3343,12 @@ mod tests {
             .expect("the exact shared plaintext budget should be reservable");
         assert_eq!(
             writer.try_reserve_plaintext(1).unwrap_err(),
-            ArtifactFailureCodeV2::ByteCapacityExhausted
+            ArtifactFailureCodeV3::ByteCapacityExhausted
         );
         let capacity_snapshot = writer.runtime_snapshot();
         assert_eq!(capacity_snapshot.failure_total, 1);
         assert_eq!(
-            capacity_snapshot.failures_by_reason[&ArtifactFailureCodeV2::ByteCapacityExhausted],
+            capacity_snapshot.failures_by_reason[&ArtifactFailureCodeV3::ByteCapacityExhausted],
             1
         );
         assert!(capacity_snapshot.last_error_at.is_some());
@@ -1675,16 +3357,16 @@ mod tests {
         writer.close_and_drain().await;
         assert_eq!(
             writer.try_reserve_plaintext(1).unwrap_err(),
-            ArtifactFailureCodeV2::WriterUnavailable
+            ArtifactFailureCodeV3::WriterUnavailable
         );
         let closed_snapshot = writer.runtime_snapshot();
         assert_eq!(closed_snapshot.failure_total, 2);
         assert_eq!(
-            closed_snapshot.failures_by_reason[&ArtifactFailureCodeV2::ByteCapacityExhausted],
+            closed_snapshot.failures_by_reason[&ArtifactFailureCodeV3::ByteCapacityExhausted],
             1
         );
         assert_eq!(
-            closed_snapshot.failures_by_reason[&ArtifactFailureCodeV2::WriterUnavailable],
+            closed_snapshot.failures_by_reason[&ArtifactFailureCodeV3::WriterUnavailable],
             1
         );
         assert!(closed_snapshot.last_error_at.is_some());
@@ -1716,7 +3398,7 @@ mod tests {
         hook.release();
         assert_eq!(
             handle.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         wait_until(|| writer.runtime_snapshot().buffered_plaintext_bytes == 0).await;
         writer.close_and_drain().await;
@@ -1750,7 +3432,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::WriterUnavailable)
+            Some(ArtifactFailureCodeV3::WriterUnavailable)
         );
         assert_eq!(first.runtime_snapshot().buffered_plaintext_bytes, 0);
         assert_eq!(second.runtime_snapshot().buffered_plaintext_bytes, 0);
@@ -1778,18 +3460,18 @@ mod tests {
         let item_manifest = item_rejected.resolve().await.unwrap();
         assert_eq!(
             item_manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::ItemCapacityExhausted)
+            Some(ArtifactFailureCodeV3::ItemCapacityExhausted)
         );
         assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 9);
 
         hook.release();
         assert_eq!(
             first.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         assert_eq!(
             second.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         wait_until(|| writer.runtime_snapshot().buffered_plaintext_bytes == 0).await;
         writer.close_and_drain().await;
@@ -1805,7 +3487,7 @@ mod tests {
         let byte_rejected = writer.capture(request(4, Bytes::from_static(b"12345678")));
         assert_eq!(
             byte_rejected.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV2::ByteCapacityExhausted)
+            Some(ArtifactFailureCodeV3::ByteCapacityExhausted)
         );
         hook.release();
         let _ = first.resolve().await.unwrap();
@@ -1826,7 +3508,7 @@ mod tests {
         let rejected = writer.capture(request(0, Bytes::from(vec![1_u8; 100])));
         assert_eq!(
             rejected.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV2::DiskReserveExhausted)
+            Some(ArtifactFailureCodeV3::DiskReserveExhausted)
         );
         assert!(!writer.runtime_snapshot().accepting);
 
@@ -1835,7 +3517,7 @@ mod tests {
         let recovered = writer.capture(request(1, Bytes::from_static(b"new request")));
         assert_eq!(
             recovered.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         assert!(writer.runtime_snapshot().last_recovery_at.is_some());
         writer.close_and_drain().await;
@@ -1858,7 +3540,7 @@ mod tests {
         let rejected = writer.capture(request(2, Bytes::from(vec![3_u8; 100])));
         assert_eq!(
             rejected.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV2::DiskReserveExhausted)
+            Some(ArtifactFailureCodeV3::DiskReserveExhausted)
         );
         let snapshot = writer.runtime_snapshot();
         assert_eq!(snapshot.disk_reserved_bytes, 264);
@@ -1868,11 +3550,11 @@ mod tests {
         hook.release();
         assert_eq!(
             first.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         assert_eq!(
             second.resolve().await.unwrap().capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
         writer.close_and_drain().await;
@@ -1894,7 +3576,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::WriterUnavailable)
+            Some(ArtifactFailureCodeV3::WriterUnavailable)
         );
         writer.close_and_drain().await;
     }
@@ -1914,7 +3596,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first.object_sha256(), reused.object_sha256());
-        assert_eq!(reused.capture_outcome(), ArtifactCaptureOutcomeV2::Complete);
+        assert_eq!(reused.capture_outcome(), ArtifactCaptureOutcomeV3::Complete);
 
         let conflict = writer
             .capture(request(0, Bytes::from_static(b"changed")))
@@ -1923,7 +3605,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             conflict.failure_code(),
-            Some(ArtifactFailureCodeV2::ObjectConflict)
+            Some(ArtifactFailureCodeV3::ObjectConflict)
         );
         wait_until(|| {
             let snapshot = writer.runtime_snapshot();
@@ -1952,11 +3634,11 @@ mod tests {
         let manifest = handle.resolve().await.unwrap();
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::CompletionTimeout)
+            Some(ArtifactFailureCodeV3::CompletionTimeout)
         );
         assert_eq!(
             queued.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV2::CompletionTimeout),
+            Some(ArtifactFailureCodeV3::CompletionTimeout),
             "completion timeout starts at admission, not worker start"
         );
         hook.release();
@@ -1983,7 +3665,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::WriterUnavailable)
+            Some(ArtifactFailureCodeV3::WriterUnavailable)
         );
         wait_until(|| {
             let snapshot = writer.runtime_snapshot();
@@ -2016,11 +3698,11 @@ mod tests {
         shutdown.await.unwrap();
         assert_eq!(
             running.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV2::ShutdownInterrupted)
+            Some(ArtifactFailureCodeV3::ShutdownInterrupted)
         );
         assert_eq!(
             queued.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV2::ShutdownInterrupted)
+            Some(ArtifactFailureCodeV3::ShutdownInterrupted)
         );
         hook.release();
         wait_until(|| {

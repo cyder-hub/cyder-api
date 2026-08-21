@@ -126,12 +126,15 @@ proxy_request:
   non_stream_response:
     raw_body_limit_bytes: 33554432
     decoded_body_limit_bytes: 67108864
-  # SSE responses must use identity encoding. Limits count UTF-8 bytes retained by the parser and blank-line frames.
+  # SSE responses must use identity encoding. Parser limits count UTF-8 bytes and blank-line frames.
+  # Body limits are per request and per direction over application bytes, not a system-wide quota.
   sse_response:
     line_limit_bytes: 4194304
     event_limit_bytes: 8388608
     buffer_limit_bytes: 16777216
     frame_count_limit: 1000000
+    upstream_body_limit_bytes: 67108864
+    downstream_body_limit_bytes: 67108864
 # cache:
 #   backend: memory # memory or redis
 #   ttl: 3600 # 1 hour

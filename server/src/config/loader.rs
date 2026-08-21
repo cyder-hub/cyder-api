@@ -981,6 +981,20 @@ mod tests {
             programmatic.proxy_request.sse_response.frame_count_limit,
             1_000_000
         );
+        assert_eq!(
+            programmatic
+                .proxy_request
+                .sse_response
+                .upstream_body_limit_bytes,
+            67_108_864
+        );
+        assert_eq!(
+            programmatic
+                .proxy_request
+                .sse_response
+                .downstream_body_limit_bytes,
+            67_108_864
+        );
 
         let temp_dir = tempfile::tempdir().expect("config test directory should be created");
         let paths = ConfigPaths::new(
@@ -997,6 +1011,8 @@ mod tests {
             "event_limit_bytes: 8388608",
             "buffer_limit_bytes: 16777216",
             "frame_count_limit: 1000000",
+            "upstream_body_limit_bytes: 67108864",
+            "downstream_body_limit_bytes: 67108864",
         ] {
             assert!(
                 generated.merged_yaml.contains(expected),
@@ -1012,7 +1028,7 @@ mod tests {
             (536_870_912, 536_870_912, 10_000_000),
         ] {
             let yaml = format!(
-                "proxy_request:\n  upstream_error_body_limit_bytes: 1024\n  non_stream_response:\n    raw_body_limit_bytes: {body_limit}\n    decoded_body_limit_bytes: {body_limit}\n  sse_response:\n    line_limit_bytes: {sse_limit}\n    event_limit_bytes: {sse_limit}\n    buffer_limit_bytes: {sse_limit}\n    frame_count_limit: {frame_limit}\n"
+                "proxy_request:\n  upstream_error_body_limit_bytes: 1024\n  non_stream_response:\n    raw_body_limit_bytes: {body_limit}\n    decoded_body_limit_bytes: {body_limit}\n  sse_response:\n    line_limit_bytes: {sse_limit}\n    event_limit_bytes: {sse_limit}\n    buffer_limit_bytes: {sse_limit}\n    frame_count_limit: {frame_limit}\n    upstream_body_limit_bytes: {body_limit}\n    downstream_body_limit_bytes: {body_limit}\n"
             );
             let config = load_user_yaml(&yaml).expect("exact response boundaries should load");
             assert_eq!(
@@ -1026,6 +1042,17 @@ mod tests {
                 config.proxy_request.sse_response.frame_count_limit,
                 frame_limit
             );
+            assert_eq!(
+                config.proxy_request.sse_response.upstream_body_limit_bytes,
+                body_limit
+            );
+            assert_eq!(
+                config
+                    .proxy_request
+                    .sse_response
+                    .downstream_body_limit_bytes,
+                body_limit
+            );
         }
     }
 
@@ -1036,7 +1063,10 @@ mod tests {
             "proxy_request:\n  non_stream_response:\n    decoded_body_limit_bytes: 536870913\n",
             "proxy_request:\n  sse_response:\n    line_limit_bytes: 1023\n",
             "proxy_request:\n  sse_response:\n    frame_count_limit: 10000001\n",
+            "proxy_request:\n  sse_response:\n    upstream_body_limit_bytes: 1048575\n",
+            "proxy_request:\n  sse_response:\n    downstream_body_limit_bytes: 536870913\n",
             "proxy_request:\n  sse_response:\n    line_limit_bytes: 4096\n    event_limit_bytes: 2048\n    buffer_limit_bytes: 8192\n",
+            "proxy_request:\n  sse_response:\n    event_limit_bytes: 2097152\n    upstream_body_limit_bytes: 1048576\n",
         ] {
             load_user_yaml(yaml).expect_err("invalid response limits must fail startup");
         }
@@ -1047,6 +1077,7 @@ mod tests {
         for yaml in [
             "proxy_request:\n  non_stream_response:\n    raw_body_limit_bytes: thirty-two-mib\n",
             "proxy_request:\n  sse_response:\n    frame_count_limit: one-million\n",
+            "proxy_request:\n  sse_response:\n    upstream_body_limit_bytes: sixty-four-mib\n",
         ] {
             load_user_yaml(yaml).expect_err("wrong response limit types must fail startup");
         }
@@ -1080,6 +1111,14 @@ mod tests {
         assert_eq!(
             document["proxy_request"]["sse_response"]["frame_count_limit"],
             1_000_000
+        );
+        assert_eq!(
+            document["proxy_request"]["sse_response"]["upstream_body_limit_bytes"],
+            67_108_864
+        );
+        assert_eq!(
+            document["proxy_request"]["sse_response"]["downstream_body_limit_bytes"],
+            67_108_864
         );
     }
 

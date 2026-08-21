@@ -10,12 +10,12 @@ use crate::schema::enum_def::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode,
     ResponseVisibility,
 };
-use crate::service::artifact::{ArtifactCaptureHandle, ArtifactKindV2};
+use crate::service::artifact::{ArtifactCaptureHandle, ArtifactKindV3};
 use crate::service::transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
     ApiKeySnapshot, CostSummary, DiagnosticCollectorV2, DiagnosticDetailV2,
-    DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV5, EvidenceEnvelopeValidationError,
+    DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV6, EvidenceEnvelopeValidationError,
     EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
     FrozenRequestEvidence, ModelSnapshot, PatchConflictDetailV1, PatchEvaluatedDetailV1,
     PatchLayerDetailV1, PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1, ProviderKeySnapshot,
@@ -58,6 +58,12 @@ pub(crate) enum RequestEvidenceFinish {
     InvalidSnapshot,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestEvidenceStreamingResponseCommit {
+    Committed,
+    Rejected,
+}
+
 #[derive(Debug, Clone)]
 struct RequestEvidenceDraft {
     request_id: RequestRecordId,
@@ -78,7 +84,6 @@ struct RequestEvidenceDraft {
     upstream: Option<UpstreamSnapshot>,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<u16>,
-    #[allow(dead_code)]
     actual_response_recorded: bool,
     timing: RequestEvidenceTimingFacts,
     usage_summary: Option<UsageSummary>,
@@ -103,12 +108,12 @@ struct ArtifactCaptureSlots {
 }
 
 impl ArtifactCaptureSlots {
-    fn insert(&mut self, kind: ArtifactKindV2, handle: ArtifactCaptureHandle) -> bool {
+    fn insert(&mut self, kind: ArtifactKindV3, handle: ArtifactCaptureHandle) -> bool {
         let slot = match kind {
-            ArtifactKindV2::DownstreamRequest => &mut self.downstream_request,
-            ArtifactKindV2::UpstreamRequest => &mut self.upstream_request,
-            ArtifactKindV2::UpstreamResponse => &mut self.upstream_response,
-            ArtifactKindV2::DownstreamResponse => &mut self.downstream_response,
+            ArtifactKindV3::DownstreamRequest => &mut self.downstream_request,
+            ArtifactKindV3::UpstreamRequest => &mut self.upstream_request,
+            ArtifactKindV3::UpstreamResponse => &mut self.upstream_response,
+            ArtifactKindV3::DownstreamResponse => &mut self.downstream_response,
         };
         if slot.is_some() {
             return false;
@@ -118,12 +123,12 @@ impl ArtifactCaptureSlots {
     }
 
     #[cfg(test)]
-    fn take(&mut self, kind: ArtifactKindV2) -> Option<ArtifactCaptureHandle> {
+    fn take(&mut self, kind: ArtifactKindV3) -> Option<ArtifactCaptureHandle> {
         match kind {
-            ArtifactKindV2::DownstreamRequest => self.downstream_request.take(),
-            ArtifactKindV2::UpstreamRequest => self.upstream_request.take(),
-            ArtifactKindV2::UpstreamResponse => self.upstream_response.take(),
-            ArtifactKindV2::DownstreamResponse => self.downstream_response.take(),
+            ArtifactKindV3::DownstreamRequest => self.downstream_request.take(),
+            ArtifactKindV3::UpstreamRequest => self.upstream_request.take(),
+            ArtifactKindV3::UpstreamResponse => self.upstream_response.take(),
+            ArtifactKindV3::DownstreamResponse => self.downstream_response.take(),
         }
     }
 
@@ -137,6 +142,20 @@ impl ArtifactCaptureSlots {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    fn can_insert_streaming_response(&self) -> bool {
+        self.upstream_response.is_none() && self.downstream_response.is_none()
+    }
+
+    fn insert_streaming_response(
+        &mut self,
+        upstream_response: ArtifactCaptureHandle,
+        downstream_response: ArtifactCaptureHandle,
+    ) {
+        debug_assert!(self.can_insert_streaming_response());
+        self.upstream_response = Some(upstream_response);
+        self.downstream_response = Some(downstream_response);
     }
 }
 
@@ -236,7 +255,7 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn record_artifact_capture(
         &self,
-        kind: ArtifactKindV2,
+        kind: ArtifactKindV3,
         handle: ArtifactCaptureHandle,
     ) -> bool {
         if self.is_terminal() {
@@ -253,16 +272,74 @@ impl RequestEvidenceHandle {
         captures.insert(kind, handle)
     }
 
+    /// Atomically records actual STREAMING response facts and both response
+    /// Artifact handles before the guarded stream worker is released.
+    pub(crate) fn commit_streaming_response(
+        &self,
+        downstream_http_status: u16,
+        upstream_response: ArtifactCaptureHandle,
+        downstream_response: ArtifactCaptureHandle,
+    ) -> RequestEvidenceStreamingResponseCommit {
+        if super::validate_actual_response(
+            ActualResponseMode::Streaming,
+            Some(downstream_http_status),
+        )
+        .is_err()
+            || upstream_response.artifact_kind() != ArtifactKindV3::UpstreamResponse
+            || downstream_response.artifact_kind() != ArtifactKindV3::DownstreamResponse
+            || self.is_terminal()
+        {
+            return RequestEvidenceStreamingResponseCommit::Rejected;
+        }
+
+        // Lock ordering is draft -> captures. `freeze` uses the same ordering
+        // without holding both locks at once; ordinary slot insertion never
+        // acquires the draft lock.
+        let mut draft = self.lock_draft();
+        let mut captures = self
+            .inner
+            .artifact_captures
+            .lock()
+            .expect("request Artifact capture slots lock poisoned");
+        if self.is_terminal()
+            || draft.actual_response_recorded
+            || !captures.can_insert_streaming_response()
+        {
+            return RequestEvidenceStreamingResponseCommit::Rejected;
+        }
+
+        draft.actual_response_mode = ActualResponseMode::Streaming;
+        draft.downstream_http_status = Some(downstream_http_status);
+        draft.actual_response_recorded = true;
+        captures.insert_streaming_response(upstream_response, downstream_response);
+        RequestEvidenceStreamingResponseCommit::Committed
+    }
+
     #[cfg(test)]
     pub(crate) fn take_artifact_capture_for_test(
         &self,
-        kind: ArtifactKindV2,
+        kind: ArtifactKindV3,
     ) -> Option<ArtifactCaptureHandle> {
         self.inner
             .artifact_captures
             .lock()
             .expect("request Artifact capture slots lock poisoned")
             .take(kind)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_artifact_capture_for_test(&self, kind: ArtifactKindV3) -> bool {
+        let captures = self
+            .inner
+            .artifact_captures
+            .lock()
+            .expect("request Artifact capture slots lock poisoned");
+        match kind {
+            ArtifactKindV3::DownstreamRequest => captures.downstream_request.is_some(),
+            ArtifactKindV3::UpstreamRequest => captures.upstream_request.is_some(),
+            ArtifactKindV3::UpstreamResponse => captures.upstream_response.is_some(),
+            ArtifactKindV3::DownstreamResponse => captures.downstream_response.is_some(),
+        }
     }
 
     pub(crate) fn record_stream_mode(&self, stream_mode: RequestStreamMode) -> bool {
@@ -278,7 +355,6 @@ impl RequestEvidenceHandle {
         })
     }
 
-    #[allow(dead_code)]
     pub(crate) fn record_actual_response(
         &self,
         mode: ActualResponseMode,
@@ -738,7 +814,7 @@ impl RequestEvidenceHandle {
 
         let record = RequestRecord::try_new(input)
             .map_err(|error| self.invalid_snapshot(&request_id, error))?;
-        EvidenceEnvelopeV5::validate_frozen_parts(&request_id, &record, &diagnostic_events)
+        EvidenceEnvelopeV6::validate_frozen_parts(&request_id, &record, &diagnostic_events)
             .map_err(|error| self.invalid_envelope(&request_id, error))?;
         let artifact_captures = std::mem::take(
             &mut *self
@@ -844,8 +920,8 @@ mod tests {
         },
         schema::enum_def::{ProxyErrorCode, RequestRecordStatus},
         service::artifact::{
-            ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactFailureCodeV2,
-            ArtifactInitialManifestV2, FailedArtifactManifestInputV2,
+            ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactFailureCodeV3,
+            ArtifactInitialManifestV3, FailedArtifactManifestInputV3,
         },
         service::request_evidence::{
             AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV2, DiagnosticEventKindV2,
@@ -891,17 +967,17 @@ mod tests {
         .expect("error facts should be valid")
     }
 
-    fn ready_artifact_handle(request_id: &str, kind: ArtifactKindV2) -> ArtifactCaptureHandle {
+    fn ready_artifact_handle(request_id: &str, kind: ArtifactKindV3) -> ArtifactCaptureHandle {
         ArtifactCaptureHandle::ready(artifact_manifest(request_id, kind))
     }
 
-    fn artifact_manifest(request_id: &str, kind: ArtifactKindV2) -> ArtifactInitialManifestV2 {
-        ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
+    fn artifact_manifest(request_id: &str, kind: ArtifactKindV3) -> ArtifactInitialManifestV3 {
+        ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
             request_id: RequestRecordId::parse(request_id).unwrap(),
             artifact_kind: kind,
-            failure_code: ArtifactFailureCodeV2::WriterUnavailable,
-            content_type: ArtifactContentTypeV2::Json,
-            content_encoding: ArtifactContentEncodingV2::Identity,
+            failure_code: ArtifactFailureCodeV3::WriterUnavailable,
+            content_type: ArtifactContentTypeV3::Json,
+            content_encoding: ArtifactContentEncodingV3::Identity,
             original_size_bytes: Some(2),
             captured_at: 1_700_000_000_010,
         })
@@ -1002,31 +1078,31 @@ mod tests {
             .expect("handle should construct");
 
         assert!(handle.record_artifact_capture(
-            ArtifactKindV2::DownstreamRequest,
-            ready_artifact_handle(request_id, ArtifactKindV2::DownstreamRequest),
+            ArtifactKindV3::DownstreamRequest,
+            ready_artifact_handle(request_id, ArtifactKindV3::DownstreamRequest),
         ));
         assert!(!handle.record_artifact_capture(
-            ArtifactKindV2::DownstreamRequest,
-            ready_artifact_handle(request_id, ArtifactKindV2::DownstreamRequest),
+            ArtifactKindV3::DownstreamRequest,
+            ready_artifact_handle(request_id, ArtifactKindV3::DownstreamRequest),
         ));
         assert!(handle.record_artifact_capture(
-            ArtifactKindV2::UpstreamRequest,
-            ready_artifact_handle(request_id, ArtifactKindV2::UpstreamRequest),
+            ArtifactKindV3::UpstreamRequest,
+            ready_artifact_handle(request_id, ArtifactKindV3::UpstreamRequest),
         ));
         assert!(handle.record_artifact_capture(
-            ArtifactKindV2::UpstreamResponse,
-            ready_artifact_handle(request_id, ArtifactKindV2::UpstreamResponse),
+            ArtifactKindV3::UpstreamResponse,
+            ready_artifact_handle(request_id, ArtifactKindV3::UpstreamResponse),
         ));
         assert!(handle.record_artifact_capture(
-            ArtifactKindV2::DownstreamResponse,
-            ready_artifact_handle(request_id, ArtifactKindV2::DownstreamResponse),
+            ArtifactKindV3::DownstreamResponse,
+            ready_artifact_handle(request_id, ArtifactKindV3::DownstreamResponse),
         ));
 
         for kind in [
-            ArtifactKindV2::DownstreamRequest,
-            ArtifactKindV2::UpstreamRequest,
-            ArtifactKindV2::UpstreamResponse,
-            ArtifactKindV2::DownstreamResponse,
+            ArtifactKindV3::DownstreamRequest,
+            ArtifactKindV3::UpstreamRequest,
+            ArtifactKindV3::UpstreamResponse,
+            ArtifactKindV3::DownstreamResponse,
         ] {
             let manifest = handle
                 .take_artifact_capture_for_test(kind)
@@ -1038,9 +1114,120 @@ mod tests {
         }
         assert!(
             handle
-                .take_artifact_capture_for_test(ArtifactKindV2::DownstreamRequest)
+                .take_artifact_capture_for_test(ArtifactKindV3::DownstreamRequest)
                 .is_none()
         );
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn streaming_response_commit_atomically_records_facts_and_both_handles_once() {
+        let database =
+            TestDatabase::new_sqlite_default("streaming-response-atomic-commit.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
+        let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id))
+            .expect("handle should construct");
+
+        assert_eq!(
+            handle.commit_streaming_response(
+                200,
+                ready_artifact_handle(request_id, ArtifactKindV3::UpstreamResponse),
+                ready_artifact_handle(request_id, ArtifactKindV3::DownstreamResponse),
+            ),
+            RequestEvidenceStreamingResponseCommit::Committed
+        );
+        assert!(handle.has_artifact_capture_for_test(ArtifactKindV3::UpstreamResponse));
+        assert!(handle.has_artifact_capture_for_test(ArtifactKindV3::DownstreamResponse));
+        assert!(handle.record_actual_response(ActualResponseMode::Streaming, Some(200)));
+
+        assert_eq!(
+            handle.commit_streaming_response(
+                200,
+                ready_artifact_handle(request_id, ArtifactKindV3::UpstreamResponse),
+                ready_artifact_handle(request_id, ArtifactKindV3::DownstreamResponse),
+            ),
+            RequestEvidenceStreamingResponseCommit::Rejected
+        );
+        for kind in [
+            ArtifactKindV3::UpstreamResponse,
+            ArtifactKindV3::DownstreamResponse,
+        ] {
+            let manifest = handle
+                .take_artifact_capture_for_test(kind)
+                .expect("original atomically committed handle must remain")
+                .resolve()
+                .await
+                .unwrap();
+            assert_eq!(manifest.artifact_kind(), kind);
+        }
+
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn streaming_response_commit_rejection_never_partially_mutates_facts_or_slots() {
+        let database =
+            TestDatabase::new_sqlite_default("streaming-response-atomic-reject.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+
+        let occupied_id = "4f1cc9e5-12f7-45eb-a020-71a0b742fef4";
+        let occupied = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(occupied_id))
+            .expect("handle should construct");
+        assert!(occupied.record_artifact_capture(
+            ArtifactKindV3::UpstreamResponse,
+            ready_artifact_handle(occupied_id, ArtifactKindV3::UpstreamResponse),
+        ));
+        assert_eq!(
+            occupied.commit_streaming_response(
+                200,
+                ready_artifact_handle(occupied_id, ArtifactKindV3::UpstreamResponse),
+                ready_artifact_handle(occupied_id, ArtifactKindV3::DownstreamResponse),
+            ),
+            RequestEvidenceStreamingResponseCommit::Rejected
+        );
+        assert!(!occupied.has_artifact_capture_for_test(ArtifactKindV3::DownstreamResponse));
+        assert!(occupied.record_actual_response(ActualResponseMode::NotFormed, None));
+
+        let wrong_kind_id = "3f1cc9e5-12f7-45eb-a020-71a0b742fef3";
+        let wrong_kind = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(wrong_kind_id))
+            .expect("handle should construct");
+        assert_eq!(
+            wrong_kind.commit_streaming_response(
+                200,
+                ready_artifact_handle(wrong_kind_id, ArtifactKindV3::DownstreamRequest),
+                ready_artifact_handle(wrong_kind_id, ArtifactKindV3::DownstreamResponse),
+            ),
+            RequestEvidenceStreamingResponseCommit::Rejected
+        );
+        assert!(!wrong_kind.has_artifact_capture_for_test(ArtifactKindV3::UpstreamResponse));
+        assert!(!wrong_kind.has_artifact_capture_for_test(ArtifactKindV3::DownstreamResponse));
+        assert!(wrong_kind.record_actual_response(ActualResponseMode::NotFormed, None));
+
+        let terminal_id = "2f1cc9e5-12f7-45eb-a020-71a0b742fef2";
+        let terminal = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(terminal_id))
+            .expect("handle should construct");
+        assert_eq!(
+            terminal
+                .finish_error_async(
+                    ExecutionStage::DownstreamSend,
+                    ResponseVisibility::NotVisible,
+                    error_facts(),
+                )
+                .await,
+            RequestEvidenceFinish::Submitted
+        );
+        assert_eq!(
+            terminal.commit_streaming_response(
+                200,
+                ready_artifact_handle(terminal_id, ArtifactKindV3::UpstreamResponse),
+                ready_artifact_handle(terminal_id, ArtifactKindV3::DownstreamResponse),
+            ),
+            RequestEvidenceStreamingResponseCommit::Rejected
+        );
+        assert!(!terminal.has_artifact_capture_for_test(ArtifactKindV3::UpstreamResponse));
+        assert!(!terminal.has_artifact_capture_for_test(ArtifactKindV3::DownstreamResponse));
+
         writer.close_and_drain().await;
     }
 
@@ -1052,16 +1239,16 @@ mod tests {
         let request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef7";
         let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id))
             .expect("handle should construct");
-        let downstream_manifest = artifact_manifest(request_id, ArtifactKindV2::DownstreamRequest);
-        let upstream_manifest = artifact_manifest(request_id, ArtifactKindV2::UpstreamRequest);
+        let downstream_manifest = artifact_manifest(request_id, ArtifactKindV3::DownstreamRequest);
+        let upstream_manifest = artifact_manifest(request_id, ArtifactKindV3::UpstreamRequest);
         let (downstream_completion, downstream_capture) =
             ArtifactCaptureHandle::pending(downstream_manifest.clone());
         let (upstream_completion, upstream_capture) =
             ArtifactCaptureHandle::pending(upstream_manifest.clone());
         assert!(
-            handle.record_artifact_capture(ArtifactKindV2::DownstreamRequest, downstream_capture,)
+            handle.record_artifact_capture(ArtifactKindV3::DownstreamRequest, downstream_capture,)
         );
-        assert!(handle.record_artifact_capture(ArtifactKindV2::UpstreamRequest, upstream_capture,));
+        assert!(handle.record_artifact_capture(ArtifactKindV3::UpstreamRequest, upstream_capture,));
         assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
         let terminal_hook_called = Arc::new(AtomicBool::new(false));
 
@@ -1105,11 +1292,11 @@ mod tests {
         assert_eq!(artifacts.len(), 2);
         assert_eq!(
             artifacts[0].initial_manifest.artifact_kind(),
-            ArtifactKindV2::DownstreamRequest
+            ArtifactKindV3::DownstreamRequest
         );
         assert_eq!(
             artifacts[1].initial_manifest.artifact_kind(),
-            ArtifactKindV2::UpstreamRequest
+            ArtifactKindV3::UpstreamRequest
         );
         assert_eq!(writer.snapshot().finalizations_active, 0);
         writer.close_and_drain().await;
@@ -1128,9 +1315,9 @@ mod tests {
             start(request_id),
         )
         .expect("handle should construct");
-        let fallback = artifact_manifest(request_id, ArtifactKindV2::DownstreamRequest);
+        let fallback = artifact_manifest(request_id, ArtifactKindV3::DownstreamRequest);
         let (_completion, capture) = ArtifactCaptureHandle::pending(fallback);
-        assert!(handle.record_artifact_capture(ArtifactKindV2::DownstreamRequest, capture));
+        assert!(handle.record_artifact_capture(ArtifactKindV3::DownstreamRequest, capture));
         assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
         assert_eq!(
             handle
@@ -1155,7 +1342,7 @@ mod tests {
         assert_eq!(artifacts.len(), 1);
         assert_eq!(
             artifacts[0].initial_manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::ShutdownInterrupted)
+            Some(ArtifactFailureCodeV3::ShutdownInterrupted)
         );
         assert!(!finalizer.snapshot().accepting);
         assert_eq!(finalizer.snapshot().active, 0);
@@ -1182,9 +1369,9 @@ mod tests {
             start(second_id),
         )
         .unwrap();
-        let fallback = artifact_manifest(first_id, ArtifactKindV2::DownstreamRequest);
+        let fallback = artifact_manifest(first_id, ArtifactKindV3::DownstreamRequest);
         let (_completion, capture) = ArtifactCaptureHandle::pending(fallback);
-        assert!(first.record_artifact_capture(ArtifactKindV2::DownstreamRequest, capture));
+        assert!(first.record_artifact_capture(ArtifactKindV3::DownstreamRequest, capture));
         assert!(first.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
         assert!(second.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
 

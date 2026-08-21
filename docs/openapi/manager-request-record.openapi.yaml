@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager RequestRecord Living Contract
-  version: 1.0.0-pre.3
+  version: 1.0.0-pre.4
   description: Immutable RequestRecord overview, bounded typed diagnostic timeline, and safe typed request/response Artifact access for the single-manager gateway.
 servers:
   - url: /
@@ -101,7 +101,7 @@ paths:
       x-cyder-error-codes: [1001, 1302, 1309, 1431, 1432, 1433, 1434, 1435, 1436]
       responses:
         "200":
-          description: Artifact schema v2 metadata. An empty array is authoritative for a RequestRecord with no formed Artifact stages.
+          description: Artifact schema v3 metadata. An empty array is authoritative for a RequestRecord with no formed Artifact stages.
           headers:
             Cache-Control: { $ref: "#/components/headers/NoStore" }
             X-Content-Type-Options: { $ref: "#/components/headers/NoSniff" }
@@ -118,14 +118,14 @@ paths:
       - $ref: "#/components/parameters/ArtifactKind"
     get:
       operationId: getRequestRecordArtifactContent
-      description: Streams the complete typed request or finite response Artifact through the ordinary Manager Session boundary. Stored gzip is selected only by Accept-Encoding and never represents original Content-Encoding. Real streaming responses return 1310 when no response Artifact exists; a missing downstream response Artifact for a formed finite non-ModelsList response returns 1311. Range and all query parameters are rejected. The final 64 KiB-or-smaller chunk is withheld until size, hash, gzip CRC, and decoded-size validation succeeds. If first-read corruption is discovered after the 200 response starts, that tail is discarded and the stream terminates incomplete; the lifecycle is then CORRUPT and subsequent reads return the structured 1306/409 error before headers are committed.
-      x-cyder-error-codes: [1001, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311, 1431, 1432, 1433, 1434, 1435, 1436]
+      description: Streams the stored single-member gzip object for a readable COMPLETE or PARTIAL typed Artifact through the ordinary Manager Session boundary. Content-Encoding is always gzip and describes only the HTTP representation, never the captured source Content-Encoding; browsers and ordinary gzip-aware clients therefore expose the original application bytes. A missing response Artifact for an actual streaming response, or a missing downstream response Artifact for a formed finite non-ModelsList response, returns 1311. Range and all query parameters are rejected. The final 64 KiB-or-smaller stored chunk is withheld until stored size and object hash validation succeeds. If first-read corruption is discovered after the 200 response starts, that tail is discarded and the stream terminates incomplete; the lifecycle is then CORRUPT and subsequent reads return the structured 1306/409 error before headers are committed.
+      x-cyder-error-codes: [1001, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1311, 1431, 1432, 1433, 1434, 1435, 1436]
       x-cyder-first-corrupt-read: incomplete-200-then-future-1306
       parameters:
         - name: Accept-Encoding
           in: header
           required: false
-          description: Explicit gzip;q>0, or an applicable wildcard, selects the stored gzip object. Otherwise identity streams the decoded object when acceptable.
+          description: Optional. Absence accepts the only representation; explicit gzip;q>0 or an applicable wildcard also accepts it. Explicit gzip rejection, identity-only, or another coding without an applicable wildcard returns 1307/406.
           schema: { type: string }
         - name: Range
           in: header
@@ -134,16 +134,14 @@ paths:
           schema: { type: string }
       responses:
         "200":
-          description: Complete binary stream, except that newly discovered end-of-stream corruption terminates this first response incomplete as documented above.
+          description: Stored gzip stream for a COMPLETE body or complete atomic PARTIAL prefix, except that newly discovered end-of-stream corruption terminates this first response incomplete as documented above.
           headers:
             Cache-Control: { $ref: "#/components/headers/NoStore" }
             X-Content-Type-Options: { $ref: "#/components/headers/NoSniff" }
-            Vary: { $ref: "#/components/headers/VaryAcceptEncoding" }
-            Accept-Ranges: { $ref: "#/components/headers/NoRanges" }
             Content-Disposition: { $ref: "#/components/headers/ArtifactAttachment" }
             Content-Length: { $ref: "#/components/headers/ArtifactContentLength" }
             Content-Encoding:
-              description: Present as gzip only when the stored gzip representation is selected; absent for identity. It never replays the original request Content-Encoding.
+              description: Always gzip for every successful content response. It never replays the captured source Content-Encoding.
               schema: { type: string, const: gzip }
           content:
             application/json:
@@ -170,15 +168,11 @@ components:
       schema: { type: string, const: no-store }
     NoSniff:
       schema: { type: string, const: nosniff }
-    VaryAcceptEncoding:
-      schema: { type: string, const: Accept-Encoding }
-    NoRanges:
-      schema: { type: string, const: none }
     ArtifactAttachment:
       description: ASCII-only attachment filename derived solely from the canonical Request ID, typed Artifact kind, and safe media extension.
       schema: { type: string, pattern: '^attachment; filename="cyder-[0-9a-f-]+-(downstream-request|upstream-request|upstream-response|downstream-response)\.(json|txt|bin)"$' }
     ArtifactContentLength:
-      description: Stored size for gzip transfer or original size for identity transfer.
+      description: Exact stored gzip object size on the HTTP wire. Browser APIs may expose the transparently decoded body while retaining this wire header value.
       schema: { type: integer, format: int64, minimum: 0 }
   parameters:
     RequestId:
@@ -225,7 +219,7 @@ components:
       properties:
         code:
           type: integer
-          enum: [1001, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1310, 1311, 1431, 1432, 1433, 1434, 1435, 1436]
+          enum: [1001, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1308, 1309, 1311, 1431, 1432, 1433, 1434, 1435, 1436]
         msg: { type: string }
     RequestArtifactListEnvelope:
       type: object
@@ -239,7 +233,7 @@ components:
       additionalProperties: false
       required: [artifact_schema_version, request_id, actual_response_mode, downstream_http_status, artifacts]
       properties:
-        artifact_schema_version: { type: integer, const: 2 }
+        artifact_schema_version: { type: integer, const: 3 }
         request_id: { $ref: "#/components/schemas/RequestId" }
         actual_response_mode: { $ref: "#/components/schemas/ActualResponseMode" }
         downstream_http_status: { type: [integer, "null"], format: int32, minimum: 100, maximum: 599 }
@@ -252,10 +246,15 @@ components:
     RequestArtifactMetadata:
       type: object
       additionalProperties: false
-      required: [artifact_kind, capture_outcome, failure_code, body_representation, storage_format, content_type, content_encoding, original_size_bytes, stored_size_bytes, content_sha256, object_sha256, storage_backend, object_state, captured_at, object_state_updated_at, last_verified_at]
+      required: [artifact_kind, capture_outcome, partial_reason, failure_code, body_representation, storage_format, content_type, content_encoding, original_size_bytes, stored_size_bytes, content_sha256, object_sha256, storage_backend, object_state, captured_at, object_state_updated_at, last_verified_at]
       properties:
         artifact_kind: { type: string, enum: [DOWNSTREAM_REQUEST, UPSTREAM_REQUEST, UPSTREAM_RESPONSE, DOWNSTREAM_RESPONSE] }
-        capture_outcome: { type: string, enum: [COMPLETE, FAILED] }
+        capture_outcome: { type: string, enum: [COMPLETE, PARTIAL, FAILED] }
+        partial_reason:
+          oneOf:
+            - type: string
+              enum: [EXECUTION_INTERRUPTED, CLIENT_CANCELLED, TIMEOUT, BODY_LIMIT_EXCEEDED, CAPTURE_CAPACITY_EXHAUSTED, CAPTURE_STORAGE_INTERRUPTED, SHUTDOWN_INTERRUPTED]
+            - type: "null"
         failure_code:
           oneOf:
             - type: string

@@ -578,6 +578,7 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_r44_executable_evidence(&evidence)?;
     validate_r45_executable_evidence(&evidence)?;
     validate_r46_executable_evidence(&evidence)?;
+    validate_r47_executable_evidence(&evidence)?;
     validate_downstream_error_contracts(&matrix.downstream_error_contracts, &evidence)?;
     validate_transform_runtime_contract(&matrix.transform_runtime_contract, &evidence)?;
     validate_upstream_source_contract(&matrix.upstream_source_contract, &evidence)?;
@@ -1426,6 +1427,87 @@ fn validate_r46_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Resu
         if item.kind != EvidenceKind::Test || item.reference != reference {
             return Err(format!(
                 "R4.6 evidence '{id}' must reference stable automated test '{reference}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const REQUIRED_R47_EXECUTABLE_EVIDENCE: [(&str, &str); 16] = [
+    (
+        "r4-7-artifact-config",
+        "config::loader::tests::proxy_request_response_limits_use_generated_and_runtime_defaults",
+    ),
+    (
+        "r4-7-sqlite-migration",
+        "database::r4_7_migration_tests::sqlite_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-7-postgres-migration",
+        "database::r4_7_migration_tests::postgres_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact",
+    ),
+    (
+        "r4-7-envelope-artifact-transaction",
+        "database::request_record::tests::postgres_v6_persist_envelope_matches_atomic_idempotent_race_contract",
+    ),
+    (
+        "r4-7-incremental-single-member",
+        "service::artifact::local::writer::tests::incremental_stream_is_byte_identical_to_one_shot_single_member_gzip",
+    ),
+    (
+        "r4-7-stream-writer-resource-boundary",
+        "service::artifact::writer::tests::stream_batches_are_ordered_single_member_and_idle_session_releases_worker",
+    ),
+    (
+        "r4-7-raw-sse-records",
+        "utils::sse::tests::raw_record_order_and_bytes_are_invariant_across_chunk_boundaries",
+    ),
+    (
+        "r4-7-atomic-stream-commit",
+        "proxy::runtime::transport::stream::tests::streaming_facts_are_committed_before_the_worker_is_released",
+    ),
+    (
+        "r4-7-four-wire-stream-artifacts",
+        "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell",
+    ),
+    (
+        "r4-7-stream-failure-limit-matrix",
+        "proxy::direct_execution_regression::artifact_capture_failure_does_not_disable_downstream_body_limit",
+    ),
+    (
+        "r4-7-partial-timeout",
+        "proxy::direct_execution_regression::stream_first_byte_timeout_records_two_empty_partial_artifacts",
+    ),
+    (
+        "r4-7-manager-artifact-v3",
+        "controller::request_record::tests::artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_body",
+    ),
+    (
+        "r4-7-manager-gzip-content",
+        "controller::request_record::tests::artifact_content_always_streams_stored_gzip_with_safe_headers",
+    ),
+    (
+        "r4-7-manager-openapi",
+        "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts",
+    ),
+    (
+        "r4-7-record-payload-workbench",
+        "node --test front/tests/record-payload.test.mjs front/tests/record-workbench.test.mjs",
+    ),
+    (
+        "r4-7-stream-artifact-log-security",
+        "cargo run -p cyder-api --bin log_lint",
+    ),
+];
+
+fn validate_r47_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Result<(), String> {
+    for (id, reference) in REQUIRED_R47_EXECUTABLE_EVIDENCE {
+        let item = evidence
+            .get(id)
+            .ok_or_else(|| format!("R4.7 requires executable evidence '{id}'"))?;
+        if item.kind != EvidenceKind::Test || item.reference != reference {
+            return Err(format!(
+                "R4.7 evidence '{id}' must reference stable automated test '{reference}'"
             ));
         }
     }
@@ -4062,6 +4144,30 @@ mod tests {
             .reference = "manual-only".to_string();
         assert!(validate_matrix(&matrix).unwrap_err().contains(
             "R4.6 evidence 'r4-6-record-payload-workbench' must reference stable automated test"
+        ));
+    }
+
+    #[test]
+    fn r47_missing_or_renamed_executable_evidence_is_rejected() {
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .retain(|item| item.id != "r4-7-four-wire-stream-artifacts");
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("R4.7 requires executable evidence 'r4-7-four-wire-stream-artifacts'")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .iter_mut()
+            .find(|item| item.id == "r4-7-record-payload-workbench")
+            .expect("R4.7 Payload workbench evidence")
+            .reference = "manual-only".to_string();
+        assert!(validate_matrix(&matrix).unwrap_err().contains(
+            "R4.7 evidence 'r4-7-record-payload-workbench' must reference stable automated test"
         ));
     }
 

@@ -37,8 +37,8 @@ use crate::{
     service::{
         app_state::AppState,
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV2, ArtifactContentEncodingV2,
-            ArtifactContentTypeV2, ArtifactKindV2, ArtifactStore,
+            ArtifactCaptureHandle, ArtifactCaptureRequestV3, ArtifactContentEncodingV3,
+            ArtifactContentTypeV3, ArtifactKindV3, ArtifactStore,
         },
         cache::types::CacheApiKey,
         provider_credential::{
@@ -62,11 +62,11 @@ fn capture_upstream_request_artifact(
     request_id: crate::service::request_evidence::RequestRecordId,
     final_body: &Bytes,
 ) -> Option<ArtifactCaptureHandle> {
-    let capture_request = match ArtifactCaptureRequestV2::try_new(
+    let capture_request = match ArtifactCaptureRequestV3::try_new(
         request_id.as_str(),
-        ArtifactKindV2::UpstreamRequest,
-        ArtifactContentTypeV2::Json,
-        ArtifactContentEncodingV2::Identity,
+        ArtifactKindV3::UpstreamRequest,
+        ArtifactContentTypeV3::Json,
+        ArtifactContentEncodingV3::Identity,
         final_body.clone(),
         Utc::now().timestamp_millis().max(0),
     ) {
@@ -536,11 +536,11 @@ pub(in crate::proxy) async fn execute_request(
         &materialized.final_body,
     ) && !evidence_context
         .evidence
-        .record_artifact_capture(ArtifactKindV2::UpstreamRequest, artifact_capture)
+        .record_artifact_capture(ArtifactKindV3::UpstreamRequest, artifact_capture)
     {
         crate::error_event!(
             "artifact.capture_slot_rejected",
-            artifact_kind = ArtifactKindV2::UpstreamRequest.as_str(),
+            artifact_kind = ArtifactKindV3::UpstreamRequest.as_str(),
         );
     }
 
@@ -724,10 +724,10 @@ mod tests {
         proxy::{ExecutionStage, ProxyErrorCode},
         service::{
             artifact::{
-                ArtifactCaptureHandle, ArtifactCaptureRequestPartsV2, ArtifactCaptureRequestV2,
-                ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactFailureCodeV2,
-                ArtifactInitialManifestV2, ArtifactKindV2, ArtifactStore,
-                FailedArtifactManifestInputV2,
+                ArtifactCaptureHandle, ArtifactCaptureRequestPartsV3, ArtifactCaptureRequestV3,
+                ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactFailureCodeV3,
+                ArtifactInitialManifestV3, ArtifactKindV3, ArtifactStore,
+                FailedArtifactManifestInputV3,
             },
             provider_credential::ProviderCredentialError,
             request_evidence::{
@@ -741,24 +741,24 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingArtifactStore {
-        capture: Mutex<Option<ArtifactCaptureRequestPartsV2>>,
+        capture: Mutex<Option<ArtifactCaptureRequestPartsV3>>,
     }
 
     impl ArtifactStore for RecordingArtifactStore {
         fn try_reserve_plaintext(
             &self,
             _plaintext_bytes: usize,
-        ) -> Result<crate::service::artifact::ArtifactPlaintextReservation, ArtifactFailureCodeV2>
+        ) -> Result<crate::service::artifact::ArtifactPlaintextReservation, ArtifactFailureCodeV3>
         {
-            Err(ArtifactFailureCodeV2::WriterUnavailable)
+            Err(ArtifactFailureCodeV3::WriterUnavailable)
         }
 
-        fn capture(&self, request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
+        fn capture(&self, request: ArtifactCaptureRequestV3) -> ArtifactCaptureHandle {
             let parts = request.into_parts();
-            let manifest = ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
+            let manifest = ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
                 request_id: parts.request_id.clone(),
                 artifact_kind: parts.artifact_kind,
-                failure_code: ArtifactFailureCodeV2::WriterUnavailable,
+                failure_code: ArtifactFailureCodeV3::WriterUnavailable,
                 content_type: parts.content_type,
                 content_encoding: parts.content_encoding,
                 original_size_bytes: Some(parts.original_size_bytes),
@@ -771,7 +771,7 @@ mod tests {
 
         fn capture_with_plaintext_reservation(
             &self,
-            request: ArtifactCaptureRequestV2,
+            request: ArtifactCaptureRequestV3,
             _reservation: crate::service::artifact::ArtifactPlaintextReservation,
         ) -> ArtifactCaptureHandle {
             self.capture(request)
@@ -792,15 +792,15 @@ mod tests {
         let manifest = handle.resolve().await.unwrap();
         let captured = store.capture.lock().unwrap().take().unwrap();
 
-        assert_eq!(captured.artifact_kind, ArtifactKindV2::UpstreamRequest);
-        assert_eq!(captured.content_type, ArtifactContentTypeV2::Json);
+        assert_eq!(captured.artifact_kind, ArtifactKindV3::UpstreamRequest);
+        assert_eq!(captured.content_type, ArtifactContentTypeV3::Json);
         assert_eq!(
             captured.content_encoding,
-            ArtifactContentEncodingV2::Identity
+            ArtifactContentEncodingV3::Identity
         );
         assert_eq!(captured.body, body);
         assert_eq!(captured.body.as_ptr(), body.as_ptr());
-        assert_eq!(manifest.artifact_kind(), ArtifactKindV2::UpstreamRequest);
+        assert_eq!(manifest.artifact_kind(), ArtifactKindV3::UpstreamRequest);
     }
 
     #[test]

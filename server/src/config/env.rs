@@ -330,6 +330,14 @@ mod tests {
                 "1048576",
             ),
             ("CYDER_PROXY_REQUEST_SSE_RESPONSE_FRAME_COUNT_LIMIT", "1000"),
+            (
+                "CYDER_PROXY_REQUEST_SSE_RESPONSE_UPSTREAM_BODY_LIMIT_BYTES",
+                "1048576",
+            ),
+            (
+                "CYDER_PROXY_REQUEST_SSE_RESPONSE_DOWNSTREAM_BODY_LIMIT_BYTES",
+                "1048576",
+            ),
             ("CYDER_EVIDENCE_WRITER_MAX_BUFFERED_BYTES", "536870912"),
             ("CYDER_REQUEST_ARTIFACT_LOCAL_ROOT", "/tmp/ignored"),
             ("CYDER_REQUEST_ARTIFACT_QUEUE_CAPACITY", "1024"),
@@ -348,6 +356,8 @@ mod tests {
         assert!(!values.contains_key("proxy_request.upstream_error_body_limit_bytes"));
         assert!(!values.contains_key("proxy_request.non_stream_response.raw_body_limit_bytes"));
         assert!(!values.contains_key("proxy_request.sse_response.frame_count_limit"));
+        assert!(!values.contains_key("proxy_request.sse_response.upstream_body_limit_bytes"));
+        assert!(!values.contains_key("proxy_request.sse_response.downstream_body_limit_bytes"));
         assert!(!values.contains_key("evidence_writer.max_buffered_bytes"));
         assert!(!values.contains_key("request_artifact.local_root"));
         assert!(!values.contains_key("request_artifact.queue_capacity"));

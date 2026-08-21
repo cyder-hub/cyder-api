@@ -1,4 +1,4 @@
-use bytes::{Buf, BufMut, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -56,6 +56,107 @@ pub enum SseFrame {
     NonDispatch,
 }
 
+/// One blank-line-terminated SSE record and its logical parser result.
+///
+/// `raw` contains the exact application bytes received for the record,
+/// including the UTF-8 BOM on the first record (when present), every line
+/// terminator, and the terminating blank line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SseRawRecord {
+    pub raw: Bytes,
+    pub frame: SseFrame,
+}
+
+/// An item produced while normally finishing an SSE parser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SseNormalFinishItem {
+    Record(SseRawRecord),
+    /// Exact valid bytes read at EOF that did not form a complete record.
+    Tail(Bytes),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SseBodyPrefixDecision {
+    pub accepted_prefix_bytes: usize,
+    pub limit_exceeded: bool,
+}
+
+/// Per-request, per-direction application-byte hard-limit counter.
+///
+/// Upstream callers use [`Self::take_prefix`] before parsing a reqwest chunk.
+/// Downstream callers use [`Self::try_accept_unit`] after serializing one
+/// complete event. A counter is terminal after it observes an excess byte or
+/// rejects a complete unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SseBodyLimitCounter {
+    limit_bytes: usize,
+    accepted_bytes: usize,
+    exceeded: bool,
+}
+
+impl SseBodyLimitCounter {
+    pub const fn new(limit_bytes: usize) -> Self {
+        Self {
+            limit_bytes,
+            accepted_bytes: 0,
+            exceeded: false,
+        }
+    }
+
+    pub const fn limit_bytes(&self) -> usize {
+        self.limit_bytes
+    }
+
+    pub const fn accepted_bytes(&self) -> usize {
+        self.accepted_bytes
+    }
+
+    pub const fn exceeded(&self) -> bool {
+        self.exceeded
+    }
+
+    /// Accepts at most the remaining prefix of a transport chunk.
+    ///
+    /// A chunk ending exactly at the limit is accepted. The counter reports
+    /// exhaustion only after a later non-empty chunk supplies the first byte
+    /// beyond the limit.
+    pub fn take_prefix(&mut self, chunk_bytes: usize) -> SseBodyPrefixDecision {
+        if self.exceeded {
+            return SseBodyPrefixDecision {
+                accepted_prefix_bytes: 0,
+                limit_exceeded: true,
+            };
+        }
+
+        let remaining = self.limit_bytes.saturating_sub(self.accepted_bytes);
+        let accepted_prefix_bytes = chunk_bytes.min(remaining);
+        self.accepted_bytes += accepted_prefix_bytes;
+        let limit_exceeded = chunk_bytes > remaining;
+        self.exceeded = limit_exceeded;
+
+        SseBodyPrefixDecision {
+            accepted_prefix_bytes,
+            limit_exceeded,
+        }
+    }
+
+    /// Atomically admits or rejects one complete serialized SSE unit.
+    pub fn try_accept_unit(&mut self, unit_bytes: usize) -> bool {
+        if self.exceeded {
+            return false;
+        }
+
+        let remaining = self.limit_bytes.saturating_sub(self.accepted_bytes);
+        if unit_bytes > remaining {
+            self.exceeded = true;
+            return false;
+        }
+
+        self.accepted_bytes += unit_bytes;
+        true
+    }
+}
+
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum SseParseError {
     #[error("SSE stream contains invalid UTF-8")]
@@ -89,7 +190,13 @@ pub enum SseParseError {
 #[derive(Debug)]
 pub struct SseParser {
     limits: SseResponseConfig,
+    /// Exact bytes retained for the current record and any later records
+    /// already present in the most recently appended chunk.
     buffer: BytesMut,
+    /// Start of the next logical line within `buffer`.
+    line_cursor: usize,
+    /// BOM bytes retained in `buffer` but excluded from logical SSE limits.
+    raw_prefix_bytes: usize,
     current_event: SseEvent,
     current_event_bytes: usize,
     current_has_data: bool,
@@ -104,6 +211,8 @@ impl SseParser {
         Self {
             limits,
             buffer: BytesMut::new(),
+            line_cursor: 0,
+            raw_prefix_bytes: 0,
             current_event: SseEvent::default(),
             current_event_bytes: 0,
             current_has_data: false,
@@ -115,6 +224,10 @@ impl SseParser {
     }
 
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Option<SseFrame>, SseParseError> {
+        Ok(self.feed_raw(chunk)?.map(|record| record.frame))
+    }
+
+    pub fn feed_raw(&mut self, chunk: &[u8]) -> Result<Option<SseRawRecord>, SseParseError> {
         if self.finishing || self.finished {
             return Err(SseParseError::FeedAfterFinish);
         }
@@ -122,28 +235,57 @@ impl SseParser {
         if !self.resolve_bom(false)? {
             return Ok(None);
         }
-        self.next_frame(false)
+        self.next_record(false)
     }
 
     pub fn finish(&mut self) -> Result<Option<SseFrame>, SseParseError> {
+        match self.finish_raw()? {
+            Some(SseNormalFinishItem::Record(record)) => Ok(Some(record.frame)),
+            Some(SseNormalFinishItem::Tail(_)) | None => Ok(None),
+        }
+    }
+
+    /// Finishes at normal upstream EOF, yielding all complete records first
+    /// and then the exact remaining tail once. Call until it returns `None`.
+    pub fn finish_raw(&mut self) -> Result<Option<SseNormalFinishItem>, SseParseError> {
         if self.finished {
             return Ok(None);
         }
         self.finishing = true;
         self.resolve_bom(true)?;
-        if let Some(frame) = self.next_frame(true)? {
-            return Ok(Some(frame));
+        if let Some(record) = self.next_record(true)? {
+            return Ok(Some(SseNormalFinishItem::Record(record)));
         }
 
         if std::str::from_utf8(&self.buffer).is_err() {
             return Err(SseParseError::InvalidUtf8);
         }
+        let tail = self.buffer.split().freeze();
+        self.reset_current_record();
+        self.finished = true;
+
+        if tail.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(SseNormalFinishItem::Tail(tail)))
+        }
+    }
+
+    /// Terminates parsing abnormally and intentionally discards the pending
+    /// unclosed record. No EOF tail can be observed after this call.
+    pub fn finish_abnormally(&mut self) {
         self.buffer.clear();
+        self.reset_current_record();
+        self.finishing = true;
+        self.finished = true;
+    }
+
+    fn reset_current_record(&mut self) {
+        self.line_cursor = 0;
+        self.raw_prefix_bytes = 0;
         self.current_event = SseEvent::default();
         self.current_event_bytes = 0;
         self.current_has_data = false;
-        self.finished = true;
-        Ok(None)
     }
 
     pub const fn frame_count(&self) -> u64 {
@@ -152,9 +294,10 @@ impl SseParser {
 
     fn append_chunk(&mut self, chunk: &[u8]) -> Result<(), SseParseError> {
         let retained = self
-            .current_event_bytes
-            .checked_add(self.buffer.len())
-            .and_then(|value| value.checked_add(chunk.len()))
+            .buffer
+            .len()
+            .saturating_sub(self.raw_prefix_bytes)
+            .checked_add(chunk.len())
             .unwrap_or(usize::MAX);
         if retained > self.limits.buffer_limit_bytes {
             return Err(SseParseError::BufferLimitExceeded {
@@ -178,13 +321,14 @@ impl SseParser {
             return Ok(false);
         }
         if self.buffer.starts_with(BOM) {
-            self.buffer.advance(BOM.len());
+            self.raw_prefix_bytes = BOM.len();
+            self.line_cursor = BOM.len();
         }
         self.is_start = false;
         Ok(true)
     }
 
-    fn next_frame(&mut self, eof: bool) -> Result<Option<SseFrame>, SseParseError> {
+    fn next_record(&mut self, eof: bool) -> Result<Option<SseRawRecord>, SseParseError> {
         loop {
             let Some((line_end, terminator_bytes)) = self.next_line_boundary(eof) else {
                 self.enforce_pending_line_limit()?;
@@ -208,10 +352,24 @@ impl SseParser {
                 });
             }
 
-            let line_bytes = self.buffer.split_to(line_end);
-            self.buffer.advance(terminator_bytes);
-            let line = std::str::from_utf8(&line_bytes).map_err(|_| SseParseError::InvalidUtf8)?;
+            let line_start = self.line_cursor;
+            let line_end_absolute =
+                line_start
+                    .checked_add(line_end)
+                    .ok_or(SseParseError::BufferLimitExceeded {
+                        limit_bytes: self.limits.buffer_limit_bytes,
+                        observed_bytes: self.limits.buffer_limit_bytes.saturating_add(1),
+                    })?;
+            let record_end = line_end_absolute.checked_add(terminator_bytes).ok_or(
+                SseParseError::BufferLimitExceeded {
+                    limit_bytes: self.limits.buffer_limit_bytes,
+                    observed_bytes: self.limits.buffer_limit_bytes.saturating_add(1),
+                },
+            )?;
+            let line = std::str::from_utf8(&self.buffer[line_start..line_end_absolute])
+                .map_err(|_| SseParseError::InvalidUtf8)?;
             self.current_event_bytes = event_bytes;
+            self.line_cursor = record_end;
 
             if line.is_empty() {
                 self.frame_count = self.frame_count.checked_add(1).unwrap_or(u64::MAX);
@@ -223,31 +381,26 @@ impl SseParser {
                 }
                 let event = std::mem::take(&mut self.current_event);
                 let dispatch = self.current_has_data;
-                self.current_has_data = false;
-                self.current_event_bytes = 0;
-                return Ok(Some(if dispatch {
+                let frame = if dispatch {
                     SseFrame::Event(event)
                 } else {
                     SseFrame::NonDispatch
-                }));
+                };
+                let raw = self.buffer.split_to(record_end).freeze();
+                self.reset_current_record();
+                return Ok(Some(SseRawRecord { raw, frame }));
             }
-            self.parse_line(line);
+            parse_line(&mut self.current_event, &mut self.current_has_data, line);
         }
     }
 
     fn next_line_boundary(&self, eof: bool) -> Option<(usize, usize)> {
-        for (index, byte) in self.buffer.iter().copied().enumerate() {
+        let pending = &self.buffer[self.line_cursor..];
+        for (index, byte) in pending.iter().copied().enumerate() {
             match byte {
                 b'\n' => return Some((index, 1)),
-                b'\r' if index + 1 < self.buffer.len() => {
-                    return Some((
-                        index,
-                        if self.buffer[index + 1] == b'\n' {
-                            2
-                        } else {
-                            1
-                        },
-                    ));
+                b'\r' if index + 1 < pending.len() => {
+                    return Some((index, if pending[index + 1] == b'\n' { 2 } else { 1 }));
                 }
                 b'\r' if eof => return Some((index, 1)),
                 b'\r' => return None,
@@ -258,11 +411,10 @@ impl SseParser {
     }
 
     fn enforce_pending_line_limit(&self) -> Result<(), SseParseError> {
-        let pending_line_bytes = self
-            .buffer
+        let pending_line_bytes = self.buffer[self.line_cursor..]
             .iter()
             .position(|byte| *byte == b'\r')
-            .unwrap_or(self.buffer.len());
+            .unwrap_or(self.buffer.len().saturating_sub(self.line_cursor));
         if pending_line_bytes > self.limits.line_limit_bytes {
             return Err(SseParseError::LineLimitExceeded {
                 limit_bytes: self.limits.line_limit_bytes,
@@ -271,47 +423,47 @@ impl SseParser {
         }
         Ok(())
     }
+}
 
-    fn parse_line(&mut self, line: &str) {
-        if line.starts_with(':') {
-            return; // Ignore comments
+fn parse_line(current_event: &mut SseEvent, current_has_data: &mut bool, line: &str) {
+    if line.starts_with(':') {
+        return; // Ignore comments
+    }
+
+    let (field, value) = if let Some((f, v)) = line.split_once(':') {
+        (f, v)
+    } else {
+        (line, "") // Field with no value
+    };
+
+    // Remove leading space from value if present
+    let value = if let Some(value) = value.strip_prefix(' ') {
+        value
+    } else {
+        value
+    };
+
+    match field {
+        "event" => current_event.event = Some(value.to_string()),
+        "data" => {
+            let had_data = *current_has_data;
+            *current_has_data = true;
+            if had_data {
+                current_event.data.push('\n');
+            }
+            current_event.data.push_str(value);
         }
-
-        let (field, value) = if let Some((f, v)) = line.split_once(':') {
-            (f, v)
-        } else {
-            (line, "") // Field with no value
-        };
-
-        // Remove leading space from value if present
-        let value = if value.starts_with(' ') {
-            &value[1..]
-        } else {
-            value
-        };
-
-        match field {
-            "event" => self.current_event.event = Some(value.to_string()),
-            "data" => {
-                let had_data = self.current_has_data;
-                self.current_has_data = true;
-                if had_data {
-                    self.current_event.data.push('\n');
-                }
-                self.current_event.data.push_str(value);
+        "id" => {
+            if !value.contains('\0') {
+                current_event.id = Some(value.to_string());
             }
-            "id" => {
-                if !value.contains('\0') {
-                    self.current_event.id = Some(value.to_string());
-                }
-            }
-            "retry" => {
-                if let Ok(retry) = value.trim().parse::<u32>() {
-                    self.current_event.retry = Some(retry);
-                }
-            }
-            _ => {} // Ignore unknown fields
         }
+        "retry" => {
+            if let Ok(retry) = value.trim().parse::<u32>() {
+                current_event.retry = Some(retry);
+            }
+        }
+        _ => {} // Ignore unknown fields
     }
 }
 
@@ -325,6 +477,7 @@ mod tests {
             event_limit_bytes: event,
             buffer_limit_bytes: buffer,
             frame_count_limit: frames,
+            ..SseResponseConfig::default()
         }
     }
 
@@ -360,6 +513,42 @@ mod tests {
         Ok(frames)
     }
 
+    fn drain_raw_feed(
+        parser: &mut SseParser,
+        chunk: &[u8],
+        records: &mut Vec<SseRawRecord>,
+    ) -> Result<(), SseParseError> {
+        let mut next = parser.feed_raw(chunk)?;
+        while let Some(record) = next {
+            records.push(record);
+            next = parser.feed_raw(&[])?;
+        }
+        Ok(())
+    }
+
+    fn collect_raw(
+        chunks: &[&[u8]],
+        limits: SseResponseConfig,
+    ) -> Result<(Vec<SseRawRecord>, Bytes), SseParseError> {
+        let mut parser = SseParser::new(limits);
+        let mut records = Vec::new();
+        for chunk in chunks {
+            drain_raw_feed(&mut parser, chunk, &mut records)?;
+        }
+
+        let mut tail = Bytes::new();
+        while let Some(item) = parser.finish_raw()? {
+            match item {
+                SseNormalFinishItem::Record(record) => records.push(record),
+                SseNormalFinishItem::Tail(value) => {
+                    assert!(tail.is_empty(), "normal EOF tail must be emitted once");
+                    tail = value;
+                }
+            }
+        }
+        Ok((records, tail))
+    }
+
     fn events(frames: &[SseFrame]) -> Vec<&SseEvent> {
         frames
             .iter()
@@ -381,6 +570,145 @@ mod tests {
         assert_eq!(parsed[0].event.as_deref(), Some("update"));
         assert_eq!(parsed[0].retry, Some(1000));
         assert_eq!(parsed[0].data, "line1\nline2");
+    }
+
+    #[test]
+    fn raw_records_preserve_bom_non_dispatch_fields_empty_records_and_line_endings() {
+        let input = b"\xef\xbb\xbf: comment\r\nunknown: keep\rid: 7\nretry: 42\r\n\r\n\ndata: hello\r\rretry: 9\n";
+        let (records, tail) = collect_raw(&[input], generous_limits()).unwrap();
+
+        assert_eq!(records.len(), 3);
+        assert_eq!(
+            records[0].raw,
+            Bytes::from_static(b"\xef\xbb\xbf: comment\r\nunknown: keep\rid: 7\nretry: 42\r\n\r\n")
+        );
+        assert!(matches!(records[0].frame, SseFrame::NonDispatch));
+        assert_eq!(records[1].raw, Bytes::from_static(b"\n"));
+        assert!(matches!(records[1].frame, SseFrame::NonDispatch));
+        assert_eq!(records[2].raw, Bytes::from_static(b"data: hello\r\r"));
+        assert!(matches!(&records[2].frame, SseFrame::Event(event) if event.data == "hello"));
+        assert_eq!(tail, Bytes::from_static(b"retry: 9\n"));
+
+        let reconstructed = records
+            .iter()
+            .flat_map(|record| record.raw.iter().copied())
+            .chain(tail.iter().copied())
+            .collect::<Vec<_>>();
+        assert_eq!(reconstructed, input);
+    }
+
+    #[test]
+    fn raw_record_order_and_bytes_are_invariant_across_chunk_boundaries() {
+        let input =
+            b"\xef\xbb\xbfdata: one\r\n\r\n: comment\n\nid: only\r\rdata: three\n\npartial: tail";
+        let whole = collect_raw(&[input], generous_limits()).unwrap();
+        let single_byte_chunks = input.iter().map(std::slice::from_ref).collect::<Vec<_>>();
+        let split = collect_raw(&single_byte_chunks, generous_limits()).unwrap();
+
+        assert_eq!(split, whole);
+        assert_eq!(whole.0.len(), 4);
+        assert!(matches!(&whole.0[0].frame, SseFrame::Event(event) if event.data == "one"));
+        assert!(
+            whole.0[1..3]
+                .iter()
+                .all(|record| matches!(record.frame, SseFrame::NonDispatch))
+        );
+        assert!(matches!(&whole.0[3].frame, SseFrame::Event(event) if event.data == "three"));
+        assert_eq!(whole.1, Bytes::from_static(b"partial: tail"));
+    }
+
+    #[test]
+    fn normal_finish_returns_exact_tail_and_abnormal_finish_discards_it() {
+        let input = b"data: complete\n\ndata: pending\n";
+        let (records, tail) = collect_raw(&[input], generous_limits()).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(tail, Bytes::from_static(b"data: pending\n"));
+
+        let mut parser = SseParser::new(generous_limits());
+        let mut records = Vec::new();
+        drain_raw_feed(&mut parser, input, &mut records).unwrap();
+        parser.finish_abnormally();
+        assert_eq!(parser.finish_raw().unwrap(), None);
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            parser.feed_raw(b"data: late\n\n"),
+            Err(SseParseError::FeedAfterFinish)
+        );
+    }
+
+    #[test]
+    fn body_limit_prefix_and_atomic_unit_algorithms_preserve_sse_units() {
+        let complete = b"data: one\n\n";
+        let crossing = b"data: unfinished\n\n";
+
+        let mut exact_upstream_limit = SseBodyLimitCounter::new(complete.len());
+        assert_eq!(
+            exact_upstream_limit.take_prefix(complete.len()),
+            SseBodyPrefixDecision {
+                accepted_prefix_bytes: complete.len(),
+                limit_exceeded: false,
+            }
+        );
+        let (exact_records, exact_tail) =
+            collect_raw(&[complete], generous_limits()).expect("exact-limit record should parse");
+        assert_eq!(exact_records.len(), 1);
+        assert!(exact_tail.is_empty());
+        assert_eq!(
+            exact_upstream_limit.take_prefix(1),
+            SseBodyPrefixDecision {
+                accepted_prefix_bytes: 0,
+                limit_exceeded: true,
+            }
+        );
+
+        let limit = complete.len() + 5;
+        let mut upstream_limit = SseBodyLimitCounter::new(limit);
+        let mut parser = SseParser::new(generous_limits());
+        let mut records = Vec::new();
+
+        let decision = upstream_limit.take_prefix(complete.len());
+        assert_eq!(decision.accepted_prefix_bytes, complete.len());
+        assert!(!decision.limit_exceeded);
+        drain_raw_feed(
+            &mut parser,
+            &complete[..decision.accepted_prefix_bytes],
+            &mut records,
+        )
+        .unwrap();
+
+        let decision = upstream_limit.take_prefix(crossing.len());
+        assert_eq!(decision.accepted_prefix_bytes, 5);
+        assert!(decision.limit_exceeded);
+        drain_raw_feed(
+            &mut parser,
+            &crossing[..decision.accepted_prefix_bytes],
+            &mut records,
+        )
+        .unwrap();
+        parser.finish_abnormally();
+
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].raw.as_ref(), complete);
+        assert_eq!(upstream_limit.accepted_bytes(), limit);
+        assert!(upstream_limit.exceeded());
+        assert_eq!(
+            upstream_limit.take_prefix(1),
+            SseBodyPrefixDecision {
+                accepted_prefix_bytes: 0,
+                limit_exceeded: true,
+            }
+        );
+
+        let mut downstream_limit = SseBodyLimitCounter::new(complete.len());
+        assert!(downstream_limit.try_accept_unit(complete.len()));
+        assert_eq!(downstream_limit.accepted_bytes(), complete.len());
+        assert!(!downstream_limit.exceeded());
+        assert!(!downstream_limit.try_accept_unit(1));
+        assert!(downstream_limit.exceeded());
+
+        let mut reject_whole = SseBodyLimitCounter::new(complete.len() - 1);
+        assert!(!reject_whole.try_accept_unit(complete.len()));
+        assert_eq!(reject_whole.accepted_bytes(), 0);
     }
 
     #[test]

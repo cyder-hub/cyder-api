@@ -316,6 +316,7 @@ diesel::table! {
         request_record_id -> BigInt,
         artifact_kind -> Text,
         capture_outcome -> Text,
+        partial_reason -> Nullable<Text>,
         failure_code -> Nullable<Text>,
         body_representation -> Text,
         storage_format -> Nullable<Text>,

@@ -56,6 +56,8 @@ mod r4_4_migration_tests;
 mod r4_5_migration_tests;
 #[cfg(test)]
 mod r4_6_migration_tests;
+#[cfg(test)]
+mod r4_7_migration_tests;
 
 pub enum DbType {
     Postgres,

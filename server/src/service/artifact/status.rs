@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::ArtifactFailureCodeV2;
+use super::{ArtifactFailureCodeV3, ArtifactPartialReasonV3};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArtifactRuntimeLifecycle {
@@ -28,11 +28,23 @@ pub(crate) struct ArtifactRuntimeSnapshot {
     pub(crate) buffered_plaintext_high_water: usize,
     pub(crate) in_flight: usize,
     pub(crate) in_flight_high_water: usize,
+    pub(crate) active_stream_sessions: usize,
+    pub(crate) active_stream_sessions_high_water: usize,
+    pub(crate) queued_stream_batches: usize,
+    pub(crate) queued_stream_batches_high_water: usize,
+    pub(crate) buffered_stream_batch_bytes: usize,
+    pub(crate) buffered_stream_batch_bytes_high_water: usize,
     pub(crate) success_total: u64,
     pub(crate) failure_total: u64,
-    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCodeV2, u64>,
+    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCodeV3, u64>,
     pub(crate) disk_reserved_bytes: u64,
     pub(crate) disk_reserved_high_water: u64,
+    pub(crate) stream_disk_reserved_bytes: u64,
+    pub(crate) stream_disk_reserved_high_water: u64,
+    pub(crate) stream_complete_total: u64,
+    pub(crate) stream_partial_total: u64,
+    pub(crate) stream_failed_total: u64,
+    pub(crate) stream_partial_by_reason: BTreeMap<ArtifactPartialReasonV3, u64>,
     pub(crate) disk_free_bytes: Option<u64>,
     pub(crate) disk_free_threshold_bytes: u64,
     pub(crate) last_success_at: Option<i64>,
@@ -62,7 +74,7 @@ mod tests {
         };
         snapshot
             .failures_by_reason
-            .insert(ArtifactFailureCodeV2::DiskReserveExhausted, 2);
+            .insert(ArtifactFailureCodeV3::DiskReserveExhausted, 2);
 
         let debug = format!("{snapshot:?}");
         assert!(debug.contains("DiskReserveExhausted"));

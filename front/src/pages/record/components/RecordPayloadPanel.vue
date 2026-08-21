@@ -180,6 +180,22 @@
               </dl>
 
               <div
+                v-if="panel.artifact.capture_outcome === 'PARTIAL'"
+                class="border-t border-gray-100 bg-gray-50/70 px-4 py-3"
+              >
+                <p class="text-xs font-medium text-gray-700">
+                  {{ t("recordPage.payload.partialPrefixTitle") }}
+                </p>
+                <p class="mt-1 text-xs leading-5 text-gray-500">
+                  {{
+                    t("recordPage.payload.partialPrefixDescription", {
+                      reason: partialReasonLabel(panel.artifact.partial_reason),
+                    })
+                  }}
+                </p>
+              </div>
+
+              <div
                 v-if="panel.artifact.capture_outcome === 'FAILED'"
                 class="border-t border-gray-100 bg-gray-50/70 px-4 py-3"
               >
@@ -439,6 +455,9 @@ const artifactStateLabel = (entry: RequestArtifactMetadata) => {
   if (entry.capture_outcome === "FAILED") {
     return t("recordPage.payload.states.failed");
   }
+  if (entry.object_state === "PRESENT" && entry.capture_outcome === "PARTIAL") {
+    return t("recordPage.payload.states.partial");
+  }
   switch (entry.object_state) {
     case "PRESENT":
       return t("recordPage.payload.states.present");
@@ -461,26 +480,16 @@ const stateBadgeClass = (entry: RequestArtifactMetadata) => {
 
 type PayloadPanel = (typeof panels.value)[number];
 type EmptyPresentation = {
-  kind: "stage-not-formed" | "streaming-unavailable" | "evidence-inconsistent";
+  kind: "stage-not-formed" | "evidence-inconsistent";
   badge: string;
   title: string;
   description: string;
 };
 
 const emptyPresentation = (panel: PayloadPanel): EmptyPresentation => {
-  const streamingUnavailable =
-    panel.state.errorKind === "streaming-unavailable" ||
-    (isResponseKind(panel.kind) && actualMode.value === "STREAMING");
-  if (streamingUnavailable) {
-    return {
-      kind: "streaming-unavailable",
-      badge: t("recordPage.payload.states.streaming"),
-      title: t("recordPage.payload.empty.streamingTitle"),
-      description: t("recordPage.payload.errors.streamingUnavailable"),
-    };
-  }
   const evidenceInconsistent =
     panel.state.errorKind === "evidence-inconsistent" ||
+    (isResponseKind(panel.kind) && actualMode.value === "STREAMING") ||
     (panel.kind === "DOWNSTREAM_RESPONSE" &&
       actualMode.value === "NON_STREAMING" &&
       props.operation !== "MODELS_LIST");
@@ -524,7 +533,16 @@ const metadataFields = (entry: RequestArtifactMetadata) => [
     value:
       entry.capture_outcome === "COMPLETE"
         ? t("recordPage.payload.outcomes.complete")
-        : t("recordPage.payload.outcomes.failed"),
+        : entry.capture_outcome === "PARTIAL"
+          ? t("recordPage.payload.outcomes.partial")
+          : t("recordPage.payload.outcomes.failed"),
+  },
+  {
+    label: t("recordPage.payload.fields.partialReason"),
+    value:
+      entry.partial_reason == null
+        ? "/"
+        : partialReasonLabel(entry.partial_reason),
   },
   {
     label: t("recordPage.payload.fields.objectState"),
@@ -572,6 +590,9 @@ const metadataFields = (entry: RequestArtifactMetadata) => [
         : formatDate(entry.last_verified_at),
   },
 ];
+
+const partialReasonLabel = (reason: RequestArtifactMetadata["partial_reason"]) =>
+  reason == null ? "/" : t(`recordPage.payload.partialReasons.${reason}`);
 
 const downloadOnlyReason = (entry: RequestArtifactMetadata) => {
   if (!canDownloadArtifact(entry) || canPreviewArtifact(entry)) return "";

@@ -334,8 +334,19 @@ test("stage-aware and five-tab Drawer keys exist in every locale", async () => {
     assert.ok(messages.recordPage.payload.actual.modes.STREAMING);
     assert.ok(messages.recordPage.payload.comparison.equal);
     assert.ok(messages.recordPage.payload.comparison.different);
-    assert.ok(messages.recordPage.payload.empty.streamingTitle);
     assert.ok(messages.recordPage.payload.empty.inconsistentTitle);
+    assert.ok(messages.recordPage.payload.partialPrefixTitle);
+    for (const reason of [
+      "EXECUTION_INTERRUPTED",
+      "CLIENT_CANCELLED",
+      "TIMEOUT",
+      "BODY_LIMIT_EXCEEDED",
+      "CAPTURE_CAPACITY_EXHAUSTED",
+      "CAPTURE_STORAGE_INTERRUPTED",
+      "SHUTDOWN_INTERRUPTED",
+    ]) {
+      assert.ok(messages.recordPage.payload.partialReasons[reason]);
+    }
     assert.ok(messages.recordPage.payload.preview.formattedJson);
     assert.ok(messages.recordPage.payload.downloadOnly.tooLarge);
     assert.ok(messages.recordPage.diagnostics.lifecycle.synthesized);

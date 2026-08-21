@@ -13,9 +13,9 @@ use crate::{
     schema::enum_def::{ActualResponseMode, DownstreamProtocol},
     service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV2, ArtifactContentEncodingV2,
-            ArtifactContentTypeV2, ArtifactFailureCodeV2, ArtifactKindV2, ArtifactStore,
-            FailedArtifactManifestInputV2,
+            ArtifactCaptureHandle, ArtifactCaptureRequestV3, ArtifactContentEncodingV3,
+            ArtifactContentTypeV3, ArtifactFailureCodeV3, ArtifactKindV3, ArtifactStore,
+            FailedArtifactManifestInputV3,
         },
         request_evidence::{RequestEvidenceHandle, RequestRecordId},
         upstream_response::normalize_content_type,
@@ -211,16 +211,6 @@ fn record_not_formed_response(
     }
 }
 
-pub(crate) fn record_streaming_response(
-    evidence: &RequestEvidenceHandle,
-    downstream_http_status: StatusCode,
-) -> bool {
-    evidence.record_actual_response(
-        ActualResponseMode::Streaming,
-        Some(downstream_http_status.as_u16()),
-    )
-}
-
 fn complete_downstream_capture(
     artifact_store: &dyn ArtifactStore,
     request_id: &RequestId,
@@ -229,11 +219,11 @@ fn complete_downstream_capture(
     let content_type = downstream_content_type(&response.headers);
     let original_size_bytes = i64::try_from(response.body.len())
         .expect("bounded downstream response Body size must fit i64");
-    let request = ArtifactCaptureRequestV2::try_new(
+    let request = ArtifactCaptureRequestV3::try_new(
         request_id.as_str(),
-        ArtifactKindV2::DownstreamResponse,
+        ArtifactKindV3::DownstreamResponse,
         content_type,
-        ArtifactContentEncodingV2::Identity,
+        ArtifactContentEncodingV3::Identity,
         response.body.clone(),
         Utc::now().timestamp_millis().max(0),
     );
@@ -244,13 +234,13 @@ fn complete_downstream_capture(
                 "artifact.downstream_response_capture_contract_invalid",
                 error = error.to_string(),
             );
-            ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV2 {
+            ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV3 {
                 request_id: RequestRecordId::parse(request_id.as_str())
                     .expect("authenticated proxy request id must remain valid"),
-                artifact_kind: ArtifactKindV2::DownstreamResponse,
-                failure_code: ArtifactFailureCodeV2::WriterUnavailable,
+                artifact_kind: ArtifactKindV3::DownstreamResponse,
+                failure_code: ArtifactFailureCodeV3::WriterUnavailable,
                 content_type,
-                content_encoding: ArtifactContentEncodingV2::Identity,
+                content_encoding: ArtifactContentEncodingV3::Identity,
                 original_size_bytes: Some(original_size_bytes),
                 captured_at: Utc::now().timestamp_millis().max(0),
             })
@@ -260,13 +250,13 @@ fn complete_downstream_capture(
 }
 
 fn failed_build_capture(request_id: &RequestId) -> ArtifactCaptureHandle {
-    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV2 {
+    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV3 {
         request_id: RequestRecordId::parse(request_id.as_str())
             .expect("authenticated proxy request id must remain valid"),
-        artifact_kind: ArtifactKindV2::DownstreamResponse,
-        failure_code: ArtifactFailureCodeV2::BodyBuildFailed,
-        content_type: ArtifactContentTypeV2::Unknown,
-        content_encoding: ArtifactContentEncodingV2::Identity,
+        artifact_kind: ArtifactKindV3::DownstreamResponse,
+        failure_code: ArtifactFailureCodeV3::BodyBuildFailed,
+        content_type: ArtifactContentTypeV3::Unknown,
+        content_encoding: ArtifactContentEncodingV3::Identity,
         original_size_bytes: None,
         captured_at: Utc::now().timestamp_millis().max(0),
     })
@@ -274,17 +264,17 @@ fn failed_build_capture(request_id: &RequestId) -> ArtifactCaptureHandle {
 }
 
 fn record_downstream_capture(evidence: &RequestEvidenceHandle, capture: ArtifactCaptureHandle) {
-    if !evidence.record_artifact_capture(ArtifactKindV2::DownstreamResponse, capture) {
+    if !evidence.record_artifact_capture(ArtifactKindV3::DownstreamResponse, capture) {
         crate::error_event!(
             "artifact.downstream_response_capture_not_recorded",
-            artifact_kind = ArtifactKindV2::DownstreamResponse.as_str(),
+            artifact_kind = ArtifactKindV3::DownstreamResponse.as_str(),
             reason = "duplicate_or_terminal",
         );
     }
 }
 
-fn downstream_content_type(headers: &HeaderMap) -> ArtifactContentTypeV2 {
-    ArtifactContentTypeV2::classify(
+fn downstream_content_type(headers: &HeaderMap) -> ArtifactContentTypeV3 {
+    ArtifactContentTypeV3::classify(
         normalize_content_type(headers)
             .as_ref()
             .map(|content_type| content_type.value.as_str()),
@@ -322,8 +312,8 @@ mod tests {
         },
         service::{
             artifact::{
-                ArtifactCaptureOutcomeV2, ArtifactInitialManifestV2, ArtifactObjectKeyV1,
-                ArtifactPlaintextReservation, CompleteArtifactManifestInputV2,
+                ArtifactCaptureOutcomeV3, ArtifactInitialManifestV3, ArtifactObjectKeyV1,
+                ArtifactPlaintextReservation, CompleteArtifactManifestInputV3,
             },
             request_evidence::{
                 ApiKeySnapshot, EvidenceWriter, RequestEvidenceFinish, RequestEvidenceStart,
@@ -357,18 +347,18 @@ mod tests {
         fn try_reserve_plaintext(
             &self,
             _plaintext_bytes: usize,
-        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
-            Err(ArtifactFailureCodeV2::ByteCapacityExhausted)
+        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3> {
+            Err(ArtifactFailureCodeV3::ByteCapacityExhausted)
         }
 
-        fn capture(&self, request: ArtifactCaptureRequestV2) -> ArtifactCaptureHandle {
+        fn capture(&self, request: ArtifactCaptureRequestV3) -> ArtifactCaptureHandle {
             let parts = request.into_parts();
             self.bodies.lock().unwrap().push(parts.body.clone());
             let manifest = if self.fail_capture {
-                ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
+                ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
                     request_id: parts.request_id,
                     artifact_kind: parts.artifact_kind,
-                    failure_code: ArtifactFailureCodeV2::WriterUnavailable,
+                    failure_code: ArtifactFailureCodeV3::WriterUnavailable,
                     content_type: parts.content_type,
                     content_encoding: parts.content_encoding,
                     original_size_bytes: Some(parts.original_size_bytes),
@@ -378,7 +368,7 @@ mod tests {
             } else {
                 let object_key =
                     ArtifactObjectKeyV1::for_request(&parts.request_id, parts.artifact_kind);
-                ArtifactInitialManifestV2::try_complete(CompleteArtifactManifestInputV2 {
+                ArtifactInitialManifestV3::try_complete(CompleteArtifactManifestInputV3 {
                     request_id: parts.request_id,
                     artifact_kind: parts.artifact_kind,
                     content_type: parts.content_type,
@@ -397,7 +387,7 @@ mod tests {
 
         fn capture_with_plaintext_reservation(
             &self,
-            _request: ArtifactCaptureRequestV2,
+            _request: ArtifactCaptureRequestV3,
             _reservation: ArtifactPlaintextReservation,
         ) -> ArtifactCaptureHandle {
             panic!("downstream materialization must submit an already formed Body normally")
@@ -463,15 +453,15 @@ mod tests {
         let captured = store.bodies.lock().unwrap()[0].clone();
         assert_eq!(captured.as_ptr(), retained.as_ptr());
         let manifest = evidence
-            .take_artifact_capture_for_test(ArtifactKindV2::DownstreamResponse)
+            .take_artifact_capture_for_test(ArtifactKindV3::DownstreamResponse)
             .unwrap()
             .resolve()
             .await
             .unwrap();
-        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV2::Failed);
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV3::Failed);
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::WriterUnavailable)
+            Some(ArtifactFailureCodeV3::WriterUnavailable)
         );
         assert_eq!(manifest.original_size_bytes(), Some(11));
         let response = outcome.response.unwrap();
@@ -534,14 +524,14 @@ mod tests {
             [Bytes::from_static(b"fallback")]
         );
         let manifest = evidence
-            .take_artifact_capture_for_test(ArtifactKindV2::DownstreamResponse)
+            .take_artifact_capture_for_test(ArtifactKindV3::DownstreamResponse)
             .unwrap()
             .resolve()
             .await
             .unwrap();
         assert_eq!(
             manifest.capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         assert_eq!(manifest.original_size_bytes(), Some(8));
 
@@ -583,15 +573,15 @@ mod tests {
         );
         assert!(store.bodies.lock().unwrap().is_empty());
         let manifest = evidence
-            .take_artifact_capture_for_test(ArtifactKindV2::DownstreamResponse)
+            .take_artifact_capture_for_test(ArtifactKindV3::DownstreamResponse)
             .unwrap()
             .resolve()
             .await
             .unwrap();
-        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV2::Failed);
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV3::Failed);
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV2::BodyBuildFailed)
+            Some(ArtifactFailureCodeV3::BodyBuildFailed)
         );
         assert_eq!(manifest.original_size_bytes(), None);
 

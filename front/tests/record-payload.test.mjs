@@ -23,6 +23,7 @@ const textBuffer = (value) => new TextEncoder().encode(value).buffer;
 const artifact = (kind, overrides = {}) => ({
   artifact_kind: kind,
   capture_outcome: "COMPLETE",
+  partial_reason: null,
   failure_code: null,
   body_representation: "EXACT_APPLICATION_BODY_V1",
   storage_format: "GZIP_V1",
@@ -41,7 +42,7 @@ const artifact = (kind, overrides = {}) => ({
 });
 
 const artifactList = (requestId, artifacts, overrides = {}) => ({
-  artifact_schema_version: 2,
+  artifact_schema_version: 3,
   request_id: requestId,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,
@@ -54,8 +55,8 @@ const contentResponse = (body, contentDisposition) => ({
   status: 200,
   headers: {
     content_type: "application/json",
-    content_encoding: null,
-    content_length: body.byteLength,
+    content_encoding: "gzip",
+    content_length: body.byteLength + 20,
     content_disposition: contentDisposition,
   },
 });
@@ -138,6 +139,32 @@ test("2 MiB boundary, JSON fallback, UTF-8, and opaque payload rules are exact",
     false,
   );
   assert.equal(canDownloadArtifact(atLimit), true);
+  const partial = artifact("UPSTREAM_RESPONSE", {
+    capture_outcome: "PARTIAL",
+    partial_reason: "TIMEOUT",
+  });
+  assert.equal(canPreviewArtifact(partial), true);
+  assert.equal(canDownloadArtifact(partial), true);
+  assert.equal(
+    canPreviewArtifact(
+      artifact("UPSTREAM_RESPONSE", {
+        capture_outcome: "PARTIAL",
+        partial_reason: "TIMEOUT",
+        original_size_bytes: MAX_INLINE_ARTIFACT_BYTES + 1,
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    canDownloadArtifact(
+      artifact("UPSTREAM_RESPONSE", {
+        capture_outcome: "PARTIAL",
+        partial_reason: "TIMEOUT",
+        original_size_bytes: MAX_INLINE_ARTIFACT_BYTES + 1,
+      }),
+    ),
+    true,
+  );
   assert.equal(
     canDownloadArtifact(
       artifact("DOWNSTREAM_REQUEST", { object_state: "CORRUPT" }),
@@ -198,7 +225,7 @@ test("2 MiB boundary, JSON fallback, UTF-8, and opaque payload rules are exact",
   );
 });
 
-test("schema v2 metadata validates actual facts, four kinds, uniqueness, and canonical order", () => {
+test("schema v3 metadata validates all partial reasons, field matrices, actual facts, and order", () => {
   const requestId = "018f0f55-0000-7000-8000-000000000000";
   const four = REQUEST_ARTIFACT_KINDS.map((kind) => artifact(kind));
   assert.deepEqual(
@@ -220,7 +247,7 @@ test("schema v2 metadata validates actual facts, four kinds, uniqueness, and can
   assert.throws(() =>
     validateArtifactList(requestId, {
       ...artifactList(requestId, four),
-      artifact_schema_version: 1,
+      artifact_schema_version: 2,
     }),
   );
   assert.throws(() =>
@@ -231,6 +258,69 @@ test("schema v2 metadata validates actual facts, four kinds, uniqueness, and can
         downstream_http_status: 200,
       }),
     ),
+  );
+  for (const partialReason of [
+    "EXECUTION_INTERRUPTED",
+    "CLIENT_CANCELLED",
+    "TIMEOUT",
+    "BODY_LIMIT_EXCEEDED",
+    "CAPTURE_CAPACITY_EXHAUSTED",
+    "CAPTURE_STORAGE_INTERRUPTED",
+    "SHUTDOWN_INTERRUPTED",
+  ]) {
+    assert.equal(
+      validateArtifactList(
+        requestId,
+        artifactList(requestId, [
+          artifact("UPSTREAM_RESPONSE", {
+            capture_outcome: "PARTIAL",
+            partial_reason: partialReason,
+          }),
+        ]),
+      ).artifacts[0].partial_reason,
+      partialReason,
+    );
+  }
+  for (const invalid of [
+    artifact("UPSTREAM_RESPONSE", {
+      capture_outcome: "PARTIAL",
+      partial_reason: "UNKNOWN_REASON",
+    }),
+    artifact("UPSTREAM_RESPONSE", {
+      capture_outcome: "PARTIAL",
+      partial_reason: null,
+    }),
+    artifact("UPSTREAM_RESPONSE", {
+      capture_outcome: "COMPLETE",
+      partial_reason: "TIMEOUT",
+    }),
+    artifact("UPSTREAM_RESPONSE", {
+      capture_outcome: "PARTIAL",
+      partial_reason: "TIMEOUT",
+      failure_code: "WRITER_UNAVAILABLE",
+    }),
+    artifact("UPSTREAM_RESPONSE", { capture_outcome: "UNKNOWN" }),
+  ]) {
+    assert.throws(() =>
+      validateArtifactList(requestId, artifactList(requestId, [invalid])),
+    );
+  }
+  const failed = artifact("DOWNSTREAM_RESPONSE", {
+    capture_outcome: "FAILED",
+    partial_reason: null,
+    failure_code: "WRITER_UNAVAILABLE",
+    storage_format: null,
+    stored_size_bytes: null,
+    content_sha256: null,
+    object_sha256: null,
+    storage_backend: null,
+    object_state: "NOT_CREATED",
+    last_verified_at: null,
+  });
+  assert.equal(
+    validateArtifactList(requestId, artifactList(requestId, [failed])).artifacts[0]
+      .capture_outcome,
+    "FAILED",
   );
   assert.throws(() =>
     validateArtifactList(
@@ -272,6 +362,16 @@ test("pair comparison uses only hashes from two complete captures", () => {
     ),
     null,
   );
+  assert.equal(
+    compareCompleteArtifactPair(
+      left,
+      artifact("UPSTREAM_REQUEST", {
+        capture_outcome: "PARTIAL",
+        partial_reason: "TIMEOUT",
+      }),
+    ),
+    null,
+  );
   assert.equal(compareCompleteArtifactPair(left, null), null);
 });
 
@@ -282,7 +382,6 @@ test("artifact numeric errors have exhaustive typed operator presentations", () 
     [1305, ["missing", "recordPage.payload.errors.missing"]],
     [1306, ["corrupt", "recordPage.payload.errors.corrupt"]],
     [1309, ["storage-unavailable", "recordPage.payload.errors.storageUnavailable"]],
-    [1310, ["streaming-unavailable", "recordPage.payload.errors.streamingUnavailable"]],
     [1311, ["evidence-inconsistent", "recordPage.payload.errors.evidenceInconsistent"]],
   ]);
   for (const [code, [kind, key]] of expected) {
@@ -297,6 +396,51 @@ test("artifact numeric errors have exhaustive typed operator presentations", () 
   assert.deepEqual(
     artifactContentErrorPresentation(new Error("network"), (value) => value),
     { kind: "content", message: "recordPage.payload.errors.content" },
+  );
+});
+
+test("partial response prefixes preview and download as browser-decoded application bytes", async () => {
+  const requestId = "018f0f55-6666-7666-8666-666666666666";
+  const body = textBuffer("data: retained-prefix\n\n");
+  const downloads = [];
+  const payload = useRecordPayload(
+    (key) => key,
+    {
+      getRequestRecordArtifacts: async () =>
+        artifactList(
+          requestId,
+          [
+            artifact("DOWNSTREAM_RESPONSE", {
+              capture_outcome: "PARTIAL",
+              partial_reason: "CLIENT_CANCELLED",
+              content_type: "TEXT",
+              original_size_bytes: body.byteLength,
+            }),
+          ],
+          {
+            actual_response_mode: "STREAMING",
+            downstream_http_status: 200,
+          },
+        ),
+      getRequestRecordArtifactContent: async () =>
+        contentResponse(
+          body,
+          `attachment; filename="cyder-${requestId}-downstream-response.txt"`,
+        ),
+    },
+    (download) => downloads.push(download),
+  );
+
+  await payload.loadMetadata(requestId);
+  await payload.previewArtifact("DOWNSTREAM_RESPONSE");
+  assert.equal(payload.downstreamResponse.preview, "data: retained-prefix\n\n");
+  assert.equal(payload.downstreamResponse.previewMode, "plain-text");
+  await payload.downloadArtifact("DOWNSTREAM_RESPONSE");
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].body, body);
+  assert.equal(
+    downloads[0].filename,
+    `cyder-${requestId}-downstream-response.txt`,
   );
 });
 
@@ -578,8 +722,10 @@ test("Payload UI uses the shared raw auth path, route-lazy loading, and no persi
   assert.match(panel, /lg:grid-cols-2/);
   assert.match(panel, /DOWNSTREAM_REQUEST[\s\S]*UPSTREAM_REQUEST[\s\S]*UPSTREAM_RESPONSE[\s\S]*DOWNSTREAM_RESPONSE/);
   assert.match(panel, /compareCompleteArtifactPair/);
+  assert.match(panel, /capture_outcome === 'PARTIAL'/);
+  assert.match(panel, /partialReasonLabel/);
   assert.match(panel, /actualResponseMode/);
-  assert.match(panel, /streaming-unavailable/);
+  assert.doesNotMatch(panel, /streaming-unavailable/);
   assert.match(panel, /evidence-inconsistent/);
   assert.match(panel, /@click="\$emit\('cancel', panel\.kind\)"/);
   assert.match(page, /:payload-content-states="payload\.contentStates"/);
@@ -595,4 +741,5 @@ test("Payload UI uses the shared raw auth path, route-lazy loading, and no persi
   }
   assert.doesNotMatch(store, /payload|artifact|sha256/i);
   assert.doesNotMatch(composable, /useRequestRecordStore|defineStore|pinia/);
+  assert.doesNotMatch(composable, /DecompressionStream|pako|content_length/);
 });

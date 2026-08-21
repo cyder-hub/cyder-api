@@ -811,7 +811,7 @@
     },
     "payload": {
       "title": "Payload Evidence",
-      "description": "查看请求与有限响应的四阶段链路。元数据按需加载，正文只会在主动查看或下载时获取。",
+      "description": "查看请求与响应的四阶段链路，包括完整 Body 与已保存的流式原子前缀。元数据按需加载，正文只会在主动查看或下载时获取。",
       "loading": "正在加载 Payload 元数据...",
       "metadataErrorTitle": "Payload 元数据当前不可用",
       "modelsNotApplicableTitle": "模型列表不适用 Payload",
@@ -832,7 +832,7 @@
         },
         "response": {
           "title": "响应链路",
-          "description": "比较解码后的上游字节与网关为调用方形成的有限响应字节。"
+          "description": "仅在上下游响应都完整时比较内容 Hash。"
         }
       },
       "comparison": {
@@ -852,24 +852,26 @@
         },
         "upstreamResponse": {
           "title": "上游响应",
-          "description": "从选定上游完整读取并解码后的应用层 Body。",
-          "notFormed": "请求结束时没有形成完整的有限上游响应 Body。"
+          "description": "从选定上游读取的精确解码有限 Body 或原始 SSE record。",
+          "notFormed": "请求结束前没有形成上游响应 Artifact。"
         },
         "downstreamResponse": {
           "title": "下游响应",
-          "description": "网关最终为调用方物化的有限应用层 Body。",
-          "notFormed": "网关在形成有限下游响应 Body 前已经结束。"
+          "description": "网关为调用方生成的精确有限 Body 或序列化 SSE 事件。",
+          "notFormed": "网关结束前没有形成下游响应 Artifact。"
         }
       },
       "empty": {
-        "streamingTitle": "流式正文不在当前版本采集范围内",
-        "inconsistentTitle": "有限响应 Evidence 不一致"
+        "inconsistentTitle": "响应 Evidence 不一致"
       },
       "notFormedTitle": "阶段未形成",
       "captureFailedTitle": "捕获失败，类型化原因为",
+      "partialPrefixTitle": "已保存完整原子前缀",
+      "partialPrefixDescription": "已保存前缀仍可读取，后续字节未保留。原因：{reason}。",
       "neverVerified": "尚未读取验证",
       "fields": {
         "captureOutcome": "初始捕获结果",
+        "partialReason": "部分保存原因",
         "objectState": "当前状态",
         "contentType": "内容类型",
         "contentEncoding": "原始编码",
@@ -882,6 +884,7 @@
       },
       "outcomes": {
         "complete": "完整",
+        "partial": "部分保存",
         "failed": "失败"
       },
       "states": {
@@ -890,9 +893,18 @@
         "corrupt": "损坏",
         "notCreated": "未创建",
         "failed": "捕获失败",
+        "partial": "部分前缀",
         "notFormed": "未形成",
-        "streaming": "流式",
         "inconsistent": "不一致"
+      },
+      "partialReasons": {
+        "EXECUTION_INTERRUPTED": "执行中断",
+        "CLIENT_CANCELLED": "客户端取消",
+        "TIMEOUT": "请求超时",
+        "BODY_LIMIT_EXCEEDED": "正文超过上限",
+        "CAPTURE_CAPACITY_EXHAUSTED": "捕获容量耗尽",
+        "CAPTURE_STORAGE_INTERRUPTED": "捕获存储中断",
+        "SHUTDOWN_INTERRUPTED": "关闭过程已中断"
       },
       "downloadOnly": {
         "tooLarge": "该 Payload 超过 2 MiB 内联查看上限；需要时请下载完整 Body。",
@@ -908,13 +920,13 @@
       },
       "actions": {
         "view": "查看正文",
-        "download": "下载完整 Body",
+        "download": "下载已保存 Body",
         "viewStage": "查看{stage}正文",
-        "downloadStage": "下载{stage}的完整 Body",
+        "downloadStage": "下载{stage}已保存的 Body",
         "retryStage": "重试{stage}最近一次正文操作",
         "cancelStage": "取消{stage}当前的正文操作",
         "loadingPreview": "正在加载{stage}的内联预览",
-        "loadingDownload": "正在下载{stage}的完整 Body"
+        "loadingDownload": "正在下载{stage}已保存的 Body"
       },
       "errors": {
         "metadata": "加载 Payload 元数据失败",
@@ -924,8 +936,7 @@
         "missing": "存储的 Payload 对象缺失。",
         "corrupt": "Payload 完整性校验失败，对象已标记为损坏。",
         "storageUnavailable": "Payload 存储暂时不可用。",
-        "streamingUnavailable": "当前版本不采集流式响应 Payload。",
-        "evidenceInconsistent": "有限响应 Evidence 不一致，请检查网关诊断。"
+        "evidenceInconsistent": "响应 Evidence 不一致，请检查网关诊断。"
       }
     },
     "detail": {

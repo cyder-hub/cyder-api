@@ -3,7 +3,7 @@ use std::fmt;
 use thiserror::Error;
 
 use crate::service::{
-    artifact::{ArtifactKindV2, ArtifactObjectKeyV1},
+    artifact::{ArtifactKindV3, ArtifactObjectKeyV1},
     request_evidence::RequestRecordId,
 };
 
@@ -12,12 +12,12 @@ const STAGING_NONCE_HEX_LEN: usize = 32;
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LocalFinalObjectKeyV1 {
     request_id: RequestRecordId,
-    artifact_kind: ArtifactKindV2,
+    artifact_kind: ArtifactKindV3,
     object_key: ArtifactObjectKeyV1,
 }
 
 impl LocalFinalObjectKeyV1 {
-    pub(crate) fn for_request(request_id: RequestRecordId, artifact_kind: ArtifactKindV2) -> Self {
+    pub(crate) fn for_request(request_id: RequestRecordId, artifact_kind: ArtifactKindV3) -> Self {
         let object_key = ArtifactObjectKeyV1::for_request(&request_id, artifact_kind);
         Self {
             request_id,
@@ -28,7 +28,7 @@ impl LocalFinalObjectKeyV1 {
 
     pub(crate) fn parse_for_request(
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV2,
+        artifact_kind: ArtifactKindV3,
         value: impl Into<String>,
     ) -> Result<Self, LocalArtifactKeyError> {
         let object_key = ArtifactObjectKeyV1::parse_for_request(&request_id, artifact_kind, value)
@@ -67,10 +67,10 @@ impl LocalFinalObjectKeyV1 {
             return Err(LocalArtifactKeyError::FinalKeyInvalid);
         }
         let artifact_kind = match file_name {
-            "downstream-request.body.gz" => ArtifactKindV2::DownstreamRequest,
-            "upstream-request.body.gz" => ArtifactKindV2::UpstreamRequest,
-            "upstream-response.body.gz" => ArtifactKindV2::UpstreamResponse,
-            "downstream-response.body.gz" => ArtifactKindV2::DownstreamResponse,
+            "downstream-request.body.gz" => ArtifactKindV3::DownstreamRequest,
+            "upstream-request.body.gz" => ArtifactKindV3::UpstreamRequest,
+            "upstream-response.body.gz" => ArtifactKindV3::UpstreamResponse,
+            "downstream-response.body.gz" => ArtifactKindV3::DownstreamResponse,
             _ => return Err(LocalArtifactKeyError::FinalKeyInvalid),
         };
         Ok(Self::for_request(request_id, artifact_kind))
@@ -80,7 +80,7 @@ impl LocalFinalObjectKeyV1 {
         &self.request_id
     }
 
-    pub(crate) const fn artifact_kind(&self) -> ArtifactKindV2 {
+    pub(crate) const fn artifact_kind(&self) -> ArtifactKindV3 {
         self.artifact_kind
     }
 
@@ -102,10 +102,10 @@ impl LocalFinalObjectKeyV1 {
 
     pub(super) const fn file_name(&self) -> &'static str {
         match self.artifact_kind {
-            ArtifactKindV2::DownstreamRequest => "downstream-request.body.gz",
-            ArtifactKindV2::UpstreamRequest => "upstream-request.body.gz",
-            ArtifactKindV2::UpstreamResponse => "upstream-response.body.gz",
-            ArtifactKindV2::DownstreamResponse => "downstream-response.body.gz",
+            ArtifactKindV3::DownstreamRequest => "downstream-request.body.gz",
+            ArtifactKindV3::UpstreamRequest => "upstream-request.body.gz",
+            ArtifactKindV3::UpstreamResponse => "upstream-response.body.gz",
+            ArtifactKindV3::DownstreamResponse => "downstream-response.body.gz",
         }
     }
 }
@@ -164,7 +164,7 @@ impl fmt::Debug for ArtifactStagingNonceV1 {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LocalStagingKeyV1 {
     request_id: RequestRecordId,
-    artifact_kind: ArtifactKindV2,
+    artifact_kind: ArtifactKindV3,
     nonce: ArtifactStagingNonceV1,
     file_name: String,
 }
@@ -172,7 +172,7 @@ pub(crate) struct LocalStagingKeyV1 {
 impl LocalStagingKeyV1 {
     pub(crate) fn for_request(
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV2,
+        artifact_kind: ArtifactKindV3,
         nonce: ArtifactStagingNonceV1,
     ) -> Self {
         let file_name = format!("{}.{}.tmp", artifact_kind.file_token(), nonce.encode());
@@ -211,10 +211,10 @@ impl LocalStagingKeyV1 {
             return Err(LocalArtifactKeyError::StagingKeyInvalid);
         }
         let artifact_kind = match kind_token {
-            "downstream-request" => ArtifactKindV2::DownstreamRequest,
-            "upstream-request" => ArtifactKindV2::UpstreamRequest,
-            "upstream-response" => ArtifactKindV2::UpstreamResponse,
-            "downstream-response" => ArtifactKindV2::DownstreamResponse,
+            "downstream-request" => ArtifactKindV3::DownstreamRequest,
+            "upstream-request" => ArtifactKindV3::UpstreamRequest,
+            "upstream-response" => ArtifactKindV3::UpstreamResponse,
+            "downstream-response" => ArtifactKindV3::DownstreamResponse,
             _ => return Err(LocalArtifactKeyError::StagingKeyInvalid),
         };
         let nonce = ArtifactStagingNonceV1::parse(nonce)?;
@@ -230,7 +230,7 @@ impl LocalStagingKeyV1 {
         &self.request_id
     }
 
-    pub(crate) const fn artifact_kind(&self) -> ArtifactKindV2 {
+    pub(crate) const fn artifact_kind(&self) -> ArtifactKindV3 {
         self.artifact_kind
     }
 
@@ -273,7 +273,7 @@ mod tests {
         let request_id = RequestRecordId::parse(REQUEST_ID).unwrap();
         let key = LocalFinalObjectKeyV1::for_request(
             request_id.clone(),
-            ArtifactKindV2::DownstreamRequest,
+            ArtifactKindV3::DownstreamRequest,
         );
         assert_eq!(
             key.object_key().as_str(),
@@ -284,7 +284,7 @@ mod tests {
         assert!(
             LocalFinalObjectKeyV1::parse_for_request(
                 request_id.clone(),
-                ArtifactKindV2::DownstreamRequest,
+                ArtifactKindV3::DownstreamRequest,
                 "../outside",
             )
             .is_err()
@@ -292,13 +292,13 @@ mod tests {
         assert!(
             LocalFinalObjectKeyV1::parse_for_request(
                 request_id,
-                ArtifactKindV2::UpstreamRequest,
+                ArtifactKindV3::UpstreamRequest,
                 key.object_key().as_str(),
             )
             .is_err()
         );
 
-        for artifact_kind in ArtifactKindV2::ALL {
+        for artifact_kind in ArtifactKindV3::ALL {
             let request_id = RequestRecordId::parse(REQUEST_ID).unwrap();
             let key = LocalFinalObjectKeyV1::for_request(request_id, artifact_kind);
             assert_eq!(
@@ -314,7 +314,7 @@ mod tests {
     fn staging_key_round_trips_only_the_exact_lower_hex_grammar() {
         let key = LocalStagingKeyV1::for_request(
             RequestRecordId::parse(REQUEST_ID).unwrap(),
-            ArtifactKindV2::UpstreamRequest,
+            ArtifactKindV3::UpstreamRequest,
             ArtifactStagingNonceV1::from_bytes([0xab; 16]),
         );
         assert_eq!(
@@ -323,7 +323,7 @@ mod tests {
         );
         assert_eq!(LocalStagingKeyV1::parse(&key.relative_key()).unwrap(), key);
 
-        for artifact_kind in ArtifactKindV2::ALL {
+        for artifact_kind in ArtifactKindV3::ALL {
             let key = LocalStagingKeyV1::for_request(
                 RequestRecordId::parse(REQUEST_ID).unwrap(),
                 artifact_kind,
@@ -353,7 +353,7 @@ mod tests {
     fn key_debug_and_errors_do_not_expose_identifiers_or_paths() {
         let key = LocalStagingKeyV1::for_request(
             RequestRecordId::parse(REQUEST_ID).unwrap(),
-            ArtifactKindV2::DownstreamRequest,
+            ArtifactKindV3::DownstreamRequest,
             ArtifactStagingNonceV1::from_bytes([0xcd; 16]),
         );
         let debug = format!("{key:?}");

@@ -133,7 +133,23 @@ fn scan_builder_usage(root: &Path, path: &Path, contents: &str) -> Vec<LintViola
 
 fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
     let mut violations = Vec::new();
+    let normalized_path = path.to_string_lossy().replace('\\', "/");
+    let artifact_runtime_source = normalized_path.starts_with("server/src/service/artifact/")
+        || normalized_path.contains("/server/src/service/artifact/");
     for invocation in extract_log_invocations(contents) {
+        if artifact_runtime_source
+            && contains_any(
+                &invocation.snippet,
+                &["request_id =", "client_request_id =", "record_id ="],
+            )
+        {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "Artifact operational logs must not contain request-scoped identifiers",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
         if contains_any(
             &invocation.snippet,
             &[
@@ -847,6 +863,23 @@ mod tests {
         assert!(violations[3..].iter().all(|violation| {
             violation.reason == "Artifact hash or locator logging is forbidden"
         }));
+    }
+
+    #[test]
+    fn scan_log_invocations_rejects_request_scoped_identifiers_only_for_artifact_runtime_logs() {
+        let contents = concat!(
+            "warn",
+            r#"!("artifact degraded", request_id = %request_id, reason = reason.as_str());"#
+        );
+        let artifact_path = PathBuf::from("server/src/service/artifact/writer.rs");
+        let artifact_violations = scan_log_invocations(&artifact_path, contents);
+        assert!(artifact_violations.iter().any(|violation| {
+            violation.reason
+                == "Artifact operational logs must not contain request-scoped identifiers"
+        }));
+
+        let proxy_path = PathBuf::from("server/src/proxy/runtime/log_writer.rs");
+        assert!(scan_log_invocations(&proxy_path, contents).is_empty());
     }
 
     #[test]

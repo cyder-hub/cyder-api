@@ -299,6 +299,70 @@ evidence:
     kind: test
     reference: "cargo run -p cyder-api --bin log_lint"
     summary: "Scans backend structured logs for raw request/response payloads, request/response Body hashes, Artifact hashes, and object locators while allowing only low-cardinality operational response facts."
+  - id: r4-7-artifact-config
+    kind: test
+    reference: "config::loader::tests::proxy_request_response_limits_use_generated_and_runtime_defaults"
+    summary: "Pins the generated and runtime SSE parser defaults plus independent 64 MiB per-request upstream and downstream application-body hard limits."
+  - id: r4-7-sqlite-migration
+    kind: test
+    reference: "database::r4_7_migration_tests::sqlite_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"
+    summary: "Executes the SQLite R4.7 destructive boundary across clean/populated upgrade, Artifact v3 PARTIAL constraints, receipt V6, governance preservation, cascade, rollback, and Up/Down/Up."
+  - id: r4-7-postgres-migration
+    kind: test
+    reference: "database::r4_7_migration_tests::postgres_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"
+    summary: "Executes the equivalent R4.7 migration, lifecycle, and constraint contract against real PostgreSQL 17."
+  - id: r4-7-envelope-artifact-transaction
+    kind: test
+    reference: "database::request_record::tests::postgres_v6_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins Envelope V6, Event V2, zero-to-four Artifact v3 manifests including PARTIAL reasons, and receipt v6 to one atomic PostgreSQL transaction."
+  - id: r4-7-incremental-single-member
+    kind: test
+    reference: "service::artifact::local::writer::tests::incremental_stream_is_byte_identical_to_one_shot_single_member_gzip"
+    summary: "Proves incremental stream writes move one encoder/hash state and produce the same deterministic ordinary single-member gzip as one-shot capture, without an index or sidecar."
+  - id: r4-7-stream-writer-resource-boundary
+    kind: test
+    reference: "service::artifact::writer::tests::stream_batches_are_ordered_single_member_and_idle_session_releases_worker"
+    summary: "Proves ordered short stream jobs share the bounded Writer queue, plaintext and disk reservations while idle sessions retain ownership without pinning a worker."
+  - id: r4-7-raw-sse-records
+    kind: test
+    reference: "utils::sse::tests::raw_record_order_and_bytes_are_invariant_across_chunk_boundaries"
+    summary: "Pins accepted upstream SSE raw-record bytes and order independently of transport chunk boundaries."
+  - id: r4-7-atomic-stream-commit
+    kind: test
+    reference: "proxy::runtime::transport::stream::tests::streaming_facts_are_committed_before_the_worker_is_released"
+    summary: "Pins actual STREAMING facts and both response Artifact handles to one commit-before-release boundary."
+  - id: r4-7-four-wire-stream-artifacts
+    kind: test
+    reference: "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell"
+    summary: "Executes all sixteen downstream-to-upstream generation cells and verifies exact upstream raw SSE plus exact downstream produced bytes in four canonical Artifacts."
+  - id: r4-7-stream-failure-limit-matrix
+    kind: test
+    reference: "proxy::direct_execution_regression::artifact_capture_failure_does_not_disable_downstream_body_limit"
+    summary: "Proves Artifact capture remains fail-open for proxy delivery while the independent downstream application-body hard limit remains fail-closed and resources return to zero."
+  - id: r4-7-partial-timeout
+    kind: test
+    reference: "proxy::direct_execution_regression::stream_first_byte_timeout_records_two_empty_partial_artifacts"
+    summary: "Executes a pre-first-byte timeout and freezes two readable empty single-member PARTIAL/TIMEOUT response Artifacts."
+  - id: r4-7-manager-artifact-v3
+    kind: test
+    reference: "controller::request_record::tests::artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_body"
+    summary: "Executes schema-v3 Manager metadata with the strict COMPLETE/PARTIAL/FAILED field matrix, seven reasons, canonical order, and no locator or Body disclosure."
+  - id: r4-7-manager-gzip-content
+    kind: test
+    reference: "controller::request_record::tests::artifact_content_always_streams_stored_gzip_with_safe_headers"
+    summary: "Pins stored gzip as the only successful HTTP representation for COMPLETE/PARTIAL, including absent Accept-Encoding, exact wire length, safe filename, and explicit rejection behavior."
+  - id: r4-7-manager-openapi
+    kind: test
+    reference: "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts"
+    summary: "Pins the living Manager OpenAPI to Artifact schema v3, PARTIAL reasons, gzip-only content, safe filenames, and current numeric errors without retired 1310."
+  - id: r4-7-record-payload-workbench
+    kind: test
+    reference: "node --test front/tests/record-payload.test.mjs front/tests/record-workbench.test.mjs"
+    summary: "Executes the four-stage Payload workbench with strict v3 validation, PARTIAL prefix preview/download, metadata-only 2 MiB threshold, browser-decoded bytes, and COMPLETE-only comparison."
+  - id: r4-7-stream-artifact-log-security
+    kind: test
+    reference: "cargo run -p cyder-api --bin log_lint"
+    summary: "Scans streaming Artifact logs for raw payloads, Body or Artifact hashes, object locators, URLs, credentials, and request-scoped identifiers while retaining low-cardinality outcome, reason, and resource facts."
   - id: r3-9-primary-source-aggregate
     kind: test
     reference: "database::provider::tests::provider_aggregate_reads_fail_closed_for_missing_or_ambiguous_source"

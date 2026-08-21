@@ -6,7 +6,7 @@ use axum::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
             ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH,
-            CONTENT_TYPE, RANGE, VARY,
+            CONTENT_TYPE, RANGE,
         },
     },
     response::{IntoResponse, Response},
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
     database::{
-        request_artifact::PersistedRequestArtifactV2,
+        request_artifact::PersistedRequestArtifactV3,
         request_diagnostic::{
             ReconstructedRequestDiagnosticEvent, RequestDiagnosticRecordContext,
             RequestDiagnosticTimeline,
@@ -34,10 +34,11 @@ use crate::{
     service::{
         app_state::{AppState, StateRouter},
         artifact::{
-            ARTIFACT_SCHEMA_VERSION_V2, ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV2,
-            ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactFailureCodeV2,
-            ArtifactKindV2, ArtifactObjectStateV2, ArtifactReadEncoding, ArtifactReadOpenError,
-            ArtifactReadStreamError, ArtifactStorageBackendV1, ArtifactStorageFormatV1,
+            ARTIFACT_SCHEMA_VERSION_V3, ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV3,
+            ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactFailureCodeV3,
+            ArtifactKindV3, ArtifactObjectStateV3, ArtifactPartialReasonV3, ArtifactReadEncoding,
+            ArtifactReadOpenError, ArtifactReadStreamError, ArtifactStorageBackendV1,
+            ArtifactStorageFormatV1,
         },
         request_evidence::{
             DiagnosticDetailV2, DiagnosticEventKindV2, DiagnosticScopeV2, MAX_DIAGNOSTIC_EVENTS_V2,
@@ -53,23 +54,22 @@ use super::error::BaseError;
 pub(crate) const DIAGNOSTICS_API_SCHEMA_VERSION_V2: u16 = 2;
 
 const X_CONTENT_TYPE_OPTIONS: &str = "x-content-type-options";
-const ACCEPT_RANGES: &str = "accept-ranges";
-
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestArtifactMetadataResponse {
-    artifact_kind: ArtifactKindV2,
-    capture_outcome: ArtifactCaptureOutcomeV2,
-    failure_code: Option<ArtifactFailureCodeV2>,
+    artifact_kind: ArtifactKindV3,
+    capture_outcome: ArtifactCaptureOutcomeV3,
+    partial_reason: Option<ArtifactPartialReasonV3>,
+    failure_code: Option<ArtifactFailureCodeV3>,
     body_representation: ArtifactBodyRepresentationV1,
     storage_format: Option<ArtifactStorageFormatV1>,
-    content_type: ArtifactContentTypeV2,
-    content_encoding: ArtifactContentEncodingV2,
+    content_type: ArtifactContentTypeV3,
+    content_encoding: ArtifactContentEncodingV3,
     original_size_bytes: Option<i64>,
     stored_size_bytes: Option<i64>,
     content_sha256: Option<String>,
     object_sha256: Option<String>,
     storage_backend: Option<ArtifactStorageBackendV1>,
-    object_state: ArtifactObjectStateV2,
+    object_state: ArtifactObjectStateV3,
     captured_at: i64,
     object_state_updated_at: i64,
     last_verified_at: Option<i64>,
@@ -96,7 +96,6 @@ enum RequestArtifactApiError {
     EncodingNotAcceptable,
     RangeNotSupported,
     StorageUnavailable,
-    StreamingUnavailable,
     EvidenceInconsistent,
 }
 
@@ -141,11 +140,6 @@ impl RequestArtifactApiError {
                 1309,
                 "request artifact storage is unavailable",
             ),
-            Self::StreamingUnavailable => (
-                StatusCode::CONFLICT,
-                1310,
-                "streaming response artifacts are unavailable",
-            ),
             Self::EvidenceInconsistent => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 1311,
@@ -181,12 +175,13 @@ impl IntoResponse for RequestArtifactApiError {
     }
 }
 
-impl From<PersistedRequestArtifactV2> for RequestArtifactMetadataResponse {
-    fn from(artifact: PersistedRequestArtifactV2) -> Self {
+impl From<PersistedRequestArtifactV3> for RequestArtifactMetadataResponse {
+    fn from(artifact: PersistedRequestArtifactV3) -> Self {
         let manifest = artifact.initial_manifest;
         Self {
             artifact_kind: manifest.artifact_kind(),
             capture_outcome: manifest.capture_outcome(),
+            partial_reason: manifest.partial_reason(),
             failure_code: manifest.failure_code(),
             body_representation: manifest.body_representation(),
             storage_format: manifest.storage_format(),
@@ -208,16 +203,14 @@ impl From<PersistedRequestArtifactV2> for RequestArtifactMetadataResponse {
 fn apply_artifact_common_headers(headers: &mut HeaderMap) {
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(VARY, HeaderValue::from_static("Accept-Encoding"));
-    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("none"));
 }
 
-fn parse_artifact_kind(value: &str) -> Result<ArtifactKindV2, RequestArtifactApiError> {
+fn parse_artifact_kind(value: &str) -> Result<ArtifactKindV3, RequestArtifactApiError> {
     match value {
-        "downstream-request" => Ok(ArtifactKindV2::DownstreamRequest),
-        "upstream-request" => Ok(ArtifactKindV2::UpstreamRequest),
-        "upstream-response" => Ok(ArtifactKindV2::UpstreamResponse),
-        "downstream-response" => Ok(ArtifactKindV2::DownstreamResponse),
+        "downstream-request" => Ok(ArtifactKindV3::DownstreamRequest),
+        "upstream-request" => Ok(ArtifactKindV3::UpstreamRequest),
+        "upstream-response" => Ok(ArtifactKindV3::UpstreamResponse),
+        "downstream-response" => Ok(ArtifactKindV3::DownstreamResponse),
         _ => Err(RequestArtifactApiError::InvalidKind),
     }
 }
@@ -225,7 +218,7 @@ fn parse_artifact_kind(value: &str) -> Result<ArtifactKindV2, RequestArtifactApi
 fn map_artifact_read_open_error(
     error: ArtifactReadOpenError,
     request_id: &RequestRecordId,
-    artifact_kind: ArtifactKindV2,
+    artifact_kind: ArtifactKindV3,
 ) -> RequestArtifactApiError {
     let ArtifactReadOpenError::StageNotFormed {
         operation,
@@ -236,9 +229,9 @@ fn map_artifact_read_open_error(
         return error.into();
     };
     if artifact_kind.is_response() && actual_response_mode == ActualResponseMode::Streaming {
-        return RequestArtifactApiError::StreamingUnavailable;
+        return RequestArtifactApiError::EvidenceInconsistent;
     }
-    if artifact_kind == ArtifactKindV2::DownstreamResponse
+    if artifact_kind == ArtifactKindV3::DownstreamResponse
         && actual_response_mode == ActualResponseMode::NonStreaming
         && operation != RequestOperation::ModelsList
     {
@@ -256,7 +249,6 @@ fn map_artifact_read_open_error(
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct AcceptedArtifactEncodings {
     gzip: Option<u16>,
-    identity: Option<u16>,
     wildcard: Option<u16>,
 }
 
@@ -288,8 +280,6 @@ impl AcceptedArtifactEncodings {
                 }
                 if coding.eq_ignore_ascii_case("gzip") {
                     Self::observe(&mut accepted.gzip, quality);
-                } else if coding.eq_ignore_ascii_case("identity") {
-                    Self::observe(&mut accepted.identity, quality);
                 } else if coding == "*" {
                     Self::observe(&mut accepted.wildcard, quality);
                 }
@@ -300,19 +290,13 @@ impl AcceptedArtifactEncodings {
 
     fn negotiate(self, header_present: bool) -> Option<ArtifactReadEncoding> {
         if !header_present {
-            return Some(ArtifactReadEncoding::Identity);
+            return Some(ArtifactReadEncoding::Gzip);
         }
         let gzip_accepted = self.gzip.map_or_else(
             || self.wildcard.is_some_and(|quality| quality > 0),
             |quality| quality > 0,
         );
-        if gzip_accepted {
-            return Some(ArtifactReadEncoding::Gzip);
-        }
-        let identity_accepted = self
-            .identity
-            .map_or_else(|| self.wildcard != Some(0), |quality| quality > 0);
-        identity_accepted.then_some(ArtifactReadEncoding::Identity)
+        gzip_accepted.then_some(ArtifactReadEncoding::Gzip)
     }
 }
 
@@ -333,16 +317,16 @@ fn negotiate_artifact_encoding(
 }
 
 fn artifact_content_type(
-    content_type: ArtifactContentTypeV2,
-    source_encoding: ArtifactContentEncodingV2,
+    content_type: ArtifactContentTypeV3,
+    source_encoding: ArtifactContentEncodingV3,
 ) -> &'static str {
-    if source_encoding != ArtifactContentEncodingV2::Identity {
+    if source_encoding != ArtifactContentEncodingV3::Identity {
         return "application/octet-stream";
     }
     match content_type {
-        ArtifactContentTypeV2::Json => "application/json",
-        ArtifactContentTypeV2::Text => "text/plain",
-        ArtifactContentTypeV2::Binary | ArtifactContentTypeV2::Unknown => {
+        ArtifactContentTypeV3::Json => "application/json",
+        ArtifactContentTypeV3::Text => "text/plain",
+        ArtifactContentTypeV3::Binary | ArtifactContentTypeV3::Unknown => {
             "application/octet-stream"
         }
     }
@@ -350,17 +334,17 @@ fn artifact_content_type(
 
 fn artifact_filename(
     request_id: &RequestRecordId,
-    artifact_kind: ArtifactKindV2,
-    content_type: ArtifactContentTypeV2,
-    source_encoding: ArtifactContentEncodingV2,
+    artifact_kind: ArtifactKindV3,
+    content_type: ArtifactContentTypeV3,
+    source_encoding: ArtifactContentEncodingV3,
 ) -> String {
-    let extension = if source_encoding != ArtifactContentEncodingV2::Identity {
+    let extension = if source_encoding != ArtifactContentEncodingV3::Identity {
         "bin"
     } else {
         match content_type {
-            ArtifactContentTypeV2::Json => "json",
-            ArtifactContentTypeV2::Text => "txt",
-            ArtifactContentTypeV2::Binary | ArtifactContentTypeV2::Unknown => "bin",
+            ArtifactContentTypeV3::Json => "json",
+            ArtifactContentTypeV3::Text => "txt",
+            ArtifactContentTypeV3::Binary | ArtifactContentTypeV3::Unknown => "bin",
         }
     };
     format!(
@@ -1668,14 +1652,14 @@ async fn get_request_record_artifacts(
         BaseError::NotFound(_) => RequestArtifactApiError::RecordNotFound,
         _ => RequestArtifactApiError::StorageUnavailable,
     })?;
-    if context.artifacts.len() > ArtifactKindV2::ALL.len() {
+    if context.artifacts.len() > ArtifactKindV3::ALL.len() {
         return Err(RequestArtifactApiError::StorageUnavailable);
     }
     context
         .artifacts
         .sort_by_key(|artifact| artifact.initial_manifest.artifact_kind().canonical_order());
     Ok(HttpResult::new(RequestArtifactListResponse {
-        artifact_schema_version: ARTIFACT_SCHEMA_VERSION_V2,
+        artifact_schema_version: ARTIFACT_SCHEMA_VERSION_V3,
         request_id: request_id.as_str().to_string(),
         actual_response_mode: context.actual_response_mode,
         downstream_http_status: context.downstream_http_status,
@@ -1719,13 +1703,14 @@ async fn get_request_record_artifact_content(
                 artifact_kind,
             )
         })?;
-    if artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV2::Failed {
+    if artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV3::Failed {
         return Err(RequestArtifactApiError::CaptureFailed);
     }
     if headers.contains_key(RANGE) {
         return Err(RequestArtifactApiError::RangeNotSupported);
     }
     let encoding = negotiate_artifact_encoding(&headers)?;
+    debug_assert_eq!(encoding, ArtifactReadEncoding::Gzip);
     let stream = app_state
         .artifact_reader
         .open_persisted(request_id.clone(), artifact, encoding)
@@ -1755,9 +1740,8 @@ async fn get_request_record_artifact_content(
         HeaderValue::from_str(&filename)
             .expect("typed request ID and Artifact kind must form a safe ASCII filename"),
     );
-    if response_encoding == ArtifactReadEncoding::Gzip {
-        response_headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-    }
+    debug_assert_eq!(response_encoding, ArtifactReadEncoding::Gzip);
+    response_headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     Ok(response)
 }
 
@@ -1836,7 +1820,7 @@ mod tests {
             HeaderMap, HeaderValue, Request, StatusCode,
             header::{
                 self, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING,
-                CONTENT_LENGTH, CONTENT_TYPE, VARY,
+                CONTENT_LENGTH, CONTENT_TYPE,
             },
         },
     };
@@ -1846,7 +1830,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{
-        ACCEPT_RANGES, DIAGNOSTICS_API_SCHEMA_VERSION_V2, RequestArtifactApiError,
+        DIAGNOSTICS_API_SCHEMA_VERSION_V2, RequestArtifactApiError,
         RequestDiagnosticDetailResponse, RequestRecordListQuery, RequestRecordQueryParams,
         TransformContextResponse, TransformEventPresence, TransformSegmentEvidence,
         TransformSegmentStatusResponse, create_request_record_router, negotiate_artifact_encoding,
@@ -1870,12 +1854,14 @@ mod tests {
         service::{
             app_state::{AppState, create_test_app_state},
             artifact::{
-                ArtifactCaptureRequestV2, ArtifactContentEncodingV2, ArtifactContentTypeV2,
-                ArtifactFailureCodeV2, ArtifactInitialManifestV2, ArtifactKindV2,
-                ArtifactObjectStateV2, ArtifactReadEncoding, FailedArtifactManifestInputV2,
+                ArtifactCaptureRequestV3, ArtifactContentEncodingV3, ArtifactContentTypeV3,
+                ArtifactFailureCodeV3, ArtifactInitialManifestV3, ArtifactKindV3,
+                ArtifactObjectStateV3, ArtifactPartialReasonV3, ArtifactReadEncoding,
+                ArtifactStreamCaptureRequestV3, ArtifactStreamFinalOutcomeV3,
+                FailedArtifactManifestInputV3,
             },
             request_evidence::{
-                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticCollectorV2, EvidenceEnvelopeV5,
+                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticCollectorV2, EvidenceEnvelopeV6,
                 MAX_DIAGNOSTIC_EVENTS_V2, RequestRecordId, TransformSegmentV2,
             },
         },
@@ -1901,6 +1887,13 @@ mod tests {
         serde_json::from_slice(&body).expect("response should be JSON")
     }
 
+    fn decode_gzip(body: &[u8]) -> Vec<u8> {
+        let mut decoder = GzDecoder::new(body);
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        decoded
+    }
+
     async fn send_with_headers(
         app_state: &Arc<AppState>,
         uri: &str,
@@ -1924,12 +1917,12 @@ mod tests {
         app_state: &Arc<AppState>,
         request_id: &str,
         captures: Vec<(
-            ArtifactKindV2,
-            ArtifactContentTypeV2,
-            ArtifactContentEncodingV2,
+            ArtifactKindV3,
+            ArtifactContentTypeV3,
+            ArtifactContentEncodingV3,
             Bytes,
         )>,
-    ) -> Vec<ArtifactInitialManifestV2> {
+    ) -> Vec<ArtifactInitialManifestV3> {
         let mut manifests = Vec::with_capacity(captures.len());
         for (index, (kind, content_type, content_encoding, body)) in
             captures.into_iter().enumerate()
@@ -1938,7 +1931,7 @@ mod tests {
                 app_state
                     .artifact_writer
                     .capture(
-                        ArtifactCaptureRequestV2::try_new(
+                        ArtifactCaptureRequestV3::try_new(
                             request_id,
                             kind,
                             content_type,
@@ -1955,7 +1948,7 @@ mod tests {
         }
         manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
         let record = success_record_fixture(request_id, 1_700_000_009_000);
-        let envelope = EvidenceEnvelopeV5::try_new(
+        let envelope = EvidenceEnvelopeV6::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -1968,7 +1961,49 @@ mod tests {
         manifests
     }
 
-    fn artifact_object_path(app_state: &AppState, manifest: &ArtifactInitialManifestV2) -> PathBuf {
+    async fn persist_partial_response_artifacts(
+        app_state: &Arc<AppState>,
+        request_id: &str,
+        captures: Vec<(ArtifactKindV3, ArtifactPartialReasonV3, Bytes)>,
+    ) -> Vec<ArtifactInitialManifestV3> {
+        let mut manifests = Vec::with_capacity(captures.len());
+        for (index, (kind, reason, body)) in captures.into_iter().enumerate() {
+            let (mut session, handle) = app_state
+                .artifact_writer
+                .start_stream(
+                    ArtifactStreamCaptureRequestV3::try_new(
+                        request_id,
+                        kind,
+                        ArtifactContentTypeV3::Text,
+                        ArtifactContentEncodingV3::Identity,
+                        1_700_000_011_000 + index as i64,
+                    )
+                    .unwrap(),
+                )
+                .into_parts();
+            session.try_append(body).unwrap();
+            session.finish(ArtifactStreamFinalOutcomeV3::Partial(reason));
+            manifests.push(handle.resolve().await.unwrap());
+        }
+        manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
+        let mut record = success_record_fixture(request_id, 1_700_000_010_500);
+        record.stream_mode = RequestStreamMode::Streaming;
+        record.actual_response_mode = ActualResponseMode::Streaming;
+        record.outcome.visibility = ResponseVisibility::BodyStarted;
+        let envelope = EvidenceEnvelopeV6::try_new(
+            record.request_id.clone(),
+            record,
+            Vec::new(),
+            manifests.clone(),
+        )
+        .unwrap();
+        RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
+            .await
+            .unwrap();
+        manifests
+    }
+
+    fn artifact_object_path(app_state: &AppState, manifest: &ArtifactInitialManifestV3) -> PathBuf {
         app_state
             .request_artifact_config
             .local_root
@@ -2014,6 +2049,7 @@ mod tests {
         }
 
         for value in [
+            None,
             Some("gzip"),
             Some("gzip;q=0.2, identity;q=1"),
             Some("br, *;q=0.5"),
@@ -2021,15 +2057,11 @@ mod tests {
             assert_eq!(negotiate(value), Ok(ArtifactReadEncoding::Gzip));
         }
         for value in [
-            None,
-            Some("br"),
-            Some("gzip;q=0"),
-            Some("gzip;q=0, identity;q=1"),
-            Some("*;q=0, identity;q=0.5"),
-        ] {
-            assert_eq!(negotiate(value), Ok(ArtifactReadEncoding::Identity));
-        }
-        for value in [
+            "br",
+            "identity",
+            "gzip;q=0",
+            "gzip;q=0, identity;q=1",
+            "*;q=0, identity;q=0.5",
             "gzip;q=0, identity;q=0",
             "*;q=0",
             "gzip;q=invalid, identity;q=0",
@@ -2048,7 +2080,7 @@ mod tests {
                 "downstream-response",
             ]
             .map(parse_artifact_kind),
-            ArtifactKindV2::ALL.map(Ok)
+            ArtifactKindV3::ALL.map(Ok)
         );
         assert_eq!(
             parse_artifact_kind("response"),
@@ -2072,27 +2104,27 @@ mod tests {
             request_id,
             vec![
                 (
-                    ArtifactKindV2::UpstreamRequest,
-                    ArtifactContentTypeV2::Binary,
-                    ArtifactContentEncodingV2::Other,
+                    ArtifactKindV3::UpstreamRequest,
+                    ArtifactContentTypeV3::Binary,
+                    ArtifactContentEncodingV3::Other,
                     upstream,
                 ),
                 (
-                    ArtifactKindV2::DownstreamRequest,
-                    ArtifactContentTypeV2::Json,
-                    ArtifactContentEncodingV2::Identity,
+                    ArtifactKindV3::DownstreamRequest,
+                    ArtifactContentTypeV3::Json,
+                    ArtifactContentEncodingV3::Identity,
                     downstream,
                 ),
                 (
-                    ArtifactKindV2::DownstreamResponse,
-                    ArtifactContentTypeV2::Json,
-                    ArtifactContentEncodingV2::Identity,
+                    ArtifactKindV3::DownstreamResponse,
+                    ArtifactContentTypeV3::Json,
+                    ArtifactContentEncodingV3::Identity,
                     downstream_response,
                 ),
                 (
-                    ArtifactKindV2::UpstreamResponse,
-                    ArtifactContentTypeV2::Json,
-                    ArtifactContentEncodingV2::Identity,
+                    ArtifactKindV3::UpstreamResponse,
+                    ArtifactContentTypeV3::Json,
+                    ArtifactContentEncodingV3::Identity,
                     upstream_response,
                 ),
             ],
@@ -2107,7 +2139,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = json_body(response).await;
         assert_eq!(body["code"], 0);
-        assert_eq!(body["data"]["artifact_schema_version"], 2);
+        assert_eq!(body["data"]["artifact_schema_version"], 3);
         assert_eq!(body["data"]["request_id"], request_id);
         assert_eq!(body["data"]["actual_response_mode"], "NON_STREAMING");
         assert_eq!(body["data"]["downstream_http_status"], 200);
@@ -2118,6 +2150,7 @@ mod tests {
         assert_eq!(artifacts[2]["artifact_kind"], "UPSTREAM_RESPONSE");
         assert_eq!(artifacts[3]["artifact_kind"], "DOWNSTREAM_RESPONSE");
         assert_eq!(artifacts[0]["capture_outcome"], "COMPLETE");
+        assert_eq!(artifacts[0]["partial_reason"], Value::Null);
         assert_eq!(artifacts[0]["object_state"], "PRESENT");
         assert_eq!(artifacts[0]["content_type"], "JSON");
         assert_eq!(artifacts[1]["content_encoding"], "OTHER");
@@ -2170,7 +2203,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn artifact_content_streams_exact_identity_and_stored_gzip_with_safe_headers() {
+    async fn artifact_content_always_streams_stored_gzip_with_safe_headers() {
         let database =
             TestDatabase::new_sqlite_default("request-record-controller-artifact-content.sqlite")
                 .await;
@@ -2189,15 +2222,15 @@ mod tests {
             request_id,
             vec![
                 (
-                    ArtifactKindV2::DownstreamRequest,
-                    ArtifactContentTypeV2::Json,
-                    ArtifactContentEncodingV2::Identity,
+                    ArtifactKindV3::DownstreamRequest,
+                    ArtifactContentTypeV3::Json,
+                    ArtifactContentEncodingV3::Identity,
                     body.clone(),
                 ),
                 (
-                    ArtifactKindV2::DownstreamResponse,
-                    ArtifactContentTypeV2::Json,
-                    ArtifactContentEncodingV2::Identity,
+                    ArtifactKindV3::DownstreamResponse,
+                    ArtifactContentTypeV3::Json,
+                    ArtifactContentEncodingV3::Identity,
                     response_body.clone(),
                 ),
             ],
@@ -2206,26 +2239,34 @@ mod tests {
         let content_uri =
             format!("/request-records/{request_id}/artifacts/downstream-request/content");
 
-        let identity = send_with_headers(&app_state, &content_uri, &[]).await;
-        assert_eq!(identity.status(), StatusCode::OK);
+        let absent = send_with_headers(&app_state, &content_uri, &[]).await;
+        assert_eq!(absent.status(), StatusCode::OK);
         assert_eq!(
-            identity.headers().get(CONTENT_TYPE).unwrap(),
+            absent.headers().get(CONTENT_TYPE).unwrap(),
             "application/json"
         );
-        assert!(identity.headers().get(CONTENT_ENCODING).is_none());
+        assert_eq!(absent.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
         assert_eq!(
-            identity.headers().get(CONTENT_LENGTH).unwrap(),
-            body.len().to_string().as_str()
+            absent.headers().get(CONTENT_LENGTH).unwrap(),
+            manifests[0]
+                .stored_size_bytes()
+                .unwrap()
+                .to_string()
+                .as_str()
         );
-        assert_eq!(identity.headers().get(VARY).unwrap(), "Accept-Encoding");
-        assert_eq!(identity.headers().get(CACHE_CONTROL).unwrap(), "no-store");
-        assert_eq!(identity.headers().get(ACCEPT_RANGES).unwrap(), "none");
+        assert!(absent.headers().get("vary").is_none());
+        assert!(absent.headers().get("accept-ranges").is_none());
+        assert_eq!(absent.headers().get(CACHE_CONTROL).unwrap(), "no-store");
         assert_eq!(
-            identity.headers().get(CONTENT_DISPOSITION).unwrap(),
+            absent.headers().get(CONTENT_DISPOSITION).unwrap(),
             format!("attachment; filename=\"cyder-{request_id}-downstream-request.json\"").as_str()
         );
-        let identity_body = to_bytes(identity.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(identity_body, body);
+        let absent_body = to_bytes(absent.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            absent_body.len() as i64,
+            manifests[0].stored_size_bytes().unwrap()
+        );
+        assert_eq!(decode_gzip(&absent_body), body);
 
         let gzip =
             send_with_headers(&app_state, &content_uri, &[("accept-encoding", "gzip")]).await;
@@ -2240,14 +2281,8 @@ mod tests {
                 .as_str()
         );
         let stored_body = to_bytes(gzip.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(
-            stored_body.len() as i64,
-            manifests[0].stored_size_bytes().unwrap()
-        );
-        let mut decoder = GzDecoder::new(stored_body.as_ref());
-        let mut decoded = Vec::new();
-        decoder.read_to_end(&mut decoded).unwrap();
-        assert_eq!(decoded, body);
+        assert_eq!(stored_body, absent_body);
+        assert_eq!(decode_gzip(&stored_body), body);
 
         let response_content = send_with_headers(
             &app_state,
@@ -2257,26 +2292,28 @@ mod tests {
         .await;
         assert_eq!(response_content.status(), StatusCode::OK);
         assert_eq!(
+            response_content.headers().get(CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        assert_eq!(
             response_content.headers().get(CONTENT_DISPOSITION).unwrap(),
             format!("attachment; filename=\"cyder-{request_id}-downstream-response.json\"")
                 .as_str()
         );
-        assert_eq!(
-            to_bytes(response_content.into_body(), usize::MAX)
-                .await
-                .unwrap(),
-            response_body
-        );
+        let response_content = to_bytes(response_content.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(decode_gzip(&response_content), response_body);
 
         let artifact = RequestRecordRepository::get_artifact_by_request_and_kind(
             &app_state.database,
             &RequestRecordId::parse(request_id).unwrap(),
-            ArtifactKindV2::DownstreamRequest,
+            ArtifactKindV3::DownstreamRequest,
         )
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(artifact.object_state, ArtifactObjectStateV2::Present);
+        assert_eq!(artifact.object_state, ArtifactObjectStateV3::Present);
         assert!(artifact.last_verified_at.is_some());
         let refreshed_metadata = json_body(
             send(
@@ -2304,9 +2341,9 @@ mod tests {
             &app_state,
             request_id,
             vec![(
-                ArtifactKindV2::DownstreamRequest,
-                ArtifactContentTypeV2::Json,
-                ArtifactContentEncodingV2::Gzip,
+                ArtifactKindV3::DownstreamRequest,
+                ArtifactContentTypeV3::Json,
+                ArtifactContentEncodingV3::Gzip,
                 opaque.clone(),
             )],
         )
@@ -2322,11 +2359,78 @@ mod tests {
             response.headers().get(CONTENT_TYPE).unwrap(),
             "application/octet-stream"
         );
-        assert!(response.headers().get(CONTENT_ENCODING).is_none());
+        assert_eq!(response.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
         assert_eq!(
-            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+            decode_gzip(&to_bytes(response.into_body(), usize::MAX).await.unwrap()),
             opaque
         );
+    }
+
+    #[tokio::test]
+    async fn partial_response_metadata_and_content_expose_complete_atomic_prefix() {
+        let database =
+            TestDatabase::new_sqlite_default("request-record-controller-artifact-partial.sqlite")
+                .await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let request_id = "3b1cc9e5-12f7-45eb-a020-71a0b742fef3";
+        let upstream = Bytes::from_static(b"data: upstream-prefix\n\n");
+        let downstream = Bytes::from_static(b"data: downstream-prefix\n\n");
+        let manifests = persist_partial_response_artifacts(
+            &app_state,
+            request_id,
+            vec![
+                (
+                    ArtifactKindV3::UpstreamResponse,
+                    ArtifactPartialReasonV3::Timeout,
+                    upstream,
+                ),
+                (
+                    ArtifactKindV3::DownstreamResponse,
+                    ArtifactPartialReasonV3::ClientCancelled,
+                    downstream.clone(),
+                ),
+            ],
+        )
+        .await;
+
+        let metadata = json_body(
+            send(
+                &app_state,
+                &format!("/request-records/{request_id}/artifacts"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(metadata["data"]["artifact_schema_version"], 3);
+        let artifacts = metadata["data"]["artifacts"].as_array().unwrap();
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts[0]["capture_outcome"], "PARTIAL");
+        assert_eq!(artifacts[0]["partial_reason"], "TIMEOUT");
+        assert_eq!(artifacts[0]["failure_code"], Value::Null);
+        assert_eq!(artifacts[1]["capture_outcome"], "PARTIAL");
+        assert_eq!(artifacts[1]["partial_reason"], "CLIENT_CANCELLED");
+
+        let uri = format!("/request-records/{request_id}/artifacts/downstream-response/content");
+        let response = send(&app_state, &uri).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
+        assert_eq!(
+            response.headers().get(CONTENT_LENGTH).unwrap(),
+            manifests[1]
+                .stored_size_bytes()
+                .unwrap()
+                .to_string()
+                .as_str()
+        );
+        let stored = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(decode_gzip(&stored), downstream);
+
+        assert_artifact_error(
+            send_with_headers(&app_state, &uri, &[("accept-encoding", "identity")]).await,
+            StatusCode::NOT_ACCEPTABLE,
+            1307,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -2400,8 +2504,8 @@ mod tests {
                     &headers,
                 )
                 .await,
-                StatusCode::CONFLICT,
-                1310,
+                StatusCode::SERVICE_UNAVAILABLE,
+                1311,
             )
             .await;
         }
@@ -2486,17 +2590,17 @@ mod tests {
         let failed_request_id = "6a1cc9e5-12f7-45eb-a020-71a0b742fef6";
         let failed_record = success_record_fixture(failed_request_id, 1_700_000_020_100);
         let failed_manifest =
-            ArtifactInitialManifestV2::try_failed(FailedArtifactManifestInputV2 {
+            ArtifactInitialManifestV3::try_failed(FailedArtifactManifestInputV3 {
                 request_id: failed_record.request_id.clone(),
-                artifact_kind: ArtifactKindV2::DownstreamResponse,
-                failure_code: ArtifactFailureCodeV2::WriterUnavailable,
-                content_type: ArtifactContentTypeV2::Json,
-                content_encoding: ArtifactContentEncodingV2::Identity,
+                artifact_kind: ArtifactKindV3::DownstreamResponse,
+                failure_code: ArtifactFailureCodeV3::WriterUnavailable,
+                content_type: ArtifactContentTypeV3::Json,
+                content_encoding: ArtifactContentEncodingV3::Identity,
                 original_size_bytes: Some(12),
                 captured_at: 1_700_000_020_101,
             })
             .unwrap();
-        let failed_envelope = EvidenceEnvelopeV5::try_new(
+        let failed_envelope = EvidenceEnvelopeV6::try_new(
             failed_record.request_id.clone(),
             failed_record,
             Vec::new(),
@@ -2539,9 +2643,9 @@ mod tests {
             &app_state,
             missing_request_id,
             vec![(
-                ArtifactKindV2::DownstreamRequest,
-                ArtifactContentTypeV2::Json,
-                ArtifactContentEncodingV2::Identity,
+                ArtifactKindV3::DownstreamRequest,
+                ArtifactContentTypeV3::Json,
+                ArtifactContentEncodingV3::Identity,
                 Bytes::from_static(b"missing-object"),
             )],
         )
@@ -2556,12 +2660,7 @@ mod tests {
         )
         .await;
         assert_artifact_error(
-            send_with_headers(
-                &app_state,
-                &missing_uri,
-                &[("accept-encoding", "gzip;q=0, identity;q=0")],
-            )
-            .await,
+            send_with_headers(&app_state, &missing_uri, &[("accept-encoding", "identity")]).await,
             StatusCode::NOT_ACCEPTABLE,
             1307,
         )
@@ -2575,12 +2674,12 @@ mod tests {
         let missing = RequestRecordRepository::get_artifact_by_request_and_kind(
             &app_state.database,
             &RequestRecordId::parse(missing_request_id).unwrap(),
-            ArtifactKindV2::DownstreamRequest,
+            ArtifactKindV3::DownstreamRequest,
         )
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(missing.object_state, ArtifactObjectStateV2::Missing);
+        assert_eq!(missing.object_state, ArtifactObjectStateV3::Missing);
         let missing_metadata = json_body(
             send(
                 &app_state,
@@ -2599,9 +2698,9 @@ mod tests {
             &app_state,
             storage_request_id,
             vec![(
-                ArtifactKindV2::DownstreamRequest,
-                ArtifactContentTypeV2::Json,
-                ArtifactContentEncodingV2::Identity,
+                ArtifactKindV3::DownstreamRequest,
+                ArtifactContentTypeV3::Json,
+                ArtifactContentEncodingV3::Identity,
                 Bytes::from_static(b"storage-unavailable"),
             )],
         )
@@ -2632,9 +2731,9 @@ mod tests {
             &app_state,
             request_id,
             vec![(
-                ArtifactKindV2::DownstreamRequest,
-                ArtifactContentTypeV2::Json,
-                ArtifactContentEncodingV2::Identity,
+                ArtifactKindV3::DownstreamRequest,
+                ArtifactContentTypeV3::Json,
+                ArtifactContentEncodingV3::Identity,
                 Bytes::from(vec![b'x'; 180_000]),
             )],
         )
@@ -2653,12 +2752,12 @@ mod tests {
         let corrupt = RequestRecordRepository::get_artifact_by_request_and_kind(
             &app_state.database,
             &RequestRecordId::parse(request_id).unwrap(),
-            ArtifactKindV2::DownstreamRequest,
+            ArtifactKindV3::DownstreamRequest,
         )
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(corrupt.object_state, ArtifactObjectStateV2::Corrupt);
+        assert_eq!(corrupt.object_state, ArtifactObjectStateV3::Corrupt);
 
         assert_artifact_error(
             send_with_headers(&app_state, &uri, &[("accept-encoding", "gzip")]).await,
@@ -3097,7 +3196,7 @@ mod tests {
         .into_events();
         assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V2);
         let envelope =
-            EvidenceEnvelopeV5::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV6::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("diagnostic controller fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3522,7 +3621,7 @@ mod tests {
             DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
         let envelope =
-            EvidenceEnvelopeV5::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV6::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("actual-mode diagnostics fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3557,7 +3656,7 @@ mod tests {
             DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
         let envelope =
-            EvidenceEnvelopeV5::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV6::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("inconsistent fixture should start valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3596,7 +3695,7 @@ mod tests {
         ))
         .expect("manager RequestRecord OpenAPI should parse");
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.3"));
+        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.4"));
         assert_eq!(
             document["x-cyder-diagnostics-event-limit"].as_u64(),
             Some(128)
@@ -3639,7 +3738,7 @@ mod tests {
             document["components"]["schemas"]["RequestArtifactList"]["properties"]
                 ["artifact_schema_version"]["const"]
                 .as_u64(),
-            Some(2)
+            Some(3)
         );
         for field in ["actual_response_mode", "downstream_http_status"] {
             assert!(
@@ -3660,6 +3759,9 @@ mod tests {
         let metadata_schema =
             serde_yaml::to_string(&document["components"]["schemas"]["RequestArtifactMetadata"])
                 .unwrap();
+        for required in ["PARTIAL", "partial_reason", "BODY_LIMIT_EXCEEDED"] {
+            assert!(metadata_schema.contains(required));
+        }
         for forbidden in [
             "object_key",
             "absolute_path",
@@ -3693,15 +3795,23 @@ mod tests {
                 Some("binary")
             );
         }
+        let response_headers = &content_operation["responses"]["200"]["headers"];
+        assert_eq!(
+            response_headers["Content-Encoding"]["schema"]["const"].as_str(),
+            Some("gzip")
+        );
+        assert!(response_headers.get("Vary").is_none());
+        assert!(response_headers.get("Accept-Ranges").is_none());
         let error_codes = content_operation["x-cyder-error-codes"]
             .as_sequence()
             .unwrap()
             .iter()
             .filter_map(serde_yaml::Value::as_u64)
             .collect::<Vec<_>>();
-        for code in 1301..=1311 {
+        for code in (1301..=1311).filter(|code| *code != 1310) {
             assert!(error_codes.contains(&code));
         }
+        assert!(!error_codes.contains(&1310));
         assert_eq!(
             document["components"]["securitySchemes"]["managerAccessToken"]["scheme"].as_str(),
             Some("bearer")

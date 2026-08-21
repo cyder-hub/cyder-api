@@ -71,7 +71,10 @@ use crate::{
     service::{
         admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
         app_state::{AppState, create_test_app_state},
-        artifact::ArtifactFailureCodeV2,
+        artifact::{
+            ArtifactCaptureOutcomeV3, ArtifactFailureCodeV3, ArtifactKindV3,
+            ArtifactPartialReasonV3, ArtifactReadEncoding,
+        },
         infra::AppInfra,
         request_evidence::{
             ApiKeySnapshot, EvidenceGapReason, EvidenceWriter, RequestEvidenceFinish,
@@ -2340,10 +2343,18 @@ async fn wait_for_artifact_success(app_state: &AppState, minimum_success_total: 
     .expect("Artifact writer should complete the expected capture");
 }
 
-async fn assert_stream_response_facts_without_response_artifacts(
+#[derive(Clone, Copy)]
+enum ExpectedStreamArtifact {
+    Complete,
+    Partial(ArtifactPartialReasonV3),
+}
+
+async fn assert_stream_response_facts_with_registered_response_artifacts(
     app_state: &AppState,
     request_id: &str,
     expected_status: u16,
+    expected_upstream: ExpectedStreamArtifact,
+    expected_downstream: ExpectedStreamArtifact,
 ) {
     wait_for_artifact_success(app_state, 2).await;
     let record = RequestRecordRepository::get_by_request_id(&app_state.database, request_id)
@@ -2358,16 +2369,111 @@ async fn assert_stream_response_facts_without_response_artifacts(
         RequestRecordRepository::get_artifacts_by_request_id(&app_state.database, request_id)
             .await
             .expect("stream request Artifact metadata should query");
-    assert_eq!(artifacts.len(), 2, "SSE must not create response Artifacts");
+    assert_eq!(artifacts.len(), 4, "actual SSE must register four stages");
     assert_eq!(
         artifacts[0].initial_manifest.artifact_kind(),
-        crate::service::artifact::ArtifactKindV2::DownstreamRequest
+        crate::service::artifact::ArtifactKindV3::DownstreamRequest
     );
     assert_eq!(
         artifacts[1].initial_manifest.artifact_kind(),
-        crate::service::artifact::ArtifactKindV2::UpstreamRequest
+        crate::service::artifact::ArtifactKindV3::UpstreamRequest
     );
+    let upstream = &artifacts[2].initial_manifest;
+    assert_eq!(upstream.artifact_kind(), ArtifactKindV3::UpstreamResponse);
+    match expected_upstream {
+        ExpectedStreamArtifact::Complete => {
+            assert_eq!(
+                upstream.capture_outcome(),
+                ArtifactCaptureOutcomeV3::Complete,
+                "unexpected upstream manifest: {upstream:?}"
+            );
+            assert_eq!(upstream.partial_reason(), None);
+        }
+        ExpectedStreamArtifact::Partial(reason) => {
+            assert_eq!(
+                upstream.capture_outcome(),
+                ArtifactCaptureOutcomeV3::Partial
+            );
+            assert_eq!(upstream.partial_reason(), Some(reason));
+        }
+    }
+    assert!(upstream.original_size_bytes().is_some());
+    assert!(upstream.object_key().is_some());
+
+    let downstream = &artifacts[3].initial_manifest;
+    assert_eq!(
+        downstream.artifact_kind(),
+        ArtifactKindV3::DownstreamResponse
+    );
+    match expected_downstream {
+        ExpectedStreamArtifact::Complete => {
+            assert_eq!(
+                downstream.capture_outcome(),
+                ArtifactCaptureOutcomeV3::Complete,
+                "unexpected downstream manifest: {downstream:?}"
+            );
+            assert_eq!(downstream.partial_reason(), None);
+        }
+        ExpectedStreamArtifact::Partial(reason) => {
+            assert_eq!(
+                downstream.capture_outcome(),
+                ArtifactCaptureOutcomeV3::Partial,
+                "unexpected downstream manifest: {downstream:?}"
+            );
+            assert_eq!(downstream.partial_reason(), Some(reason));
+        }
+    }
+    assert!(downstream.original_size_bytes().is_some());
+    assert!(downstream.object_key().is_some());
     assert_artifact_runtime_released(app_state, request_id).await;
+}
+
+async fn read_artifact_identity(
+    app_state: &AppState,
+    request_id: &str,
+    kind: ArtifactKindV3,
+) -> Bytes {
+    let mut stream = app_state
+        .artifact_reader
+        .open(
+            RequestRecordId::parse(request_id).expect("test request id must be valid"),
+            kind,
+            ArtifactReadEncoding::Identity,
+        )
+        .await
+        .expect("readable Artifact should open");
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next_chunk().await {
+        body.extend_from_slice(&chunk.expect("Artifact chunk should be readable"));
+    }
+    stream.wait_finished().await;
+    Bytes::from(body)
+}
+
+async fn assert_complete_stream_response_artifacts(
+    app_state: &AppState,
+    request_id: &str,
+    expected_upstream: &[u8],
+    expected_downstream: &[u8],
+) {
+    assert_stream_response_facts_with_registered_response_artifacts(
+        app_state,
+        request_id,
+        200,
+        ExpectedStreamArtifact::Complete,
+        ExpectedStreamArtifact::Complete,
+    )
+    .await;
+    assert_eq!(
+        read_artifact_identity(app_state, request_id, ArtifactKindV3::UpstreamResponse).await,
+        expected_upstream,
+        "upstream response Artifact must preserve the exact application SSE bytes"
+    );
+    assert_eq!(
+        read_artifact_identity(app_state, request_id, ArtifactKindV3::DownstreamResponse).await,
+        expected_downstream,
+        "downstream response Artifact must equal the exact produced SSE bytes"
+    );
 }
 
 async fn assert_artifact_runtime_released(app_state: &AppState, request_id: &str) {
@@ -2376,12 +2482,16 @@ async fn assert_artifact_runtime_released(app_state: &AppState, request_id: &str
     assert_eq!(snapshot.buffered_plaintext_bytes, 0);
     assert_eq!(snapshot.in_flight, 0);
     assert_eq!(snapshot.disk_reserved_bytes, 0);
+    assert_eq!(snapshot.active_stream_sessions, 0);
+    assert_eq!(snapshot.queued_stream_batches, 0);
+    assert_eq!(snapshot.buffered_stream_batch_bytes, 0);
+    assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
     let request_id = RequestRecordId::parse(request_id).expect("test request id must be valid");
     for kind in [
-        crate::service::artifact::ArtifactKindV2::DownstreamRequest,
-        crate::service::artifact::ArtifactKindV2::UpstreamRequest,
-        crate::service::artifact::ArtifactKindV2::UpstreamResponse,
-        crate::service::artifact::ArtifactKindV2::DownstreamResponse,
+        crate::service::artifact::ArtifactKindV3::DownstreamRequest,
+        crate::service::artifact::ArtifactKindV3::UpstreamRequest,
+        crate::service::artifact::ArtifactKindV3::UpstreamResponse,
+        crate::service::artifact::ArtifactKindV3::DownstreamResponse,
     ] {
         assert!(
             !app_state.artifact_writer.owns_artifact(&request_id, kind),
@@ -2393,7 +2503,7 @@ async fn assert_artifact_runtime_released(app_state: &AppState, request_id: &str
 async fn assert_upstream_response_artifact_failure(
     app_state: &AppState,
     request_id: &str,
-    expected_failure: ArtifactFailureCodeV2,
+    expected_failure: ArtifactFailureCodeV3,
 ) {
     let artifacts =
         RequestRecordRepository::get_artifacts_by_request_id(&app_state.database, request_id)
@@ -2403,11 +2513,11 @@ async fn assert_upstream_response_artifact_failure(
     let manifest = &artifacts[2].initial_manifest;
     assert_eq!(
         manifest.artifact_kind(),
-        crate::service::artifact::ArtifactKindV2::UpstreamResponse
+        crate::service::artifact::ArtifactKindV3::UpstreamResponse
     );
     assert_eq!(
         manifest.capture_outcome(),
-        crate::service::artifact::ArtifactCaptureOutcomeV2::Failed
+        crate::service::artifact::ArtifactCaptureOutcomeV3::Failed
     );
     assert_eq!(manifest.failure_code(), Some(expected_failure));
     assert_eq!(manifest.original_size_bytes(), None);
@@ -2416,11 +2526,11 @@ async fn assert_upstream_response_artifact_failure(
     assert_eq!(manifest.object_key(), None);
     assert_eq!(
         artifacts[3].initial_manifest.artifact_kind(),
-        crate::service::artifact::ArtifactKindV2::DownstreamResponse
+        crate::service::artifact::ArtifactKindV3::DownstreamResponse
     );
     assert_eq!(
         artifacts[3].initial_manifest.capture_outcome(),
-        crate::service::artifact::ArtifactCaptureOutcomeV2::Complete
+        crate::service::artifact::ArtifactCaptureOutcomeV3::Complete
     );
 }
 
@@ -2522,11 +2632,70 @@ fn sse_proxy_config(
         event_limit_bytes,
         buffer_limit_bytes,
         frame_count_limit,
+        ..crate::config::SseResponseConfig::default()
     };
     config
         .validate()
         .expect("test SSE response limits should validate");
     config
+}
+
+fn one_mib_upstream_sse_body_proxy_config() -> ProxyRequestConfig {
+    let mut config = ProxyRequestConfig::default();
+    config.sse_response.line_limit_bytes = 131_072;
+    config.sse_response.event_limit_bytes = 262_144;
+    config.sse_response.buffer_limit_bytes = 2_097_152;
+    config.sse_response.frame_count_limit = 10_000;
+    config.sse_response.upstream_body_limit_bytes = 1_048_576;
+    config
+        .validate()
+        .expect("1 MiB upstream SSE body test config should validate");
+    config
+}
+
+fn one_mib_downstream_sse_body_proxy_config() -> ProxyRequestConfig {
+    let mut config = ProxyRequestConfig::default();
+    config.sse_response.downstream_body_limit_bytes = 1_048_576;
+    config
+        .validate()
+        .expect("1 MiB downstream SSE body test config should validate");
+    config
+}
+
+fn openai_content_event_with_sse_size(template: &GoldenEvent, target_size: usize) -> GoldenEvent {
+    let mut event = template.clone();
+    let content = event
+        .data
+        .pointer_mut("/choices/0/delta/content")
+        .expect("OpenAI cancellation fixture must contain one delta content field");
+    *content = Value::String(String::new());
+    let base_size = events_to_sse_bytes(&[event.clone()]).len();
+    assert!(base_size <= target_size);
+    *event
+        .data
+        .pointer_mut("/choices/0/delta/content")
+        .expect("OpenAI delta content field must remain available") =
+        Value::String("x".repeat(target_size - base_size));
+    assert_eq!(events_to_sse_bytes(&[event.clone()]).len(), target_size);
+    event
+}
+
+fn append_comment_records_to_total_len(body: &mut Vec<u8>, target_len: usize) {
+    assert!(body.len() <= target_len);
+    while target_len - body.len() > 131_072 {
+        body.push(b':');
+        body.extend(std::iter::repeat_n(b'x', 65_533));
+        body.extend_from_slice(b"\n\n");
+    }
+    let remaining = target_len - body.len();
+    if remaining == 0 {
+        return;
+    }
+    assert!(remaining >= 3);
+    body.push(b':');
+    body.extend(std::iter::repeat_n(b'y', remaining - 3));
+    body.extend_from_slice(b"\n\n");
+    assert_eq!(body.len(), target_len);
 }
 
 fn response_idle_timeout_proxy_config() -> ProxyRequestConfig {
@@ -2535,6 +2704,18 @@ fn response_idle_timeout_proxy_config() -> ProxyRequestConfig {
             request_send_seconds: 5,
             first_byte_seconds: 5,
             response_idle_seconds: 1,
+            total_seconds: 5,
+        },
+        ..ProxyRequestConfig::default()
+    }
+}
+
+fn first_byte_timeout_proxy_config() -> ProxyRequestConfig {
+    ProxyRequestConfig {
+        timeouts: ProxyTimeoutConfig {
+            request_send_seconds: 5,
+            first_byte_seconds: 1,
+            response_idle_seconds: 5,
             total_seconds: 5,
         },
         ..ProxyRequestConfig::default()
@@ -3521,11 +3702,11 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
             assert_eq!(artifacts.len(), 2);
             assert_eq!(
                 artifacts[0].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV2::DownstreamRequest
+                crate::service::artifact::ArtifactKindV3::DownstreamRequest
             );
             assert_eq!(
                 artifacts[1].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV2::DownstreamResponse
+                crate::service::artifact::ArtifactKindV3::DownstreamResponse
             );
             assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
             assert_eq!(log.downstream_http_status, Some(500));
@@ -5977,6 +6158,8 @@ fn r3_19_gemini_stream_state_machine_completes_four_targets_once_after_chunk_spl
             assert_eq!(log.total_output_tokens, Some(2), "{case_name}");
             assert_eq!(log.total_tokens, Some(5), "{case_name}");
             assert!(log.error_code.is_none(), "{case_name}");
+            assert_complete_stream_response_artifacts(&router.app_state, &request_id, &wire, &body)
+                .await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -6341,6 +6524,24 @@ fn r3_19_gemini_stream_application_failures_are_raw_same_wire_and_safe_cross_wir
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_response_facts_with_registered_response_artifacts(
+                &router.app_state,
+                &request_id,
+                200,
+                ExpectedStreamArtifact::Complete,
+                ExpectedStreamArtifact::Complete,
+            )
+            .await;
+            assert_eq!(
+                read_artifact_identity(
+                    &router.app_state,
+                    &request_id,
+                    ArtifactKindV3::DownstreamResponse,
+                )
+                .await,
+                body,
+                "{case_name}: downstream Artifact must equal produced SSE bytes"
+            );
             assert!(
                 !log.error_summary
                     .as_deref()
@@ -10576,6 +10777,13 @@ fn anthropic_stream_message_stop_closes_hanging_upstream_for_all_downstreams() {
             assert_request_record_usage(&log, &fixture.usage);
             assert_eq!(log.estimated_cost_nanos, Some(128), "{case_name}");
             assert!(log.error_code.is_none(), "{case_name}");
+            assert_complete_stream_response_artifacts(
+                &router.app_state,
+                &request_id,
+                &events_to_sse_bytes(&fixture.stream.upstream_events),
+                &body,
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(captured.len(), 1, "{case_name}: no retry");
@@ -10635,6 +10843,13 @@ fn anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire() 
                 "{case_name}"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_complete_stream_response_artifacts(
+                &router.app_state,
+                &request_id,
+                &events_to_sse_bytes(std::slice::from_ref(&stream_error_event)),
+                &body,
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -10706,6 +10921,13 @@ fn anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage() {
                 "{case_name}"
             );
             assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_complete_stream_response_artifacts(
+                &router.app_state,
+                &request_id,
+                &events_to_sse_bytes(&[fixture.stream.upstream_events[0].clone()]),
+                &body,
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -11169,11 +11391,11 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         assert_eq!(artifacts.len(), 2);
         assert_eq!(
             artifacts[0].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::DownstreamRequest
+            crate::service::artifact::ArtifactKindV3::DownstreamRequest
         );
         assert_eq!(
             artifacts[1].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            crate::service::artifact::ArtifactKindV3::DownstreamResponse
         );
         upstream.shutdown().await;
     });
@@ -12173,6 +12395,13 @@ fn responses_stream_completed_and_incomplete_close_upstream_and_bill_once_for_al
                 );
                 assert_eq!(log.estimated_cost_nanos, Some(122), "{case_name}");
                 assert!(log.cost_snapshot_json.is_some(), "{case_name}");
+                assert_complete_stream_response_artifacts(
+                    &router.app_state,
+                    &log.request_id,
+                    &events_to_sse_bytes(&upstream_events),
+                    &body,
+                )
+                .await;
                 router.wait_for_api_key_lease_release().await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
@@ -12304,6 +12533,13 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_without_cost_for_a
                 assert_eq!(log.total_tokens, None, "{case_name}");
                 assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
                 assert!(log.cost_snapshot_json.is_none(), "{case_name}");
+                assert_complete_stream_response_artifacts(
+                    &router.app_state,
+                    &request_id,
+                    &events_to_sse_bytes(&upstream_events),
+                    &body,
+                )
+                .await;
                 router.wait_for_api_key_lease_release().await;
                 router.assert_no_api_key_usage_charge(&case_name).await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -13931,11 +14167,11 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::UpstreamResponse
+            crate::service::artifact::ArtifactKindV3::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            crate::service::artifact::ArtifactKindV3::DownstreamResponse
         );
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
@@ -15919,7 +16155,7 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         assert_eq!(artifacts.len(), 3);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            crate::service::artifact::ArtifactKindV3::DownstreamResponse
         );
         upstream.shutdown().await;
     });
@@ -16186,22 +16422,22 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 for (artifact, kind, expected_body) in [
                     (
                         &artifacts[0],
-                        crate::service::artifact::ArtifactKindV2::DownstreamRequest,
+                        crate::service::artifact::ArtifactKindV3::DownstreamRequest,
                         downstream_bytes.as_slice(),
                     ),
                     (
                         &artifacts[1],
-                        crate::service::artifact::ArtifactKindV2::UpstreamRequest,
+                        crate::service::artifact::ArtifactKindV3::UpstreamRequest,
                         captured_requests[0].body.as_ref(),
                     ),
                     (
                         &artifacts[2],
-                        crate::service::artifact::ArtifactKindV2::UpstreamResponse,
+                        crate::service::artifact::ArtifactKindV3::UpstreamResponse,
                         upstream_response_bytes.as_slice(),
                     ),
                     (
                         &artifacts[3],
-                        crate::service::artifact::ArtifactKindV2::DownstreamResponse,
+                        crate::service::artifact::ArtifactKindV3::DownstreamResponse,
                         downstream_response_bytes.as_ref(),
                     ),
                 ] {
@@ -16212,7 +16448,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     );
                     assert_eq!(
                         artifact.initial_manifest.capture_outcome(),
-                        crate::service::artifact::ArtifactCaptureOutcomeV2::Complete,
+                        crate::service::artifact::ArtifactCaptureOutcomeV3::Complete,
                         "{cell_name}"
                     );
                     assert_eq!(
@@ -16757,11 +16993,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(artifacts.len(), 4);
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV2::UpstreamResponse
+                    crate::service::artifact::ArtifactKindV3::UpstreamResponse
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV2::DownstreamResponse
+                    crate::service::artifact::ArtifactKindV3::DownstreamResponse
                 );
                 assert_artifact_runtime_released(&router.app_state, &request_id).await;
             }
@@ -16848,11 +17084,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(artifacts.len(), 4);
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV2::UpstreamResponse
+                    crate::service::artifact::ArtifactKindV3::UpstreamResponse
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV2::DownstreamResponse
+                    crate::service::artifact::ArtifactKindV3::DownstreamResponse
                 );
                 assert_artifact_runtime_released(&router.app_state, &request_id).await;
             }
@@ -16919,11 +17155,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
             assert_eq!(artifacts.len(), 4);
             assert_eq!(
                 artifacts[2].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV2::UpstreamResponse
+                crate::service::artifact::ArtifactKindV3::UpstreamResponse
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV2::DownstreamResponse
+                crate::service::artifact::ArtifactKindV3::DownstreamResponse
             );
             assert_artifact_runtime_released(&router.app_state, &request_id).await;
         }
@@ -17180,13 +17416,399 @@ fn request_record_stream_eof_finishes_success_once() {
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
-        assert_stream_response_facts_without_response_artifacts(
+        assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
             200,
+            ExpectedStreamArtifact::Complete,
+            ExpectedStreamArtifact::Complete,
         )
         .await;
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::DownstreamResponse,
+            )
+            .await,
+            body
+        );
         assert_eq!(sink.contexts.lock().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn upstream_stream_artifact_preserves_raw_records_and_normal_eof_tail() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let data = serde_json::to_vec(&fixture.cancellation.first_upstream_event.data).unwrap();
+        let mut raw = b"\xef\xbb\xbf: audit\r\nunknown: raw\rid: only\nretry: 7\r\n\r\n\n".to_vec();
+        raw.extend_from_slice(b"data: ");
+        raw.extend_from_slice(&data);
+        raw.extend_from_slice(b"\r\n\r\n");
+        raw.extend_from_slice(b": eof-tail\r\nid: pending");
+        let chunks = vec![
+            raw[..1].to_vec(),
+            raw[1..17].to_vec(),
+            raw[17..raw.len() - 5].to_vec(),
+            raw[raw.len() - 5..].to_vec(),
+        ];
+        let upstream = TestUpstream::spawn(ScriptedReply::ChunkedSse {
+            content_encoding: None,
+            chunks,
+            hang_after_chunks: false,
+            dropped: None,
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        let request_id = assert_downstream_request_identity(&response);
+        let mut body = response.into_body().into_data_stream();
+        let mut produced = Vec::new();
+        while timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("normal EOF response should terminate")
+            .is_some_and(|frame| {
+                if let Ok(bytes) = frame {
+                    produced.extend_from_slice(&bytes);
+                }
+                true
+            })
+        {}
+        router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Complete,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+        )
+        .await;
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::UpstreamResponse,
+            )
+            .await,
+            Bytes::from(raw)
+        );
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::DownstreamResponse,
+            )
+            .await,
+            Bytes::from(produced)
+        );
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn upstream_stream_artifact_discards_unclosed_tail_on_client_cancel() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let complete = events_to_sse_bytes(&[fixture.cancellation.first_upstream_event.clone()]);
+        let mut raw = complete.clone();
+        raw.extend_from_slice(b"data: pending-without-blank-line");
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::ChunkedSse {
+            content_encoding: None,
+            chunks: vec![raw],
+            hang_after_chunks: true,
+            dropped: Some(Arc::clone(&dropped)),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        let request_id = assert_downstream_request_identity(&response);
+        let mut body = response.into_body().into_data_stream();
+        let first = timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("first downstream event deadline")
+            .expect("first downstream event")
+            .expect("first downstream event should be readable");
+        assert!(!first.is_empty());
+        drop(body);
+        dropped.wait().await;
+        router.wait_for_record(RequestRecordStatus::Cancelled).await;
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
+        )
+        .await;
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::UpstreamResponse,
+            )
+            .await,
+            Bytes::from(complete)
+        );
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::DownstreamResponse,
+            )
+            .await,
+            first
+        );
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn upstream_stream_body_limit_allows_an_exact_complete_terminal() {
+    const LIMIT: usize = 1_048_576;
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let terminal = b"data: [DONE]\n\n";
+        let mut raw = Vec::with_capacity(LIMIT);
+        append_comment_records_to_total_len(&mut raw, LIMIT - terminal.len());
+        raw.extend_from_slice(terminal);
+        assert_eq!(raw.len(), LIMIT);
+        let upstream = TestUpstream::spawn(ScriptedReply::ChunkedSse {
+            content_encoding: None,
+            chunks: vec![raw.clone()],
+            hang_after_chunks: false,
+            dropped: None,
+        })
+        .await;
+        let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .replace_proxy_request_config(one_mib_upstream_sse_body_proxy_config())
+            .await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("exact-limit terminal should complete");
+        assert_eq!(body, Bytes::from_static(terminal));
+        router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Complete,
+            ExpectedStreamArtifact::Complete,
+        )
+        .await;
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::UpstreamResponse,
+            )
+            .await,
+            Bytes::from(raw)
+        );
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::DownstreamResponse,
+            )
+            .await,
+            body
+        );
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn upstream_stream_body_limit_rejects_the_crossing_record_as_one_unit() {
+    const LIMIT: usize = 1_048_576;
+    const CROSSING_PREFIX_BYTES: usize = 5;
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let mut raw = events_to_sse_bytes(&[fixture.cancellation.first_upstream_event.clone()]);
+        append_comment_records_to_total_len(&mut raw, LIMIT - CROSSING_PREFIX_BYTES);
+        let expected_artifact = raw.clone();
+        raw.extend_from_slice(b"data: [DONE]\n\n");
+        let upstream = TestUpstream::spawn(ScriptedReply::ChunkedSse {
+            content_encoding: None,
+            chunks: vec![raw],
+            hang_after_chunks: false,
+            dropped: None,
+        })
+        .await;
+        let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .replace_proxy_request_config(one_mib_upstream_sse_body_proxy_config())
+            .await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        let request_id = assert_downstream_request_identity(&response);
+        let mut body = response.into_body().into_data_stream();
+        while timeout(WAIT_TIMEOUT, body.next())
+            .await
+            .expect("body-limit response should terminate")
+            .is_some()
+        {}
+        let record = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(record.terminal_stage, ExecutionStage::UpstreamResponse);
+        assert_eq!(
+            record.error_code.as_deref(),
+            Some("upstream_response_error")
+        );
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::BodyLimitExceeded),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+        )
+        .await;
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::UpstreamResponse,
+            )
+            .await,
+            Bytes::from(expected_artifact)
+        );
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn downstream_stream_body_limit_allows_an_exact_complete_terminal() {
+    const LIMIT: usize = 1_048_576;
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let terminal = GoldenEvent {
+            event: None,
+            data: Value::String("[DONE]".to_string()),
+        };
+        let terminal_size = events_to_sse_bytes(std::slice::from_ref(&terminal)).len();
+        let content = openai_content_event_with_sse_size(
+            &fixture.cancellation.first_upstream_event,
+            LIMIT - terminal_size,
+        );
+        let upstream = TestUpstream::spawn(ScriptedReply::Sse {
+            events: vec![content, terminal],
+        })
+        .await;
+        let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .replace_proxy_request_config(one_mib_downstream_sse_body_proxy_config())
+            .await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("exact downstream limit should complete");
+        assert_eq!(body.len(), LIMIT);
+        router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Complete,
+            ExpectedStreamArtifact::Complete,
+        )
+        .await;
+        assert_eq!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::DownstreamResponse,
+            )
+            .await,
+            body
+        );
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn downstream_stream_body_limit_rejects_the_crossing_event_as_one_unit() {
+    const LIMIT: usize = 1_048_576;
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let crossing = openai_content_event_with_sse_size(
+            &fixture.cancellation.first_upstream_event,
+            LIMIT + 1,
+        );
+        let upstream = TestUpstream::spawn(ScriptedReply::Sse {
+            events: vec![crossing],
+        })
+        .await;
+        let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .replace_proxy_request_config(one_mib_downstream_sse_body_proxy_config())
+            .await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+        let request_id = assert_downstream_request_identity(&response);
+        let first = timeout(WAIT_TIMEOUT, response.into_body().into_data_stream().next())
+            .await
+            .expect("downstream body limit should terminate")
+            .expect("downstream body limit should emit one Body failure");
+        assert!(first.is_err());
+        let record = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+        assert_eq!(record.error_code.as_deref(), Some("downstream_send_error"));
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::BodyLimitExceeded),
+        )
+        .await;
+        assert!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::DownstreamResponse,
+            )
+            .await
+            .is_empty()
+        );
         upstream.shutdown().await;
     });
 }
@@ -17241,11 +17863,11 @@ fn streaming_request_with_provider_http_error_records_a_finite_response() {
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::UpstreamResponse
+            crate::service::artifact::ArtifactKindV3::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            crate::service::artifact::ArtifactKindV3::DownstreamResponse
         );
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -17253,7 +17875,7 @@ fn streaming_request_with_provider_http_error_records_a_finite_response() {
 }
 
 #[test]
-fn non_stream_request_with_actual_sse_records_streaming_without_response_artifacts() {
+fn non_stream_request_with_actual_sse_registers_streaming_response_artifacts() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -17284,10 +17906,12 @@ fn non_stream_request_with_actual_sse_records_streaming_without_response_artifac
         let record = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(record.request_id, request_id);
         assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
-        assert_stream_response_facts_without_response_artifacts(
+        assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
             200,
+            ExpectedStreamArtifact::Complete,
+            ExpectedStreamArtifact::Complete,
         )
         .await;
         assert_eq!(upstream.requests().await.len(), 1);
@@ -17343,15 +17967,15 @@ fn four_public_protocols_capture_finite_gateway_decode_errors_once() {
             assert_eq!(artifacts.len(), 4, "{name}");
             assert_eq!(
                 artifacts[2].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV2::UpstreamResponse
+                crate::service::artifact::ArtifactKindV3::UpstreamResponse
             );
             assert_eq!(
                 artifacts[2].initial_manifest.failure_code(),
-                Some(ArtifactFailureCodeV2::BodyDecodeFailed)
+                Some(ArtifactFailureCodeV3::BodyDecodeFailed)
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV2::DownstreamResponse
+                crate::service::artifact::ArtifactKindV3::DownstreamResponse
             );
             assert_eq!(upstream.requests().await.len(), 1, "{name}");
             assert_eq!(sink.contexts.lock().await.len(), 1, "{name}");
@@ -17403,10 +18027,12 @@ fn request_record_stream_interruption_finishes_error_once() {
             record.error_code.as_deref(),
             Some("upstream_response_error")
         );
-        assert_stream_response_facts_without_response_artifacts(
+        assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
             200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
         )
         .await;
         assert_eq!(sink.contexts.lock().await.len(), 1);
@@ -17454,10 +18080,12 @@ fn request_record_body_drop_finishes_cancelled_once() {
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
-        assert_stream_response_facts_without_response_artifacts(
+        assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
             200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
         )
         .await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -17535,10 +18163,12 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
-        assert_stream_response_facts_without_response_artifacts(
+        assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
             200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ClientCancelled),
         )
         .await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
@@ -17647,7 +18277,7 @@ fn artifact_writer_unavailable_records_four_failures_without_changing_transport(
         assert_eq!(snapshot.success_total, 0);
         assert_eq!(snapshot.failure_total, 4);
         assert_eq!(
-            snapshot.failures_by_reason[&ArtifactFailureCodeV2::WriterUnavailable],
+            snapshot.failures_by_reason[&ArtifactFailureCodeV3::WriterUnavailable],
             4
         );
         router.wait_for_record(RequestRecordStatus::Success).await;
@@ -17660,17 +18290,124 @@ fn artifact_writer_unavailable_records_four_failures_without_changing_transport(
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::UpstreamResponse
+            crate::service::artifact::ArtifactKindV3::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::service::artifact::ArtifactKindV2::DownstreamResponse
+            crate::service::artifact::ArtifactKindV3::DownstreamResponse
         );
         assert!(artifacts.iter().all(|artifact| {
             artifact.initial_manifest.capture_outcome()
-                == crate::service::artifact::ArtifactCaptureOutcomeV2::Failed
+                == crate::service::artifact::ArtifactCaptureOutcomeV3::Failed
                 && artifact.initial_manifest.failure_code()
-                    == Some(ArtifactFailureCodeV2::WriterUnavailable)
+                    == Some(ArtifactFailureCodeV3::WriterUnavailable)
+        }));
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn artifact_writer_unavailable_does_not_change_stream_transport() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: GoldenEvent {
+                event: None,
+                data: Value::String("[DONE]".to_string()),
+            },
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router.app_state.artifact_writer.close_and_drain().await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("Artifact writer failure must not change the SSE response");
+        assert_eq!(body, Bytes::from_static(b"data: [DONE]\n\n"));
+        dropped.wait().await;
+        router.wait_for_record(RequestRecordStatus::Success).await;
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("stream FAILED Artifact manifests should persist");
+        assert_eq!(artifacts.len(), 4);
+        assert!(artifacts.iter().all(|artifact| {
+            artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV3::Failed
+                && artifact.initial_manifest.failure_code()
+                    == Some(ArtifactFailureCodeV3::WriterUnavailable)
+        }));
+        let snapshot = router.app_state.artifact_writer.runtime_snapshot();
+        assert_eq!(snapshot.failure_total, 4);
+        assert_eq!(snapshot.active_stream_sessions, 0);
+        assert_eq!(snapshot.queued_stream_batches, 0);
+        assert_eq!(snapshot.buffered_stream_batch_bytes, 0);
+        assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn artifact_capture_failure_does_not_disable_downstream_body_limit() {
+    const LIMIT: usize = 1_048_576;
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let crossing = openai_content_event_with_sse_size(
+            &fixture.cancellation.first_upstream_event,
+            LIMIT + 1,
+        );
+        let upstream = TestUpstream::spawn(ScriptedReply::Sse {
+            events: vec![crossing],
+        })
+        .await;
+        let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .replace_proxy_request_config(one_mib_downstream_sse_body_proxy_config())
+            .await;
+        router.app_state.artifact_writer.close_and_drain().await;
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let first = timeout(WAIT_TIMEOUT, response.into_body().into_data_stream().next())
+            .await
+            .expect("hard limit must remain active after capture failure")
+            .expect("hard limit must terminate the Body");
+        assert!(first.is_err());
+        let record = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
+        assert_eq!(record.error_code.as_deref(), Some("downstream_send_error"));
+        let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
+            &router.app_state.database,
+            &request_id,
+        )
+        .await
+        .expect("capture failures should persist independently from the hard-limit result");
+        assert_eq!(artifacts.len(), 4);
+        assert!(artifacts.iter().all(|artifact| {
+            artifact.initial_manifest.capture_outcome() == ArtifactCaptureOutcomeV3::Failed
+                && artifact.initial_manifest.failure_code()
+                    == Some(ArtifactFailureCodeV3::WriterUnavailable)
         }));
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -17705,7 +18442,7 @@ fn rejected_upstream_error_reservation_records_one_failure_without_double_counti
         assert_eq!(snapshot.success_total, 0);
         assert_eq!(snapshot.failure_total, 4);
         assert_eq!(
-            snapshot.failures_by_reason[&ArtifactFailureCodeV2::WriterUnavailable],
+            snapshot.failures_by_reason[&ArtifactFailureCodeV3::WriterUnavailable],
             4
         );
         assert!(snapshot.last_error_at.is_some());
@@ -17721,9 +18458,9 @@ fn rejected_upstream_error_reservation_records_one_failure_without_double_counti
         assert_eq!(artifacts.len(), 4);
         assert!(artifacts.iter().all(|artifact| {
             artifact.initial_manifest.capture_outcome()
-                == crate::service::artifact::ArtifactCaptureOutcomeV2::Failed
+                == crate::service::artifact::ArtifactCaptureOutcomeV3::Failed
                 && artifact.initial_manifest.failure_code()
-                    == Some(ArtifactFailureCodeV2::WriterUnavailable)
+                    == Some(ArtifactFailureCodeV3::WriterUnavailable)
         }));
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -18548,6 +19285,61 @@ fn direct_execution_openai_utility_exact_source_issues_one_call() {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].path, "/v1/embeddings");
         router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn non_stream_utility_with_actual_sse_records_four_complete_artifacts() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+            first_event: GoldenEvent {
+                event: None,
+                data: Value::String("[DONE]".to_string()),
+            },
+            dropped: Arc::clone(&dropped),
+        })
+        .await;
+        let router = RouterFixture::new_with_model_kind(
+            context,
+            &fixture,
+            &upstream.base_url,
+            ModelKind::Embedding,
+        )
+        .await;
+
+        let response = router
+            .send_raw_post(
+                "/openai/v1/embeddings".to_string(),
+                json!({"model": router.requested_model(), "input": "hello"}),
+                DownstreamAuth::Bearer,
+            )
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = canonical_request_id(&response);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("actual utility SSE should complete");
+        assert_eq!(body, Bytes::from_static(b"data: [DONE]\n\n"));
+        dropped.wait().await;
+        let record = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_eq!(record.operation, RequestOperation::Embedding);
+        assert_eq!(record.stream_mode, RequestStreamMode::NonStreaming);
+        assert_eq!(record.actual_response_mode, ActualResponseMode::Streaming);
+        assert_complete_stream_response_artifacts(
+            &router.app_state,
+            &request_id,
+            b"data: [DONE]\n\n",
+            &body,
+        )
+        .await;
+        assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
 }
@@ -19759,6 +20551,13 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
                 assert_eq!(stream_segments.len(), 1, "{name}: one stream summary");
                 assert!(stream_segments[0].total_fact_count > 0, "{name}");
             }
+            assert_complete_stream_response_artifacts(
+                &router.app_state,
+                &request_id,
+                &events_to_sse_bytes(&fixture.stream.upstream_events),
+                &body,
+            )
+            .await;
             upstream.shutdown().await;
         });
     }
@@ -22271,6 +23070,27 @@ fn unconsumed_transform_terminal_times_out_after_snapshot_without_double_finish(
             ResponseVisibility::HeadersCommitted,
         )
         .await;
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Complete,
+        )
+        .await;
+        let produced_terminal = read_artifact_identity(
+            &router.app_state,
+            &request_id,
+            ArtifactKindV3::DownstreamResponse,
+        )
+        .await;
+        let produced_events = parse_downstream_events(fixture.protocol, &produced_terminal);
+        assert_eq!(produced_events.len(), 1);
+        assert_eq!(
+            produced_events[0].data["error"]["code"],
+            "unsupported_capability_error"
+        );
+        assert_eq!(produced_events[0].data["request_id"], request_id);
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -23077,7 +23897,7 @@ fn direct_execution_non_stream_body_interruption_is_an_upstream_response_error()
         assert_upstream_response_artifact_failure(
             &router.app_state,
             &request_id,
-            ArtifactFailureCodeV2::BodyReadFailed,
+            ArtifactFailureCodeV3::BodyReadFailed,
         )
         .await;
         upstream.shutdown().await;
@@ -23188,12 +24008,12 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 assert_eq!(artifacts.len(), 4, "{case_name}");
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV2::UpstreamResponse,
+                    crate::service::artifact::ArtifactKindV3::UpstreamResponse,
                     "{case_name}"
                 );
                 assert_eq!(
                     artifacts[2].initial_manifest.capture_outcome(),
-                    crate::service::artifact::ArtifactCaptureOutcomeV2::Complete,
+                    crate::service::artifact::ArtifactCaptureOutcomeV3::Complete,
                     "{case_name}"
                 );
                 assert_eq!(
@@ -23203,12 +24023,12 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::service::artifact::ArtifactKindV2::DownstreamResponse,
+                    crate::service::artifact::ArtifactKindV3::DownstreamResponse,
                     "{case_name}"
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.capture_outcome(),
-                    crate::service::artifact::ArtifactCaptureOutcomeV2::Complete,
+                    crate::service::artifact::ArtifactCaptureOutcomeV3::Complete,
                     "{case_name}"
                 );
                 assert_eq!(
@@ -23220,7 +24040,7 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 assert_upstream_response_artifact_failure(
                     &router.app_state,
                     &request_id,
-                    ArtifactFailureCodeV2::BodyLimitExceeded,
+                    ArtifactFailureCodeV3::BodyLimitExceeded,
                 )
                 .await;
             }
@@ -23273,7 +24093,7 @@ fn four_public_protocols_use_existing_envelopes_for_non_stream_response_limit() 
             assert_upstream_response_artifact_failure(
                 &router.app_state,
                 &request_id,
-                ArtifactFailureCodeV2::BodyLimitExceeded,
+                ArtifactFailureCodeV3::BodyLimitExceeded,
             )
             .await;
             router.wait_for_api_key_lease_release().await;
@@ -23333,7 +24153,7 @@ fn four_public_protocols_use_existing_envelopes_for_decoded_response_limit() {
             assert_upstream_response_artifact_failure(
                 &router.app_state,
                 &request_id,
-                ArtifactFailureCodeV2::BodyLimitExceeded,
+                ArtifactFailureCodeV3::BodyLimitExceeded,
             )
             .await;
             router.wait_for_api_key_lease_release().await;
@@ -23580,7 +24400,7 @@ fn direct_execution_invalid_gzip_never_falls_back_to_compressed_bytes() {
             assert_upstream_response_artifact_failure(
                 &router.app_state,
                 &request_id,
-                ArtifactFailureCodeV2::BodyDecodeFailed,
+                ArtifactFailureCodeV3::BodyDecodeFailed,
             )
             .await;
             router.wait_for_api_key_lease_release().await;
@@ -24579,6 +25399,71 @@ fn direct_execution_regression_client_cancellation_closes_upstream_and_logs_canc
 }
 
 #[test]
+fn stream_first_byte_timeout_records_two_empty_partial_artifacts() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let dropped = Arc::new(DropSignal::default());
+        let upstream = TestUpstream::spawn(ScriptedReply::ChunkedSse {
+            content_encoding: None,
+            chunks: Vec::new(),
+            hang_after_chunks: true,
+            dropped: Some(Arc::clone(&dropped)),
+        })
+        .await;
+        let mut router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router.replace_proxy_request_config_for_timeout_test(first_byte_timeout_proxy_config());
+
+        let response = router
+            .send(&fixture, true, &fixture.cancellation.downstream_request)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let first = timeout(WAIT_TIMEOUT, response.into_body().into_data_stream().next())
+            .await
+            .expect("stream first-byte timeout should terminate")
+            .expect("stream first-byte timeout should emit one Body error");
+        assert!(first.is_err());
+        dropped.wait().await;
+        let record = router.wait_for_record(RequestRecordStatus::Error).await;
+        assert_eq!(record.error_code.as_deref(), Some("upstream_timeout_error"));
+        assert_eq!(record.terminal_stage, ExecutionStage::UpstreamResponse);
+        assert_eq!(record.visibility, ResponseVisibility::HeadersCommitted);
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::Timeout),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::Timeout),
+        )
+        .await;
+        assert!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::UpstreamResponse,
+            )
+            .await
+            .is_empty()
+        );
+        assert!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::DownstreamResponse,
+            )
+            .await
+            .is_empty()
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
 fn cross_wire_stream_response_idle_timeout_preserves_only_formed_transform_facts() {
     let (name, fixture) = fixtures()
         .into_iter()
@@ -24630,6 +25515,14 @@ fn cross_wire_stream_response_idle_timeout_preserves_only_formed_transform_facts
         assert_eq!(log.error_code.as_deref(), Some("upstream_timeout_error"));
         assert_eq!(log.terminal_stage, ExecutionStage::UpstreamResponse);
         assert_eq!(log.visibility, ResponseVisibility::BodyStarted);
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::Timeout),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::Timeout),
+        )
+        .await;
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
             &request_id,
@@ -24775,6 +25668,23 @@ fn direct_execution_stream_interruption_before_first_chunk_is_headers_committed(
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.total_tokens.is_none());
         assert!(record.estimated_cost_nanos.is_none());
+        assert_stream_response_facts_with_registered_response_artifacts(
+            &router.app_state,
+            &request_id,
+            200,
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+            ExpectedStreamArtifact::Partial(ArtifactPartialReasonV3::ExecutionInterrupted),
+        )
+        .await;
+        assert!(
+            read_artifact_identity(
+                &router.app_state,
+                &request_id,
+                ArtifactKindV3::UpstreamResponse,
+            )
+            .await
+            .is_empty()
+        );
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
             &request_id,

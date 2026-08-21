@@ -1,7 +1,7 @@
-use std::{io, io::Write, os::fd::OwnedFd};
+use std::{fmt, io, io::Write, os::fd::OwnedFd};
 
 use bytes::Bytes;
-use flate2::{Compression, GzBuilder};
+use flate2::{Compression, GzBuilder, write::GzEncoder};
 use rustix::{
     fs::{fstat, fstatvfs},
     io::{Errno, read, write},
@@ -13,7 +13,7 @@ use super::{
     ArtifactStagingNonceV1, LocalArtifactFileError, LocalArtifactFinalization, LocalArtifactRoot,
     LocalFinalObjectKeyV1, LocalStagingKeyV1,
 };
-use crate::service::{artifact::ArtifactKindV2, request_evidence::RequestRecordId};
+use crate::service::{artifact::ArtifactKindV3, request_evidence::RequestRecordId};
 
 const GZIP_LEVEL: u32 = 6;
 const GZIP_OS_UNKNOWN: u8 = 255;
@@ -32,6 +32,24 @@ pub(crate) struct LocalArtifactWriteSuccess {
     pub(crate) object_sha256: String,
     pub(crate) final_key: LocalFinalObjectKeyV1,
     pub(crate) reused_existing: bool,
+}
+
+pub(crate) struct LocalArtifactStreamWriter {
+    staging_key: LocalStagingKeyV1,
+    final_key: LocalFinalObjectKeyV1,
+    encoder: GzEncoder<HashingFdWriter>,
+    content_digest: Sha256,
+    original_size_bytes: u64,
+}
+
+impl fmt::Debug for LocalArtifactStreamWriter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LocalArtifactStreamWriter")
+            .field("artifact_kind", &self.final_key.artifact_kind())
+            .field("original_size_bytes", &self.original_size_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LocalArtifactRoot {
@@ -58,17 +76,42 @@ impl LocalArtifactRoot {
     pub(crate) fn write_artifact(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV2,
+        artifact_kind: ArtifactKindV3,
         body: &Bytes,
         nonce: ArtifactStagingNonceV1,
     ) -> Result<LocalArtifactWriteSuccess, LocalArtifactWriteError> {
         self.write_artifact_observed(request_id, artifact_kind, body, nonce, &NoopWriteObserver)
     }
 
+    pub(crate) fn start_artifact_stream(
+        &self,
+        request_id: RequestRecordId,
+        artifact_kind: ArtifactKindV3,
+        nonce: ArtifactStagingNonceV1,
+    ) -> Result<LocalArtifactStreamWriter, LocalArtifactWriteError> {
+        let staging_key = LocalStagingKeyV1::for_request(request_id.clone(), artifact_kind, nonce);
+        let final_key = LocalFinalObjectKeyV1::for_request(request_id, artifact_kind);
+        let created = self
+            .create_staging_new(&staging_key)
+            .map_err(LocalArtifactWriteError::Create)?;
+        let writer = HashingFdWriter::new(created.into_fd());
+        let encoder = GzBuilder::new()
+            .mtime(0)
+            .operating_system(GZIP_OS_UNKNOWN)
+            .write(writer, Compression::new(GZIP_LEVEL));
+        Ok(LocalArtifactStreamWriter {
+            staging_key,
+            final_key,
+            encoder,
+            content_digest: Sha256::new(),
+            original_size_bytes: 0,
+        })
+    }
+
     fn write_artifact_observed<O: LocalArtifactWriteObserver>(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV2,
+        artifact_kind: ArtifactKindV3,
         body: &Bytes,
         nonce: ArtifactStagingNonceV1,
         observer: &O,
@@ -176,6 +219,85 @@ impl LocalArtifactRoot {
             stored_size_bytes,
             object_sha256: lower_digest(digest.finalize()),
         })
+    }
+}
+
+impl LocalArtifactStreamWriter {
+    pub(crate) fn append(&mut self, batch: &Bytes) -> Result<(), LocalArtifactWriteError> {
+        let batch_size =
+            u64::try_from(batch.len()).map_err(|_| LocalArtifactWriteError::SizeOverflow)?;
+        let original_size_bytes = self
+            .original_size_bytes
+            .checked_add(batch_size)
+            .ok_or(LocalArtifactWriteError::SizeOverflow)?;
+        self.encoder
+            .write_all(batch)
+            .map_err(|_| LocalArtifactWriteError::Write)?;
+        self.content_digest.update(batch);
+        self.original_size_bytes = original_size_bytes;
+        Ok(())
+    }
+
+    pub(crate) fn finalize(
+        self,
+        root: &LocalArtifactRoot,
+    ) -> Result<(LocalArtifactWriteSuccess, i64), LocalArtifactWriteError> {
+        let Self {
+            staging_key,
+            final_key,
+            encoder,
+            content_digest,
+            original_size_bytes,
+        } = self;
+        let writer = encoder
+            .finish()
+            .map_err(|_| LocalArtifactWriteError::Compression)?;
+        let (fd, stored_size_bytes, object_sha256) = writer.finish()?;
+        LocalArtifactRoot::sync_file(&fd).map_err(LocalArtifactWriteError::SyncFile)?;
+        drop(fd);
+        let content_sha256 = lower_digest(content_digest.finalize());
+        let original_size_bytes = i64::try_from(original_size_bytes)
+            .map_err(|_| LocalArtifactWriteError::SizeOverflow)?;
+
+        let reused_existing = match root
+            .rename_staging_noreplace(&staging_key, &final_key)
+            .map_err(LocalArtifactWriteError::Finalize)?
+        {
+            LocalArtifactFinalization::Created => {
+                root.sync_finalization_parents(&staging_key, &final_key)
+                    .map_err(LocalArtifactWriteError::Finalize)?;
+                false
+            }
+            LocalArtifactFinalization::FinalAlreadyExists => {
+                let existing = root.inspect_final_object(&final_key)?;
+                if existing.stored_size_bytes != stored_size_bytes
+                    || existing.object_sha256 != object_sha256
+                {
+                    return Err(LocalArtifactWriteError::ObjectConflict);
+                }
+                root.remove_staging(&staging_key)
+                    .map_err(LocalArtifactWriteError::Finalize)?;
+                true
+            }
+        };
+
+        Ok((
+            LocalArtifactWriteSuccess {
+                stored_size_bytes,
+                content_sha256,
+                object_sha256,
+                final_key,
+                reused_existing,
+            },
+            original_size_bytes,
+        ))
+    }
+
+    pub(crate) fn abort(self, root: &LocalArtifactRoot) -> Result<(), LocalArtifactWriteError> {
+        let staging_key = self.staging_key.clone();
+        drop(self);
+        root.remove_staging(&staging_key)
+            .map_err(LocalArtifactWriteError::Finalize)
     }
 }
 
@@ -367,9 +489,9 @@ mod tests {
 
         for (index, body) in bodies.into_iter().enumerate() {
             let kind = if index == 1 {
-                ArtifactKindV2::UpstreamRequest
+                ArtifactKindV3::UpstreamRequest
             } else {
-                ArtifactKindV2::DownstreamRequest
+                ArtifactKindV3::DownstreamRequest
             };
             let result = root
                 .write_artifact(request_id_at(index), kind, &body, nonce(index as u8 + 1))
@@ -407,12 +529,81 @@ mod tests {
     }
 
     #[test]
+    fn incremental_stream_is_byte_identical_to_one_shot_single_member_gzip() {
+        let (_temp, root, root_path) = root_fixture();
+        let batches = [
+            Bytes::from_static(b"data: first\r\n\r\n"),
+            Bytes::new(),
+            Bytes::from_static(b":comment\nid: 7\ndata: second\n\n"),
+        ];
+        let mut complete_body = Vec::new();
+        for batch in &batches {
+            complete_body.extend_from_slice(batch);
+        }
+        let one_shot = root
+            .write_artifact(
+                request_id_at(0),
+                ArtifactKindV3::UpstreamResponse,
+                &Bytes::from(complete_body.clone()),
+                nonce(0x31),
+            )
+            .unwrap();
+        let mut stream = root
+            .start_artifact_stream(
+                request_id_at(1),
+                ArtifactKindV3::UpstreamResponse,
+                nonce(0x32),
+            )
+            .unwrap();
+        for batch in &batches {
+            stream.append(batch).unwrap();
+        }
+        let (incremental, original_size_bytes) = stream.finalize(&root).unwrap();
+
+        let one_shot_bytes =
+            fs::read(root_path.join(one_shot.final_key.object_key().as_str())).unwrap();
+        let incremental_bytes =
+            fs::read(root_path.join(incremental.final_key.object_key().as_str())).unwrap();
+        assert_eq!(incremental_bytes, one_shot_bytes);
+        assert_eq!(original_size_bytes, complete_body.len() as i64);
+        assert_eq!(incremental.content_sha256, one_shot.content_sha256);
+        assert_eq!(incremental.object_sha256, one_shot.object_sha256);
+        assert_eq!(incremental.stored_size_bytes, one_shot.stored_size_bytes);
+
+        let mut decoder = GzDecoder::new(Cursor::new(incremental_bytes.as_slice()));
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, complete_body);
+        assert_eq!(decoder.get_ref().position(), incremental_bytes.len() as u64);
+    }
+
+    #[test]
+    fn incremental_stream_abort_removes_unpublished_staging() {
+        let (_temp, root, root_path) = root_fixture();
+        let request_id = request_id_at(2);
+        let staging_key = LocalStagingKeyV1::for_request(
+            request_id.clone(),
+            ArtifactKindV3::DownstreamResponse,
+            nonce(0x41),
+        );
+        let mut stream = root
+            .start_artifact_stream(request_id, ArtifactKindV3::DownstreamResponse, nonce(0x41))
+            .unwrap();
+        stream
+            .append(&Bytes::from_static(b"data: prefix\n\n"))
+            .unwrap();
+        assert!(root_path.join(staging_key.relative_key()).is_file());
+        stream.abort(&root).unwrap();
+        assert!(!root_path.join(staging_key.relative_key()).exists());
+    }
+
+    #[test]
     fn all_four_kinds_write_distinct_safe_v1_objects() {
         let (_temp, root, root_path) = root_fixture();
         let request_id = request_id();
         let mut object_keys = std::collections::HashSet::new();
 
-        for (index, kind) in ArtifactKindV2::ALL.into_iter().enumerate() {
+        for (index, kind) in ArtifactKindV3::ALL.into_iter().enumerate() {
             let body = Bytes::from(format!("stage-{index}"));
             let result = root
                 .write_artifact(request_id.clone(), kind, &body, nonce(index as u8 + 10))
@@ -441,7 +632,7 @@ mod tests {
         let first = root
             .write_artifact(
                 request_id(),
-                ArtifactKindV2::DownstreamRequest,
+                ArtifactKindV3::DownstreamRequest,
                 &body,
                 nonce(1),
             )
@@ -449,7 +640,7 @@ mod tests {
         let reused = root
             .write_artifact(
                 request_id(),
-                ArtifactKindV2::DownstreamRequest,
+                ArtifactKindV3::DownstreamRequest,
                 &body,
                 nonce(2),
             )
@@ -459,7 +650,7 @@ mod tests {
 
         let conflict = root.write_artifact(
             request_id(),
-            ArtifactKindV2::DownstreamRequest,
+            ArtifactKindV3::DownstreamRequest,
             &Bytes::from_static(b"different body"),
             nonce(3),
         );
@@ -527,7 +718,7 @@ mod tests {
             };
             let result = root.write_artifact_observed(
                 request_id(),
-                ArtifactKindV2::DownstreamRequest,
+                ArtifactKindV3::DownstreamRequest,
                 &Bytes::from_static(b"body"),
                 nonce(index as u8),
                 &observer,
@@ -538,7 +729,7 @@ mod tests {
             ));
             assert!(observer.observed.load(Ordering::SeqCst));
             let final_path = root_path.join(
-                LocalFinalObjectKeyV1::for_request(request_id(), ArtifactKindV2::DownstreamRequest)
+                LocalFinalObjectKeyV1::for_request(request_id(), ArtifactKindV3::DownstreamRequest)
                     .object_key()
                     .as_str(),
             );

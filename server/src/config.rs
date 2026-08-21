@@ -695,6 +695,10 @@ pub struct SseResponseConfig {
     pub buffer_limit_bytes: usize,
     #[serde(default = "default_sse_frame_count_limit")]
     pub frame_count_limit: u64,
+    #[serde(default = "default_sse_upstream_body_limit_bytes")]
+    pub upstream_body_limit_bytes: usize,
+    #[serde(default = "default_sse_downstream_body_limit_bytes")]
+    pub downstream_body_limit_bytes: usize,
 }
 
 impl Default for SseResponseConfig {
@@ -704,6 +708,8 @@ impl Default for SseResponseConfig {
             event_limit_bytes: default_sse_event_limit_bytes(),
             buffer_limit_bytes: default_sse_buffer_limit_bytes(),
             frame_count_limit: default_sse_frame_count_limit(),
+            upstream_body_limit_bytes: default_sse_upstream_body_limit_bytes(),
+            downstream_body_limit_bytes: default_sse_downstream_body_limit_bytes(),
         }
     }
 }
@@ -711,6 +717,8 @@ impl Default for SseResponseConfig {
 impl SseResponseConfig {
     pub const MIN_BYTE_LIMIT: usize = 1_024;
     pub const MAX_BYTE_LIMIT: usize = 536_870_912;
+    pub const MIN_BODY_LIMIT_BYTES: usize = 1_048_576;
+    pub const MAX_BODY_LIMIT_BYTES: usize = 536_870_912;
     pub const MIN_FRAME_COUNT_LIMIT: u64 = 1;
     pub const MAX_FRAME_COUNT_LIMIT: u64 = 10_000_000;
 
@@ -742,6 +750,27 @@ impl SseResponseConfig {
         {
             return Err(
                 "proxy_request.sse_response must satisfy line_limit_bytes <= event_limit_bytes <= buffer_limit_bytes"
+                    .to_string(),
+            );
+        }
+        for (field, value) in [
+            ("upstream_body_limit_bytes", self.upstream_body_limit_bytes),
+            (
+                "downstream_body_limit_bytes",
+                self.downstream_body_limit_bytes,
+            ),
+        ] {
+            if !(Self::MIN_BODY_LIMIT_BYTES..=Self::MAX_BODY_LIMIT_BYTES).contains(&value) {
+                return Err(format!(
+                    "proxy_request.sse_response.{field} must be in {}..={}",
+                    Self::MIN_BODY_LIMIT_BYTES,
+                    Self::MAX_BODY_LIMIT_BYTES
+                ));
+            }
+        }
+        if self.event_limit_bytes > self.upstream_body_limit_bytes {
+            return Err(
+                "proxy_request.sse_response must satisfy event_limit_bytes <= upstream_body_limit_bytes"
                     .to_string(),
             );
         }
@@ -988,6 +1017,14 @@ fn default_sse_buffer_limit_bytes() -> usize {
 
 fn default_sse_frame_count_limit() -> u64 {
     1_000_000
+}
+
+fn default_sse_upstream_body_limit_bytes() -> usize {
+    67_108_864
+}
+
+fn default_sse_downstream_body_limit_bytes() -> usize {
+    67_108_864
 }
 
 fn default_pool_size() -> usize {

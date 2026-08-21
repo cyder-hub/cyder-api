@@ -811,7 +811,7 @@
     },
     "payload": {
       "title": "Payload evidence",
-      "description": "Inspect the four-stage request and finite-response path. Metadata loads lazily; body content is fetched only after an explicit view or download action.",
+      "description": "Inspect the four-stage request and response path, including complete bodies and saved atomic streaming prefixes. Metadata loads lazily; content is fetched only after an explicit view or download action.",
       "loading": "Loading payload metadata...",
       "metadataErrorTitle": "Payload metadata is unavailable",
       "modelsNotApplicableTitle": "Payload does not apply to model listing",
@@ -832,7 +832,7 @@
         },
         "response": {
           "title": "Response path",
-          "description": "Compare the decoded upstream bytes with the finite response bytes formed for the caller."
+          "description": "Compare upstream and downstream response hashes only when both captures are complete."
         }
       },
       "comparison": {
@@ -852,24 +852,26 @@
         },
         "upstreamResponse": {
           "title": "Upstream response",
-          "description": "Complete decoded application body read from the selected upstream.",
-          "notFormed": "The request ended without a complete finite upstream response body."
+          "description": "Exact decoded finite body or raw SSE records read from the selected upstream.",
+          "notFormed": "The request ended before an upstream response Artifact was formed."
         },
         "downstreamResponse": {
           "title": "Downstream response",
-          "description": "Final finite application body materialized by the gateway for the caller.",
-          "notFormed": "The gateway ended before a finite downstream response body was formed."
+          "description": "Exact finite body or serialized SSE events produced by the gateway for the caller.",
+          "notFormed": "The gateway ended before a downstream response Artifact was formed."
         }
       },
       "empty": {
-        "streamingTitle": "Streaming body is outside this release",
-        "inconsistentTitle": "Finite response evidence is inconsistent"
+        "inconsistentTitle": "Response evidence is inconsistent"
       },
       "notFormedTitle": "Stage not formed",
       "captureFailedTitle": "Capture failed with typed reason",
+      "partialPrefixTitle": "Saved complete atomic prefix",
+      "partialPrefixDescription": "The saved prefix remains readable; later bytes were not retained. Reason: {reason}.",
       "neverVerified": "Not read yet",
       "fields": {
         "captureOutcome": "Initial capture",
+        "partialReason": "Partial reason",
         "objectState": "Current state",
         "contentType": "Content type",
         "contentEncoding": "Original encoding",
@@ -882,6 +884,7 @@
       },
       "outcomes": {
         "complete": "Complete",
+        "partial": "Partial",
         "failed": "Failed"
       },
       "states": {
@@ -890,9 +893,18 @@
         "corrupt": "Corrupt",
         "notCreated": "Not created",
         "failed": "Capture failed",
+        "partial": "Partial prefix",
         "notFormed": "Not formed",
-        "streaming": "Streaming",
         "inconsistent": "Inconsistent"
+      },
+      "partialReasons": {
+        "EXECUTION_INTERRUPTED": "Execution interrupted",
+        "CLIENT_CANCELLED": "Client cancelled",
+        "TIMEOUT": "Timed out",
+        "BODY_LIMIT_EXCEEDED": "Body limit exceeded",
+        "CAPTURE_CAPACITY_EXHAUSTED": "Capture capacity exhausted",
+        "CAPTURE_STORAGE_INTERRUPTED": "Capture storage interrupted",
+        "SHUTDOWN_INTERRUPTED": "Shutdown interrupted"
       },
       "downloadOnly": {
         "tooLarge": "This payload is larger than the 2 MiB inline-view limit. Use full download when needed.",
@@ -908,13 +920,13 @@
       },
       "actions": {
         "view": "View content",
-        "download": "Download full body",
+        "download": "Download saved body",
         "viewStage": "View content for {stage}",
-        "downloadStage": "Download the full body for {stage}",
+        "downloadStage": "Download the saved body for {stage}",
         "retryStage": "Retry the last content action for {stage}",
         "cancelStage": "Cancel the active content action for {stage}",
         "loadingPreview": "Loading an inline preview for {stage}",
-        "loadingDownload": "Downloading the full body for {stage}"
+        "loadingDownload": "Downloading the saved body for {stage}"
       },
       "errors": {
         "metadata": "Failed to load payload metadata",
@@ -924,8 +936,7 @@
         "missing": "The stored payload object is missing.",
         "corrupt": "Payload integrity verification failed. The object is marked corrupt.",
         "storageUnavailable": "Payload storage is temporarily unavailable.",
-        "streamingUnavailable": "Streaming response payloads are not captured in this release.",
-        "evidenceInconsistent": "The finite response evidence is inconsistent. Check gateway diagnostics."
+        "evidenceInconsistent": "The response evidence is inconsistent. Check gateway diagnostics."
       }
     },
     "detail": {

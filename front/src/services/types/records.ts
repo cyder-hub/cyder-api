@@ -207,7 +207,15 @@ export type RequestArtifactPathKind =
   | "upstream-request"
   | "upstream-response"
   | "downstream-response";
-export type RequestArtifactCaptureOutcome = "COMPLETE" | "FAILED";
+export type RequestArtifactCaptureOutcome = "COMPLETE" | "PARTIAL" | "FAILED";
+export type RequestArtifactPartialReason =
+  | "EXECUTION_INTERRUPTED"
+  | "CLIENT_CANCELLED"
+  | "TIMEOUT"
+  | "BODY_LIMIT_EXCEEDED"
+  | "CAPTURE_CAPACITY_EXHAUSTED"
+  | "CAPTURE_STORAGE_INTERRUPTED"
+  | "SHUTDOWN_INTERRUPTED";
 export type RequestArtifactFailureCode =
   | "BODY_READ_FAILED"
   | "BODY_DECODE_FAILED"
@@ -238,6 +246,7 @@ export type RequestArtifactObjectState =
 export interface RequestArtifactMetadata {
   artifact_kind: RequestArtifactKind;
   capture_outcome: RequestArtifactCaptureOutcome;
+  partial_reason: RequestArtifactPartialReason | null;
   failure_code: RequestArtifactFailureCode | null;
   body_representation: "EXACT_APPLICATION_BODY_V1";
   storage_format: "GZIP_V1" | null;
@@ -255,7 +264,7 @@ export interface RequestArtifactMetadata {
 }
 
 export interface RequestArtifactList {
-  artifact_schema_version: 2;
+  artifact_schema_version: 3;
   request_id: string;
   actual_response_mode: ActualResponseMode;
   downstream_http_status: number | null;

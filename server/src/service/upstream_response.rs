@@ -15,7 +15,7 @@ use tokio::time::{Duration, Instant, timeout_at};
 use crate::{
     config::NonStreamResponseConfig,
     proxy::TimeoutPhase,
-    service::artifact::{ArtifactFailureCodeV2, ArtifactPlaintextReservation, ArtifactStore},
+    service::artifact::{ArtifactFailureCodeV3, ArtifactPlaintextReservation, ArtifactStore},
 };
 
 const MAX_CONTENT_TYPE_BYTES: usize = 256;
@@ -150,7 +150,7 @@ pub(crate) enum UpstreamResponseArtifactBody {
         plaintext_reservation: ArtifactPlaintextReservation,
     },
     Failed {
-        failure_code: ArtifactFailureCodeV2,
+        failure_code: ArtifactFailureCodeV3,
         original_size_bytes: Option<i64>,
     },
 }
@@ -211,16 +211,16 @@ impl UpstreamResponseReadError {
         }
     }
 
-    pub(crate) const fn artifact_failure_code(&self) -> ArtifactFailureCodeV2 {
+    pub(crate) const fn artifact_failure_code(&self) -> ArtifactFailureCodeV3 {
         match self {
             Self::InvalidContentEncoding | Self::InvalidGzip => {
-                ArtifactFailureCodeV2::BodyDecodeFailed
+                ArtifactFailureCodeV3::BodyDecodeFailed
             }
             Self::RawBodyLimitExceeded { .. } | Self::DecodedBodyLimitExceeded { .. } => {
-                ArtifactFailureCodeV2::BodyLimitExceeded
+                ArtifactFailureCodeV3::BodyLimitExceeded
             }
             Self::Timeout { .. } | Self::InvalidContentLength | Self::Transport { .. } => {
-                ArtifactFailureCodeV2::BodyReadFailed
+                ArtifactFailureCodeV3::BodyReadFailed
             }
         }
     }
@@ -390,7 +390,7 @@ enum ReadBodyOutcome {
 
 enum ErrorBodyArtifactRetention {
     Reserved(ArtifactPlaintextReservation),
-    Unavailable(ArtifactFailureCodeV2),
+    Unavailable(ArtifactFailureCodeV3),
 }
 
 async fn read_response_body(
@@ -597,7 +597,7 @@ fn captured_from_decoder(
         truncated: true,
         hard_limit_reached,
         artifact: UpstreamResponseArtifactBody::Failed {
-            failure_code: ArtifactFailureCodeV2::BodyLimitExceeded,
+            failure_code: ArtifactFailureCodeV3::BodyLimitExceeded,
             original_size_bytes: None,
         },
     }
@@ -761,8 +761,8 @@ mod tests {
     use crate::{
         config::RequestArtifactConfig,
         service::artifact::{
-            ArtifactCaptureOutcomeV2, ArtifactCaptureRequestV2, ArtifactContentEncodingV2,
-            ArtifactContentTypeV2, ArtifactKindV2, ArtifactWriter,
+            ArtifactCaptureOutcomeV3, ArtifactCaptureRequestV3, ArtifactContentEncodingV3,
+            ArtifactContentTypeV3, ArtifactKindV3, ArtifactWriter,
             local::{LocalArtifactRoot, LocalArtifactRootPolicy},
         },
     };
@@ -776,21 +776,21 @@ mod tests {
         fn try_reserve_plaintext(
             &self,
             plaintext_bytes: usize,
-        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV2> {
+        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3> {
             self.reservations.lock().unwrap().push(plaintext_bytes);
-            Err(ArtifactFailureCodeV2::ByteCapacityExhausted)
+            Err(ArtifactFailureCodeV3::ByteCapacityExhausted)
         }
 
         fn capture(
             &self,
-            _request: crate::service::artifact::ArtifactCaptureRequestV2,
+            _request: crate::service::artifact::ArtifactCaptureRequestV3,
         ) -> crate::service::artifact::ArtifactCaptureHandle {
             panic!("response reader must not submit directly to the Artifact Store")
         }
 
         fn capture_with_plaintext_reservation(
             &self,
-            _request: crate::service::artifact::ArtifactCaptureRequestV2,
+            _request: crate::service::artifact::ArtifactCaptureRequestV3,
             _reservation: ArtifactPlaintextReservation,
         ) -> crate::service::artifact::ArtifactCaptureHandle {
             panic!("response reader must transfer capture ownership to the transport")
@@ -1086,39 +1086,39 @@ mod tests {
         let cases = [
             (
                 UpstreamResponseReadError::InvalidContentEncoding,
-                ArtifactFailureCodeV2::BodyDecodeFailed,
+                ArtifactFailureCodeV3::BodyDecodeFailed,
             ),
             (
                 UpstreamResponseReadError::InvalidGzip,
-                ArtifactFailureCodeV2::BodyDecodeFailed,
+                ArtifactFailureCodeV3::BodyDecodeFailed,
             ),
             (
                 UpstreamResponseReadError::InvalidContentLength,
-                ArtifactFailureCodeV2::BodyReadFailed,
+                ArtifactFailureCodeV3::BodyReadFailed,
             ),
             (
                 UpstreamResponseReadError::RawBodyLimitExceeded {
                     limit_bytes: 4,
                     observed_bytes: 5,
                 },
-                ArtifactFailureCodeV2::BodyLimitExceeded,
+                ArtifactFailureCodeV3::BodyLimitExceeded,
             ),
             (
                 UpstreamResponseReadError::DecodedBodyLimitExceeded {
                     limit_bytes: 4,
                     observed_bytes: 5,
                 },
-                ArtifactFailureCodeV2::BodyLimitExceeded,
+                ArtifactFailureCodeV3::BodyLimitExceeded,
             ),
             (
                 UpstreamResponseReadError::Timeout {
                     phase: TimeoutPhase::FirstByte,
                 },
-                ArtifactFailureCodeV2::BodyReadFailed,
+                ArtifactFailureCodeV3::BodyReadFailed,
             ),
             (
                 UpstreamResponseReadError::Transport { kind: "body" },
-                ArtifactFailureCodeV2::BodyReadFailed,
+                ArtifactFailureCodeV3::BodyReadFailed,
             ),
         ];
         for (error, expected) in cases {
@@ -1200,7 +1200,7 @@ mod tests {
         ));
         assert_eq!(
             error.artifact_failure_code(),
-            ArtifactFailureCodeV2::BodyReadFailed
+            ArtifactFailureCodeV3::BodyReadFailed
         );
 
         let store = RejectingArtifactStore::default();
@@ -1220,7 +1220,7 @@ mod tests {
         ));
         assert_eq!(
             capture_error.artifact_failure_code(),
-            ArtifactFailureCodeV2::BodyReadFailed
+            ArtifactFailureCodeV3::BodyReadFailed
         );
         assert_eq!(*store.reservations.lock().unwrap(), vec![6]);
 
@@ -1356,7 +1356,7 @@ mod tests {
         assert!(matches!(
             body.artifact,
             UpstreamResponseArtifactBody::Failed {
-                failure_code: ArtifactFailureCodeV2::BodyLimitExceeded,
+                failure_code: ArtifactFailureCodeV3::BodyLimitExceeded,
                 original_size_bytes: None,
             }
         ));
@@ -1379,7 +1379,7 @@ mod tests {
         assert!(matches!(
             known.artifact,
             UpstreamResponseArtifactBody::Failed {
-                failure_code: ArtifactFailureCodeV2::ByteCapacityExhausted,
+                failure_code: ArtifactFailureCodeV3::ByteCapacityExhausted,
                 original_size_bytes: Some(10),
             }
         ));
@@ -1396,7 +1396,7 @@ mod tests {
         assert!(matches!(
             unknown.artifact,
             UpstreamResponseArtifactBody::Failed {
-                failure_code: ArtifactFailureCodeV2::ByteCapacityExhausted,
+                failure_code: ArtifactFailureCodeV3::ByteCapacityExhausted,
                 original_size_bytes: Some(6),
             }
         ));
@@ -1416,7 +1416,7 @@ mod tests {
         assert!(matches!(
             compressed.artifact,
             UpstreamResponseArtifactBody::Failed {
-                failure_code: ArtifactFailureCodeV2::ByteCapacityExhausted,
+                failure_code: ArtifactFailureCodeV3::ByteCapacityExhausted,
                 original_size_bytes: Some(9),
             }
         ));
@@ -1443,7 +1443,7 @@ mod tests {
         assert!(matches!(
             decoded_limit.artifact,
             UpstreamResponseArtifactBody::Failed {
-                failure_code: ArtifactFailureCodeV2::BodyLimitExceeded,
+                failure_code: ArtifactFailureCodeV3::BodyLimitExceeded,
                 original_size_bytes: None,
             }
         ));
@@ -1460,7 +1460,7 @@ mod tests {
         assert_eq!(invalid_gzip, UpstreamResponseReadError::InvalidGzip);
         assert_eq!(
             invalid_gzip.artifact_failure_code(),
-            ArtifactFailureCodeV2::BodyDecodeFailed
+            ArtifactFailureCodeV3::BodyDecodeFailed
         );
     }
 
@@ -1508,11 +1508,11 @@ mod tests {
         assert_eq!(plaintext_reservation.reserved_bytes(), 10);
         assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 10);
 
-        let capture = ArtifactCaptureRequestV2::try_new(
+        let capture = ArtifactCaptureRequestV3::try_new(
             "0f1cc9e5-12f7-45eb-a020-71a0b742fef5",
-            ArtifactKindV2::UpstreamResponse,
-            ArtifactContentTypeV2::Text,
-            ArtifactContentEncodingV2::Identity,
+            ArtifactKindV3::UpstreamResponse,
+            ArtifactContentTypeV3::Text,
+            ArtifactContentEncodingV3::Identity,
             bytes,
             1_724_000_000_000,
         )
@@ -1524,7 +1524,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             manifest.capture_outcome(),
-            ArtifactCaptureOutcomeV2::Complete
+            ArtifactCaptureOutcomeV3::Complete
         );
         assert_eq!(manifest.original_size_bytes(), Some(10));
         writer.close_and_drain().await;

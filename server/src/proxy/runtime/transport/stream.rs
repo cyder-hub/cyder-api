@@ -36,7 +36,6 @@ use crate::{
         },
         proxy_error_category,
         request_context::RequestId,
-        response_materializer::record_streaming_response,
         runtime::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{finalize_streaming_evidence_context, record_streaming_completion},
@@ -45,34 +44,228 @@ use crate::{
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
         app_state::AppState,
+        artifact::{
+            ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactKindV3,
+            ArtifactPartialReasonV3, ArtifactStore, ArtifactStreamCaptureRequestV3,
+            ArtifactStreamFinalOutcomeV3, ArtifactStreamSession,
+        },
         cache::types::CacheCostCatalogVersion,
-        request_evidence::{RequestEvidenceHandle, TransformSegmentV2},
+        request_evidence::{
+            RequestEvidenceHandle, RequestEvidenceStreamingResponseCommit, TransformSegmentV2,
+        },
         transform::{
             FatalStreamEncodeError, FatalStreamErrorFact, SourceStreamTermination,
             StreamTransformer, TransformAction, TransformFailure, TransformOutcomeKind,
-            TransformOutcomeSummary, encode_fatal_stream_error, merge_transform_summaries,
-            protocols_share_wire_format,
+            TransformOutcomeSummary, TransformSemanticUnit, encode_fatal_stream_error,
+            merge_transform_summaries, protocols_share_wire_format,
         },
         upstream_response::{UpstreamContentEncoding, parse_content_encoding},
     },
-    utils::sse::{SseEvent, SseFrame, SseParser},
+    utils::sse::{
+        SseBodyLimitCounter, SseEvent, SseFrame, SseNormalFinishItem, SseParser, SseRawRecord,
+    },
 };
+
+struct StreamingResponseArtifactSessions {
+    upstream_response: ArtifactStreamSession,
+    downstream_response: ArtifactStreamSession,
+}
+
+impl StreamingResponseArtifactSessions {
+    fn abort(self) {
+        self.upstream_response.abort();
+        self.downstream_response.abort();
+    }
+}
+
+struct PendingStreamingResponseCaptures {
+    sessions: StreamingResponseArtifactSessions,
+    upstream_response_handle: crate::service::artifact::ArtifactCaptureHandle,
+    downstream_response_handle: crate::service::artifact::ArtifactCaptureHandle,
+}
+
+impl PendingStreamingResponseCaptures {
+    fn abort(self) {
+        self.sessions.abort();
+    }
+}
+
+struct StreamResponseArtifactCapture {
+    session: Option<ArtifactStreamSession>,
+    accepting_units: bool,
+}
+
+impl StreamResponseArtifactCapture {
+    fn new(session: ArtifactStreamSession) -> Self {
+        Self {
+            session: Some(session),
+            accepting_units: true,
+        }
+    }
+
+    fn try_append(&mut self, unit: Bytes) {
+        if !self.accepting_units {
+            return;
+        }
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.try_append(unit).is_err() {
+            // The session retains the first capture-local reason and can still
+            // finalize the already accepted atomic prefix. Proxy execution and
+            // the independent hard-limit counter continue.
+            self.accepting_units = false;
+        }
+    }
+
+    fn finish_complete(&mut self) {
+        self.finish(ArtifactStreamFinalOutcomeV3::Complete);
+    }
+
+    fn finish_partial(&mut self, reason: ArtifactPartialReasonV3) {
+        self.finish(ArtifactStreamFinalOutcomeV3::Partial(reason));
+    }
+
+    fn finish(&mut self, outcome: ArtifactStreamFinalOutcomeV3) {
+        if let Some(session) = self.session.take() {
+            session.finish(outcome);
+        }
+    }
+}
+
+impl Drop for StreamResponseArtifactCapture {
+    fn drop(&mut self) {
+        self.finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+    }
+}
+
+struct DownstreamResponseArtifactCapture {
+    capture: StreamResponseArtifactCapture,
+    body_limit: SseBodyLimitCounter,
+}
+
+impl DownstreamResponseArtifactCapture {
+    fn new(session: ArtifactStreamSession, body_limit_bytes: usize) -> Self {
+        Self {
+            capture: StreamResponseArtifactCapture::new(session),
+            body_limit: SseBodyLimitCounter::new(body_limit_bytes),
+        }
+    }
+
+    fn try_append_event(&mut self, bytes: &Bytes, terminal: bool) -> bool {
+        if !self.body_limit.try_accept_unit(bytes.len()) {
+            self.capture
+                .finish_partial(ArtifactPartialReasonV3::BodyLimitExceeded);
+            return false;
+        }
+        self.capture.try_append(bytes.clone());
+        if terminal {
+            self.capture.finish_complete();
+        }
+        true
+    }
+
+    fn finish_complete(&mut self) {
+        self.capture.finish_complete();
+    }
+
+    fn finish_partial(&mut self, reason: ArtifactPartialReasonV3) {
+        self.capture.finish_partial(reason);
+    }
+}
+
+fn partial_reason_for_proxy_error(error: &ProxyError) -> ArtifactPartialReasonV3 {
+    match error.code() {
+        ProxyErrorCode::ClientCancelledError => ArtifactPartialReasonV3::ClientCancelled,
+        ProxyErrorCode::UpstreamTimeoutError => ArtifactPartialReasonV3::Timeout,
+        _ => ArtifactPartialReasonV3::ExecutionInterrupted,
+    }
+}
+
+fn partial_reason_for_delivery_error(error: FrameDeliveryError) -> ArtifactPartialReasonV3 {
+    match error {
+        FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
+            ArtifactPartialReasonV3::ClientCancelled
+        }
+        FrameDeliveryError::Timeout { .. } => ArtifactPartialReasonV3::Timeout,
+    }
+}
+
+fn partial_reason_for_termination(cause: ProxyTerminationCause) -> ArtifactPartialReasonV3 {
+    match cause {
+        ProxyTerminationCause::ClientCancelled => ArtifactPartialReasonV3::ClientCancelled,
+        ProxyTerminationCause::Timeout { .. } => ArtifactPartialReasonV3::Timeout,
+        ProxyTerminationCause::UpstreamError
+        | ProxyTerminationCause::DownstreamError
+        | ProxyTerminationCause::Success => ArtifactPartialReasonV3::ExecutionInterrupted,
+    }
+}
+
+fn start_streaming_response_captures(
+    artifact_store: &dyn ArtifactStore,
+    request_id: &RequestId,
+    captured_at: i64,
+) -> PendingStreamingResponseCaptures {
+    let upstream_request = ArtifactStreamCaptureRequestV3::try_new(
+        request_id.as_str(),
+        ArtifactKindV3::UpstreamResponse,
+        ArtifactContentTypeV3::Text,
+        ArtifactContentEncodingV3::Identity,
+        captured_at,
+    )
+    .expect("authenticated proxy request id and stream Artifact metadata must be valid");
+    let downstream_request = ArtifactStreamCaptureRequestV3::try_new(
+        request_id.as_str(),
+        ArtifactKindV3::DownstreamResponse,
+        ArtifactContentTypeV3::Text,
+        ArtifactContentEncodingV3::Identity,
+        captured_at,
+    )
+    .expect("authenticated proxy request id and stream Artifact metadata must be valid");
+    let (upstream_response, upstream_response_handle) =
+        artifact_store.start_stream(upstream_request).into_parts();
+    let (downstream_response, downstream_response_handle) =
+        artifact_store.start_stream(downstream_request).into_parts();
+
+    PendingStreamingResponseCaptures {
+        sessions: StreamingResponseArtifactSessions {
+            upstream_response,
+            downstream_response,
+        },
+        upstream_response_handle,
+        downstream_response_handle,
+    }
+}
 
 fn commit_streaming_response_headers(
     evidence: &RequestEvidenceHandle,
     status_code: StatusCode,
     response_visibility: &ResponseVisibilityTracker,
-    release_worker: impl FnOnce(),
-) {
-    if !record_streaming_response(evidence, status_code) {
+    pending_captures: PendingStreamingResponseCaptures,
+    release_worker: impl FnOnce(StreamingResponseArtifactSessions),
+) -> bool {
+    let PendingStreamingResponseCaptures {
+        sessions,
+        upstream_response_handle,
+        downstream_response_handle,
+    } = pending_captures;
+    if evidence.commit_streaming_response(
+        status_code.as_u16(),
+        upstream_response_handle,
+        downstream_response_handle,
+    ) != RequestEvidenceStreamingResponseCommit::Committed
+    {
         crate::error_event!(
             "persistence.actual_response_not_recorded",
             actual_response_mode = "STREAMING",
             reason = "duplicate_conflict_or_terminal",
         );
+        sessions.abort();
+        return false;
     }
     response_visibility.advance_to(ResponseVisibility::HeadersCommitted);
-    release_worker();
+    release_worker(sessions);
+    true
 }
 
 struct StreamReadFailure {
@@ -198,11 +391,73 @@ fn downstream_response_build_error(
     )
 }
 
+fn downstream_body_limit_error(
+    response_visibility: &ResponseVisibilityTracker,
+    limit_bytes: usize,
+) -> ProxyError {
+    ProxyError::gateway(
+        ProxyErrorCode::DownstreamSendError,
+        ExecutionStage::DownstreamSend,
+        response_visibility.current(),
+        None,
+        format!("SSE downstream application body exceeded {limit_bytes} bytes"),
+    )
+}
+
 fn is_downstream_openai_done_event(
     downstream_protocol: DownstreamProtocol,
     event: &SseEvent,
 ) -> bool {
-    downstream_protocol == DownstreamProtocol::Openai && event.data.trim() == "[DONE]"
+    downstream_protocol == DownstreamProtocol::Openai && is_sse_done_sentinel(event)
+}
+
+fn is_sse_done_sentinel(event: &SseEvent) -> bool {
+    event.data.trim() == "[DONE]"
+}
+
+fn is_downstream_terminal_event(downstream_protocol: DownstreamProtocol, event: &SseEvent) -> bool {
+    if is_sse_done_sentinel(event) {
+        return true;
+    }
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(&event.data) else {
+        return false;
+    };
+    match downstream_protocol {
+        DownstreamProtocol::Openai => false,
+        DownstreamProtocol::Responses => {
+            event.event.as_deref() == Some("error")
+                || matches!(
+                    data.get("type").and_then(serde_json::Value::as_str),
+                    Some(
+                        "response.completed"
+                            | "response.incomplete"
+                            | "response.failed"
+                            | "response.error"
+                            | "error"
+                    )
+                )
+        }
+        DownstreamProtocol::Anthropic => {
+            matches!(event.event.as_deref(), Some("message_stop" | "error"))
+                || data.get("type").and_then(serde_json::Value::as_str) == Some("error")
+        }
+        DownstreamProtocol::Gemini => {
+            data.get("error").is_some()
+                || data
+                    .get("candidates")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|candidates| {
+                        candidates.iter().any(|candidate| {
+                            candidate
+                                .get("finishReason")
+                                .is_some_and(|reason| !reason.is_null())
+                        })
+                    })
+                || data
+                    .pointer("/promptFeedback/blockReason")
+                    .is_some_and(|reason| !reason.is_null())
+        }
+    }
 }
 
 async fn finalize_streaming_error(
@@ -295,6 +550,7 @@ async fn finalize_guarded_stream_failure(
     cancellation: &ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
     sender: &mpsc::Sender<BodyFrame>,
+    downstream_capture: &mut DownstreamResponseArtifactCapture,
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
@@ -308,6 +564,7 @@ async fn finalize_guarded_stream_failure(
         cancellation,
         coordinator,
         sender,
+        downstream_capture,
         evidence_context,
         url,
         status_code,
@@ -326,6 +583,7 @@ async fn finalize_guarded_transform_failure(
     cancellation: &ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
     sender: &mpsc::Sender<BodyFrame>,
+    downstream_capture: &mut DownstreamResponseArtifactCapture,
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
@@ -357,6 +615,7 @@ async fn finalize_guarded_transform_failure(
         cancellation,
         coordinator,
         sender,
+        downstream_capture,
         evidence_context,
         url,
         status_code,
@@ -375,6 +634,7 @@ async fn finalize_guarded_stream_failure_delivery(
     cancellation: &ProxyCancellationContext,
     coordinator: &ProxyTerminationCoordinator,
     sender: &mpsc::Sender<BodyFrame>,
+    downstream_capture: &mut DownstreamResponseArtifactCapture,
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
@@ -384,8 +644,15 @@ async fn finalize_guarded_stream_failure_delivery(
     proxy_error: &ProxyError,
     terminal_bytes: Option<Bytes>,
 ) {
-    if coordinator.terminal().is_some() {
+    if let Some(cause) = coordinator.terminal() {
+        downstream_capture.finish_partial(partial_reason_for_termination(cause));
         return;
+    }
+
+    let terminal_bytes =
+        terminal_bytes.filter(|bytes| downstream_capture.try_append_event(bytes, true));
+    if terminal_bytes.is_none() {
+        downstream_capture.finish_partial(partial_reason_for_proxy_error(proxy_error));
     }
 
     let delivery = match terminal_bytes {
@@ -625,17 +892,29 @@ async fn run_guarded_stream_worker(
     proxy_timeouts: ProxyTimeoutConfig,
     sse_response_limits: SseResponseConfig,
     response_visibility: ResponseVisibilityTracker,
-    headers_committed: oneshot::Receiver<()>,
+    response_committed: oneshot::Receiver<StreamingResponseArtifactSessions>,
     sender: mpsc::Sender<BodyFrame>,
     request_id: RequestId,
     log_id: i64,
     worker_completed: oneshot::Sender<()>,
 ) {
     let _worker_completion = StreamWorkerCompletion(Some(worker_completed));
-    if headers_committed.await.is_err() {
-        api_key_request_lease.release().await;
-        return;
-    }
+    let stream_artifact_sessions = match response_committed.await {
+        Ok(sessions) => sessions,
+        Err(_) => {
+            api_key_request_lease.release().await;
+            return;
+        }
+    };
+    let StreamingResponseArtifactSessions {
+        upstream_response,
+        downstream_response,
+    } = stream_artifact_sessions;
+    let mut upstream_capture = StreamResponseArtifactCapture::new(upstream_response);
+    let mut downstream_capture = DownstreamResponseArtifactCapture::new(
+        downstream_response,
+        sse_response_limits.downstream_body_limit_bytes,
+    );
     debug_assert!(
         response_visibility.current() >= ResponseVisibility::HeadersCommitted,
         "guarded stream worker must not consume upstream bytes before downstream headers commit"
@@ -644,7 +923,10 @@ async fn run_guarded_stream_worker(
     let mut stream = response.bytes_stream();
     let mut transformer = StreamTransformer::new(upstream_protocol, downstream_protocol);
     let mut parser = SseParser::new(sse_response_limits.clone());
+    let mut upstream_body_limit =
+        SseBodyLimitCounter::new(sse_response_limits.upstream_body_limit_bytes);
     let mut saw_nonempty_raw_body = false;
+    let mut downstream_terminal_observed = false;
     let mut active_read_deadline = None;
 
     loop {
@@ -664,6 +946,8 @@ async fn run_guarded_stream_worker(
         let read_result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
+                upstream_capture.finish_partial(ArtifactPartialReasonV3::ClientCancelled);
+                downstream_capture.finish_partial(ArtifactPartialReasonV3::ClientCancelled);
                 snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
                 return;
             },
@@ -707,6 +991,13 @@ async fn run_guarded_stream_worker(
                     format!("LLM stream exceeded the {phase:?} timeout"),
                 )),
                 None => {
+                    let partial_reason = if cancellation.is_cancelled() {
+                        ArtifactPartialReasonV3::ClientCancelled
+                    } else {
+                        ArtifactPartialReasonV3::ExecutionInterrupted
+                    };
+                    upstream_capture.finish_partial(partial_reason);
+                    downstream_capture.finish_partial(partial_reason);
                     snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
                     return;
                 }
@@ -714,10 +1005,26 @@ async fn run_guarded_stream_worker(
         };
 
         let at_eof = matches!(read_result, Ok(None));
-        let mut next_frame = match read_result {
+        let mut upstream_limit_exceeded = false;
+        let mut next_item = match read_result {
             Ok(Some(chunk)) => {
-                let chunk = match validate_stream_chunk(
-                    chunk,
+                let received_at = Instant::now();
+                cancellation.timing().observe_upstream_raw_chunk(
+                    &chunk,
+                    Utc::now().timestamp_millis(),
+                    wait_started_at,
+                    received_at,
+                );
+                if !chunk.is_empty() {
+                    saw_nonempty_raw_body = true;
+                    active_read_deadline = None;
+                }
+
+                let decision = upstream_body_limit.take_prefix(chunk.len());
+                upstream_limit_exceeded = decision.limit_exceeded;
+                let allowed_chunk = chunk.slice(..decision.accepted_prefix_bytes);
+                let allowed_chunk = match validate_stream_chunk(
+                    allowed_chunk,
                     sse_response_limits.buffer_limit_bytes,
                     &response_visibility,
                 ) {
@@ -730,6 +1037,9 @@ async fn run_guarded_stream_worker(
                             None,
                             failure.operator_message,
                         );
+                        parser.finish_abnormally();
+                        upstream_capture
+                            .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
                         snapshot_and_record_stream_transform_summary_once(
                             &evidence_context,
                             &transformer,
@@ -740,6 +1050,7 @@ async fn run_guarded_stream_worker(
                             &cancellation,
                             &coordinator,
                             &sender,
+                            &mut downstream_capture,
                             &evidence_context,
                             &url,
                             status_code,
@@ -752,21 +1063,14 @@ async fn run_guarded_stream_worker(
                         return;
                     }
                 };
-                let received_at = Instant::now();
-                cancellation.timing().observe_upstream_raw_chunk(
-                    &chunk,
-                    Utc::now().timestamp_millis(),
-                    wait_started_at,
-                    received_at,
-                );
-                if !chunk.is_empty() {
-                    saw_nonempty_raw_body = true;
-                    active_read_deadline = None;
-                }
-                parser.feed(&chunk)
+                parser
+                    .feed_raw(&allowed_chunk)
+                    .map(|record| record.map(SseNormalFinishItem::Record))
             }
-            Ok(None) => parser.finish(),
+            Ok(None) => parser.finish_raw(),
             Err(proxy_error) => {
+                parser.finish_abnormally();
+                upstream_capture.finish_partial(partial_reason_for_proxy_error(&proxy_error));
                 snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
                     .await;
                 finalize_guarded_stream_failure(
@@ -774,6 +1078,7 @@ async fn run_guarded_stream_worker(
                     &cancellation,
                     &coordinator,
                     &sender,
+                    &mut downstream_capture,
                     &evidence_context,
                     &url,
                     status_code,
@@ -788,10 +1093,12 @@ async fn run_guarded_stream_worker(
         };
 
         loop {
-            let frame = match next_frame {
-                Ok(Some(frame)) => frame,
+            let item = match next_item {
+                Ok(Some(item)) => item,
                 Ok(None) => break,
                 Err(parse_error) => {
+                    parser.finish_abnormally();
+                    upstream_capture.finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
                     let proxy_error = upstream_stream_error(
                         ProxyErrorCode::UpstreamResponseError,
                         &response_visibility,
@@ -807,6 +1114,7 @@ async fn run_guarded_stream_worker(
                         &cancellation,
                         &coordinator,
                         &sender,
+                        &mut downstream_capture,
                         &evidence_context,
                         &url,
                         status_code,
@@ -820,10 +1128,32 @@ async fn run_guarded_stream_worker(
                 }
             };
 
+            let frame = match item {
+                SseNormalFinishItem::Record(SseRawRecord { raw, frame }) => {
+                    upstream_capture.try_append(raw);
+                    frame
+                }
+                SseNormalFinishItem::Tail(tail) => {
+                    debug_assert!(at_eof, "SSE tail is only available at normal EOF");
+                    upstream_capture.try_append(tail);
+                    next_item = parser.finish_raw();
+                    continue;
+                }
+            };
+
             if let SseFrame::Event(event) = frame {
                 let transform_output = match transformer.transform_event_with_observation(event) {
                     Ok(output) => output,
                     Err(failure) => {
+                        parser.finish_abnormally();
+                        if transformer.source_termination().is_some()
+                            || failure.semantic_unit == TransformSemanticUnit::StreamError
+                        {
+                            upstream_capture.finish_complete();
+                        } else {
+                            upstream_capture
+                                .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                        }
                         let proxy_error = transform_failure_to_proxy_error(
                             &failure,
                             response_visibility.current(),
@@ -839,6 +1169,7 @@ async fn run_guarded_stream_worker(
                             &cancellation,
                             &coordinator,
                             &sender,
+                            &mut downstream_capture,
                             &evidence_context,
                             &url,
                             status_code,
@@ -857,15 +1188,60 @@ async fn run_guarded_stream_worker(
                 let transformed_events = transform_output.value.events;
                 sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer).await;
                 let source_termination = transformer.source_termination();
-                let terminal_event_index = source_termination
+                if source_termination.is_some() && !upstream_limit_exceeded {
+                    upstream_capture.finish_complete();
+                }
+                let transformed_event_count = transformed_events.len();
+                let produced_terminal_event_index = source_termination
                     .is_some()
-                    .then(|| transformed_events.len().checked_sub(1))
+                    .then(|| transformed_event_count.checked_sub(1))
                     .flatten();
+                let terminal_event_index = (!upstream_limit_exceeded
+                    && source_termination.is_some())
+                .then(|| transformed_event_count.checked_sub(1))
+                .flatten();
                 for (event_index, transformed_event) in transformed_events.into_iter().enumerate() {
                     let downstream_openai_done =
                         is_downstream_openai_done_event(downstream_protocol, &transformed_event);
+                    let downstream_event_terminal =
+                        is_downstream_terminal_event(downstream_protocol, &transformed_event);
+                    downstream_terminal_observed |= downstream_event_terminal;
+                    let downstream_done_sentinel = is_sse_done_sentinel(&transformed_event);
                     let transformed_chunk = transformed_event.to_bytes().freeze();
                     let chunk_is_nonempty = !transformed_chunk.is_empty();
+                    let downstream_terminal = produced_terminal_event_index == Some(event_index)
+                        || downstream_done_sentinel;
+                    if !downstream_capture.try_append_event(&transformed_chunk, downstream_terminal)
+                    {
+                        parser.finish_abnormally();
+                        upstream_capture
+                            .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                        let proxy_error = downstream_body_limit_error(
+                            &response_visibility,
+                            sse_response_limits.downstream_body_limit_bytes,
+                        );
+                        snapshot_and_record_stream_transform_summary_once(
+                            &evidence_context,
+                            &transformer,
+                        )
+                        .await;
+                        finalize_guarded_stream_failure(
+                            &app_state,
+                            &cancellation,
+                            &coordinator,
+                            &sender,
+                            &mut downstream_capture,
+                            &evidence_context,
+                            &url,
+                            status_code,
+                            cost_catalog_version.as_ref(),
+                            &response_visibility,
+                            &mut api_key_request_lease,
+                            &proxy_error,
+                        )
+                        .await;
+                        return;
+                    }
                     let delivery = if terminal_event_index == Some(event_index) {
                         send_terminal_body_event(
                             &sender,
@@ -879,6 +1255,9 @@ async fn run_guarded_stream_worker(
                             .await
                     };
                     if let Err(delivery_error) = delivery {
+                        let partial_reason = partial_reason_for_delivery_error(delivery_error);
+                        upstream_capture.finish_partial(partial_reason);
+                        downstream_capture.finish_partial(partial_reason);
                         let proxy_error = match delivery_error {
                             FrameDeliveryError::ClientCancelled
                             | FrameDeliveryError::DownstreamDropped => {
@@ -931,7 +1310,9 @@ async fn run_guarded_stream_worker(
                                 .mark_first_token(delivered_wall_clock_ms, delivered_at);
                         }
                     }
-                    if downstream_openai_done {
+                    if downstream_openai_done && !upstream_limit_exceeded {
+                        upstream_capture.finish_complete();
+                        downstream_capture.finish_complete();
                         finalize_guarded_stream_success(
                             &app_state,
                             &cancellation,
@@ -948,65 +1329,113 @@ async fn run_guarded_stream_worker(
                         return;
                     }
                 }
-                match source_termination {
-                    Some(SourceStreamTermination::Succeeded) => {
-                        finalize_guarded_stream_success(
-                            &app_state,
-                            &cancellation,
-                            &coordinator,
-                            &evidence_context,
-                            transformer,
-                            &url,
-                            status_code,
-                            cost_catalog_version.as_ref(),
-                            &model_str,
-                            &mut api_key_request_lease,
-                        )
-                        .await;
-                        return;
+                if !upstream_limit_exceeded {
+                    match source_termination {
+                        Some(SourceStreamTermination::Succeeded) => {
+                            if downstream_terminal_observed {
+                                downstream_capture.finish_complete();
+                            } else {
+                                downstream_capture
+                                    .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                            }
+                            finalize_guarded_stream_success(
+                                &app_state,
+                                &cancellation,
+                                &coordinator,
+                                &evidence_context,
+                                transformer,
+                                &url,
+                                status_code,
+                                cost_catalog_version.as_ref(),
+                                &model_str,
+                                &mut api_key_request_lease,
+                            )
+                            .await;
+                            return;
+                        }
+                        Some(SourceStreamTermination::Failed) => {
+                            if downstream_terminal_observed {
+                                downstream_capture.finish_complete();
+                            } else {
+                                downstream_capture
+                                    .finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
+                            }
+                            let proxy_error = upstream_stream_error(
+                                ProxyErrorCode::UpstreamResponseError,
+                                &response_visibility,
+                                "Upstream stream reported an application failure",
+                            );
+                            snapshot_and_record_stream_transform_summary_once(
+                                &evidence_context,
+                                &transformer,
+                            )
+                            .await;
+                            coordinator.try_terminate_error(&proxy_error);
+                            finalize_streaming_error_and_release(
+                                &app_state,
+                                &cancellation,
+                                &coordinator,
+                                &evidence_context,
+                                &url,
+                                status_code,
+                                cost_catalog_version.as_ref(),
+                                &mut api_key_request_lease,
+                                &proxy_error,
+                            )
+                            .await;
+                            return;
+                        }
+                        None => {}
                     }
-                    Some(SourceStreamTermination::Failed) => {
-                        let proxy_error = upstream_stream_error(
-                            ProxyErrorCode::UpstreamResponseError,
-                            &response_visibility,
-                            "Upstream stream reported an application failure",
-                        );
-                        snapshot_and_record_stream_transform_summary_once(
-                            &evidence_context,
-                            &transformer,
-                        )
-                        .await;
-                        coordinator.try_terminate_error(&proxy_error);
-                        finalize_streaming_error_and_release(
-                            &app_state,
-                            &cancellation,
-                            &coordinator,
-                            &evidence_context,
-                            &url,
-                            status_code,
-                            cost_catalog_version.as_ref(),
-                            &mut api_key_request_lease,
-                            &proxy_error,
-                        )
-                        .await;
-                        return;
-                    }
-                    None => {}
                 }
             }
 
-            next_frame = if at_eof {
-                parser.finish()
+            next_item = if at_eof {
+                parser.finish_raw()
             } else {
-                parser.feed(&[])
+                parser
+                    .feed_raw(&[])
+                    .map(|record| record.map(SseNormalFinishItem::Record))
             };
         }
+        if upstream_limit_exceeded {
+            parser.finish_abnormally();
+            upstream_capture.finish_partial(ArtifactPartialReasonV3::BodyLimitExceeded);
+            let proxy_error = upstream_stream_error(
+                ProxyErrorCode::UpstreamResponseError,
+                &response_visibility,
+                format!(
+                    "SSE upstream application body exceeded {} bytes",
+                    sse_response_limits.upstream_body_limit_bytes
+                ),
+            );
+            snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                .await;
+            finalize_guarded_stream_failure(
+                &app_state,
+                &cancellation,
+                &coordinator,
+                &sender,
+                &mut downstream_capture,
+                &evidence_context,
+                &url,
+                status_code,
+                cost_catalog_version.as_ref(),
+                &response_visibility,
+                &mut api_key_request_lease,
+                &proxy_error,
+            )
+            .await;
+            return;
+        }
         if at_eof {
+            upstream_capture.finish_complete();
             break;
         }
     }
 
     if cancellation.is_cancelled() {
+        downstream_capture.finish_partial(ArtifactPartialReasonV3::ClientCancelled);
         snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
         return;
     }
@@ -1023,6 +1452,7 @@ async fn run_guarded_stream_worker(
             &cancellation,
             &coordinator,
             &sender,
+            &mut downstream_capture,
             &evidence_context,
             &url,
             status_code,
@@ -1052,6 +1482,7 @@ async fn run_guarded_stream_worker(
                 &cancellation,
                 &coordinator,
                 &sender,
+                &mut downstream_capture,
                 &evidence_context,
                 &url,
                 status_code,
@@ -1070,14 +1501,40 @@ async fn run_guarded_stream_worker(
         .iter()
         .any(|event| is_downstream_openai_done_event(downstream_protocol, event));
     for event in eof_events {
-        let delivery = send_body_frame(
-            &sender,
-            Ok(event.to_bytes().freeze()),
-            &cancellation,
-            &coordinator,
-        )
-        .await;
+        downstream_terminal_observed |= is_downstream_terminal_event(downstream_protocol, &event);
+        let downstream_terminal = is_sse_done_sentinel(&event);
+        let event_bytes = event.to_bytes().freeze();
+        if !downstream_capture.try_append_event(&event_bytes, downstream_terminal) {
+            let proxy_error = downstream_body_limit_error(
+                &response_visibility,
+                sse_response_limits.downstream_body_limit_bytes,
+            );
+            snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                .await;
+            finalize_guarded_stream_failure(
+                &app_state,
+                &cancellation,
+                &coordinator,
+                &sender,
+                &mut downstream_capture,
+                &evidence_context,
+                &url,
+                status_code,
+                cost_catalog_version.as_ref(),
+                &response_visibility,
+                &mut api_key_request_lease,
+                &proxy_error,
+            )
+            .await;
+            return;
+        }
+        let delivery = if downstream_terminal {
+            send_terminal_body_event(&sender, event_bytes, &cancellation, &coordinator).await
+        } else {
+            send_body_frame(&sender, Ok(event_bytes), &cancellation, &coordinator).await
+        };
         if let Err(delivery_error) = delivery {
+            downstream_capture.finish_partial(partial_reason_for_delivery_error(delivery_error));
             match delivery_error {
                 FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
                     snapshot_and_record_stream_transform_summary_once(
@@ -1128,14 +1585,35 @@ async fn run_guarded_stream_worker(
             downstream_protocol = format!("{downstream_protocol:?}"),
             upstream_protocol = format!("{upstream_protocol:?}"),
         );
-        let delivery = send_body_frame(
-            &sender,
-            Ok(Bytes::from_static(b"data: [DONE]\n\n")),
-            &cancellation,
-            &coordinator,
-        )
-        .await;
+        let done = Bytes::from_static(b"data: [DONE]\n\n");
+        downstream_terminal_observed = true;
+        if !downstream_capture.try_append_event(&done, true) {
+            let proxy_error = downstream_body_limit_error(
+                &response_visibility,
+                sse_response_limits.downstream_body_limit_bytes,
+            );
+            snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                .await;
+            finalize_guarded_stream_failure(
+                &app_state,
+                &cancellation,
+                &coordinator,
+                &sender,
+                &mut downstream_capture,
+                &evidence_context,
+                &url,
+                status_code,
+                cost_catalog_version.as_ref(),
+                &response_visibility,
+                &mut api_key_request_lease,
+                &proxy_error,
+            )
+            .await;
+            return;
+        }
+        let delivery = send_terminal_body_event(&sender, done, &cancellation, &coordinator).await;
         if let Err(delivery_error) = delivery {
+            downstream_capture.finish_partial(partial_reason_for_delivery_error(delivery_error));
             match delivery_error {
                 FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
                     snapshot_and_record_stream_transform_summary_once(
@@ -1174,6 +1652,11 @@ async fn run_guarded_stream_worker(
             }
             return;
         }
+    }
+    if downstream_terminal_observed {
+        downstream_capture.finish_complete();
+    } else {
+        downstream_capture.finish_partial(ArtifactPartialReasonV3::ExecutionInterrupted);
     }
     finalize_guarded_stream_success(
         &app_state,
@@ -1237,9 +1720,15 @@ pub(super) async fn handle_streaming_response_guarded(
         return Err(proxy_error);
     }
 
+    let pending_captures = start_streaming_response_captures(
+        app_state.artifact_writer.as_ref(),
+        &request_id,
+        Utc::now().timestamp_millis().max(0),
+    );
+
     let coordinator = cancellation.coordinator();
     let (sender, receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
-    let (headers_committed_sender, headers_committed_receiver) = oneshot::channel();
+    let (response_committed_sender, response_committed_receiver) = oneshot::channel();
     let (worker_completed_sender, worker_completed_receiver) = oneshot::channel();
     let worker = app_state
         .infra
@@ -1259,7 +1748,7 @@ pub(super) async fn handle_streaming_response_guarded(
             proxy_timeouts,
             sse_response_limits,
             response_visibility.clone(),
-            headers_committed_receiver,
+            response_committed_receiver,
             sender,
             request_id,
             log_id,
@@ -1282,36 +1771,52 @@ pub(super) async fn handle_streaming_response_guarded(
     match build_response_builder(status_code, &response_headers).body(body) {
         Ok(response) => {
             let evidence = evidence_context.lock().await.evidence.clone();
-            commit_streaming_response_headers(
+            if !commit_streaming_response_headers(
                 &evidence,
                 response.status(),
                 &response_visibility,
-                || {
-                    let _ = headers_committed_sender.send(());
+                pending_captures,
+                |sessions| {
+                    if let Err(sessions) = response_committed_sender.send(sessions) {
+                        sessions.abort();
+                    }
                 },
-            );
+            ) {
+                return Err(downstream_response_build_error(
+                    &response_visibility,
+                    format!(
+                        "Failed to commit streaming response evidence before releasing worker for log_id {log_id}"
+                    ),
+                ));
+            }
             Ok(response)
         }
-        Err(error) => Err(downstream_response_build_error(
-            &response_visibility,
-            format!("Failed to build client response for log_id {log_id}: {error}"),
-        )),
+        Err(error) => {
+            pending_captures.abort();
+            Err(downstream_response_build_error(
+                &response_visibility,
+                format!("Failed to build client response for log_id {log_id}: {error}"),
+            ))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, sync::Arc};
+    use std::{cell::Cell, sync::Arc, time::Duration};
 
     use axum::body::Bytes;
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_ENCODING};
 
     use super::{
         aggregate_stream_transform_failure, commit_streaming_response_headers,
-        downstream_response_build_error, encode_guarded_transform_terminal, upstream_stream_error,
-        validate_sse_content_encoding, validate_stream_chunk,
+        downstream_response_build_error, encode_guarded_transform_terminal,
+        start_streaming_response_captures, upstream_stream_error, validate_sse_content_encoding,
+        validate_stream_chunk,
     };
-    use crate::database::TestDatabase;
+    use crate::config::RequestArtifactConfig;
+    use crate::database::{TestDatabase, request_record::RequestRecordRepository};
+    use crate::proxy::request_context::RequestId;
     use crate::proxy::{
         ExecutionStage, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
     };
@@ -1320,9 +1825,15 @@ mod tests {
         UpstreamProtocol,
     };
     use crate::service::{
+        artifact::{
+            ArtifactCaptureHandle, ArtifactCaptureRequestV3, ArtifactFailureCodeV3,
+            ArtifactPlaintextReservation, ArtifactStore, ArtifactWriter,
+            local::{LocalArtifactRoot, LocalArtifactRootPolicy},
+        },
         request_evidence::{
-            ApiKeySnapshot, DiagnosticDetailV2, EvidenceWriter, RequestEvidenceHandle,
-            RequestEvidenceStart, TransformSegmentV2, normalize_url, project_transform_segment,
+            ApiKeySnapshot, DiagnosticDetailV2, EvidenceWriter, RequestEvidenceFinish,
+            RequestEvidenceHandle, RequestEvidenceStart, TransformSegmentV2, normalize_url,
+            project_transform_segment,
         },
         transform::{
             FatalStreamEncodeError, StreamTransformer, TransformOutcomeKind, TransformReasonCode,
@@ -1331,15 +1842,155 @@ mod tests {
     use crate::utils::sse::SseEvent;
     use tokio::time::Instant;
 
+    struct DefaultStreamArtifactStore;
+
+    impl ArtifactStore for DefaultStreamArtifactStore {
+        fn try_reserve_plaintext(
+            &self,
+            _plaintext_bytes: usize,
+        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV3> {
+            Err(ArtifactFailureCodeV3::WriterUnavailable)
+        }
+
+        fn capture(&self, _request: ArtifactCaptureRequestV3) -> ArtifactCaptureHandle {
+            unreachable!("stream commit test does not use finite capture")
+        }
+
+        fn capture_with_plaintext_reservation(
+            &self,
+            _request: ArtifactCaptureRequestV3,
+            _reservation: ArtifactPlaintextReservation,
+        ) -> ArtifactCaptureHandle {
+            unreachable!("stream commit test does not use finite capture")
+        }
+    }
+
     #[tokio::test]
     async fn streaming_facts_are_committed_before_the_worker_is_released() {
         let database =
             TestDatabase::new_sqlite_default("stream-response-commit-order.sqlite").await;
         let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = RequestId::new();
         let evidence = RequestEvidenceHandle::try_new(
             Arc::clone(&writer),
             RequestEvidenceStart {
-                request_id: "6f1cc9e5-12f7-45eb-a020-71a0b742fef6".to_string(),
+                request_id: request_id.as_str().to_string(),
+                client_request_id: None,
+                api_key: ApiKeySnapshot {
+                    id: 1,
+                    name: "test key".to_string(),
+                    key_prefix: "cyde".to_string(),
+                    key_last4: "last".to_string(),
+                },
+                client_ip: Some("127.0.0.1".to_string()),
+                operation: RequestOperation::ModelsList,
+                downstream_protocol: DownstreamProtocol::Openai,
+                stream_mode: RequestStreamMode::NonStreaming,
+                downstream_method: "GET".to_string(),
+                downstream_request_url: normalize_url("/ai/openai/v1/models"),
+                received_at: 1_700_000_000_000,
+                received_instant: std::time::Instant::now(),
+            },
+        )
+        .expect("stream evidence should construct");
+        let visibility = ResponseVisibilityTracker::new();
+        let conflicting_release_write = Cell::new(None);
+        let pending =
+            start_streaming_response_captures(&DefaultStreamArtifactStore, &request_id, 1);
+
+        assert!(commit_streaming_response_headers(
+            &evidence,
+            StatusCode::OK,
+            &visibility,
+            pending,
+            |sessions| {
+                assert!(evidence.has_artifact_capture_for_test(
+                    crate::service::artifact::ArtifactKindV3::UpstreamResponse
+                ));
+                assert!(evidence.has_artifact_capture_for_test(
+                    crate::service::artifact::ArtifactKindV3::DownstreamResponse
+                ));
+                conflicting_release_write.set(Some(
+                    evidence.record_actual_response(ActualResponseMode::NotFormed, None),
+                ));
+                sessions.abort();
+            },
+        ));
+
+        assert_eq!(conflicting_release_write.get(), Some(false));
+        assert!(evidence.record_actual_response(ActualResponseMode::Streaming, Some(200)));
+        assert_eq!(visibility.current(), ResponseVisibility::HeadersCommitted);
+        assert_eq!(
+            evidence
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted
+        );
+        writer.flush().await.unwrap();
+        let record = RequestRecordRepository::get_by_request_id(&database, request_id.as_str())
+            .await
+            .expect("atomic streaming response facts should persist");
+        assert_eq!(record.actual_response_mode, ActualResponseMode::Streaming);
+        assert_eq!(record.downstream_http_status, Some(200));
+        let artifacts =
+            RequestRecordRepository::get_artifacts_by_request_id(&database, request_id.as_str())
+                .await
+                .unwrap();
+        assert_eq!(artifacts.len(), 2);
+        for (artifact, kind) in artifacts.into_iter().zip([
+            crate::service::artifact::ArtifactKindV3::UpstreamResponse,
+            crate::service::artifact::ArtifactKindV3::DownstreamResponse,
+        ]) {
+            assert_eq!(artifact.initial_manifest.artifact_kind(), kind);
+            assert_eq!(
+                artifact.initial_manifest.failure_code(),
+                Some(ArtifactFailureCodeV3::WriterUnavailable)
+            );
+        }
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn builder_and_atomic_commit_failures_abort_unregistered_stream_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = Arc::new(
+            LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
+                temp.path().join("artifacts"),
+                temp.path().join("data"),
+                temp.path().join("config"),
+                temp.path().join("db"),
+                temp.path().join("repo"),
+                None,
+            ))
+            .unwrap(),
+        );
+        let artifact_writer = Arc::new(
+            ArtifactWriter::start(
+                root,
+                RequestArtifactConfig {
+                    queue_capacity: 8,
+                    worker_concurrency: 1,
+                    completion_timeout_seconds: 30,
+                    shutdown_drain_timeout_seconds: 30,
+                    min_free_bytes: 1,
+                    min_free_percent: 1,
+                    ..RequestArtifactConfig::default()
+                },
+            )
+            .await,
+        );
+
+        let builder_failure_id = RequestId::new();
+        start_streaming_response_captures(artifact_writer.as_ref(), &builder_failure_id, 1).abort();
+
+        let database =
+            TestDatabase::new_sqlite_default("stream-response-commit-reject-cleanup.sqlite").await;
+        let evidence_writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let commit_failure_id = RequestId::new();
+        let evidence = RequestEvidenceHandle::try_new(
+            Arc::clone(&evidence_writer),
+            RequestEvidenceStart {
+                request_id: commit_failure_id.as_str().to_string(),
                 client_request_id: None,
                 api_key: ApiKeySnapshot {
                     id: 1,
@@ -1357,20 +2008,49 @@ mod tests {
                 received_instant: std::time::Instant::now(),
             },
         )
-        .expect("stream evidence should construct");
+        .unwrap();
+        assert!(evidence.record_actual_response(ActualResponseMode::NotFormed, None));
         let visibility = ResponseVisibilityTracker::new();
-        let conflicting_release_write = Cell::new(None);
+        let released = Cell::new(false);
+        let pending =
+            start_streaming_response_captures(artifact_writer.as_ref(), &commit_failure_id, 2);
+        assert!(!commit_streaming_response_headers(
+            &evidence,
+            StatusCode::OK,
+            &visibility,
+            pending,
+            |sessions| {
+                released.set(true);
+                sessions.abort();
+            },
+        ));
+        assert!(!released.get());
+        assert_eq!(visibility.current(), ResponseVisibility::NotVisible);
+        assert!(!evidence.has_artifact_capture_for_test(
+            crate::service::artifact::ArtifactKindV3::UpstreamResponse
+        ));
+        assert!(!evidence.has_artifact_capture_for_test(
+            crate::service::artifact::ArtifactKindV3::DownstreamResponse
+        ));
 
-        commit_streaming_response_headers(&evidence, StatusCode::OK, &visibility, || {
-            conflicting_release_write.set(Some(
-                evidence.record_actual_response(ActualResponseMode::NotFormed, None),
-            ));
-        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snapshot = artifact_writer.runtime_snapshot();
+                if snapshot.active_stream_sessions == 0
+                    && snapshot.queue_depth == 0
+                    && snapshot.stream_disk_reserved_bytes == 0
+                {
+                    assert_eq!(snapshot.stream_failed_total, 4);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("aborted unregistered stream sessions must release all resources");
 
-        assert_eq!(conflicting_release_write.get(), Some(false));
-        assert!(evidence.record_actual_response(ActualResponseMode::Streaming, Some(200)));
-        assert_eq!(visibility.current(), ResponseVisibility::HeadersCommitted);
-        writer.close_and_drain().await;
+        artifact_writer.close_and_drain().await;
+        evidence_writer.close_and_drain().await;
     }
 
     #[test]

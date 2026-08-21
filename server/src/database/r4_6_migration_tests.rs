@@ -16,10 +16,11 @@ use super::{
     POSTGRES_ARCHIVED_UPGRADE_VERSIONS, POSTGRES_CLEAN_BASELINE_MIGRATIONS,
     POSTGRES_UPGRADE_MIGRATIONS, SQLITE_ARCHIVED_UPGRADE_VERSIONS,
     SQLITE_CLEAN_BASELINE_MIGRATIONS, SQLITE_UPGRADE_MIGRATIONS, open_test_sqlite_connection,
-    record_postgres_migration_versions, record_sqlite_migration_versions, run_postgres_migrations,
+    record_postgres_migration_versions, record_sqlite_migration_versions,
 };
 
 const R46_VERSION: &str = "20260820180000";
+const R47_VERSION: &str = "20260821090000";
 const POSTGRES_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
 const POSTGRES_DATABASE: &str = "cyder_r1_migration_smoke";
 const REQUEST_ID: &str = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
@@ -95,6 +96,8 @@ fn migrate_sqlite_to_before_r46(connection: &mut SqliteConnection) -> Box<dyn Mi
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite pending migrations should load");
+    let r47 = pending.pop().expect("R4.7 SQLite migration should exist");
+    assert_eq!(r47.name().version().to_string(), R47_VERSION);
     let r46 = pending.pop().expect("R4.6 SQLite migration should exist");
     assert_eq!(r46.name().version().to_string(), R46_VERSION);
     connection
@@ -112,6 +115,10 @@ fn migrate_postgres_to_before_r46(connection: &mut PgConnection) -> Box<dyn Migr
     let mut pending = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("PostgreSQL pending migrations should load");
+    let r47 = pending
+        .pop()
+        .expect("R4.7 PostgreSQL migration should exist");
+    assert_eq!(r47.name().version().to_string(), R47_VERSION);
     let r46 = pending
         .pop()
         .expect("R4.6 PostgreSQL migration should exist");
@@ -827,7 +834,10 @@ fn install_postgres_late_cutover_failure_fixture(connection: &mut PgConnection) 
 #[test]
 fn sqlite_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact() {
     let (_clean_temp, mut clean) = open_test_sqlite_connection("r46-clean.sqlite");
-    super::run_sqlite_migrations(&mut clean).expect("clean SQLite R4.6 chain should run");
+    let clean_r46 = migrate_sqlite_to_before_r46(&mut clean);
+    clean
+        .run_migration(clean_r46.as_ref())
+        .expect("clean SQLite R4.6 chain should run");
     assert_sqlite_schema(&mut clean);
 
     let (_temp_dir, mut connection) = open_test_sqlite_connection("r46-populated.sqlite");
@@ -873,7 +883,7 @@ fn sqlite_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_ex
     assert_configuration_preserved_sqlite(&mut connection);
     insert_r45_shape_evidence(&mut connection);
     connection
-        .run_pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
+        .run_migration(r46.as_ref())
         .expect("R4.6 SQLite re-upgrade should run");
     assert_sqlite_schema(&mut connection);
     assert_cleared_sqlite(&mut connection);
@@ -977,23 +987,23 @@ fn request_artifact_row_mapping_is_typed_and_safe() {
         database::request_artifact::{NewRequestArtifactRow, RequestArtifactRow},
         service::{
             artifact::{
-                ArtifactContentEncodingV2, ArtifactContentTypeV2, ArtifactInitialManifestV2,
-                ArtifactKindV2, ArtifactObjectKeyV1, CompleteArtifactManifestInputV2,
+                ArtifactContentEncodingV3, ArtifactContentTypeV3, ArtifactInitialManifestV3,
+                ArtifactKindV3, ArtifactObjectKeyV1, CompleteArtifactManifestInputV3,
             },
             request_evidence::RequestRecordId,
         },
     };
 
     let request_id = RequestRecordId::parse(REQUEST_ID).expect("request id should parse");
-    let manifest = ArtifactInitialManifestV2::try_complete(CompleteArtifactManifestInputV2 {
+    let manifest = ArtifactInitialManifestV3::try_complete(CompleteArtifactManifestInputV3 {
         object_key: ArtifactObjectKeyV1::for_request(
             &request_id,
-            ArtifactKindV2::DownstreamRequest,
+            ArtifactKindV3::DownstreamRequest,
         ),
         request_id,
-        artifact_kind: ArtifactKindV2::DownstreamRequest,
-        content_type: ArtifactContentTypeV2::Json,
-        content_encoding: ArtifactContentEncodingV2::Identity,
+        artifact_kind: ArtifactKindV3::DownstreamRequest,
+        content_type: ArtifactContentTypeV3::Json,
+        content_encoding: ArtifactContentEncodingV3::Identity,
         original_size_bytes: 0,
         stored_size_bytes: 20,
         content_sha256: DIGEST.to_string(),
@@ -1006,6 +1016,7 @@ fn request_artifact_row_mapping_is_typed_and_safe() {
         request_record_id: new.request_record_id,
         artifact_kind: new.artifact_kind,
         capture_outcome: new.capture_outcome,
+        partial_reason: new.partial_reason,
         failure_code: new.failure_code,
         body_representation: new.body_representation,
         storage_format: new.storage_format,
@@ -1057,7 +1068,9 @@ fn postgres_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_
         .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         .expect("dedicated PostgreSQL schema should reset");
     let result = catch_unwind(AssertUnwindSafe(|| {
-        run_postgres_migrations(&mut connection)
+        let clean_r46 = migrate_postgres_to_before_r46(&mut connection);
+        connection
+            .run_migration(clean_r46.as_ref())
             .expect("clean PostgreSQL baseline plus R4.6 should run");
         assert_postgres_schema(&mut connection);
 
@@ -1110,7 +1123,7 @@ fn postgres_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_
         assert_configuration_preserved_postgres(&mut connection);
         insert_r45_shape_evidence(&mut connection);
         connection
-            .run_pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
+            .run_migration(r46.as_ref())
             .expect("R4.6 PostgreSQL re-upgrade should run");
         assert_postgres_schema(&mut connection);
         assert_cleared_postgres(&mut connection);

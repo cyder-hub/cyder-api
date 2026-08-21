@@ -1,8 +1,8 @@
-//! Typed request and finite-response payload Artifact contracts.
+//! Typed request and response payload Artifact contracts.
 //!
-//! Artifact schema v2 exposes four canonical stages while retaining the Local
-//! v1 object layout and gzip representation. Filesystem and persistence
-//! adapters live behind this closed domain boundary.
+//! Artifact schema v3 exposes four canonical stages and COMPLETE/PARTIAL/FAILED
+//! outcomes while retaining the Local v1 object layout and gzip representation.
+//! Filesystem and persistence adapters live behind this closed domain boundary.
 
 pub(crate) mod handle;
 pub(crate) mod local;

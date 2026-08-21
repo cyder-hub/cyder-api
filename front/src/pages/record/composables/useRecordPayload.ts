@@ -20,7 +20,6 @@ export type ArtifactContentErrorKind =
   | "missing"
   | "corrupt"
   | "storage-unavailable"
-  | "streaming-unavailable"
   | "evidence-inconsistent"
   | "content";
 
@@ -71,6 +70,36 @@ export const PATH_KIND: Record<RequestArtifactKind, RequestArtifactPathKind> = {
 const ARTIFACT_ORDER = new Map<RequestArtifactKind, number>(
   REQUEST_ARTIFACT_KINDS.map((kind, index) => [kind, index] as const),
 );
+const CAPTURE_OUTCOMES = new Set(["COMPLETE", "PARTIAL", "FAILED"]);
+const PARTIAL_REASONS = new Set([
+  "EXECUTION_INTERRUPTED",
+  "CLIENT_CANCELLED",
+  "TIMEOUT",
+  "BODY_LIMIT_EXCEEDED",
+  "CAPTURE_CAPACITY_EXHAUSTED",
+  "CAPTURE_STORAGE_INTERRUPTED",
+  "SHUTDOWN_INTERRUPTED",
+]);
+const FAILURE_CODES = new Set([
+  "BODY_READ_FAILED",
+  "BODY_DECODE_FAILED",
+  "BODY_LIMIT_EXCEEDED",
+  "BODY_BUILD_FAILED",
+  "ITEM_CAPACITY_EXHAUSTED",
+  "BYTE_CAPACITY_EXHAUSTED",
+  "DISK_RESERVE_EXHAUSTED",
+  "WRITER_UNAVAILABLE",
+  "COMPRESSION_FAILED",
+  "OBJECT_WRITE_FAILED",
+  "OBJECT_FINALIZE_FAILED",
+  "OBJECT_CONFLICT",
+  "COMPLETION_TIMEOUT",
+  "SHUTDOWN_INTERRUPTED",
+]);
+const CONTENT_TYPES = new Set(["JSON", "TEXT", "BINARY", "UNKNOWN"]);
+const CONTENT_ENCODINGS = new Set(["IDENTITY", "GZIP", "OTHER"]);
+const OBJECT_STATES = new Set(["PRESENT", "NOT_CREATED", "MISSING", "CORRUPT"]);
+const SHA256 = /^[0-9a-f]{64}$/;
 
 const createContentState = (): RequestArtifactContentState =>
   reactive({
@@ -95,7 +124,7 @@ export function canPreviewArtifact(
 ): boolean {
   return Boolean(
     artifact &&
-      artifact.capture_outcome === "COMPLETE" &&
+      artifact.capture_outcome !== "FAILED" &&
       artifact.object_state === "PRESENT" &&
       artifact.content_encoding === "IDENTITY" &&
       artifact.original_size_bytes != null &&
@@ -109,7 +138,7 @@ export function canDownloadArtifact(
 ): boolean {
   return Boolean(
     artifact &&
-      artifact.capture_outcome === "COMPLETE" &&
+      artifact.capture_outcome !== "FAILED" &&
       artifact.object_state === "PRESENT",
   );
 }
@@ -241,7 +270,7 @@ export function validateArtifactList(
         value.downstream_http_status != null &&
         statusIsValid;
   if (
-    value.artifact_schema_version !== 2 ||
+    value.artifact_schema_version !== 3 ||
     value.request_id !== requestId ||
     value.artifacts.length > REQUEST_ARTIFACT_KINDS.length ||
     !actualFactsAreValid
@@ -269,10 +298,72 @@ export function validateArtifactList(
   ) {
     throw new Error("request Artifact metadata is not canonically ordered");
   }
+  if (value.artifacts.some((artifact) => !artifactContractIsValid(artifact))) {
+    throw new Error("request Artifact metadata contains an invalid v3 manifest");
+  }
   return {
     ...value,
     artifacts: [...value.artifacts],
   };
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function isNullableNonNegativeInteger(value: unknown): boolean {
+  return value == null || isNonNegativeInteger(value);
+}
+
+function artifactContractIsValid(artifact: RequestArtifactMetadata): boolean {
+  if (
+    !CAPTURE_OUTCOMES.has(artifact.capture_outcome) ||
+    artifact.body_representation !== "EXACT_APPLICATION_BODY_V1" ||
+    !CONTENT_TYPES.has(artifact.content_type) ||
+    !CONTENT_ENCODINGS.has(artifact.content_encoding) ||
+    !OBJECT_STATES.has(artifact.object_state) ||
+    !isNonNegativeInteger(artifact.captured_at) ||
+    !isNonNegativeInteger(artifact.object_state_updated_at) ||
+    !isNullableNonNegativeInteger(artifact.last_verified_at)
+  ) {
+    return false;
+  }
+
+  if (artifact.capture_outcome === "FAILED") {
+    return (
+      artifact.partial_reason == null &&
+      artifact.failure_code != null &&
+      FAILURE_CODES.has(artifact.failure_code) &&
+      artifact.storage_format == null &&
+      isNullableNonNegativeInteger(artifact.original_size_bytes) &&
+      artifact.stored_size_bytes == null &&
+      artifact.content_sha256 == null &&
+      artifact.object_sha256 == null &&
+      artifact.storage_backend == null &&
+      artifact.object_state === "NOT_CREATED" &&
+      artifact.last_verified_at == null
+    );
+  }
+
+  const outcomeFieldsAreValid =
+    artifact.capture_outcome === "COMPLETE"
+      ? artifact.partial_reason == null
+      : artifact.partial_reason != null &&
+        PARTIAL_REASONS.has(artifact.partial_reason);
+  return (
+    outcomeFieldsAreValid &&
+    artifact.failure_code == null &&
+    artifact.storage_format === "GZIP_V1" &&
+    isNonNegativeInteger(artifact.original_size_bytes) &&
+    isNonNegativeInteger(artifact.stored_size_bytes) &&
+    artifact.stored_size_bytes > 0 &&
+    artifact.content_sha256 != null &&
+    SHA256.test(artifact.content_sha256) &&
+    artifact.object_sha256 != null &&
+    SHA256.test(artifact.object_sha256) &&
+    artifact.storage_backend === "LOCAL" &&
+    artifact.object_state !== "NOT_CREATED"
+  );
 }
 
 export function artifactContentErrorPresentation(
@@ -304,11 +395,6 @@ export function artifactContentErrorPresentation(
       return {
         kind: "storage-unavailable",
         message: translate("recordPage.payload.errors.storageUnavailable"),
-      };
-    case 1310:
-      return {
-        kind: "streaming-unavailable",
-        message: translate("recordPage.payload.errors.streamingUnavailable"),
       };
     case 1311:
       return {

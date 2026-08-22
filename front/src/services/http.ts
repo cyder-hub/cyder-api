@@ -13,6 +13,7 @@ import {
 import {
   applyManagerAuthBrowserHeaders,
   createHttpAuthRefreshHandler,
+  createProtectedManagerRequestRecovery,
   createProtectedManagerRequestGate,
   type HttpAuthRefreshDependencies,
   type HttpAuthRefreshError,
@@ -49,10 +50,15 @@ const authHttpDependencies = {
     apiClient(originalRequest),
 } satisfies HttpAuthRefreshDependencies;
 
-const gateProtectedManagerRequest = createProtectedManagerRequestGate(
+export const gateProtectedManagerRequest = createProtectedManagerRequestGate(
   authHttpDependencies,
 );
-const handleAuthRefresh = createHttpAuthRefreshHandler(authHttpDependencies);
+export const recoverProtectedManagerRequest =
+  createProtectedManagerRequestRecovery(authHttpDependencies);
+const handleAuthRefresh = createHttpAuthRefreshHandler(
+  authHttpDependencies,
+  recoverProtectedManagerRequest,
+);
 
 apiClient.interceptors.request.use(
   async (config) => {

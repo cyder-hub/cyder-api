@@ -580,6 +580,7 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_r46_executable_evidence(&evidence)?;
     validate_r47_executable_evidence(&evidence)?;
     validate_r48_executable_evidence(&evidence)?;
+    validate_r49_executable_evidence(&evidence)?;
     validate_downstream_error_contracts(&matrix.downstream_error_contracts, &evidence)?;
     validate_transform_runtime_contract(&matrix.transform_runtime_contract, &evidence)?;
     validate_upstream_source_contract(&matrix.upstream_source_contract, &evidence)?;
@@ -1582,6 +1583,51 @@ fn validate_r48_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Resu
         if item.kind != EvidenceKind::Test || item.reference != reference {
             return Err(format!(
                 "R4.8 evidence '{id}' must reference stable automated test '{reference}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const REQUIRED_R49_EXECUTABLE_EVIDENCE: [(&str, &str); 7] = [
+    (
+        "r4-9-worker-transport-resource",
+        "node --test front/tests/auth-boundary.test.mjs front/tests/manager-artifact-transport.test.mjs front/tests/record-payload-analysis-worker.test.mjs",
+    ),
+    (
+        "r4-9-json-analysis",
+        "node --test front/tests/record-payload-analysis-json.test.mjs",
+    ),
+    (
+        "r4-9-search-analysis",
+        "node --test front/tests/record-payload-analysis-search.test.mjs",
+    ),
+    (
+        "r4-9-sse-analysis",
+        "node --test front/tests/record-payload-analysis-sse.test.mjs",
+    ),
+    (
+        "r4-9-state-workbench",
+        "node --test front/tests/record-payload-analysis-state.test.mjs front/tests/record-payload-workbench.test.mjs front/tests/record-payload.test.mjs",
+    ),
+    (
+        "r4-9-output-boundary",
+        "node --test front/tests/record-payload-output.test.mjs",
+    ),
+    (
+        "r4-9-worker-security",
+        "node --test front/tests/record-payload-worker-asset.test.mjs front/tests/web-security-build.test.mjs",
+    ),
+];
+
+fn validate_r49_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Result<(), String> {
+    for (id, reference) in REQUIRED_R49_EXECUTABLE_EVIDENCE {
+        let item = evidence
+            .get(id)
+            .ok_or_else(|| format!("R4.9 requires executable evidence '{id}'"))?;
+        if item.kind != EvidenceKind::Test || item.reference != reference {
+            return Err(format!(
+                "R4.9 evidence '{id}' must reference stable automated test '{reference}'"
             ));
         }
     }
@@ -4243,6 +4289,32 @@ mod tests {
         assert!(validate_matrix(&matrix).unwrap_err().contains(
             "R4.7 evidence 'r4-7-record-payload-workbench' must reference stable automated test"
         ));
+    }
+
+    #[test]
+    fn r49_missing_or_renamed_executable_evidence_is_rejected() {
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .retain(|item| item.id != "r4-9-worker-transport-resource");
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("R4.9 requires executable evidence 'r4-9-worker-transport-resource'")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .iter_mut()
+            .find(|item| item.id == "r4-9-output-boundary")
+            .expect("R4.9 output evidence")
+            .reference = "manual-only".to_string();
+        assert!(
+            validate_matrix(&matrix).unwrap_err().contains(
+                "R4.9 evidence 'r4-9-output-boundary' must reference stable automated test"
+            )
+        );
     }
 
     #[test]

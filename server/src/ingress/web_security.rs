@@ -9,7 +9,7 @@ use axum::{
     response::Response,
 };
 
-pub const MANAGER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; base-uri 'none'; connect-src 'self'; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; img-src 'self' data:; manifest-src 'self'; media-src 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; worker-src 'none'";
+pub const MANAGER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; base-uri 'none'; connect-src 'self'; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; img-src 'self' data:; manifest-src 'self'; media-src 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; worker-src 'self'";
 
 pub const MANAGER_PERMISSIONS_POLICY: &str =
     "camera=(), microphone=(), geolocation=(), payment=(), usb=()";
@@ -100,6 +100,20 @@ fn manager_route_suffix<'a>(path: &'a str, route: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_csp_allows_only_same_origin_workers() {
+        let worker_directives = MANAGER_CONTENT_SECURITY_POLICY
+            .split(';')
+            .map(str::trim)
+            .filter(|directive| directive.starts_with("worker-src"))
+            .collect::<Vec<_>>();
+
+        assert_eq!(worker_directives, vec!["worker-src 'self'"]);
+        assert!(!MANAGER_CONTENT_SECURITY_POLICY.contains("blob:"));
+        assert!(!MANAGER_CONTENT_SECURITY_POLICY.contains("worker-src data:"));
+        assert!(!MANAGER_CONTENT_SECURITY_POLICY.contains("unsafe-eval"));
+    }
 
     #[test]
     fn manager_web_security_cache_classifier_is_status_and_content_type_aware() {

@@ -409,6 +409,9 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Check frontend web security
+        run: npm run security:check
+
   docker-smoke:
     needs: detect-changes
     if: needs.detect-changes.outputs.run_docker_smoke == 'true'

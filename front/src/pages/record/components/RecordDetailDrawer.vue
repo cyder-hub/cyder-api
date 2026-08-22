@@ -5,7 +5,7 @@
     @update:open="handleOpenChange"
   >
     <DrawerContent
-      class="flex h-[calc(100dvh-0.5rem)] max-h-[calc(100dvh-0.5rem)] flex-col p-0 outline-none data-[vaul-drawer-direction=right]:h-full"
+      class="flex h-[calc(100dvh-0.5rem)] max-h-[calc(100dvh-0.5rem)] flex-col p-0 outline-none data-[vaul-drawer-direction=right]:h-full data-[vaul-drawer-direction=right]:w-[92vw] data-[vaul-drawer-direction=right]:max-w-[96rem] data-[vaul-drawer-direction=right]:sm:w-[92vw] data-[vaul-drawer-direction=right]:md:w-[92vw] data-[vaul-drawer-direction=right]:lg:w-[92vw] data-[vaul-drawer-direction=right]:xl:w-[92vw] data-[vaul-drawer-direction=right]:2xl:w-[92vw]"
     >
       <DrawerHeader class="flex-none border-b border-gray-100 px-4 py-4 text-left sm:px-6">
         <div class="flex items-start justify-between gap-3">
@@ -89,22 +89,33 @@
         </TabsContent>
         <TabsContent value="payload" class="overflow-y-auto" tabindex="0">
           <RecordPayloadPanel
-            :operation="record?.request.operation ?? null"
-            :actual-response-mode="record?.outcome.actual_response_mode ?? null"
-            :downstream-http-status="record?.outcome.downstream_http_status ?? null"
+            :record="record"
             :detail-loading="detailLoading"
             :detail-error="detailError"
             :metadata-loading="payloadMetadataLoading"
             :metadata-error="payloadMetadataError"
             :metadata-loaded="payloadMetadataLoaded"
             :metadata="payloadMetadata"
-            :content-states="payloadContentStates"
+            :active-stage="payloadStage"
+            :active-mode="payloadMode"
+            :inputs="payloadInputs"
+            :analysis-active="payloadAnalysisActive"
+            :analysis-progress="payloadAnalysisProgress"
+            :analysis-outcome="payloadAnalysisOutcome"
+            :analysis-build-error="payloadAnalysisBuildError"
+            :result-slot="payloadResultSlot"
+            :output-download-active="payloadOutputDownloadActive"
+            :output-error="payloadOutputError"
+            :export-error="payloadExportError"
             @retry-detail="$emit('retry-detail')"
             @retry-metadata="$emit('retry-payload-metadata')"
-            @retry-content="$emit('retry-payload-content', $event)"
-            @preview="$emit('preview-payload', $event)"
-            @download="$emit('download-payload', $event)"
-            @cancel="$emit('cancel-payload', $event)"
+            @update-stage="$emit('update-payload-stage', $event)"
+            @update-mode="$emit('update-payload-mode', $event)"
+            @update-input="(key, value) => $emit('update-payload-input', key, value)"
+            @run-analysis="$emit('run-payload-analysis')"
+            @cancel-analysis="$emit('cancel-payload-analysis')"
+            @download-artifact="$emit('download-payload-artifact')"
+            @export-result="$emit('export-payload-result')"
           />
         </TabsContent>
       </Tabs>
@@ -138,7 +149,6 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import type {
-  RequestArtifactKind,
   RequestArtifactList,
   RequestDiagnosticTimeline,
   RequestRecordDetail,
@@ -154,7 +164,17 @@ import RecordPatchPanel from "./RecordPatchPanel.vue";
 import RecordPayloadPanel from "./RecordPayloadPanel.vue";
 import RecordTimelinePanel from "./RecordTimelinePanel.vue";
 import RecordTransformPanel from "./RecordTransformPanel.vue";
-import type { RequestArtifactContentState } from "../composables/useRecordPayload";
+import type {
+  PayloadAnalysisBuildError,
+  PayloadAnalysisResultSlot,
+  PayloadWorkbenchInputs,
+} from "../composables/useRecordPayloadAnalysis";
+import type { PayloadRouteStage } from "../composables/useRecordQuery";
+import type {
+  PayloadAnalysisMode,
+  PayloadAnalysisProgressMessage,
+} from "../payload-analysis/contracts";
+import type { PayloadAnalysisActionOutcome } from "../payload-analysis/workerClient";
 
 const props = defineProps<{
   open: boolean;
@@ -170,7 +190,20 @@ const props = defineProps<{
   payloadMetadataError: string | null;
   payloadMetadataLoaded: boolean;
   payloadMetadata: RequestArtifactList | null;
-  payloadContentStates: Record<RequestArtifactKind, RequestArtifactContentState>;
+  payloadStage: PayloadRouteStage;
+  payloadMode: PayloadAnalysisMode;
+  payloadInputs: PayloadWorkbenchInputs;
+  payloadAnalysisActive: {
+    startedAtMs: number;
+    artifactIdentities: Array<{ originalSizeBytes: number | null }>;
+  } | null;
+  payloadAnalysisProgress: PayloadAnalysisProgressMessage | null;
+  payloadAnalysisOutcome: PayloadAnalysisActionOutcome | null;
+  payloadAnalysisBuildError: PayloadAnalysisBuildError | null;
+  payloadResultSlot: PayloadAnalysisResultSlot | null;
+  payloadOutputDownloadActive: boolean;
+  payloadOutputError: string | null;
+  payloadExportError: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -179,10 +212,13 @@ const emit = defineEmits<{
   "retry-detail": [];
   "retry-diagnostics": [];
   "retry-payload-metadata": [];
-  "retry-payload-content": [kind: RequestArtifactKind];
-  "preview-payload": [kind: RequestArtifactKind];
-  "download-payload": [kind: RequestArtifactKind];
-  "cancel-payload": [kind: RequestArtifactKind];
+  "update-payload-stage": [stage: PayloadRouteStage];
+  "update-payload-mode": [mode: PayloadAnalysisMode];
+  "update-payload-input": [key: keyof PayloadWorkbenchInputs, value: string];
+  "run-payload-analysis": [];
+  "cancel-payload-analysis": [];
+  "download-payload-artifact": [];
+  "export-payload-result": [];
 }>();
 
 const { t } = useI18n();

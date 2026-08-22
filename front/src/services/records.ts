@@ -10,6 +10,11 @@ import type {
   RequestRecordListParams,
 } from "./types";
 
+export {
+  downloadManagerArtifact,
+  readManagerArtifact,
+} from "./managerArtifactRuntime";
+
 export function getRequestRecordList(
   params: RequestRecordListParams,
 ): Promise<RequestRecordListPage> {

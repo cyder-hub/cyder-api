@@ -46,26 +46,41 @@
       :payload-metadata-error="payload.metadataError.value"
       :payload-metadata-loaded="payload.metadataLoaded.value"
       :payload-metadata="payload.metadata.value"
-      :payload-content-states="payload.contentStates"
+      :payload-stage="activePayloadStage"
+      :payload-mode="activePayloadMode"
+      :payload-inputs="payloadAnalysis.inputs"
+      :payload-analysis-active="payloadAnalysis.active.value"
+      :payload-analysis-progress="payloadAnalysis.progress.value"
+      :payload-analysis-outcome="payloadAnalysis.lastOutcome.value"
+      :payload-analysis-build-error="payloadAnalysis.buildError.value"
+      :payload-result-slot="activePayloadResult"
+      :payload-output-download-active="payloadOutput.activeDownload.value !== null"
+      :payload-output-error="payloadOutput.downloadError.value"
+      :payload-export-error="payloadOutput.exportError.value"
       @close="closeRecord"
       @update-tab="changeRecordTab"
       @retry-detail="detail.retry"
       @retry-diagnostics="diagnostics.retry"
       @retry-payload-metadata="payload.retryMetadata"
-      @retry-payload-content="payload.retryContent"
-      @preview-payload="payload.previewArtifact"
-      @download-payload="payload.downloadArtifact"
-      @cancel-payload="payload.cancelContent"
+      @update-payload-stage="changePayloadStage"
+      @update-payload-mode="changePayloadMode"
+      @update-payload-input="updatePayloadInput"
+      @run-payload-analysis="runPayloadAnalysis"
+      @cancel-payload-analysis="payloadAnalysis.cancel('user')"
+      @download-payload-artifact="downloadPayloadArtifact"
+      @export-payload-result="exportPayloadResult"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
 import * as recordService from "@/services/records";
+import { downloadManagerArtifact } from "@/services/managerArtifactRuntime";
+import { useAuthStore } from "@/store/authStore";
 import RecordDetailDrawer from "./components/RecordDetailDrawer.vue";
 import RecordFilters from "./components/RecordFilters.vue";
 import RecordTable from "./components/RecordTable.vue";
@@ -74,27 +89,46 @@ import { useRecordDiagnostics } from "./composables/useRecordDiagnostics";
 import { useRecordList } from "./composables/useRecordList";
 import { useRecordPayload } from "./composables/useRecordPayload";
 import {
+  useRecordPayloadAnalysis,
+  type PayloadWorkbenchInputs,
+} from "./composables/useRecordPayloadAnalysis";
+import { useRecordPayloadOutput } from "./composables/useRecordPayloadOutput";
+import { createBrowserPayloadAnalysisWorkerClient } from "./payload-analysis/runtime";
+import { saveBrowserBlob } from "./payload-analysis/output";
+import {
+  PAYLOAD_STAGE_DEFINITIONS,
+  payloadArtifactFor,
+} from "./payload-analysis/workbench";
+import {
+  DEFAULT_PAYLOAD_ROUTE_MODE,
+  DEFAULT_PAYLOAD_ROUTE_STAGE,
   DEFAULT_RECORD_LIMIT,
   DEFAULT_RECORD_FILTERS,
   buildClosedRecordQuery,
   buildOpenRecordLocation,
+  buildPayloadAnalysisQuery,
   buildRecordTabQuery,
   mergeRecordFiltersIntoQuery,
   parseRecordRouteState,
   recordListRouteMatches,
   recordTabRequiresDiagnostics,
+  type PayloadRouteStage,
   type RecordTab,
 } from "./composables/useRecordQuery";
+import type { PayloadAnalysisMode } from "./payload-analysis/contracts";
 import type { RecordFilters as RecordFilterState } from "./types";
 
 const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const authStore = useAuthStore();
 const listScrollElement = ref<HTMLElement | null>(null);
 const filterPanelOpen = ref(false);
 const advancedFiltersOpen = ref(false);
 const selectedRequestId = ref("");
 const activeRecordTab = ref<RecordTab>("overview");
+const activePayloadStage = ref<PayloadRouteStage>(DEFAULT_PAYLOAD_ROUTE_STAGE);
+const activePayloadMode = ref<PayloadAnalysisMode>(DEFAULT_PAYLOAD_ROUTE_MODE);
 const ready = ref(false);
 const draftFilters = reactive<RecordFilterState>({ ...DEFAULT_RECORD_FILTERS });
 
@@ -113,6 +147,34 @@ const {
 const detail = useRecordDetail(t, recordService);
 const diagnostics = useRecordDiagnostics(t, recordService);
 const payload = useRecordPayload(t, recordService);
+const payloadAnalysis = useRecordPayloadAnalysis({
+  createClient: (onProgress) =>
+    createBrowserPayloadAnalysisWorkerClient(onProgress),
+  refreshMetadata: payload.retryMetadata,
+});
+const payloadOutput = useRecordPayloadOutput({
+  downloadArtifact: downloadManagerArtifact,
+  saveBlob: saveBrowserBlob,
+  refreshMetadata: payload.retryMetadata,
+});
+const activePayloadResult = computed(
+  () =>
+    payloadAnalysis.resultFor({
+      mode: activePayloadMode.value,
+      stage: activePayloadStage.value,
+      metadata: payload.metadata.value,
+      record: detail.record.value,
+    }),
+);
+
+const changePayloadContext = (
+  reason: "superseded" | "tab-exit",
+): void => {
+  payloadAnalysis.cancel(reason);
+  payloadAnalysis.clearTransientStatus();
+  payloadOutput.cancelDownload();
+  payloadOutput.clearErrors();
+};
 
 const restoreScroll = async () => {
   await nextTick();
@@ -127,10 +189,19 @@ const rememberScroll = () => {
 
 const normalizeInvalidTab = async () => {
   const parsed = parseRecordRouteState(route.query);
-  if (!parsed.invalidRecordTab) return;
+  if (!parsed.invalidRecordTab && !parsed.invalidPayloadParams) return;
   const query: LocationQueryRaw = { ...route.query };
-  if (parsed.selectedRequestId) query.record_tab = "overview";
-  else delete query.record_tab;
+  if (parsed.selectedRequestId) {
+    if (parsed.invalidRecordTab) query.record_tab = "overview";
+    if (parsed.invalidPayloadParams) {
+      query.payload_stage = DEFAULT_PAYLOAD_ROUTE_STAGE;
+      query.payload_mode = DEFAULT_PAYLOAD_ROUTE_MODE;
+    }
+  } else {
+    delete query.record_tab;
+    delete query.payload_stage;
+    delete query.payload_mode;
+  }
   await router.replace({ query });
 };
 
@@ -138,19 +209,37 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
   const parsed = parseRecordRouteState(route.query);
   Object.assign(draftFilters, parsed.filters);
   const previousRequestId = selectedRequestId.value;
+  const previousTab = activeRecordTab.value;
+  const previousPayloadStage = activePayloadStage.value;
+  const previousPayloadMode = activePayloadMode.value;
   selectedRequestId.value = parsed.selectedRequestId;
   activeRecordTab.value = parsed.recordTab;
+  activePayloadStage.value = parsed.payloadStage;
+  activePayloadMode.value = parsed.payloadMode;
   let detailRequest: Promise<void> | undefined;
   let diagnosticsRequest: Promise<void> | undefined;
   if (parsed.selectedRequestId && parsed.selectedRequestId !== previousRequestId) {
     diagnostics.reset();
     payload.reset();
+    payloadOutput.reset();
+    payloadAnalysis.beginRequest(parsed.selectedRequestId);
     detailRequest = detail.load(parsed.selectedRequestId);
   } else if (!parsed.selectedRequestId && previousRequestId) {
     detail.reset();
     diagnostics.reset();
     payload.reset();
+    payloadOutput.reset();
+    payloadAnalysis.reset("drawer-close");
     await restoreScroll();
+  } else if (parsed.selectedRequestId) {
+    if (previousTab === "payload" && parsed.recordTab !== "payload") {
+      changePayloadContext("tab-exit");
+    } else if (
+      previousPayloadStage !== parsed.payloadStage ||
+      previousPayloadMode !== parsed.payloadMode
+    ) {
+      changePayloadContext("superseded");
+    }
   }
   if (
     parsed.selectedRequestId &&
@@ -202,6 +291,8 @@ const openRecord = async (requestId: string) => {
 const closeRecord = async () => {
   diagnostics.reset();
   payload.reset();
+  payloadOutput.reset();
+  payloadAnalysis.reset("drawer-close");
   const historyState = (globalThis.history?.state || {}) as Record<string, unknown>;
   if (historyState.requestRecordDrawerFromList === true) {
     router.back();
@@ -216,6 +307,64 @@ const changeRecordTab = async (tab: RecordTab) => {
   await router.replace({ query: buildRecordTabQuery(route.query, tab) });
 };
 
+const changePayloadStage = async (stage: PayloadRouteStage) => {
+  if (stage === activePayloadStage.value) return;
+  await router.replace({
+    query: buildPayloadAnalysisQuery(route.query, stage, activePayloadMode.value),
+  });
+};
+
+const changePayloadMode = async (mode: PayloadAnalysisMode) => {
+  if (mode === activePayloadMode.value) return;
+  const stage =
+    mode === "events" &&
+    activePayloadStage.value !== "upstream_response" &&
+    activePayloadStage.value !== "downstream_response"
+      ? "upstream_response"
+      : activePayloadStage.value;
+  await router.replace({
+    query: buildPayloadAnalysisQuery(route.query, stage, mode),
+  });
+};
+
+const updatePayloadInput = (key: keyof PayloadWorkbenchInputs, value: string) => {
+  if (payloadAnalysis.inputs[key] === value) return;
+  changePayloadContext("superseded");
+  Object.assign(payloadAnalysis.inputs, { [key]: value });
+};
+
+const runPayloadAnalysis = () => {
+  payloadOutput.cancelDownload();
+  payloadOutput.clearErrors();
+  return payloadAnalysis.run({
+    mode: activePayloadMode.value,
+    stage: activePayloadStage.value,
+    metadata: payload.metadata.value,
+    record: detail.record.value,
+  });
+};
+
+const selectedPayloadArtifact = () => {
+  const kind = PAYLOAD_STAGE_DEFINITIONS.find(
+    (entry) => entry.route === activePayloadStage.value,
+  )!.kind;
+  return payloadArtifactFor(payload.metadata.value, kind);
+};
+
+const downloadPayloadArtifact = () => {
+  const artifact = selectedPayloadArtifact();
+  if (!artifact || !selectedRequestId.value) return;
+  payloadAnalysis.cancel("superseded");
+  return payloadOutput.download(selectedRequestId.value, artifact);
+};
+
+const exportPayloadResult = () => {
+  const slot = activePayloadResult.value;
+  const metadata = payload.metadata.value;
+  if (!slot || !metadata) return false;
+  return payloadOutput.exportResult(slot, metadata);
+};
+
 const retryList = () => {
   const parsed = parseRecordRouteState(route.query);
   return loadFirst(parsed.filters, parsed.cursor, parsed.limit);
@@ -227,6 +376,24 @@ watch(
     if (!ready.value) return;
     await normalizeInvalidTab();
     await applyRouteState();
+  },
+);
+
+watch(
+  () => payload.metadata.value,
+  (metadata) => {
+    if (metadata) payloadAnalysis.reconcileMetadata(metadata);
+  },
+);
+
+watch(
+  () => authStore.lifecycle,
+  (lifecycle) => {
+    if (lifecycle === "anonymous") {
+      payloadAnalysis.reset("auth-revoked");
+      payload.reset();
+      payloadOutput.reset();
+    }
   },
 );
 
@@ -250,5 +417,9 @@ onMounted(async () => {
   await restoreScroll();
 });
 
-onBeforeUnmount(payload.reset);
+onBeforeUnmount(() => {
+  payload.reset();
+  payloadAnalysis.dispose();
+  payloadOutput.dispose();
+});
 </script>

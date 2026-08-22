@@ -235,7 +235,27 @@ export function createProtectedManagerRequestGate(
 
 export function createHttpAuthRefreshHandler(
   deps: HttpAuthRefreshDependencies,
+  recoverProtectedRequest = createProtectedManagerRequestRecovery(deps),
 ) {
+  return async function handleHttpAuthRefresh(
+    error: HttpAuthRefreshError,
+  ): Promise<unknown> {
+    const originalRequest = error.config;
+    await recoverProtectedRequest(error);
+    return deps.retryRequest(originalRequest!);
+  };
+}
+
+export type ProtectedManagerRequestRecovery = (
+  error: HttpAuthRefreshError,
+) => Promise<string>;
+
+export function createProtectedManagerRequestRecovery(
+  deps: Pick<
+    HttpAuthRefreshDependencies,
+    "recoverAccess" | "revokeSession"
+  >,
+): ProtectedManagerRequestRecovery {
   let recoveryPromise: Promise<string> | null = null;
 
   const invalidateSession = (): void => {
@@ -250,9 +270,9 @@ export function createHttpAuthRefreshHandler(
     return recoveryPromise;
   };
 
-  return async function handleHttpAuthRefresh(
+  return async function recoverProtectedManagerRequest(
     error: HttpAuthRefreshError,
-  ): Promise<unknown> {
+  ): Promise<string> {
     const originalRequest = error.config;
     const decodedError = await hydrateBoundedManagerError(error);
     const code = decodedError?.code ?? authErrorCode(error);
@@ -273,7 +293,7 @@ export function createHttpAuthRefreshHandler(
     try {
       const token = await sharedRecovery();
       setAuthorizationHeader(originalRequest, token);
-      return deps.retryRequest(originalRequest);
+      return token;
     } catch (recoveryError) {
       if ([1441, 1444].includes(authErrorCode(recoveryError) ?? -1)) {
         invalidateSession();

@@ -8,8 +8,11 @@ import { useRecordList } from "../src/pages/record/composables/useRecordList.ts"
 import { createRecordDrawerCloseGate } from "../src/pages/record/composables/recordDrawer.ts";
 import {
   DEFAULT_RECORD_FILTERS,
+  DEFAULT_PAYLOAD_ROUTE_MODE,
+  DEFAULT_PAYLOAD_ROUTE_STAGE,
   buildClosedRecordQuery,
   buildOpenRecordLocation,
+  buildPayloadAnalysisQuery,
   buildRecordListParams,
   buildRecordTabQuery,
   mergeRecordFiltersIntoQuery,
@@ -107,7 +110,12 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
   );
   assert.deepEqual(
     buildRecordTabQuery(open.query, "payload"),
-    { ...open.query, record_tab: "payload" },
+    {
+      ...open.query,
+      record_tab: "payload",
+      payload_stage: DEFAULT_PAYLOAD_ROUTE_STAGE,
+      payload_mode: DEFAULT_PAYLOAD_ROUTE_MODE,
+    },
   );
   assert.deepEqual(buildRecordTabQuery(query, "patch"), query);
   assert.equal(recordTabRequiresDiagnostics("overview"), false);
@@ -115,6 +123,68 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
   assert.equal(recordTabRequiresDiagnostics("patch"), true);
   assert.equal(recordTabRequiresDiagnostics("transform"), true);
   assert.equal(recordTabRequiresDiagnostics("payload"), false);
+});
+
+test("payload route state is fixed, normalized, retained across tabs, and cleared at lifecycle boundaries", () => {
+  const requestId = "018f0f55-2222-7222-8222-222222222222";
+  const deepLink = parseRecordRouteState({
+    request_id: requestId,
+    record_tab: "payload",
+    payload_stage: "upstream_response",
+    payload_mode: "events",
+  });
+  assert.equal(deepLink.payloadStage, "upstream_response");
+  assert.equal(deepLink.payloadMode, "events");
+  assert.equal(deepLink.invalidPayloadParams, false);
+
+  const invalid = parseRecordRouteState({
+    request_id: requestId,
+    record_tab: "payload",
+    payload_stage: "UPSTREAM_RESPONSE",
+    payload_mode: "raw",
+  });
+  assert.equal(invalid.payloadStage, DEFAULT_PAYLOAD_ROUTE_STAGE);
+  assert.equal(invalid.payloadMode, DEFAULT_PAYLOAD_ROUTE_MODE);
+  assert.equal(invalid.invalidPayloadParams, true);
+  assert.equal(
+    parseRecordRouteState({ payload_stage: "upstream_request" })
+      .invalidPayloadParams,
+    true,
+  );
+
+  const payloadQuery = buildPayloadAnalysisQuery(
+    {
+      request_id: requestId,
+      record_tab: "payload",
+      status: "ERROR",
+    },
+    "downstream_response",
+    "search",
+  );
+  assert.deepEqual(payloadQuery, {
+    request_id: requestId,
+    record_tab: "payload",
+    status: "ERROR",
+    payload_stage: "downstream_response",
+    payload_mode: "search",
+  });
+  assert.deepEqual(buildRecordTabQuery(payloadQuery, "overview"), {
+    ...payloadQuery,
+    record_tab: "overview",
+  });
+  assert.deepEqual(buildRecordTabQuery(payloadQuery, "payload"), payloadQuery);
+
+  const opened = buildOpenRecordLocation(
+    {
+      status: "ERROR",
+      payload_stage: "upstream_request",
+      payload_mode: "compare",
+    },
+    requestId,
+  );
+  assert.equal("payload_stage" in opened.query, false);
+  assert.equal("payload_mode" in opened.query, false);
+  assert.deepEqual(buildClosedRecordQuery(payloadQuery), { status: "ERROR" });
 });
 
 test("filter application resets cursor while preserving unrelated route state", () => {
@@ -296,13 +366,9 @@ test("Record page implements push/back/replace restoration and the responsive fi
   assert.match(drawer, /:detail-error="detailError"/);
   assert.match(drawer, /@retry-detail="\$emit\('retry-detail'\)"/);
   assert.match(drawer, /overflow-x-auto/);
-  assert.match(payload, /grid grid-cols-1 gap-4 lg:grid-cols-2/);
-  assert.match(payload, /recordPage\.payload\.pairs\.request\.title/);
-  assert.match(payload, /recordPage\.payload\.pairs\.response\.title/);
-  assert.match(payload, /compareCompleteArtifactPair/);
-  assert.match(payload, /actualModeLabel/);
-  assert.match(payload, /canPreviewArtifact/);
-  assert.match(payload, /canDownloadArtifact/);
+  assert.match(payload, /PayloadStageMatrix/);
+  assert.match(payload, /PayloadAnalysisWorkbench/);
+  assert.match(payload, /captureAxis[\s\S]*readAxis[\s\S]*analysisAxis/);
   assert.doesNotMatch(payload, /<a\b/i);
   assert.match(overview, /sectionProps\.fields\.map\(\(detailField\) =>/);
   assert.doesNotMatch(overview, /\(\) =>\s*sectionProps\.fields\?\.map/);

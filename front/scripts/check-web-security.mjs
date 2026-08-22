@@ -34,6 +34,33 @@ function requireManagerAssetUrl(value, description, source) {
   }
 }
 
+const MODULE_WORKER_PATTERN =
+  /new\s+Worker\s*\(\s*new\s+URL\s*\(\s*(["'`])([^"'`]+)\1\s*,\s*(?:(["'`])\3\s*\+\s*)?import\.meta\.url\s*\)\s*,\s*\{[^}]*\btype\s*:\s*(["'`])module\4[^}]*\}\s*\)/g;
+
+export function moduleWorkerAssetUrls(
+  javascript,
+  source = "dist/assets/unknown.js",
+) {
+  const workerStarts = [...javascript.matchAll(/new\s+Worker\s*\(/g)].length;
+  const urls = [...javascript.matchAll(MODULE_WORKER_PATTERN)].map(
+    (match) => match[2],
+  );
+  if (urls.length !== workerStarts) {
+    throw new WebSecurityBuildError(
+      `${source}: every Worker must be a static module Worker asset`,
+    );
+  }
+  for (const url of urls) {
+    requireManagerAssetUrl(url, "module Worker URL", source);
+    if (!/^\/ai\/manager\/ui\/assets\/[A-Za-z0-9_./-]+\.js$/.test(url)) {
+      throw new WebSecurityBuildError(
+        `${source}: module Worker URL must be a fingerprinted Manager JavaScript asset`,
+      );
+    }
+  }
+  return urls;
+}
+
 export function validateBuiltHtml(html, source = "dist/index.html") {
   if (/<style\b/i.test(html)) {
     throw new WebSecurityBuildError(`${source}: inline style element is forbidden`);
@@ -90,6 +117,7 @@ export function validateBuiltJavaScript(
   if (/\bnew\s+Function\b/.test(javascript)) {
     throw new WebSecurityBuildError(`${source}: new Function is forbidden`);
   }
+  return moduleWorkerAssetUrls(javascript, source);
 }
 
 async function collectJavaScript(directory) {
@@ -123,11 +151,30 @@ export async function checkWebSecurityBuild(
   } catch {
     throw new WebSecurityBuildError("dist directory is missing or unreadable");
   }
+  const builtAssetUrls = new Set(
+    javascriptFiles.map(
+      (path) =>
+        `${MANAGER_UI_PREFIX}${relative(distDirectory, path).split("\\").join("/")}`,
+    ),
+  );
+  const workerAssetUrls = [];
   for (const path of javascriptFiles) {
-    validateBuiltJavaScript(
+    workerAssetUrls.push(...validateBuiltJavaScript(
       await readFile(path, "utf8"),
       `dist/${relative(distDirectory, path).split("\\").join("/")}`,
+    ));
+  }
+  if (workerAssetUrls.length === 0) {
+    throw new WebSecurityBuildError(
+      "dist does not contain a same-origin module Worker reference",
     );
+  }
+  for (const workerAssetUrl of workerAssetUrls) {
+    if (!builtAssetUrls.has(workerAssetUrl)) {
+      throw new WebSecurityBuildError(
+        `module Worker asset is missing: ${workerAssetUrl}`,
+      );
+    }
   }
 }
 

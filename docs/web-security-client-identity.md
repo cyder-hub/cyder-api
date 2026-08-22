@@ -57,10 +57,10 @@ X-Content-Type-Options: nosniff
 X-Frame-Options: DENY
 Referrer-Policy: no-referrer
 Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
-Content-Security-Policy: default-src 'none'; base-uri 'none'; connect-src 'self'; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; img-src 'self' data:; manifest-src 'self'; media-src 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; worker-src 'none'
+Content-Security-Policy: default-src 'none'; base-uri 'none'; connect-src 'self'; font-src 'self' data:; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; img-src 'self' data:; manifest-src 'self'; media-src 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; style-src-attr 'unsafe-inline'; worker-src 'self'
 ```
 
-`unsafe-inline` is limited to style directives for the current Vue runtime. Scripts must be same-origin external files; inline scripts and `unsafe-eval` are forbidden.
+`unsafe-inline` is limited to style directives for the current Vue runtime. Scripts must be same-origin external files; inline scripts and `unsafe-eval` are forbidden. Record Payload analysis uses a Vite-generated same-origin module Worker asset. `worker-src` does not allow `blob:`, `data:`, or cross-origin sources.
 
 Manager cache behavior is status and content aware:
 
@@ -190,7 +190,7 @@ For multiple trusted hops, each controlled proxy must append only after its inbo
 
 ## Verification and troubleshooting
 
-- Generate the frontend first, then run `npm --prefix front run security:check`.
+- Generate the frontend first, then run `npm --prefix front run security:check`. The check requires the Record Payload module Worker reference and asset, and scans that Worker chunk with the same no-`eval`/no-`new Function` rules as every other JavaScript asset.
 - A Manager CSP failure usually means the build introduced inline script/style elements, `eval`, or an asset outside `/ai/manager/ui/`; do not weaken `script-src`.
 - A 400 at a trusted proxy boundary means malformed, conflicting, unsupported, or overlong forwarding metadata. Inspect proxy configuration and stable server reason fields; do not log raw headers.
 - If every request resolves to the TCP proxy address, confirm the exact proxy CIDR is configured canonically and the server restarted.

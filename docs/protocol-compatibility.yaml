@@ -419,6 +419,34 @@ evidence:
     kind: test
     reference: "cargo run -p cyder-api --bin persistence_boundary_lint"
     summary: "Scans database/request-evidence Rust and request_artifact migration statements to prevent physical Local/S3 locators, upload IDs, or S3 credentials from entering persistence while preserving the deterministic logical object key."
+  - id: r4-9-worker-transport-resource
+    kind: test
+    reference: "node --test front/tests/auth-boundary.test.mjs front/tests/manager-artifact-transport.test.mjs front/tests/record-payload-analysis-worker.test.mjs"
+    summary: "Executes Manager auth recovery, bounded preflight and sequential application-byte reads, transferable 64 KiB chunks, realm-local 120-second Worker deadlines, cancellation, stale-generation rejection, and final reader/Worker/timer/controller resource release."
+  - id: r4-9-json-analysis
+    kind: test
+    reference: "node --test front/tests/record-payload-analysis-json.test.mjs"
+    summary: "Executes strict incremental JSON tokenization, exact scalar and duplicate-key semantics, PARTIAL evidence, same-Wire structural diff, 8/16 MiB, 100,000-node, depth-128, 2,000-diff boundaries, and terminal resource release without JSON.parse."
+  - id: r4-9-search-analysis
+    kind: test
+    reference: "node --test front/tests/record-payload-analysis-search.test.mjs"
+    summary: "Executes exact and ASCII-insensitive UTF-8 literal search across ordered readable stages with split-code-point offsets, line ranges, bounded snippets, 200-hit controlled stop, invalid UTF-8 failure, and released Worker resources."
+  - id: r4-9-sse-analysis
+    kind: test
+    reference: "node --test front/tests/record-payload-analysis-sse.test.mjs"
+    summary: "Executes the Rust-aligned incremental raw SSE record grammar, direction and field filters, independent sequence order, PARTIAL and EOF-tail evidence, parser limits, 1,000-match stop, and the absence of timing or pairing claims."
+  - id: r4-9-state-workbench
+    kind: test
+    reference: "node --test front/tests/record-payload-analysis-state.test.mjs front/tests/record-payload-workbench.test.mjs front/tests/record-payload.test.mjs"
+    summary: "Executes fixed Payload route state, evidence identity invalidation, one active action, four bounded result slots, auth/tab/Request/Drawer cleanup, four-stage eligibility, responsive workbench contracts, and Local/S3 schema-v4 parity."
+  - id: r4-9-output-boundary
+    kind: test
+    reference: "node --test front/tests/record-payload-output.test.mjs"
+    summary: "Executes the 2 MiB UTF-8 copy double gate, direct application-byte Blob filenames and URL cleanup, sensitive confirmation, and exact schema-v1 diff/search/SSE exports without raw bodies or persistence."
+  - id: r4-9-worker-security
+    kind: test
+    reference: "node --test front/tests/record-payload-worker-asset.test.mjs front/tests/web-security-build.test.mjs"
+    summary: "Pins the production analyzer to a static same-origin module Worker under worker-src self, rejects blob/data/cross-origin/eval expansion, and keeps credentials out of the Worker boundary."
   - id: r3-9-primary-source-aggregate
     kind: test
     reference: "database::provider::tests::provider_aggregate_reads_fail_closed_for_missing_or_ambiguous_source"

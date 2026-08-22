@@ -9,6 +9,7 @@ import type {
   ResponseVisibility,
   UpstreamProtocol,
 } from "@/services/types";
+import type { PayloadAnalysisMode } from "../payload-analysis/contracts.ts";
 import type { RecordFilters } from "../types";
 
 export const DEFAULT_RECORD_LIMIT = 50;
@@ -21,7 +22,26 @@ export const RECORD_TABS = [
 ] as const;
 export type RecordTab = (typeof RECORD_TABS)[number];
 
+export const PAYLOAD_ROUTE_STAGES = [
+  "downstream_request",
+  "upstream_request",
+  "upstream_response",
+  "downstream_response",
+] as const;
+export type PayloadRouteStage = (typeof PAYLOAD_ROUTE_STAGES)[number];
+export const DEFAULT_PAYLOAD_ROUTE_STAGE: PayloadRouteStage =
+  "downstream_request";
+export const PAYLOAD_ROUTE_MODES = [
+  "inspect",
+  "compare",
+  "search",
+  "events",
+] as const satisfies readonly PayloadAnalysisMode[];
+export const DEFAULT_PAYLOAD_ROUTE_MODE: PayloadAnalysisMode = "inspect";
+
 const RECORD_TAB_SET = new Set<RecordTab>(RECORD_TABS);
+const PAYLOAD_STAGE_SET = new Set<PayloadRouteStage>(PAYLOAD_ROUTE_STAGES);
+const PAYLOAD_MODE_SET = new Set<PayloadAnalysisMode>(PAYLOAD_ROUTE_MODES);
 
 export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   request_id: "",
@@ -196,6 +216,9 @@ export interface ParsedRecordRouteState {
   selectedRequestId: string;
   recordTab: RecordTab;
   invalidRecordTab: boolean;
+  payloadStage: PayloadRouteStage;
+  payloadMode: PayloadAnalysisMode;
+  invalidPayloadParams: boolean;
 }
 
 export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteState => {
@@ -205,6 +228,14 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
   const rawTab = getSingleRecordQueryValue(query.record_tab);
   const selectedRequestId = getSingleRecordQueryValue(query.request_id).trim();
   const validRecordTab = RECORD_TAB_SET.has(rawTab as RecordTab);
+  const rawPayloadStage = getSingleRecordQueryValue(query.payload_stage);
+  const rawPayloadMode = getSingleRecordQueryValue(query.payload_mode);
+  const validPayloadStage = PAYLOAD_STAGE_SET.has(
+    rawPayloadStage as PayloadRouteStage,
+  );
+  const validPayloadMode = PAYLOAD_MODE_SET.has(
+    rawPayloadMode as PayloadAnalysisMode,
+  );
 
   return {
     filters: {
@@ -249,6 +280,22 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       selectedRequestId && validRecordTab ? (rawTab as RecordTab) : "overview",
     invalidRecordTab:
       rawTab !== "" && (!selectedRequestId || !validRecordTab),
+    payloadStage:
+      selectedRequestId && validPayloadStage
+        ? (rawPayloadStage as PayloadRouteStage)
+        : DEFAULT_PAYLOAD_ROUTE_STAGE,
+    payloadMode:
+      selectedRequestId && validPayloadMode
+        ? (rawPayloadMode as PayloadAnalysisMode)
+        : DEFAULT_PAYLOAD_ROUTE_MODE,
+    invalidPayloadParams:
+      Boolean(
+        (!selectedRequestId &&
+          (rawPayloadStage !== "" || rawPayloadMode !== "")) ||
+          (selectedRequestId &&
+            ((rawPayloadStage !== "" && !validPayloadStage) ||
+              (rawPayloadMode !== "" && !validPayloadMode))),
+      ),
   };
 };
 
@@ -342,22 +389,29 @@ export const buildOpenRecordLocation = (
   current: LocationQuery,
   requestId: string,
   currentHistoryState: Record<string, unknown> = {},
-) => ({
-  query: {
+) => {
+  const query: LocationQueryRaw = {
     ...current,
     request_id: requestId,
     record_tab: "overview",
-  },
-  state: {
-    ...currentHistoryState,
-    requestRecordDrawerFromList: true,
-  },
-});
+  };
+  delete query.payload_stage;
+  delete query.payload_mode;
+  return {
+    query,
+    state: {
+      ...currentHistoryState,
+      requestRecordDrawerFromList: true,
+    },
+  };
+};
 
 export const buildClosedRecordQuery = (current: LocationQuery): LocationQueryRaw => {
   const query: LocationQueryRaw = { ...current };
   delete query.request_id;
   delete query.record_tab;
+  delete query.payload_stage;
+  delete query.payload_mode;
   return query;
 };
 
@@ -368,8 +422,35 @@ export const buildRecordTabQuery = (
   const query: LocationQueryRaw = { ...current };
   if (getSingleRecordQueryValue(current.request_id).trim()) {
     query.record_tab = tab;
+    if (tab === "payload") {
+      const parsed = parseRecordRouteState(current);
+      query.payload_stage = parsed.payloadStage;
+      query.payload_mode = parsed.payloadMode;
+    }
   } else {
     delete query.record_tab;
+    delete query.payload_stage;
+    delete query.payload_mode;
+  }
+  return query;
+};
+
+export const buildPayloadAnalysisQuery = (
+  current: LocationQuery,
+  stage: PayloadRouteStage,
+  mode: PayloadAnalysisMode,
+): LocationQueryRaw => {
+  const query: LocationQueryRaw = { ...current };
+  if (getSingleRecordQueryValue(current.request_id).trim()) {
+    query.payload_stage = PAYLOAD_STAGE_SET.has(stage)
+      ? stage
+      : DEFAULT_PAYLOAD_ROUTE_STAGE;
+    query.payload_mode = PAYLOAD_MODE_SET.has(mode)
+      ? mode
+      : DEFAULT_PAYLOAD_ROUTE_MODE;
+  } else {
+    delete query.payload_stage;
+    delete query.payload_mode;
   }
   return query;
 };

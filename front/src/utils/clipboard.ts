@@ -1,3 +1,11 @@
+export const COPY_TEXT_MAX_UTF8_BYTES = 2 * 1024 * 1024;
+
+const textEncoder = new TextEncoder();
+
+export function canCopyText(text: string): boolean {
+  return text.length > 0 && textEncoder.encode(text).byteLength <= COPY_TEXT_MAX_UTF8_BYTES;
+}
+
 function fallbackCopyWithCopyEvent(text: string): boolean {
   if (typeof document === "undefined") {
     return false;
@@ -51,23 +59,43 @@ function fallbackCopyWithTextarea(text: string): boolean {
   return copied;
 }
 
-export async function copyText(text: string): Promise<boolean> {
-  if (!text) {
+export interface CopyTextDependencies {
+  writeText?: (text: string) => Promise<void>;
+  copyWithCopyEvent: (text: string) => boolean;
+  copyWithTextarea: (text: string) => boolean;
+}
+
+function browserCopyDependencies(): CopyTextDependencies {
+  return {
+    writeText:
+      typeof navigator !== "undefined" && navigator.clipboard?.writeText
+        ? (text) => navigator.clipboard.writeText(text)
+        : undefined,
+    copyWithCopyEvent: fallbackCopyWithCopyEvent,
+    copyWithTextarea: fallbackCopyWithTextarea,
+  };
+}
+
+export async function copyText(
+  text: string,
+  dependencies: CopyTextDependencies = browserCopyDependencies(),
+): Promise<boolean> {
+  if (!canCopyText(text)) {
     return false;
   }
 
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+  if (dependencies.writeText) {
     try {
-      await navigator.clipboard.writeText(text);
+      await dependencies.writeText(text);
       return true;
     } catch {
       // Fall through to legacy copy strategies.
     }
   }
 
-  if (fallbackCopyWithCopyEvent(text)) {
+  if (dependencies.copyWithCopyEvent(text)) {
     return true;
   }
 
-  return fallbackCopyWithTextarea(text);
+  return dependencies.copyWithTextarea(text);
 }

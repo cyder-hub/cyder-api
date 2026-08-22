@@ -738,22 +738,18 @@ test("Payload UI uses the shared raw auth path, route-lazy loading, and no persi
     /tab !== "payload" \|\| !requestId \|\| !operation[\s\S]*operation === "MODELS_LIST"[\s\S]*payload\.loadMetadata/,
   );
   assert.match(page, /payload\.reset\(\)/g);
-  assert.match(page, /onBeforeUnmount\(payload\.reset\)/);
-  assert.match(panel, /lg:grid-cols-2/);
-  assert.match(panel, /DOWNSTREAM_REQUEST[\s\S]*UPSTREAM_REQUEST[\s\S]*UPSTREAM_RESPONSE[\s\S]*DOWNSTREAM_RESPONSE/);
-  assert.match(panel, /compareCompleteArtifactPair/);
-  assert.match(panel, /capture_outcome === 'PARTIAL'/);
-  assert.match(panel, /partialReasonLabel/);
-  assert.match(panel, /actualResponseMode/);
-  assert.doesNotMatch(panel, /streaming-unavailable/);
-  assert.match(panel, /evidence-inconsistent/);
-  assert.match(panel, /@click="\$emit\('cancel', panel\.kind\)"/);
-  assert.match(page, /:payload-content-states="payload\.contentStates"/);
-  assert.match(page, /@cancel-payload="payload\.cancelContent"/);
-  assert.match(panel, /detailLoading && operation === null/);
-  assert.match(panel, /detailError && operation === null/);
+  assert.match(
+    page,
+    /onBeforeUnmount\(\(\) => \{[\s\S]*payload\.reset\(\);[\s\S]*payloadAnalysis\.dispose\(\);[\s\S]*\}\);/,
+  );
+  assert.match(panel, /PayloadStageMatrix/);
+  assert.match(panel, /PayloadAnalysisWorkbench/);
+  assert.match(page, /:payload-analysis-active="payloadAnalysis\.active\.value"/);
+  assert.match(page, /@cancel-payload-analysis="payloadAnalysis\.cancel\('user'\)"/);
+  assert.doesNotMatch(page, /:payload-content-states="payload\.contentStates"/);
+  assert.match(panel, /detailLoading && record === null/);
+  assert.match(panel, /detailError && record === null/);
   assert.match(panel, /\$emit\('retry-detail'\)/);
-  assert.match(panel, /UI formatted JSON|formattedJson/);
   assert.doesNotMatch(panel, /<a\b/i);
 
   for (const source of [page, panel, composable, store]) {
@@ -762,4 +758,5 @@ test("Payload UI uses the shared raw auth path, route-lazy loading, and no persi
   assert.doesNotMatch(store, /payload|artifact|sha256/i);
   assert.doesNotMatch(composable, /useRequestRecordStore|defineStore|pinia/);
   assert.doesNotMatch(composable, /DecompressionStream|pako|content_length/);
+  assert.doesNotMatch(composable, /createAnalysisWorker|createRequestPayloadAnalysisWorker/);
 });

@@ -1300,7 +1300,6 @@ mod tests {
                 model_name: "model".to_string(),
                 real_model_name: None,
                 model_kind: crate::schema::enum_def::ModelKind::Chat,
-                cost_catalog_id: None,
                 source_selection_mode: "EXPLICIT".to_string(),
                 source_bindings: vec![
                     crate::service::source_selector::source_binding(10, true),

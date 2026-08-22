@@ -7,7 +7,6 @@ import {
 } from "@/services/managerReauth";
 import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
-import { formatPriceInputFromNanos } from "@/utils/money";
 import type {
   ApiKeyAclRule,
   ApiKeyAclRulePayload,
@@ -22,7 +21,6 @@ import type {
   ProviderSummaryItem,
 } from "@/services/types";
 import type { ApiKeyEditSuccessPayload } from "../types";
-import { buildBudgetPayload } from "./apiKeyViewModel";
 
 type TranslateFn = (key: string, named?: Record<string, unknown>) => string;
 
@@ -49,10 +47,6 @@ export interface EditingApiKeyData {
   quota_daily_requests: string;
   quota_daily_tokens: string;
   quota_monthly_tokens: string;
-  budget_daily_nanos: string;
-  budget_daily_currency: string;
-  budget_monthly_nanos: string;
-  budget_monthly_currency: string;
   acl_rules: EditableRule[];
 }
 
@@ -76,8 +70,6 @@ interface UseApiKeyGovernanceOptions {
   refreshList: (preferredSelectedId: number | null) => Promise<number | null>;
   refreshDetail: (id: number | null) => Promise<void>;
 }
-
-const COMMON_BUDGET_CURRENCIES = ["CNY", "USD"] as const;
 
 function getEmptyRule(): EditableRule {
   return {
@@ -104,20 +96,12 @@ export function getEmptyEditingData(): EditingApiKeyData {
     quota_daily_requests: "",
     quota_daily_tokens: "",
     quota_monthly_tokens: "",
-    budget_daily_nanos: "",
-    budget_daily_currency: "",
-    budget_monthly_nanos: "",
-    budget_monthly_currency: "",
     acl_rules: [],
   };
 }
 
 function toInputNumber(value: number | null | undefined): string {
   return value === null || value === undefined ? "" : String(value);
-}
-
-function toBudgetInput(value: number | null | undefined, currency?: string | null): string {
-  return formatPriceInputFromNanos(value, currency);
 }
 
 export function toLocalDatetimeInput(value: number | null | undefined): string {
@@ -227,52 +211,10 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
     ),
   );
 
-  const budgetCurrencyOptions = computed(() => {
-    const values = new Set<string>(COMMON_BUDGET_CURRENCIES);
-    const dailyCurrency = textOrNull(
-      editingData.value.budget_daily_currency,
-    )?.toUpperCase();
-    const monthlyCurrency = textOrNull(
-      editingData.value.budget_monthly_currency,
-    )?.toUpperCase();
-
-    if (dailyCurrency) {
-      values.add(dailyCurrency);
-    }
-    if (monthlyCurrency) {
-      values.add(monthlyCurrency);
-    }
-
-    return Array.from(values).map((value) => ({
-      value,
-      label:
-        value === "CNY" || value === "USD"
-          ? options.t(`apiKeyEditModal.currency.${value}`)
-          : value,
-    }));
-  });
-
-  function updateBudgetCurrency(target: "daily" | "monthly", value: string) {
-    const normalizedValue = value === "none" ? "" : value;
-    if (target === "daily") {
-      editingData.value.budget_daily_currency = normalizedValue;
-      return;
-    }
-
-    editingData.value.budget_monthly_currency = normalizedValue;
-  }
-
   function clearQuotaLimits() {
     editingData.value.quota_daily_requests = "";
     editingData.value.quota_daily_tokens = "";
     editingData.value.quota_monthly_tokens = "";
-  }
-
-  function clearBudgetLimits() {
-    editingData.value.budget_daily_nanos = "";
-    editingData.value.budget_daily_currency = "";
-    editingData.value.budget_monthly_nanos = "";
-    editingData.value.budget_monthly_currency = "";
   }
 
   function normalizeEditableRule(rule: ApiKeyAclRule): EditableRule {
@@ -310,16 +252,6 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
       quota_daily_requests: toInputNumber(options.initialData.value.quota_daily_requests),
       quota_daily_tokens: toInputNumber(options.initialData.value.quota_daily_tokens),
       quota_monthly_tokens: toInputNumber(options.initialData.value.quota_monthly_tokens),
-      budget_daily_nanos: toBudgetInput(
-        options.initialData.value.budget_daily_nanos,
-        options.initialData.value.budget_daily_currency,
-      ),
-      budget_daily_currency: options.initialData.value.budget_daily_currency ?? "",
-      budget_monthly_nanos: toBudgetInput(
-        options.initialData.value.budget_monthly_nanos,
-        options.initialData.value.budget_monthly_currency,
-      ),
-      budget_monthly_currency: options.initialData.value.budget_monthly_currency ?? "",
       acl_rules: options.initialData.value.acl_rules.map(normalizeEditableRule),
     };
   }
@@ -413,18 +345,6 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
 
     try {
       isSubmitting.value = true;
-      const dailyBudget = buildBudgetPayload(
-        editingData.value.budget_daily_nanos,
-        editingData.value.budget_daily_currency,
-        options.t("apiKeyEditModal.labelBudgetDaily"),
-        options.t,
-      );
-      const monthlyBudget = buildBudgetPayload(
-        editingData.value.budget_monthly_nanos,
-        editingData.value.budget_monthly_currency,
-        options.t("apiKeyEditModal.labelBudgetMonthly"),
-        options.t,
-      );
       const payloadBase = {
         name: editingData.value.name.trim(),
         description: textOrNull(editingData.value.description),
@@ -451,10 +371,6 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
           editingData.value.quota_monthly_tokens,
           options.t("apiKeyEditModal.alert.invalidNumber"),
         ),
-        budget_daily_nanos: dailyBudget.nanos,
-        budget_daily_currency: dailyBudget.currency,
-        budget_monthly_nanos: monthlyBudget.nanos,
-        budget_monthly_currency: monthlyBudget.currency,
         acl_rules: buildRulePayloads(),
       };
 
@@ -499,10 +415,7 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
     actionOptions,
     scopeOptions,
     providerOptions,
-    budgetCurrencyOptions,
-    updateBudgetCurrency,
     clearQuotaLimits,
-    clearBudgetLimits,
     addRule,
     removeRule,
     updateRuleScope,

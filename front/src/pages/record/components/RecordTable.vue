@@ -56,7 +56,6 @@
               <MobileField :label="t('recordPage.table.operation')" :value="record.request.operation" mono />
               <MobileField :label="t('recordPage.table.tokens')" :value="tokens(record)" mono />
               <MobileField :label="t('recordPage.table.duration')" :value="duration(record)" mono />
-              <MobileField :label="t('recordPage.table.cost')" :value="cost(record)" mono />
               <MobileField :label="t('recordPage.table.time')" :value="formatDate(record.timing.received_at)" />
             </dl>
           </button>
@@ -120,8 +119,7 @@
                 </p>
               </TableCell>
               <TableCell class="font-mono text-xs text-gray-700">
-                <p>{{ tokens(record) }}</p>
-                <p class="mt-1 text-gray-500">{{ cost(record) }}</p>
+                {{ tokens(record) }}
               </TableCell>
               <TableCell class="font-mono text-xs text-gray-700">
                 {{ duration(record) }}
@@ -198,7 +196,6 @@ import {
   emptyValue,
   formatDate,
   formatMilliseconds,
-  formatPrice,
   getStatusBadgeVariant,
 } from "../composables/recordFormat";
 
@@ -230,13 +227,6 @@ const source = (record: RequestRecordListItem) =>
     : t("recordPage.value.notFormed");
 const tokens = (record: RequestRecordListItem) =>
   record.usage_summary?.total_tokens ?? t("recordPage.value.unavailable");
-const cost = (record: RequestRecordListItem) =>
-  record.cost_summary
-    ? formatPrice(
-        record.cost_summary.estimated_cost_nanos,
-        record.cost_summary.estimated_cost_currency,
-      )
-    : t("recordPage.value.unavailable");
 const duration = (record: RequestRecordListItem) =>
   formatMilliseconds(record.timing.total_duration_ms);
 const httpStatus = (record: RequestRecordListItem) => {

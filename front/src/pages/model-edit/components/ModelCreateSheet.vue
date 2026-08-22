@@ -93,7 +93,6 @@ const handleSave = async () => {
     emit("saved", {
       id: saved.id,
       provider_id: props.providerId,
-      cost_catalog_id: null,
       model_name: saved.model_name,
       real_model_name: saved.real_model_name ?? "",
       model_kind: saved.model_kind,

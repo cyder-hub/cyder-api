@@ -6,7 +6,6 @@ import {
 } from "../src/pages/dashboard/composables/useDashboardData.ts";
 import {
   getDegradedProviders,
-  hasCostHotspots,
 } from "../src/pages/dashboard/composables/useDashboardOperations.ts";
 import { buildRuntimeStateBackendRows } from "../src/utils/runtimeBackend.ts";
 
@@ -18,7 +17,6 @@ test("buildEmptyDashboard returns stable zero-state dashboard data", () => {
   assert.equal(dashboard.runtime.window, "1h");
   assert.equal(dashboard.runtime_state_backend.runtime_effective_backend, "memory");
   assert.deepEqual(dashboard.operational_signals.degraded_providers, []);
-  assert.deepEqual(dashboard.operational_signals.top_cost_models, []);
 });
 
 test("buildRuntimeStateBackendRows preserves catalog configured and effective backends", () => {
@@ -61,8 +59,6 @@ test("getDegradedProviders sorts observed degradation by error count", () => {
       { provider_id: 2, error_count: 3, runtime_level: "degraded" },
     ],
     top_error_providers: [],
-    top_cost_providers: [],
-    top_cost_models: [],
   };
 
   const items = getDegradedProviders(signals);
@@ -74,29 +70,5 @@ test("getDegradedProviders sorts observed degradation by error count", () => {
       [3, "degraded"],
       [2, "degraded"],
     ],
-  );
-});
-
-test("hasCostHotspots is true when either provider or model cost hotspots exist", () => {
-  assert.equal(
-    hasCostHotspots({
-      top_cost_providers: [{ provider_id: 1 }],
-      top_cost_models: [],
-    }),
-    true,
-  );
-  assert.equal(
-    hasCostHotspots({
-      top_cost_providers: [],
-      top_cost_models: [{ model_id: 10 }],
-    }),
-    true,
-  );
-  assert.equal(
-    hasCostHotspots({
-      top_cost_providers: [],
-      top_cost_models: [],
-    }),
-    false,
   );
 });

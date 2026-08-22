@@ -6,7 +6,6 @@ use super::provider_runtime::{ProviderRuntimeItem, ProviderRuntimeLevel};
 pub struct DashboardOperationalSignalsReadModel {
     pub degraded_providers: Vec<DashboardProviderSignalReadItem>,
     pub top_error_providers: Vec<DashboardProviderSignalReadItem>,
-    pub top_cost_providers: Vec<DashboardCostProviderReadItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,17 +23,6 @@ pub struct DashboardProviderSignalReadItem {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct DashboardCostProviderReadItem {
-    pub provider_id: i64,
-    pub provider_key: String,
-    pub provider_name: String,
-    pub request_count: i64,
-    pub success_rate: Option<f64>,
-    pub avg_total_latency_ms: Option<f64>,
-    pub total_cost: HashMap<String, i64>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct DashboardTopProviderReadItem {
     pub provider_id: i64,
     pub provider_key: String,
@@ -43,7 +31,6 @@ pub struct DashboardTopProviderReadItem {
     pub success_count: i64,
     pub error_count: i64,
     pub success_rate: Option<f64>,
-    pub total_cost: HashMap<String, i64>,
     pub avg_time_to_first_response_body_ms: Option<f64>,
     pub time_to_first_response_body_sample_count: i64,
     pub avg_ttft_ms: Option<f64>,
@@ -78,23 +65,9 @@ pub fn operational_signals_from_runtime_items(
     });
     top_error_providers.truncate(5);
 
-    let mut top_cost_providers = provider_items
-        .iter()
-        .filter(|item| item.total_cost.iter().any(|cost| cost.amount_nanos > 0))
-        .map(cost_provider_item_from_runtime_item)
-        .collect::<Vec<_>>();
-    top_cost_providers.sort_by(|left, right| {
-        total_cost_rank_value(&right.total_cost)
-            .cmp(&total_cost_rank_value(&left.total_cost))
-            .then_with(|| right.request_count.cmp(&left.request_count))
-            .then_with(|| left.provider_id.cmp(&right.provider_id))
-    });
-    top_cost_providers.truncate(5);
-
     DashboardOperationalSignalsReadModel {
         degraded_providers,
         top_error_providers,
-        top_cost_providers,
     }
 }
 
@@ -139,24 +112,6 @@ fn signal_item_from_runtime_item(item: &ProviderRuntimeItem) -> DashboardProvide
     }
 }
 
-fn cost_provider_item_from_runtime_item(
-    item: &ProviderRuntimeItem,
-) -> DashboardCostProviderReadItem {
-    DashboardCostProviderReadItem {
-        provider_id: item.provider_id,
-        provider_key: item.provider_key.clone(),
-        provider_name: item.provider_name.clone(),
-        request_count: item.request_count,
-        success_rate: item.success_rate,
-        avg_total_latency_ms: item.avg_total_latency_ms,
-        total_cost: item
-            .total_cost
-            .iter()
-            .map(|cost| (cost.currency.clone(), cost.amount_nanos))
-            .collect(),
-    }
-}
-
 fn top_provider_item_from_runtime_item(item: &ProviderRuntimeItem) -> DashboardTopProviderReadItem {
     DashboardTopProviderReadItem {
         provider_id: item.provider_id,
@@ -166,11 +121,6 @@ fn top_provider_item_from_runtime_item(item: &ProviderRuntimeItem) -> DashboardT
         success_count: item.success_count,
         error_count: item.error_count,
         success_rate: item.success_rate,
-        total_cost: item
-            .total_cost
-            .iter()
-            .map(|cost| (cost.currency.clone(), cost.amount_nanos))
-            .collect(),
         avg_time_to_first_response_body_ms: item.avg_time_to_first_response_body_ms,
         time_to_first_response_body_sample_count: item.time_to_first_response_body_sample_count,
         avg_ttft_ms: item.avg_ttft_ms,
@@ -178,10 +128,6 @@ fn top_provider_item_from_runtime_item(item: &ProviderRuntimeItem) -> DashboardT
         avg_total_latency_ms: item.avg_total_latency_ms,
         total_latency_sample_count: item.total_latency_sample_count,
     }
-}
-
-fn total_cost_rank_value(cost: &HashMap<String, i64>) -> i64 {
-    cost.values().copied().sum()
 }
 
 fn aggregate_provider_runtime_items(items: &[ProviderRuntimeItem]) -> Vec<ProviderRuntimeItem> {
@@ -254,7 +200,6 @@ fn merge_provider_runtime_item(existing: &mut ProviderRuntimeItem, incoming: &Pr
         &mut existing.status_code_breakdown,
         &incoming.status_code_breakdown,
     );
-    merge_cost_stats(&mut existing.total_cost, &incoming.total_cost);
 }
 
 fn merge_weighted_average(
@@ -301,25 +246,6 @@ fn merge_status_code_breakdown(
     current.sort_by_key(|item| item.status_code);
 }
 
-fn merge_cost_stats(
-    current: &mut Vec<crate::service::metrics::provider_runtime::ProviderRuntimeCostStat>,
-    incoming: &[crate::service::metrics::provider_runtime::ProviderRuntimeCostStat],
-) {
-    for incoming_item in incoming {
-        if let Some(current_item) = current
-            .iter_mut()
-            .find(|item| item.currency == incoming_item.currency)
-        {
-            current_item.amount_nanos = current_item
-                .amount_nanos
-                .saturating_add(incoming_item.amount_nanos);
-        } else {
-            current.push(incoming_item.clone());
-        }
-    }
-    current.sort_by(|left, right| left.currency.cmp(&right.currency));
-}
-
 fn worse_runtime_level(
     left: ProviderRuntimeLevel,
     right: ProviderRuntimeLevel,
@@ -343,16 +269,14 @@ fn runtime_level_priority(level: ProviderRuntimeLevel) -> u8 {
 mod tests {
     use super::*;
     use crate::schema::enum_def::UpstreamProfileType;
-    use crate::service::metrics::provider_runtime::{
-        ProviderRuntimeCostStat, ProviderRuntimeStatusCodeStat,
-    };
+    use crate::service::metrics::provider_runtime::ProviderRuntimeStatusCodeStat;
 
     #[test]
     fn dashboard_runtime_overview_is_stateless_and_sorted() {
         let items = vec![
-            runtime_item(1, ProviderRuntimeLevel::Degraded, 10, 5, 500),
-            runtime_item(2, ProviderRuntimeLevel::Degraded, 8, 2, 200),
-            runtime_item(3, ProviderRuntimeLevel::Healthy, 30, 1, 900),
+            runtime_item(1, ProviderRuntimeLevel::Degraded, 10, 5),
+            runtime_item(2, ProviderRuntimeLevel::Degraded, 8, 2),
+            runtime_item(3, ProviderRuntimeLevel::Healthy, 30, 1),
         ];
 
         let read_model = operational_signals_from_runtime_items(&items);
@@ -366,14 +290,6 @@ mod tests {
             vec![1, 2]
         );
         assert_eq!(
-            read_model
-                .top_cost_providers
-                .iter()
-                .map(|item| item.provider_id)
-                .collect::<Vec<_>>(),
-            vec![3, 1, 2]
-        );
-        assert_eq!(
             top_providers_from_runtime_items(&items)
                 .iter()
                 .map(|item| item.provider_id)
@@ -384,12 +300,12 @@ mod tests {
 
     #[test]
     fn dashboard_provider_views_aggregate_source_rows_before_ranking() {
-        let mut degraded_source = runtime_item(7, ProviderRuntimeLevel::Degraded, 10, 4, 500);
+        let mut degraded_source = runtime_item(7, ProviderRuntimeLevel::Degraded, 10, 4);
         degraded_source.source_id = 71;
         degraded_source.last_error_at = Some(100);
         degraded_source.last_error_summary = Some("source 71 failed".to_string());
 
-        let mut healthy_source = runtime_item(7, ProviderRuntimeLevel::Healthy, 30, 1, 700);
+        let mut healthy_source = runtime_item(7, ProviderRuntimeLevel::Healthy, 30, 1);
         healthy_source.source_id = 72;
         healthy_source.source_is_default = false;
         healthy_source.avg_total_latency_ms = Some(500.0);
@@ -406,24 +322,15 @@ mod tests {
             signals.degraded_providers[0].last_error_summary.as_deref(),
             Some("source 72 failed")
         );
-        assert_eq!(signals.top_cost_providers.len(), 1);
-        assert_eq!(signals.top_cost_providers[0].request_count, 40);
-        assert_eq!(signals.top_cost_providers[0].total_cost["USD"], 1_200);
-        assert_eq!(
-            signals.top_cost_providers[0].avg_total_latency_ms,
-            Some(400.0)
-        );
-
         let top = top_providers_from_runtime_items(&[
-            runtime_item(7, ProviderRuntimeLevel::Degraded, 10, 4, 500),
-            runtime_item(7, ProviderRuntimeLevel::Healthy, 30, 1, 700),
+            runtime_item(7, ProviderRuntimeLevel::Degraded, 10, 4),
+            runtime_item(7, ProviderRuntimeLevel::Healthy, 30, 1),
         ]);
         assert_eq!(top.len(), 1);
         assert_eq!(top[0].provider_id, 7);
         assert_eq!(top[0].request_count, 40);
         assert_eq!(top[0].success_count, 35);
         assert_eq!(top[0].error_count, 5);
-        assert_eq!(top[0].total_cost["USD"], 1_200);
     }
 
     fn runtime_item(
@@ -431,7 +338,6 @@ mod tests {
         runtime_level: ProviderRuntimeLevel,
         request_count: i64,
         error_count: i64,
-        cost: i64,
     ) -> ProviderRuntimeItem {
         ProviderRuntimeItem {
             provider_id,
@@ -465,10 +371,6 @@ mod tests {
             last_error_at: None,
             last_error_summary: None,
             status_code_breakdown: Vec::<ProviderRuntimeStatusCodeStat>::new(),
-            total_cost: vec![ProviderRuntimeCostStat {
-                currency: "USD".to_string(),
-                amount_nanos: cost,
-            }],
         }
     }
 }

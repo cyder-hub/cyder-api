@@ -56,10 +56,7 @@ const {
   actionOptions,
   scopeOptions,
   providerOptions,
-  budgetCurrencyOptions,
-  updateBudgetCurrency,
   clearQuotaLimits,
-  clearBudgetLimits,
   addRule,
   removeRule,
   updateRuleScope,
@@ -262,120 +259,6 @@ const {
               </div>
             </div>
 
-            <div class="border-t border-gray-100 pt-4">
-              <SectionHeader
-                :title="t('apiKeyEditModal.groups.budgetTitle')"
-                :help="t('apiKeyEditModal.groups.budgetDescription')"
-                :help-label="t('apiKeyEditModal.groups.budgetTitle')"
-                title-class="text-sm"
-              >
-                <template #actions>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  class="text-gray-500"
-                  @click="clearBudgetLimits"
-                >
-                  {{ t("apiKeyEditModal.clearBudget") }}
-                </Button>
-                </template>
-              </SectionHeader>
-
-              <div class="mt-4 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-600">
-                {{ t("apiKeyEditModal.budgetMajorUnitHint") }}
-              </div>
-
-              <div class="mt-4 space-y-4">
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,0.9fr)] sm:items-end">
-                  <Label for="budget-daily-amount" class="text-gray-700">
-                    {{ t("apiKeyEditModal.labelBudgetDaily") }}
-                  </Label>
-                  <div class="space-y-1.5">
-                    <Label for="budget-daily-amount" class="text-gray-700">
-                      {{ t("apiKeyEditModal.labelBudgetAmount") }}
-                    </Label>
-                    <Input
-                      id="budget-daily-amount"
-                      v-model="editingData.budget_daily_nanos"
-                      :placeholder="t('apiKeyEditModal.placeholderBudgetAmount')"
-                      inputmode="decimal"
-                    />
-                  </div>
-                  <div class="space-y-1.5">
-                    <Label class="text-gray-700">
-                      {{ t("apiKeyEditModal.labelBudgetCurrency") }}
-                    </Label>
-                    <Select
-                      :model-value="editingData.budget_daily_currency || 'none'"
-                      @update:model-value="
-                        (value) => updateBudgetCurrency('daily', String(value ?? 'none'))
-                      "
-                    >
-                      <SelectTrigger class="w-full">
-                        <SelectValue :placeholder="t('apiKeyEditModal.placeholderCurrency')" />
-                      </SelectTrigger>
-                      <SelectContent :body-lock="false">
-                        <SelectItem value="none">
-                          {{ t("common.notAvailable") }}
-                        </SelectItem>
-                        <SelectItem
-                          v-for="option in budgetCurrencyOptions"
-                          :key="`daily-${option.value}`"
-                          :value="option.value"
-                        >
-                          {{ option.label }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,0.9fr)] sm:items-end">
-                  <Label for="budget-monthly-amount" class="text-gray-700">
-                    {{ t("apiKeyEditModal.labelBudgetMonthly") }}
-                  </Label>
-                  <div class="space-y-1.5">
-                    <Label for="budget-monthly-amount" class="text-gray-700">
-                      {{ t("apiKeyEditModal.labelBudgetAmount") }}
-                    </Label>
-                    <Input
-                      id="budget-monthly-amount"
-                      v-model="editingData.budget_monthly_nanos"
-                      :placeholder="t('apiKeyEditModal.placeholderBudgetAmount')"
-                      inputmode="decimal"
-                    />
-                  </div>
-                  <div class="space-y-1.5">
-                    <Label class="text-gray-700">
-                      {{ t("apiKeyEditModal.labelBudgetCurrency") }}
-                    </Label>
-                    <Select
-                      :model-value="editingData.budget_monthly_currency || 'none'"
-                      @update:model-value="
-                        (value) => updateBudgetCurrency('monthly', String(value ?? 'none'))
-                      "
-                    >
-                      <SelectTrigger class="w-full">
-                        <SelectValue :placeholder="t('apiKeyEditModal.placeholderCurrency')" />
-                      </SelectTrigger>
-                      <SelectContent :body-lock="false">
-                        <SelectItem value="none">
-                          {{ t("common.notAvailable") }}
-                        </SelectItem>
-                        <SelectItem
-                          v-for="option in budgetCurrencyOptions"
-                          :key="`monthly-${option.value}`"
-                          :value="option.value"
-                        >
-                          {{ option.label }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              </div>
-            </div>
           </section>
 
           <section class="space-y-4 border-t border-gray-100 pt-6">

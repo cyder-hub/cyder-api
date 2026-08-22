@@ -1,8 +1,6 @@
 use crate::{
     database::{
-        metrics::{
-            MetricCostRollupMinute, MetricHttpStatusRollupMinute, MetricRequestRollupMinute,
-        },
+        metrics::{MetricHttpStatusRollupMinute, MetricRequestRollupMinute},
         request_record::RequestRecordRow,
     },
     schema::enum_def::{
@@ -16,7 +14,6 @@ use super::types::{MetricsScope, MetricsScopeType};
 pub struct MetricsRollupDeltas {
     pub request_rollups: Vec<MetricRequestRollupMinute>,
     pub http_status_rollups: Vec<MetricHttpStatusRollupMinute>,
-    pub cost_rollups: Vec<MetricCostRollupMinute>,
 }
 
 pub fn build_rollup_deltas(
@@ -50,33 +47,9 @@ pub fn build_rollup_deltas(
             })
         })
         .collect();
-    let mut cost_rollups = Vec::new();
-    if let (Some(amount), Some(currency)) = (
-        request_record
-            .estimated_cost_nanos
-            .filter(|amount| *amount > 0),
-        request_record
-            .estimated_cost_currency
-            .as_deref()
-            .map(str::trim)
-            .filter(|currency| !currency.is_empty()),
-    ) {
-        for scope in &scopes {
-            cost_rollups.push(MetricCostRollupMinute {
-                bucket_start_ms,
-                scope_type: scope.scope_type.as_str().to_string(),
-                scope_id: scope.scope_id.clone(),
-                currency: currency.to_string(),
-                amount_nanos: amount,
-                created_at: now_ms,
-                updated_at: now_ms,
-            });
-        }
-    }
     MetricsRollupDeltas {
         request_rollups,
         http_status_rollups,
-        cost_rollups,
     }
 }
 

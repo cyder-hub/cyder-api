@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 
 import {
   buildApiKeySummaryCards,
-  buildBudgetPayload,
   buildRuntimeRejectionView,
   emptyRuntimeSnapshot,
   getApiKeyLifecycle,
@@ -29,10 +28,6 @@ function apiKey(overrides = {}) {
     quota_daily_requests: null,
     quota_daily_tokens: null,
     quota_monthly_tokens: null,
-    budget_daily_nanos: null,
-    budget_daily_currency: null,
-    budget_monthly_nanos: null,
-    budget_monthly_currency: null,
     created_at: 0,
     updated_at: 0,
     ...overrides,
@@ -95,20 +90,5 @@ test("runtime rejection view reports the first active governance limit", () => {
   assert.equal(
     buildRuntimeRejectionView(apiKey({ is_enabled: false }), runtime, t).reason,
     "disabled",
-  );
-});
-
-test("budget payload converts major currency units and requires currency", () => {
-  assert.deepEqual(buildBudgetPayload("", "", "Daily", t), {
-    nanos: null,
-    currency: null,
-  });
-  assert.deepEqual(buildBudgetPayload("1.25", "usd", "Daily", t), {
-    nanos: 125_000_000_000,
-    currency: "USD",
-  });
-  assert.throws(
-    () => buildBudgetPayload("1.25", "", "Daily", t),
-    /apiKeyEditModal\.alert\.budgetCurrencyRequired/,
   );
 });

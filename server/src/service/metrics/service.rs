@@ -141,7 +141,6 @@ impl MetricsService {
             &marker,
             &deltas.request_rollups,
             &deltas.http_status_rollups,
-            &deltas.cost_rollups,
         )
         .await?
         {
@@ -159,7 +158,6 @@ impl MetricsService {
             skipped_existing: false,
             request_rollup_deltas: deltas.request_rollups.len(),
             http_status_deltas: deltas.http_status_rollups.len(),
-            cost_rollup_deltas: deltas.cost_rollups.len(),
         })
     }
 
@@ -277,7 +275,6 @@ impl MetricsService {
             deleted_ingest_markers: deleted.deleted_ingest_markers,
             deleted_request_rollups: deleted.deleted_request_rollups,
             deleted_http_status_rollups: deleted.deleted_http_status_rollups,
-            deleted_cost_rollups: deleted.deleted_cost_rollups,
             reconciliation,
         })
     }
@@ -382,7 +379,6 @@ impl RequestRecordPersistedSink for MetricsService {
                     skipped_existing = outcome.skipped_existing,
                     request_rollup_deltas = outcome.request_rollup_deltas,
                     http_status_deltas = outcome.http_status_deltas,
-                    cost_rollup_deltas = outcome.cost_rollup_deltas,
                 );
                 Ok(())
             }

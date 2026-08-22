@@ -323,7 +323,6 @@ pub enum ProxyErrorCode {
     RateLimitError,
     ConcurrencyLimitError,
     QuotaExhaustedError,
-    BudgetExhaustedError,
     ClientCancelledError,
     ServerError,
     ProtocolTransformError,

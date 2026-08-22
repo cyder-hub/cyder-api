@@ -23,7 +23,6 @@ const usageItem = (overrides = {}) => ({
   ttft_sample_count: 0,
   avg_total_latency_ms: null,
   total_latency_sample_count: 0,
-  total_cost: {},
   ...overrides,
 });
 

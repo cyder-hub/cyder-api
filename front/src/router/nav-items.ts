@@ -3,7 +3,6 @@ import {
   Activity,
   ArrowRightLeft,
   ClipboardList,
-  DollarSign,
   KeyRound,
   LayoutDashboard,
   Server,
@@ -69,13 +68,6 @@ export const navItems: NavItem[] = [
     i18nKey: "sidebar.apiKey",
     icon: KeyRound,
     section: "resources",
-  },
-  {
-    path: "/cost",
-    navKey: "cost",
-    i18nKey: "sidebar.cost",
-    icon: DollarSign,
-    section: "governance",
   },
   {
     path: "/security",

@@ -20,20 +20,12 @@ pub struct RequestRecordEntryForProviderRuntime {
     pub total_duration_ms: i64,
     pub status: RequestRecordStatus,
     pub upstream_http_status: Option<i32>,
-    pub estimated_cost_nanos: Option<i64>,
-    pub estimated_cost_currency: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ProviderRuntimeStatusCodeCount {
     pub status_code: i32,
     pub count: i64,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct ProviderRuntimeCostAggregate {
-    pub currency: String,
-    pub amount_nanos: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -53,7 +45,6 @@ pub struct ProviderRuntimeAggregate {
     pub last_success_at: Option<i64>,
     pub last_error_at: Option<i64>,
     pub status_code_breakdown: Vec<ProviderRuntimeStatusCodeCount>,
-    pub total_cost: Vec<ProviderRuntimeCostAggregate>,
 }
 
 #[derive(Debug, Default)]
@@ -71,7 +62,6 @@ struct ProviderRuntimeAccumulator {
     last_success_at: Option<i64>,
     last_error_at: Option<i64>,
     status_code_breakdown: HashMap<i32, i64>,
-    total_cost: HashMap<String, i64>,
 }
 
 impl ProviderRuntimeAccumulator {
@@ -86,16 +76,6 @@ impl ProviderRuntimeAccumulator {
                 .cmp(&a.count)
                 .then_with(|| a.status_code.cmp(&b.status_code))
         });
-
-        let mut total_cost = self
-            .total_cost
-            .into_iter()
-            .map(|(currency, amount_nanos)| ProviderRuntimeCostAggregate {
-                currency,
-                amount_nanos,
-            })
-            .collect::<Vec<_>>();
-        total_cost.sort_by(|a, b| a.currency.cmp(&b.currency));
 
         ProviderRuntimeAggregate {
             provider_id,
@@ -119,7 +99,6 @@ impl ProviderRuntimeAccumulator {
             last_success_at: self.last_success_at,
             last_error_at: self.last_error_at,
             status_code_breakdown,
-            total_cost,
         }
     }
 }
@@ -170,8 +149,6 @@ pub fn aggregate_provider_runtime_entries(
             total_duration_ms,
             status,
             upstream_http_status,
-            estimated_cost_nanos,
-            estimated_cost_currency,
         } = entry;
 
         let item = by_source.entry((provider_id, source_id)).or_default();
@@ -212,13 +189,6 @@ pub fn aggregate_provider_runtime_entries(
 
         if let Some(http_status) = upstream_http_status {
             *item.status_code_breakdown.entry(http_status).or_default() += 1;
-        }
-
-        if let (Some(cost_nanos), Some(currency)) = (estimated_cost_nanos, estimated_cost_currency)
-        {
-            if cost_nanos > 0 {
-                *item.total_cost.entry(currency).or_insert(0) += cost_nanos;
-            }
         }
     }
 
@@ -263,8 +233,6 @@ pub async fn get_provider_runtime_aggregates_in_range(
                             request_record::dsl::total_duration_ms,
                             request_record::dsl::status,
                             request_record::dsl::upstream_http_status,
-                            request_record::dsl::estimated_cost_nanos,
-                            request_record::dsl::estimated_cost_currency,
                         ))
                         .order(request_record::dsl::received_at.asc());
                     let rows = diesel_async::RunQueryDsl::load::<(
@@ -278,8 +246,6 @@ pub async fn get_provider_runtime_aggregates_in_range(
                         i64,
                         RequestRecordStatus,
                         Option<i32>,
-                        Option<i64>,
-                        Option<String>,
                     )>(query, &mut **conn)
                     .await?;
                     Ok(rows
@@ -296,8 +262,6 @@ pub async fn get_provider_runtime_aggregates_in_range(
                                 total_duration_ms,
                                 status,
                                 upstream_http_status,
-                                estimated_cost_nanos,
-                                estimated_cost_currency,
                             )| {
                                 provider_id.zip(source_id).map(|(provider_id, source_id)| {
                                     RequestRecordEntryForProviderRuntime {
@@ -311,8 +275,6 @@ pub async fn get_provider_runtime_aggregates_in_range(
                                         total_duration_ms,
                                         status,
                                         upstream_http_status,
-                                        estimated_cost_nanos,
-                                        estimated_cost_currency,
                                     }
                                 })
                             },
@@ -340,8 +302,6 @@ mod tests {
         first_chunk_after_ms: Option<i64>,
         total_duration_ms: i64,
         status: RequestRecordStatus,
-        estimated_cost_nanos: Option<i64>,
-        estimated_cost_currency: Option<&str>,
     ) -> RequestRecordEntryForProviderRuntime {
         RequestRecordEntryForProviderRuntime {
             provider_id,
@@ -354,8 +314,6 @@ mod tests {
             total_duration_ms,
             status,
             upstream_http_status: None,
-            estimated_cost_nanos,
-            estimated_cost_currency: estimated_cost_currency.map(str::to_string),
         }
     }
 
@@ -366,38 +324,11 @@ mod tests {
     }
 
     #[test]
-    fn provider_runtime_aggregate_computes_counts_latencies_and_costs() {
+    fn provider_runtime_aggregate_computes_counts_and_latencies() {
         let result = aggregate_provider_runtime_entries(vec![
-            entry(
-                1,
-                1_000,
-                0,
-                Some(50),
-                200,
-                RequestRecordStatus::Success,
-                Some(100),
-                Some("USD"),
-            ),
-            entry(
-                1,
-                2_000,
-                0,
-                Some(100),
-                400,
-                RequestRecordStatus::Error,
-                None,
-                None,
-            ),
-            entry(
-                1,
-                3_000,
-                0,
-                None,
-                0,
-                RequestRecordStatus::Cancelled,
-                None,
-                None,
-            ),
+            entry(1, 1_000, 0, Some(50), 200, RequestRecordStatus::Success),
+            entry(1, 2_000, 0, Some(100), 400, RequestRecordStatus::Error),
+            entry(1, 3_000, 0, None, 0, RequestRecordStatus::Cancelled),
         ]);
 
         let aggregate = result.into_iter().next().expect("provider aggregate");
@@ -415,33 +346,12 @@ mod tests {
         assert_eq!(aggregate.last_success_at, Some(1_000));
         assert_eq!(aggregate.last_error_at, Some(3_000));
         assert!(aggregate.status_code_breakdown.is_empty());
-        assert_eq!(aggregate.total_cost.len(), 1);
-        assert_eq!(aggregate.total_cost[0].currency, "USD");
-        assert_eq!(aggregate.total_cost[0].amount_nanos, 100);
     }
 
     #[test]
     fn provider_runtime_aggregate_keeps_same_provider_sources_isolated() {
-        let first = entry(
-            7,
-            1_000,
-            0,
-            Some(50),
-            200,
-            RequestRecordStatus::Success,
-            Some(100),
-            Some("USD"),
-        );
-        let mut second = entry(
-            7,
-            2_000,
-            0,
-            Some(100),
-            400,
-            RequestRecordStatus::Error,
-            None,
-            None,
-        );
+        let first = entry(7, 1_000, 0, Some(50), 200, RequestRecordStatus::Success);
+        let mut second = entry(7, 2_000, 0, Some(100), 400, RequestRecordStatus::Error);
         second.source_id = 702;
 
         let mut result = aggregate_provider_runtime_entries(vec![first, second]);
@@ -453,12 +363,10 @@ mod tests {
         assert_eq!(result[0].request_count, 1);
         assert_eq!(result[0].success_count, 1);
         assert_eq!(result[0].error_count, 0);
-        assert_eq!(result[0].total_cost[0].currency, "USD");
         assert_eq!(result[1].source_id, 702);
         assert_eq!(result[1].request_count, 1);
         assert_eq!(result[1].success_count, 0);
         assert_eq!(result[1].error_count, 1);
-        assert!(result[1].total_cost.is_empty());
     }
 
     #[test]
@@ -470,8 +378,6 @@ mod tests {
             Some(50),
             50,
             RequestRecordStatus::Success,
-            None,
-            None,
         )]);
 
         let aggregate = result.into_iter().next().expect("provider aggregate");
@@ -482,16 +388,7 @@ mod tests {
 
     #[test]
     fn provider_runtime_aggregate_excludes_ttft_for_non_stream_requests() {
-        let mut non_stream = entry(
-            1,
-            1_000,
-            0,
-            Some(50),
-            200,
-            RequestRecordStatus::Success,
-            None,
-            None,
-        );
+        let mut non_stream = entry(1, 1_000, 0, Some(50), 200, RequestRecordStatus::Success);
         non_stream.stream_mode = RequestStreamMode::NonStreaming;
 
         let aggregate = aggregate_provider_runtime_entries(vec![non_stream])
@@ -512,8 +409,6 @@ mod tests {
             Some(0),
             0,
             RequestRecordStatus::Success,
-            None,
-            None,
         )])
         .into_iter()
         .next()
@@ -530,26 +425,8 @@ mod tests {
     #[test]
     fn provider_runtime_aggregate_groups_multiple_providers() {
         let result = aggregate_provider_runtime_entries(vec![
-            entry(
-                2,
-                2_000,
-                0,
-                Some(20),
-                100,
-                RequestRecordStatus::Success,
-                None,
-                None,
-            ),
-            entry(
-                1,
-                1_000,
-                0,
-                Some(50),
-                200,
-                RequestRecordStatus::Error,
-                None,
-                None,
-            ),
+            entry(2, 2_000, 0, Some(20), 100, RequestRecordStatus::Success),
+            entry(1, 1_000, 0, Some(50), 200, RequestRecordStatus::Error),
         ]);
 
         assert_eq!(result.len(), 2);

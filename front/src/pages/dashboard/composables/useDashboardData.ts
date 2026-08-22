@@ -12,7 +12,6 @@ import {
   buildRuntimeStateBackendRows,
 } from "../../../utils/runtimeBackend.ts";
 import { formatTimestamp } from "../../../utils/datetime.ts";
-import { formatPriceFromNanos } from "../../../utils/money.ts";
 import { formatNumberValue } from "../../../utils/number.ts";
 import type {
   DashboardApiClient,
@@ -42,7 +41,6 @@ export function buildEmptyDashboard(): DashboardResponse {
       total_output_tokens: 0,
       total_reasoning_tokens: 0,
       total_tokens: 0,
-      total_cost: {},
       avg_time_to_first_response_body_ms: null,
       time_to_first_response_body_sample_count: 0,
       avg_ttft_ms: null,
@@ -67,8 +65,6 @@ export function buildEmptyDashboard(): DashboardResponse {
     operational_signals: {
       degraded_providers: [],
       top_error_providers: [],
-      top_cost_providers: [],
-      top_cost_models: [],
     },
     top_providers: [],
     top_models: [],
@@ -203,18 +199,6 @@ export function useDashboardData(options: UseDashboardDataOptions) {
   const formatDateTime = (value: number | null | undefined) =>
     formatTimestamp(value) || "-";
 
-  const formatDashboardCost = (nanos: number, currency: string) =>
-    formatPriceFromNanos(nanos, currency, "0");
-
-  const formatCostEntries = (costMap: Record<string, number>) => {
-    const entries = Object.entries(costMap);
-    if (!entries.length) {
-      return ["0"];
-    }
-
-    return entries.map(([currency, amount]) => formatDashboardCost(amount, currency));
-  };
-
   const runtimeWindowLabel = (window: DashboardRuntimeSummary["window"]) =>
     t(`providerRuntimePage.window.${window}`);
 
@@ -334,12 +318,6 @@ export function useDashboardData(options: UseDashboardDataOptions) {
       description: `${t("dashboard.kpi.inputTokens")} ${formatCount(
         kpiSection.value.today.total_input_tokens,
       )}`,
-    },
-    {
-      key: "cost",
-      label: t("dashboard.kpi.totalCost"),
-      value: formatCostEntries(kpiSection.value.today.total_cost).join(" / "),
-      description: t("dashboard.kpi.multiCurrencyHint"),
     },
     {
       key: "first_response_body_latency",
@@ -479,7 +457,6 @@ export function useDashboardData(options: UseDashboardDataOptions) {
     operationsSection,
     fetchDashboard,
     formatCount,
-    formatCostEntries,
     formatDateTime,
     formatLatency,
     formatPercentage,

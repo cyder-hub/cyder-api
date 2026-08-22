@@ -52,7 +52,6 @@ const {
 
 const dashboardOperations = useDashboardOperations(operationsSection, { t: $t });
 const {
-  formatCostEntries,
   formatCount,
   formatDateTime: formatOperationsDateTime,
   formatLatency,
@@ -60,7 +59,6 @@ const {
   formatPercentage,
   runtimeLevelBadgeClass,
   runtimeLevelLabel,
-  showCostHotspots,
   degradedProviders,
 } = dashboardOperations;
 
@@ -70,14 +68,6 @@ const goToRuntime = () => {
 
 const goToRecords = () => {
   router.push({ name: "Record" });
-};
-
-const goToProvider = (providerId: number) => {
-  router.push({ name: "ProviderEdit", params: { id: providerId } });
-};
-
-const goToModel = (modelId: number) => {
-  router.push({ name: "ModelEdit", params: { id: modelId } });
 };
 
 onMounted(() => {
@@ -125,19 +115,15 @@ onMounted(() => {
             :error="operationsError"
             :operations-section="operationsSection"
             :degraded-providers="degradedProviders"
-            :show-cost-hotspots="showCostHotspots"
             :format-count="formatCount"
             :format-percentage="formatPercentage"
             :format-latency="formatLatency"
             :format-latency-coverage="formatLatencyCoverage"
             :format-date-time="formatOperationsDateTime"
-            :format-cost-entries="formatCostEntries"
             :runtime-level-badge-class="runtimeLevelBadgeClass"
             :runtime-level-label="runtimeLevelLabel"
             @view-runtime="goToRuntime"
             @view-records="goToRecords"
-            @edit-provider="goToProvider"
-            @edit-model="goToModel"
           />
         </div>
 

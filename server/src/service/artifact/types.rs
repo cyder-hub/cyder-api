@@ -320,7 +320,7 @@ pub(crate) struct FailedArtifactManifestInputV4 {
     pub(crate) captured_at: i64,
 }
 
-/// Immutable initial Artifact manifest persisted in Evidence Envelope V7.
+/// Immutable initial Artifact manifest persisted in Evidence Envelope V8.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ArtifactInitialManifestV4 {
     request_id: RequestRecordId,

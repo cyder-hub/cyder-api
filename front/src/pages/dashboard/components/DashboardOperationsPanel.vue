@@ -10,7 +10,6 @@ import type {
   DashboardProviderSignalItem,
 } from "@/services/types";
 import type {
-  DashboardFormatCostEntries,
   DashboardFormatCount,
   DashboardFormatDateTime,
   DashboardFormatLatency,
@@ -25,13 +24,11 @@ const props = defineProps<{
   error: string | null;
   operationsSection: DashboardOperationsSection;
   degradedProviders: DashboardProviderSignalItem[];
-  showCostHotspots: boolean;
   formatCount: DashboardFormatCount;
   formatPercentage: DashboardFormatPercentage;
   formatLatency: DashboardFormatLatency;
   formatLatencyCoverage: DashboardFormatLatencyCoverage;
   formatDateTime: DashboardFormatDateTime;
-  formatCostEntries: DashboardFormatCostEntries;
   runtimeLevelBadgeClass: DashboardRuntimeLevelClass;
   runtimeLevelLabel: DashboardRuntimeLevelLabel;
 }>();
@@ -39,8 +36,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   viewRuntime: [];
   viewRecords: [];
-  editProvider: [providerId: number];
-  editModel: [modelId: number];
 }>();
 
 const { t: $t } = useI18n();
@@ -151,123 +146,6 @@ const { t: $t } = useI18n();
           </div>
         </div>
 
-        <div>
-          <div class="border-b border-gray-100 px-4 py-3">
-            <p class="text-sm font-medium text-gray-900">
-              {{ $t("dashboard.operationsGroups.costHotspots") }}
-            </p>
-          </div>
-          <div v-if="props.showCostHotspots" class="divide-y divide-gray-100">
-            <div class="px-4 py-3">
-              <p class="text-xs font-medium uppercase tracking-wide text-gray-500">
-                {{ $t("dashboard.operationsGroups.costProviders") }}
-              </p>
-              <ul
-                v-if="props.operationsSection.operational_signals.top_cost_providers.length"
-                class="mt-3 divide-y divide-gray-100"
-              >
-                <li
-                  v-for="item in props.operationsSection.operational_signals.top_cost_providers"
-                  :key="`cost-provider-${item.provider_id}`"
-                  class="py-3 first:pt-0 last:pb-0"
-                >
-                  <div class="flex items-start justify-between gap-3">
-                    <div class="min-w-0">
-                      <p class="truncate text-sm font-medium text-gray-900">
-                        {{ item.provider_name || item.provider_key }}
-                      </p>
-                      <p class="mt-1 font-mono text-xs text-gray-500">
-                        {{ item.provider_key }}
-                      </p>
-                      <p class="mt-1 text-xs text-gray-500">
-                        {{ $t("dashboard.metrics.requests") }}
-                        {{ props.formatCount(item.request_count) }}
-                        · {{ $t("dashboard.metrics.successRate") }}
-                        {{ props.formatPercentage(item.success_rate) }}
-                      </p>
-                    </div>
-                    <div class="text-right">
-                      <div
-                        v-for="cost in props.formatCostEntries(item.total_cost)"
-                        :key="cost"
-                        class="text-xs font-medium text-gray-900"
-                      >
-                        {{ cost }}
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        class="mt-3"
-                        @click="emit('editProvider', item.provider_id)"
-                      >
-                        {{ $t("common.edit") }}
-                      </Button>
-                    </div>
-                  </div>
-                </li>
-              </ul>
-              <p v-else class="mt-3 text-sm text-gray-500">
-                {{ $t("dashboard.empty.noCostProviders") }}
-              </p>
-            </div>
-
-            <div class="px-4 py-3">
-              <p class="text-xs font-medium uppercase tracking-wide text-gray-500">
-                {{ $t("dashboard.operationsGroups.costModels") }}
-              </p>
-              <ul
-                v-if="props.operationsSection.operational_signals.top_cost_models.length"
-                class="mt-3 divide-y divide-gray-100"
-              >
-                <li
-                  v-for="item in props.operationsSection.operational_signals.top_cost_models"
-                  :key="`cost-model-${item.provider_id}-${item.model_id}`"
-                  class="py-3 first:pt-0 last:pb-0"
-                >
-                  <div class="flex items-start justify-between gap-3">
-                    <div class="min-w-0">
-                      <p class="truncate text-sm font-medium text-gray-900">
-                        {{ item.model_name || item.real_model_name || $t("common.notAvailable") }}
-                      </p>
-                      <p class="mt-1 font-mono text-xs text-gray-500">
-                        {{ item.provider_key }} / {{ item.real_model_name || item.model_name }}
-                      </p>
-                      <p class="mt-1 text-xs text-gray-500">
-                        {{ $t("dashboard.metrics.requests") }}
-                        {{ props.formatCount(item.request_count) }}
-                        · {{ $t("dashboard.metrics.totalTokens") }}
-                        {{ props.formatCount(item.total_tokens) }}
-                      </p>
-                    </div>
-                    <div class="text-right">
-                      <div
-                        v-for="cost in props.formatCostEntries(item.total_cost)"
-                        :key="cost"
-                        class="text-xs font-medium text-gray-900"
-                      >
-                        {{ cost }}
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        class="mt-3"
-                        @click="emit('editModel', item.model_id)"
-                      >
-                        {{ $t("common.edit") }}
-                      </Button>
-                    </div>
-                  </div>
-                </li>
-              </ul>
-              <p v-else class="mt-3 text-sm text-gray-500">
-                {{ $t("dashboard.empty.noCostModels") }}
-              </p>
-            </div>
-          </div>
-          <div v-else class="px-4 py-5 text-sm text-gray-500">
-            {{ $t("dashboard.empty.noCostHotspots") }}
-          </div>
-        </div>
       </div>
     </section>
 
@@ -299,13 +177,6 @@ const { t: $t } = useI18n();
                 </p>
               </div>
               <div class="text-right">
-                <div
-                  v-for="cost in props.formatCostEntries(item.total_cost)"
-                  :key="cost"
-                  class="text-xs font-medium text-gray-900"
-                >
-                  {{ cost }}
-                </div>
                 <div class="mt-1 space-y-0.5 text-xs text-gray-400">
                   <p>
                     {{ $t("dashboard.kpi.firstResponseBody") }}
@@ -359,15 +230,6 @@ const { t: $t } = useI18n();
                   · {{ $t("dashboard.metrics.totalTokens") }}
                   {{ props.formatCount(item.total_tokens) }}
                 </p>
-              </div>
-              <div class="text-right">
-                <div
-                  v-for="cost in props.formatCostEntries(item.total_cost)"
-                  :key="cost"
-                  class="text-xs font-medium text-gray-900"
-                >
-                  {{ cost }}
-                </div>
               </div>
             </div>
           </li>

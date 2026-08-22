@@ -5,7 +5,6 @@ import type {
   ProviderRuntimeLevel,
 } from "../../../services/types";
 import { formatTimestamp } from "../../../utils/datetime.ts";
-import { formatPriceFromNanos } from "../../../utils/money.ts";
 import { formatNumberValue } from "../../../utils/number.ts";
 import type { DashboardTranslator } from "../types";
 
@@ -16,10 +15,6 @@ export function getDegradedProviders(signals: DashboardOperationalSignals) {
     (left, right) =>
       right.error_count - left.error_count || left.provider_id - right.provider_id,
   );
-}
-
-export function hasCostHotspots(signals: DashboardOperationalSignals) {
-  return signals.top_cost_providers.length > 0 || signals.top_cost_models.length > 0;
 }
 
 export interface UseDashboardOperationsOptions {
@@ -35,10 +30,6 @@ export function useDashboardOperations(
   const degradedProviders = computed(() =>
     getDegradedProviders(operationsSection.value.operational_signals),
   );
-  const showCostHotspots = computed(() =>
-    hasCostHotspots(operationsSection.value.operational_signals),
-  );
-
   const formatCount = (value: number | null | undefined) =>
     formatNumberValue(value ?? 0);
 
@@ -65,18 +56,6 @@ export function useDashboardOperations(
   const formatDateTime = (value: number | null | undefined) =>
     formatTimestamp(value) || "-";
 
-  const formatDashboardCost = (nanos: number, currency: string) =>
-    formatPriceFromNanos(nanos, currency, "0");
-
-  const formatCostEntries = (costMap: Record<string, number>) => {
-    const entries = Object.entries(costMap);
-    if (!entries.length) {
-      return ["0"];
-    }
-
-    return entries.map(([currency, amount]) => formatDashboardCost(amount, currency));
-  };
-
   const runtimeLevelLabel = (level: ProviderRuntimeLevel) =>
     t(`providerRuntimePage.status.${level}`);
 
@@ -92,7 +71,6 @@ export function useDashboardOperations(
   };
 
   return {
-    formatCostEntries,
     formatCount,
     formatDateTime,
     formatLatency,
@@ -100,7 +78,6 @@ export function useDashboardOperations(
     formatPercentage,
     runtimeLevelBadgeClass,
     runtimeLevelLabel,
-    showCostHotspots,
     degradedProviders,
   };
 }

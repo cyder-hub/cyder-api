@@ -267,16 +267,6 @@ components:
         quota_monthly_tokens:
           type: [integer, "null"]
           format: int64
-        budget_daily_nanos:
-          type: [integer, "null"]
-          format: int64
-        budget_daily_currency:
-          type: [string, "null"]
-        budget_monthly_nanos:
-          type: [integer, "null"]
-          format: int64
-        budget_monthly_currency:
-          type: [string, "null"]
         acl_rules:
           type: array
           items:
@@ -319,7 +309,7 @@ components:
           required: [id, is_enabled]
     ApiKeySummary:
       type: object
-      required: [id, key_prefix, key_last4, name, description, default_action, is_enabled, expires_at, rate_limit_rpm, max_concurrent_requests, quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, budget_daily_nanos, budget_daily_currency, budget_monthly_nanos, budget_monthly_currency, created_at, updated_at, can_reveal]
+      required: [id, key_prefix, key_last4, name, description, default_action, is_enabled, expires_at, rate_limit_rpm, max_concurrent_requests, quota_daily_requests, quota_daily_tokens, quota_monthly_tokens, created_at, updated_at, can_reveal]
       properties:
         id:
           type: integer
@@ -354,16 +344,6 @@ components:
         quota_monthly_tokens:
           type: [integer, "null"]
           format: int64
-        budget_daily_nanos:
-          type: [integer, "null"]
-          format: int64
-        budget_daily_currency:
-          type: [string, "null"]
-        budget_monthly_nanos:
-          type: [integer, "null"]
-          format: int64
-        budget_monthly_currency:
-          type: [string, "null"]
         created_at:
           type: integer
           format: int64

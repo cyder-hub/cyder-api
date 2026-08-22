@@ -14,15 +14,14 @@ use crate::service::artifact::{ArtifactCaptureHandle, ArtifactKindV4};
 use crate::service::transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
-    ApiKeySnapshot, CostSummary, DiagnosticCollectorV2, DiagnosticDetailV2,
-    DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV7, EvidenceEnvelopeValidationError,
-    EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
-    FrozenRequestEvidence, ModelSnapshot, PatchConflictDetailV1, PatchEvaluatedDetailV1,
-    PatchLayerDetailV1, PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1, ProviderKeySnapshot,
-    ProviderSnapshot, RequestRecord, RequestRecordId, RequestRecordInput,
-    RequestRecordValidationError, RequestTiming, RequestTimingInput, SourceSnapshot,
-    TargetSnapshot, TerminalOutcome, TransformSegmentV2, UpstreamSnapshot, UrlSnapshot,
-    UsageSummary, envelope_failure, project_transform_segment,
+    ApiKeySnapshot, DiagnosticCollectorV2, DiagnosticDetailV2, DiagnosticValidationError,
+    ErrorFacts, EvidenceEnvelopeV8, EvidenceEnvelopeValidationError, EvidenceErrorCategory,
+    EvidenceFinalizer, EvidenceGapReason, EvidenceWriter, FrozenRequestEvidence, ModelSnapshot,
+    PatchConflictDetailV1, PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
+    PatchRuleOverriddenDetailV1, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
+    RequestRecordId, RequestRecordInput, RequestRecordValidationError, RequestTiming,
+    RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV2,
+    UpstreamSnapshot, UrlSnapshot, UsageSummary, envelope_failure, project_transform_segment,
 };
 
 #[derive(Debug, Clone)]
@@ -87,7 +86,6 @@ struct RequestEvidenceDraft {
     actual_response_recorded: bool,
     timing: RequestEvidenceTimingFacts,
     usage_summary: Option<UsageSummary>,
-    cost_summary: Option<CostSummary>,
     diagnostics: DiagnosticCollectorV2,
 }
 
@@ -231,7 +229,6 @@ impl RequestEvidenceHandle {
                     actual_response_recorded: false,
                     timing: RequestEvidenceTimingFacts::default(),
                     usage_summary: None,
-                    cost_summary: None,
                     diagnostics,
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
@@ -496,17 +493,12 @@ impl RequestEvidenceHandle {
         })
     }
 
-    pub(crate) fn record_summaries(
-        &self,
-        usage_summary: Option<UsageSummary>,
-        cost_summary: Option<CostSummary>,
-    ) -> bool {
+    pub(crate) fn record_usage_summary(&self, usage_summary: Option<UsageSummary>) -> bool {
         self.mutate(|draft| {
-            if draft.usage_summary.is_some() || draft.cost_summary.is_some() {
+            if draft.usage_summary.is_some() {
                 return false;
             }
             draft.usage_summary = usage_summary;
-            draft.cost_summary = cost_summary;
             true
         })
     }
@@ -809,12 +801,11 @@ impl RequestEvidenceHandle {
             outcome,
             timing,
             usage_summary: draft.usage_summary,
-            cost_summary: draft.cost_summary,
         };
 
         let record = RequestRecord::try_new(input)
             .map_err(|error| self.invalid_snapshot(&request_id, error))?;
-        EvidenceEnvelopeV7::validate_frozen_parts(&request_id, &record, &diagnostic_events)
+        EvidenceEnvelopeV8::validate_frozen_parts(&request_id, &record, &diagnostic_events)
             .map_err(|error| self.invalid_envelope(&request_id, error))?;
         let artifact_captures = std::mem::take(
             &mut *self
@@ -1818,7 +1809,6 @@ mod tests {
         assert!(row.provider_id.is_none());
         assert!(row.upstream_request_url.is_none());
         assert!(row.total_tokens.is_none());
-        assert!(row.estimated_cost_nanos.is_none());
         handle.inner.writer.close_and_drain().await;
     }
 

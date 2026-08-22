@@ -91,9 +91,7 @@ The migration deletes exactly:
 - `model_source_binding` rows referencing those Sources;
 - `request_patch_variant` rows referencing those Sources and their
   `request_patch_rule` rows; and
-- all rows from `request_log`,
-  `metric_ingested_request_log`, `metric_request_rollup_minute`,
-  `metric_http_status_rollup_minute`, and `metric_cost_rollup_minute`.
+- all rows from `request_log` and its then-current derived metric tables.
 
 It retains exactly the other business domains covered by the migration:
 
@@ -101,8 +99,7 @@ It retains exactly the other business domains covered by the migration:
 - Models, including their current selection mode even when a deleted Source
   leaves an `EXPLICIT` model with no bindings;
 - non-Ollama Sources;
-- downstream API Keys and their daily/monthly governance rollups;
-- Cost Catalogs and their versions/components/templates; and
+- downstream API Keys and their daily/monthly governance rollups; and
 - Manager identity and session data.
 
 The migration does not rewrite a base URL, create a new Source, choose a

@@ -34,10 +34,6 @@ db_object! {
         pub quota_daily_requests: Option<i64>,
         pub quota_daily_tokens: Option<i64>,
         pub quota_monthly_tokens: Option<i64>,
-        pub budget_daily_nanos: Option<i64>,
-        pub budget_daily_currency: Option<String>,
-        pub budget_monthly_nanos: Option<i64>,
-        pub budget_monthly_currency: Option<String>,
         pub deleted_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -60,10 +56,6 @@ db_object! {
         pub quota_daily_requests: Option<i64>,
         pub quota_daily_tokens: Option<i64>,
         pub quota_monthly_tokens: Option<i64>,
-        pub budget_daily_nanos: Option<i64>,
-        pub budget_daily_currency: Option<String>,
-        pub budget_monthly_nanos: Option<i64>,
-        pub budget_monthly_currency: Option<String>,
         pub deleted_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -82,10 +74,6 @@ db_object! {
         pub quota_daily_requests: Option<Option<i64>>,
         pub quota_daily_tokens: Option<Option<i64>>,
         pub quota_monthly_tokens: Option<Option<i64>>,
-        pub budget_daily_nanos: Option<Option<i64>>,
-        pub budget_daily_currency: Option<Option<String>>,
-        pub budget_monthly_nanos: Option<Option<i64>>,
-        pub budget_monthly_currency: Option<Option<String>>,
     }
 }
 
@@ -101,10 +89,6 @@ pub struct CreateApiKeyPayload {
     pub quota_daily_requests: Option<i64>,
     pub quota_daily_tokens: Option<i64>,
     pub quota_monthly_tokens: Option<i64>,
-    pub budget_daily_nanos: Option<i64>,
-    pub budget_daily_currency: Option<String>,
-    pub budget_monthly_nanos: Option<i64>,
-    pub budget_monthly_currency: Option<String>,
     pub acl_rules: Option<Vec<ApiKeyAclRuleInput>>,
 }
 
@@ -127,14 +111,6 @@ pub struct UpdateApiKeyMetadataPayload {
     pub quota_daily_tokens: Option<Option<i64>>,
     #[serde(default, with = "::serde_with::rust::double_option")]
     pub quota_monthly_tokens: Option<Option<i64>>,
-    #[serde(default, with = "::serde_with::rust::double_option")]
-    pub budget_daily_nanos: Option<Option<i64>>,
-    #[serde(default, with = "::serde_with::rust::double_option")]
-    pub budget_daily_currency: Option<Option<String>>,
-    #[serde(default, with = "::serde_with::rust::double_option")]
-    pub budget_monthly_nanos: Option<Option<i64>>,
-    #[serde(default, with = "::serde_with::rust::double_option")]
-    pub budget_monthly_currency: Option<Option<String>>,
     pub acl_rules: Option<Vec<ApiKeyAclRuleInput>>,
 }
 
@@ -153,10 +129,6 @@ pub struct ApiKeySummary {
     pub quota_daily_requests: Option<i64>,
     pub quota_daily_tokens: Option<i64>,
     pub quota_monthly_tokens: Option<i64>,
-    pub budget_daily_nanos: Option<i64>,
-    pub budget_daily_currency: Option<String>,
-    pub budget_monthly_nanos: Option<i64>,
-    pub budget_monthly_currency: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub can_reveal: bool,
@@ -177,10 +149,6 @@ pub struct ApiKeyDetail {
     pub quota_daily_requests: Option<i64>,
     pub quota_daily_tokens: Option<i64>,
     pub quota_monthly_tokens: Option<i64>,
-    pub budget_daily_nanos: Option<i64>,
-    pub budget_daily_currency: Option<String>,
-    pub budget_monthly_nanos: Option<i64>,
-    pub budget_monthly_currency: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub acl_rules: Vec<ApiKeyAclRule>,
@@ -443,10 +411,6 @@ fn build_summary(row: &ApiKey) -> ApiKeySummary {
         quota_daily_requests: row.quota_daily_requests,
         quota_daily_tokens: row.quota_daily_tokens,
         quota_monthly_tokens: row.quota_monthly_tokens,
-        budget_daily_nanos: row.budget_daily_nanos,
-        budget_daily_currency: row.budget_daily_currency.clone(),
-        budget_monthly_nanos: row.budget_monthly_nanos,
-        budget_monthly_currency: row.budget_monthly_currency.clone(),
         created_at: row.created_at,
         updated_at: row.updated_at,
         can_reveal: false,
@@ -480,10 +444,6 @@ fn build_detail(row: &ApiKey, acl_rules: Vec<ApiKeyAclRule>) -> ApiKeyDetail {
         quota_daily_requests: row.quota_daily_requests,
         quota_daily_tokens: row.quota_daily_tokens,
         quota_monthly_tokens: row.quota_monthly_tokens,
-        budget_daily_nanos: row.budget_daily_nanos,
-        budget_daily_currency: row.budget_daily_currency.clone(),
-        budget_monthly_nanos: row.budget_monthly_nanos,
-        budget_monthly_currency: row.budget_monthly_currency.clone(),
         created_at: row.created_at,
         updated_at: row.updated_at,
         acl_rules,
@@ -614,10 +574,6 @@ impl ApiKey {
             quota_daily_requests: payload.quota_daily_requests,
             quota_daily_tokens: payload.quota_daily_tokens,
             quota_monthly_tokens: payload.quota_monthly_tokens,
-            budget_daily_nanos: payload.budget_daily_nanos,
-            budget_daily_currency: payload.budget_daily_currency.clone(),
-            budget_monthly_nanos: payload.budget_monthly_nanos,
-            budget_monthly_currency: payload.budget_monthly_currency.clone(),
             deleted_at: None,
             created_at: now,
             updated_at: now,
@@ -694,10 +650,6 @@ impl ApiKey {
             quota_daily_requests: payload.quota_daily_requests,
             quota_daily_tokens: payload.quota_daily_tokens,
             quota_monthly_tokens: payload.quota_monthly_tokens,
-            budget_daily_nanos: payload.budget_daily_nanos,
-            budget_daily_currency: payload.budget_daily_currency.clone(),
-            budget_monthly_nanos: payload.budget_monthly_nanos,
-            budget_monthly_currency: payload.budget_monthly_currency.clone(),
         };
         let acl_rows = match payload.acl_rules.as_ref() {
             Some(rules) => Some(api_key_acl_repository::map_rule_inputs(
@@ -1359,19 +1311,16 @@ mod tests {
     fn update_payload_distinguishes_explicit_null_from_missing_fields() {
         let payload: UpdateApiKeyMetadataPayload = serde_json::from_value(serde_json::json!({
             "quota_daily_requests": null,
-            "budget_daily_currency": null
         }))
         .expect("payload should deserialize");
 
         assert_eq!(payload.quota_daily_requests, Some(None));
-        assert_eq!(payload.budget_daily_currency, Some(None));
 
         let missing_payload: UpdateApiKeyMetadataPayload =
             serde_json::from_value(serde_json::json!({}))
                 .expect("missing payload should deserialize");
 
         assert_eq!(missing_payload.quota_daily_requests, None);
-        assert_eq!(missing_payload.budget_daily_currency, None);
     }
 
     #[test]

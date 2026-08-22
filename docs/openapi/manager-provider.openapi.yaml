@@ -911,24 +911,22 @@ components:
     ModelUpdate:
       type: object
       additionalProperties: false
-      required: [model_name, is_enabled, cost_catalog_id]
+      required: [model_name, is_enabled]
       properties:
         model_name: { type: string, minLength: 1 }
         real_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind", description: Immutable; the server rejects this field when present. }
         is_enabled: { type: boolean }
-        cost_catalog_id: { type: [integer, "null"], format: int64 }
     Model:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, cost_catalog_id, source_selection_mode, deleted_at, is_enabled, created_at, updated_at]
+      required: [id, provider_id, model_name, real_model_name, model_kind, source_selection_mode, deleted_at, is_enabled, created_at, updated_at]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
         model_name: { type: string }
         real_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
-        cost_catalog_id: { type: [integer, "null"], format: int64 }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         deleted_at: { type: [integer, "null"], format: int64 }
         is_enabled: { type: boolean }
@@ -937,14 +935,13 @@ components:
     ModelResponse:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, cost_catalog_id, source_selection_mode, deleted_at, is_enabled, created_at, updated_at, source_config]
+      required: [id, provider_id, model_name, real_model_name, model_kind, source_selection_mode, deleted_at, is_enabled, created_at, updated_at, source_config]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
         model_name: { type: string }
         real_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
-        cost_catalog_id: { type: [integer, "null"], format: int64 }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         deleted_at: { type: [integer, "null"], format: int64 }
         is_enabled: { type: boolean }

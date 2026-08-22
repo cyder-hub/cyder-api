@@ -39,7 +39,7 @@ pub(crate) enum ProxyLogLevel {
 
 impl ProxyErrorCode {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 27] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::AuthenticationError,
         Self::ApiKeyDisabledError,
         Self::ApiKeyExpiredError,
@@ -51,7 +51,6 @@ impl ProxyErrorCode {
         Self::RateLimitError,
         Self::ConcurrencyLimitError,
         Self::QuotaExhaustedError,
-        Self::BudgetExhaustedError,
         Self::ClientCancelledError,
         Self::ServerError,
         Self::ProtocolTransformError,
@@ -82,7 +81,6 @@ impl ProxyErrorCode {
             Self::RateLimitError => "rate_limit_error",
             Self::ConcurrencyLimitError => "concurrency_limit_error",
             Self::QuotaExhaustedError => "quota_exhausted_error",
-            Self::BudgetExhaustedError => "budget_exhausted_error",
             Self::ClientCancelledError => "client_cancelled_error",
             Self::ServerError => "server_error",
             Self::ProtocolTransformError => "protocol_transform_error",
@@ -104,10 +102,9 @@ impl ProxyErrorCode {
     pub(crate) fn status_code(self) -> StatusCode {
         match self {
             Self::AuthenticationError => StatusCode::UNAUTHORIZED,
-            Self::ApiKeyDisabledError
-            | Self::ApiKeyExpiredError
-            | Self::PermissionError
-            | Self::BudgetExhaustedError => StatusCode::FORBIDDEN,
+            Self::ApiKeyDisabledError | Self::ApiKeyExpiredError | Self::PermissionError => {
+                StatusCode::FORBIDDEN
+            }
             Self::InvalidRequestError
             | Self::UnsupportedCapabilityError
             | Self::UpstreamInvalidRequestError => StatusCode::BAD_REQUEST,
@@ -153,7 +150,6 @@ impl ProxyErrorCode {
             Self::RateLimitError => "The API key rate limit was exceeded.",
             Self::ConcurrencyLimitError => "The API key concurrency limit was exceeded.",
             Self::QuotaExhaustedError => "The API key quota was exhausted.",
-            Self::BudgetExhaustedError => "The API key budget was exhausted.",
             Self::ClientCancelledError => "The client cancelled the request.",
             Self::ServerError => "The gateway encountered an internal error.",
             Self::ProtocolTransformError => {
@@ -194,7 +190,6 @@ impl ProxyErrorCode {
             | Self::RateLimitError
             | Self::ConcurrencyLimitError
             | Self::QuotaExhaustedError
-            | Self::BudgetExhaustedError
             | Self::ClientCancelledError => ProxyLogLevel::Debug,
             Self::RequestPatchConflictError
             | Self::ServerError
@@ -227,7 +222,6 @@ impl ProxyErrorCode {
                 | Self::RateLimitError
                 | Self::ConcurrencyLimitError
                 | Self::QuotaExhaustedError
-                | Self::BudgetExhaustedError
         )
     }
 
@@ -484,7 +478,7 @@ mod tests {
 
     #[test]
     fn stable_error_metadata_is_exhaustive_and_unique() {
-        assert_eq!(ProxyErrorCode::ALL.len(), 27);
+        assert_eq!(ProxyErrorCode::ALL.len(), 26);
         let codes = ProxyErrorCode::ALL
             .iter()
             .map(|code| code.as_str())
@@ -608,7 +602,6 @@ mod tests {
                 ProxyErrorCode::QuotaExhaustedError,
                 StatusCode::TOO_MANY_REQUESTS,
             ),
-            (ProxyErrorCode::BudgetExhaustedError, StatusCode::FORBIDDEN),
             (
                 ProxyErrorCode::ClientCancelledError,
                 StatusCode::from_u16(499).expect("valid 499"),

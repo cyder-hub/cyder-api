@@ -9,7 +9,6 @@ import { toastController } from "@/services/uiFeedback";
 import { copyText } from "@/utils/clipboard";
 import { formatTimestamp } from "@/utils/datetime";
 import { normalizeError } from "@/utils/error";
-import { formatPriceInputFromNanos } from "@/utils/money";
 import type {
   ApiKeyAclRule,
   ApiKeyAction,
@@ -17,7 +16,6 @@ import type {
   ApiKeyDetail,
   ApiKeyItem,
   ApiKeyReveal,
-  ApiKeyRuntimeBilledAmount,
   ApiKeyRuntimeSnapshot,
 } from "@/services/types";
 import { getApiKeyLifecycle } from "./apiKeyViewModel";
@@ -42,8 +40,6 @@ export function emptyRuntimeSnapshot(apiKeyId: number): ApiKeyRuntimeSnapshot {
     daily_token_count: 0,
     month_bucket: null,
     monthly_token_count: 0,
-    daily_billed_amounts: [],
-    monthly_billed_amounts: [],
   };
 }
 
@@ -83,56 +79,6 @@ export function formatExpiry(expiresAt: number | null, t: TranslateFn) {
 
 export function limitLabel(value: number | null, t: TranslateFn) {
   return value == null ? t("apiKeyPage.unlimited") : String(value);
-}
-
-export function formatApiKeyBudgetAmount(
-  nanos: number | null | undefined,
-  currency: string | null | undefined,
-  t: TranslateFn,
-) {
-  if (nanos === null || nanos === undefined) {
-    return t("common.notAvailable");
-  }
-
-  const amount = formatPriceInputFromNanos(nanos, currency);
-  const normalizedCurrency = currency?.toUpperCase();
-  if (normalizedCurrency === "CNY") {
-    return `${amount} ${t("apiKeyPage.currencyUnit.cny")}`;
-  }
-  if (normalizedCurrency === "USD") {
-    return `${amount} ${t("apiKeyPage.currencyUnit.usd")}`;
-  }
-
-  return normalizedCurrency ? `${amount} ${normalizedCurrency}` : amount;
-}
-
-export function billedAmountLabel(items: ApiKeyRuntimeBilledAmount[], t: TranslateFn) {
-  if (!items.length) {
-    return t("common.notAvailable");
-  }
-  return items
-    .map((item) => formatApiKeyBudgetAmount(item.amount_nanos, item.currency, t))
-    .join(" / ");
-}
-
-function billedAmountMap(items: ApiKeyRuntimeBilledAmount[]) {
-  const map = new Map<string, number>();
-  for (const item of items) {
-    map.set(item.currency.toUpperCase(), item.amount_nanos);
-  }
-  return map;
-}
-
-function isBudgetExceeded(
-  limitNanos: number | null,
-  currency: string | null,
-  usage: ApiKeyRuntimeBilledAmount[],
-) {
-  if (limitNanos == null || !currency) {
-    return false;
-  }
-  const current = billedAmountMap(usage).get(currency.toUpperCase()) ?? 0;
-  return current >= limitNanos;
 }
 
 function runtimeRejectionTone(
@@ -183,22 +129,6 @@ export function buildRuntimeRejectionView(
     runtime.monthly_token_count >= detail.quota_monthly_tokens
   ) {
     reason = "monthlyTokens";
-  } else if (
-    isBudgetExceeded(
-      detail.budget_daily_nanos,
-      detail.budget_daily_currency,
-      runtime.daily_billed_amounts,
-    )
-  ) {
-    reason = "dailyBudget";
-  } else if (
-    isBudgetExceeded(
-      detail.budget_monthly_nanos,
-      detail.budget_monthly_currency,
-      runtime.monthly_billed_amounts,
-    )
-  ) {
-    reason = "monthlyBudget";
   }
 
   return {
@@ -252,30 +182,6 @@ export function buildApiKeyGovernanceItems(
       key: "quota_monthly_tokens",
       label: t("apiKeyPage.table.quotaMonthlyTokens"),
       value: limitLabel(detail.quota_monthly_tokens, t),
-    },
-    {
-      key: "budget_daily",
-      label: t("apiKeyPage.table.budgetDaily"),
-      value:
-        detail.budget_daily_nanos == null
-          ? t("apiKeyPage.unlimited")
-          : formatApiKeyBudgetAmount(
-              detail.budget_daily_nanos,
-              detail.budget_daily_currency,
-              t,
-            ),
-    },
-    {
-      key: "budget_monthly",
-      label: t("apiKeyPage.table.budgetMonthly"),
-      value:
-        detail.budget_monthly_nanos == null
-          ? t("apiKeyPage.unlimited")
-          : formatApiKeyBudgetAmount(
-              detail.budget_monthly_nanos,
-              detail.budget_monthly_currency,
-              t,
-            ),
     },
   ];
 }

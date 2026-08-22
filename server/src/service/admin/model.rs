@@ -42,7 +42,6 @@ pub struct UpdateModelInput {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub is_enabled: bool,
-    pub cost_catalog_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -126,7 +125,6 @@ pub async fn load_cache_model_snapshots(
                     model_name: model.model_name.clone(),
                     real_model_name: model.real_model_name.clone(),
                     model_kind: model.model_kind,
-                    cost_catalog_id: model.cost_catalog_id,
                     source_selection_mode: model.source_selection_mode.clone(),
                     source_bindings,
                     is_enabled: model.is_enabled,
@@ -152,7 +150,6 @@ pub async fn load_model_source_config_summaries(
             model_name: String::new(),
             real_model_name: None,
             model_kind: owner.model_kind,
-            cost_catalog_id: None,
             source_selection_mode: owner.source_selection_mode.clone(),
             deleted_at: None,
             is_enabled: true,
@@ -508,7 +505,6 @@ impl ModelAdminService {
                 model_name: Some(input.model_name),
                 real_model_name: Some(input.real_model_name),
                 is_enabled: Some(input.is_enabled),
-                cost_catalog_id: Some(input.cost_catalog_id),
             },
         )
         .await?;
@@ -715,7 +711,6 @@ mod tests {
                         model_name: "admin-model-renamed".to_string(),
                         real_model_name: None,
                         is_enabled: true,
-                        cost_catalog_id: None,
                     },
                 )
                 .await

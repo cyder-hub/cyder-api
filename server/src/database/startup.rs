@@ -555,10 +555,10 @@ mod tests {
             .batch_execute(
                 "PRAGMA foreign_keys = OFF;
                  INSERT INTO api_key_rollup_daily (
-                     api_key_id, day_bucket, currency, request_count,
+                     api_key_id, day_bucket, request_count,
                      total_input_tokens, total_output_tokens, total_reasoning_tokens,
-                     total_tokens, billed_amount_nanos, created_at, updated_at
-                 ) VALUES (999999, 0, 'USD', 0, 0, 0, 0, 0, 0, 1, 1);",
+                     total_tokens, created_at, updated_at
+                 ) VALUES (999999, 0, 0, 0, 0, 0, 0, 1, 1);",
             )
             .expect("invalid foreign key fixture should insert");
         drop(fixture);

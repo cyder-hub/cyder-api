@@ -415,8 +415,6 @@ struct RequestRecordQueryParams {
     total_duration_ms_max: Option<i64>,
     total_tokens_min: Option<i64>,
     total_tokens_max: Option<i64>,
-    estimated_cost_nanos_min: Option<i64>,
-    estimated_cost_nanos_max: Option<i64>,
     cursor: Option<String>,
     limit: Option<i64>,
 }
@@ -456,8 +454,6 @@ impl TryFrom<RequestRecordQueryParams> for RequestRecordListQuery {
                 total_duration_ms_max: value.total_duration_ms_max,
                 total_tokens_min: value.total_tokens_min,
                 total_tokens_max: value.total_tokens_max,
-                estimated_cost_nanos_min: value.estimated_cost_nanos_min,
-                estimated_cost_nanos_max: value.estimated_cost_nanos_max,
             },
             cursor: value.cursor,
             limit: value.limit,
@@ -593,12 +589,6 @@ struct UsageHeadlineResponse {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct CostHeadlineResponse {
-    estimated_cost_nanos: i64,
-    estimated_cost_currency: String,
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestRecordListItemResponse {
     identity: RequestRecordListIdentityResponse,
     request: RequestRecordListRequestResponse,
@@ -606,7 +596,6 @@ struct RequestRecordListItemResponse {
     outcome: RequestRecordListOutcomeResponse,
     timing: RequestRecordListTimingResponse,
     usage_summary: Option<UsageHeadlineResponse>,
-    cost_summary: Option<CostHeadlineResponse>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -698,15 +687,6 @@ struct UsageSummaryResponse {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct CostSummaryResponse {
-    estimated_cost_nanos: i64,
-    estimated_cost_currency: String,
-    cost_catalog_id: i64,
-    cost_catalog_version_id: i64,
-    snapshot: serde_json::Value,
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestRecordDetailResponse {
     identity: RequestRecordIdentityResponse,
     request: RequestRecordRequestResponse,
@@ -715,7 +695,6 @@ struct RequestRecordDetailResponse {
     outcome: RequestRecordOutcomeResponse,
     timing: RequestRecordTimingResponse,
     usage_summary: Option<UsageSummaryResponse>,
-    cost_summary: Option<CostSummaryResponse>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -1209,10 +1188,6 @@ impl TryFrom<RequestRecordListRow> for RequestRecordListItemResponse {
             usage_summary: row
                 .total_tokens
                 .map(|total_tokens| UsageHeadlineResponse { total_tokens }),
-            cost_summary: optional_cost_headline(
-                row.estimated_cost_nanos,
-                row.estimated_cost_currency,
-            )?,
         })
     }
 }
@@ -1222,13 +1197,6 @@ impl TryFrom<RequestRecordRow> for RequestRecordDetailResponse {
 
     fn try_from(row: RequestRecordRow) -> Result<Self, Self::Error> {
         let usage_summary = optional_usage_summary(&row)?;
-        let cost_summary = optional_cost_summary(
-            row.estimated_cost_nanos,
-            row.estimated_cost_currency,
-            row.cost_catalog_id,
-            row.cost_catalog_version_id,
-            row.cost_snapshot_json,
-        )?;
         let target = target_response(
             row.provider_id,
             row.provider_key,
@@ -1352,7 +1320,6 @@ impl TryFrom<RequestRecordRow> for RequestRecordDetailResponse {
                 max_upstream_response_idle_ms: row.max_upstream_response_idle_ms,
             },
             usage_summary,
-            cost_summary,
         })
     }
 }
@@ -1507,20 +1474,6 @@ fn optional_url(
     )
 }
 
-fn optional_cost_headline(
-    estimated_cost_nanos: Option<i64>,
-    estimated_cost_currency: Option<String>,
-) -> Result<Option<CostHeadlineResponse>, BaseError> {
-    required_group(
-        (estimated_cost_nanos, estimated_cost_currency),
-        "cost headline",
-        |(estimated_cost_nanos, estimated_cost_currency)| CostHeadlineResponse {
-            estimated_cost_nanos,
-            estimated_cost_currency,
-        },
-    )
-}
-
 fn optional_error(
     code: Option<String>,
     http_status: Option<i32>,
@@ -1601,42 +1554,6 @@ fn optional_usage_summary(
             total_tokens,
         })),
         _ => Err(inconsistent_record("usage summary")),
-    }
-}
-
-fn optional_cost_summary(
-    estimated_cost_nanos: Option<i64>,
-    estimated_cost_currency: Option<String>,
-    cost_catalog_id: Option<i64>,
-    cost_catalog_version_id: Option<i64>,
-    snapshot: Option<String>,
-) -> Result<Option<CostSummaryResponse>, BaseError> {
-    match (
-        estimated_cost_nanos,
-        estimated_cost_currency,
-        cost_catalog_id,
-        cost_catalog_version_id,
-        snapshot,
-    ) {
-        (None, None, None, None, None) => Ok(None),
-        (
-            Some(estimated_cost_nanos),
-            Some(estimated_cost_currency),
-            Some(cost_catalog_id),
-            Some(cost_catalog_version_id),
-            Some(snapshot),
-        ) => Ok(Some(CostSummaryResponse {
-            estimated_cost_nanos,
-            estimated_cost_currency,
-            cost_catalog_id,
-            cost_catalog_version_id,
-            snapshot: serde_json::from_str(&snapshot).map_err(|error| {
-                BaseError::InternalServerError(Some(format!(
-                    "RequestRecord cost snapshot is invalid: {error}"
-                )))
-            })?,
-        })),
-        _ => Err(inconsistent_record("cost summary")),
     }
 }
 
@@ -1912,7 +1829,7 @@ mod tests {
                 ArtifactStreamFinalOutcomeV4, FailedArtifactManifestInputV4,
             },
             request_evidence::{
-                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticCollectorV2, EvidenceEnvelopeV7,
+                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticCollectorV2, EvidenceEnvelopeV8,
                 MAX_DIAGNOSTIC_EVENTS_V2, RequestRecordId, TransformSegmentV2,
             },
         },
@@ -1999,7 +1916,7 @@ mod tests {
         }
         manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
         let record = success_record_fixture(request_id, 1_700_000_009_000);
-        let envelope = EvidenceEnvelopeV7::try_new(
+        let envelope = EvidenceEnvelopeV8::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -2041,7 +1958,7 @@ mod tests {
         record.stream_mode = RequestStreamMode::Streaming;
         record.actual_response_mode = ActualResponseMode::Streaming;
         record.outcome.visibility = ResponseVisibility::BodyStarted;
-        let envelope = EvidenceEnvelopeV7::try_new(
+        let envelope = EvidenceEnvelopeV8::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -2727,7 +2644,7 @@ mod tests {
                 captured_at: 1_700_000_020_101,
             })
             .unwrap();
-        let failed_envelope = EvidenceEnvelopeV7::try_new(
+        let failed_envelope = EvidenceEnvelopeV8::try_new(
             failed_record.request_id.clone(),
             failed_record,
             Vec::new(),
@@ -2918,8 +2835,6 @@ mod tests {
             "total_duration_ms_max": 40,
             "total_tokens_min": 50,
             "total_tokens_max": 60,
-            "estimated_cost_nanos_min": 70,
-            "estimated_cost_nanos_max": 80,
             "cursor": "opaque",
             "limit": 90
         }))
@@ -2965,13 +2880,6 @@ mod tests {
             (filters.total_tokens_min, filters.total_tokens_max),
             (Some(50), Some(60))
         );
-        assert_eq!(
-            (
-                filters.estimated_cost_nanos_min,
-                filters.estimated_cost_nanos_max
-            ),
-            (Some(70), Some(80))
-        );
         assert_eq!(query.cursor.as_deref(), Some("opaque"));
         assert_eq!(query.limit, Some(90));
 
@@ -2979,6 +2887,8 @@ mod tests {
             json!({"page": 1}),
             json!({"page_size": 50}),
             json!({"search": "request"}),
+            json!({"estimated_cost_nanos_min": 70}),
+            json!({"estimated_cost_nanos_max": 80}),
             json!({"unknown": true}),
         ] {
             assert!(serde_json::from_value::<RequestRecordQueryParams>(retired).is_err());
@@ -3033,7 +2943,7 @@ mod tests {
         assert!(item["outcome"].get("error_summary").is_none());
         assert_eq!(item["outcome"]["actual_response_mode"], "NON_STREAMING");
         assert_eq!(item["outcome"]["downstream_http_status"], 200);
-        assert!(item["cost_summary"].get("snapshot").is_none());
+        assert!(item.get("cost_summary").is_none());
 
         assert_eq!(
             send(
@@ -3105,7 +3015,6 @@ mod tests {
                 .cloned()
                 .collect::<std::collections::BTreeSet<_>>(),
             std::collections::BTreeSet::from([
-                "cost_summary".to_string(),
                 "identity".to_string(),
                 "outcome".to_string(),
                 "request".to_string(),
@@ -3134,8 +3043,6 @@ mod tests {
         assert_eq!(data["outcome"]["actual_response_mode"], "NON_STREAMING");
         assert_eq!(data["outcome"]["downstream_http_status"], 200);
         assert_eq!(data["usage_summary"]["total_tokens"], 35);
-        assert_eq!(data["cost_summary"]["estimated_cost_nanos"], 500);
-        assert_eq!(data["cost_summary"]["snapshot"]["schema_version"], 1);
 
         let models_request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef8";
         RequestRecordRepository::insert(
@@ -3151,7 +3058,7 @@ mod tests {
         assert!(models["data"]["target"].is_null());
         assert!(models["data"]["upstream"].is_null());
         assert!(models["data"]["usage_summary"].is_null());
-        assert!(models["data"]["cost_summary"].is_null());
+        assert!(models["data"].get("cost_summary").is_none());
         assert!(models["data"]["timing"]["upstream_request_sent_after_ms"].is_null());
 
         let error_request_id = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
@@ -3323,7 +3230,7 @@ mod tests {
         .into_events();
         assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V2);
         let envelope =
-            EvidenceEnvelopeV7::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("diagnostic controller fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3748,7 +3655,7 @@ mod tests {
             DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
         let envelope =
-            EvidenceEnvelopeV7::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("actual-mode diagnostics fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3783,7 +3690,7 @@ mod tests {
             DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
         let envelope =
-            EvidenceEnvelopeV7::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("inconsistent fixture should start valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -4023,6 +3930,34 @@ mod tests {
         );
 
         let schemas = &document["components"]["schemas"];
+        let list_parameters =
+            document["paths"]["/ai/manager/api/request-records"]["get"]["parameters"]
+                .as_sequence()
+                .expect("RequestRecord list parameters should be an array")
+                .iter()
+                .filter_map(|parameter| parameter["name"].as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+        for retired in ["estimated_cost_nanos_min", "estimated_cost_nanos_max"] {
+            assert!(!list_parameters.contains(retired));
+        }
+        for schema_name in ["RequestRecordListItem", "RequestRecordDetail"] {
+            assert!(
+                schemas[schema_name]["properties"]
+                    .get("cost_summary")
+                    .is_none()
+            );
+        }
+        assert!(schemas.get("CostSummary").is_none());
+        let serialized_document = serde_yaml::to_string(&document).unwrap();
+        for retired in [
+            "estimated_cost",
+            "cost_catalog",
+            "cost_snapshot",
+            "DAILY_BUDGET",
+            "MONTHLY_BUDGET",
+        ] {
+            assert!(!serialized_document.contains(retired));
+        }
         let diagnostic_union = &schemas["RequestDiagnosticEvent"];
         assert_eq!(diagnostic_union["oneOf"].as_sequence().unwrap().len(), 17);
         assert_eq!(
@@ -4423,16 +4358,9 @@ mod tests {
                     dimension: GovernanceDimensionV1::Rpm,
                     limit: 10,
                     observed: 11,
-                    currency: None,
                     retry_after_ms: Some(1_000),
                 }),
-                &[
-                    "dimension",
-                    "limit",
-                    "observed",
-                    "currency",
-                    "retry_after_ms",
-                ],
+                &["dimension", "limit", "observed", "retry_after_ms"],
             ),
             (
                 DiagnosticDetailV2::GovernanceFailed(GovernanceFailedDetailV1 {

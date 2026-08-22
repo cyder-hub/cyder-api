@@ -224,9 +224,6 @@ async function checkDynamicKeyCandidates(messageKeys) {
     "request-patch-prefix",
     "api-key-governance",
     "api-key-edit-modal",
-    "cost-options",
-    "cost-version-state",
-    "cost-validation-alert",
   ];
   const sourceIds = new Set(DYNAMIC_I18N_KEY_SOURCES.map((source) => source.id));
 

@@ -371,7 +371,6 @@ fn gemini_same_wire_terminal_survives_malformed_or_regressed_usage_observation()
     malformed
         .validate_source_termination()
         .expect("malformed usage must not erase the terminal core");
-    assert!(!malformed.usage_is_billable());
 
     let mut regressed =
         StreamTransformer::new(UpstreamProtocol::Gemini, DownstreamProtocol::Gemini);
@@ -404,7 +403,6 @@ fn gemini_same_wire_terminal_survives_malformed_or_regressed_usage_observation()
     regressed
         .validate_source_termination()
         .expect("regressed usage must not erase the terminal core");
-    assert!(!regressed.usage_is_billable());
 }
 
 #[test]
@@ -771,7 +769,6 @@ fn gemini_same_wire_illegal_frames_are_raw_degraded_and_cannot_commit_success() 
         output.value.disposition,
         StreamFrameDisposition::ObservationDegraded
     );
-    assert!(!same_wire.usage_is_billable());
     assert!(same_wire.validate_source_termination().is_err());
 
     let finish = sse(json!({"candidates":[{"index":0,"finishReason":"STOP"}]}).to_string());
@@ -793,7 +790,6 @@ fn gemini_same_wire_illegal_frames_are_raw_degraded_and_cannot_commit_success() 
         StreamFrameDisposition::ObservationDegraded
     );
     assert!(post_terminal.validate_source_termination().is_err());
-    assert!(!post_terminal.usage_is_billable());
 }
 
 #[test]
@@ -868,7 +864,6 @@ fn gemini_stream_application_failures_are_terminal_without_cross_wire_payload() 
             same_wire.source_termination(),
             Some(SourceStreamTermination::Failed)
         );
-        assert!(!same_wire.usage_is_billable());
     }
 }
 

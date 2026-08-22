@@ -10,7 +10,7 @@ use diesel::prelude::*;
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Double, Nullable, Text};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 db_object! {
     #[derive(Queryable, Selectable, Identifiable, Debug)]
@@ -34,7 +34,6 @@ pub struct TodayRequestRecordStats {
     pub total_output_tokens: i64,
     pub total_reasoning_tokens: i64,
     pub total_tokens: i64,
-    pub total_cost: HashMap<String, i64>,
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -59,7 +58,6 @@ pub struct DashboardTodayStats {
     pub total_output_tokens: i64,
     pub total_reasoning_tokens: i64,
     pub total_tokens: i64,
-    pub total_cost: HashMap<String, i64>,
     pub avg_time_to_first_response_body_ms: Option<f64>,
     pub time_to_first_response_body_sample_count: i64,
     pub avg_ttft_ms: Option<f64>,
@@ -80,15 +78,6 @@ pub struct DashboardTopModelItem {
     pub real_model_name: Option<String>,
     pub request_count: i64,
     pub total_tokens: i64,
-    pub total_cost: HashMap<String, i64>,
-}
-
-#[derive(QueryableByName, Debug)]
-struct CostByCurrencyRow {
-    #[diesel(sql_type = Text)]
-    currency: String,
-    #[diesel(sql_type = BigInt)]
-    total_cost_nanos: i64,
 }
 
 #[derive(QueryableByName, Debug)]
@@ -121,18 +110,6 @@ struct DashboardTopModelBaseRow {
     request_count: i64,
     #[diesel(sql_type = BigInt)]
     total_tokens: i64,
-}
-
-#[derive(QueryableByName, Debug)]
-struct DashboardTopModelCostRow {
-    #[diesel(sql_type = BigInt)]
-    provider_id: i64,
-    #[diesel(sql_type = BigInt)]
-    model_id: i64,
-    #[diesel(sql_type = Text)]
-    currency: String,
-    #[diesel(sql_type = BigInt)]
-    total_cost_nanos: i64,
 }
 
 #[derive(QueryableByName, Debug)]
@@ -205,7 +182,6 @@ pub struct UsageStatsQueryItem {
     pub ttft_sample_count: i64,
     pub avg_total_latency_ms: Option<f64>,
     pub total_latency_sample_count: i64,
-    pub total_cost: HashMap<String, i64>,
 }
 
 #[derive(QueryableByName, Debug)]
@@ -258,18 +234,6 @@ struct UsageStatsBaseRow {
     total_latency_sum_ms: Option<f64>,
     #[diesel(sql_type = BigInt)]
     total_latency_sample_count: i64,
-}
-
-#[derive(QueryableByName, Debug)]
-struct UsageStatsCostRow {
-    #[diesel(sql_type = BigInt)]
-    time_bucket: i64,
-    #[diesel(sql_type = BigInt)]
-    group_id: i64,
-    #[diesel(sql_type = Text)]
-    currency: String,
-    #[diesel(sql_type = BigInt)]
-    total_cost_nanos: i64,
 }
 
 pub async fn get_system_overview_stats(
@@ -474,31 +438,12 @@ pub async fn get_today_request_record_stats(
                             &mut **conn,
                         )
                         .await?;
-                        let cost_query = sql_query(
-                            "SELECT estimated_cost_currency AS currency,
-                                    CAST(SUM(estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
-                             FROM request_record
-                             WHERE received_at >= $1
-                               AND estimated_cost_nanos IS NOT NULL
-                               AND estimated_cost_currency IS NOT NULL
-                             GROUP BY estimated_cost_currency",
-                        )
-                        .bind::<BigInt, _>(start_of_today);
-                        let costs = diesel_async::RunQueryDsl::load::<CostByCurrencyRow>(
-                            cost_query,
-                            &mut **conn,
-                        )
-                        .await?;
                         Ok(TodayRequestRecordStats {
                             requests_count: row.request_count,
                             total_input_tokens: row.total_input_tokens,
                             total_output_tokens: row.total_output_tokens,
                             total_reasoning_tokens: row.total_reasoning_tokens,
                             total_tokens: row.total_tokens,
-                            total_cost: costs
-                                .into_iter()
-                                .map(|row| (row.currency, row.total_cost_nanos))
-                                .collect(),
                         })
                     }
                     RuntimeConnection::Sqlite(conn) => {
@@ -518,31 +463,12 @@ pub async fn get_today_request_record_stats(
                             &mut **conn,
                         )
                         .await?;
-                        let cost_query = sql_query(
-                            "SELECT estimated_cost_currency AS currency,
-                                    CAST(SUM(estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
-                             FROM request_record
-                             WHERE received_at >= ?
-                               AND estimated_cost_nanos IS NOT NULL
-                               AND estimated_cost_currency IS NOT NULL
-                             GROUP BY estimated_cost_currency",
-                        )
-                        .bind::<BigInt, _>(start_of_today);
-                        let costs = diesel_async::RunQueryDsl::load::<CostByCurrencyRow>(
-                            cost_query,
-                            &mut **conn,
-                        )
-                        .await?;
                         Ok(TodayRequestRecordStats {
                             requests_count: row.request_count,
                             total_input_tokens: row.total_input_tokens,
                             total_output_tokens: row.total_output_tokens,
                             total_reasoning_tokens: row.total_reasoning_tokens,
                             total_tokens: row.total_tokens,
-                            total_cost: costs
-                                .into_iter()
-                                .map(|row| (row.currency, row.total_cost_nanos))
-                                .collect(),
                         })
                     }
                 }
@@ -557,7 +483,6 @@ pub async fn get_dashboard_today_stats(
 ) -> DbResult<DashboardTodayStats> {
     let start_of_today = start_of_today_timestamp_ms(timezone)?;
     let aggregate = load_dashboard_today_aggregate(database, start_of_today).await?;
-    let today = get_today_request_record_stats(database, timezone).await?;
     Ok(DashboardTodayStats {
         request_count: aggregate.request_count,
         success_count: aggregate.success_count,
@@ -567,7 +492,6 @@ pub async fn get_dashboard_today_stats(
         total_output_tokens: aggregate.total_output_tokens,
         total_reasoning_tokens: aggregate.total_reasoning_tokens,
         total_tokens: aggregate.total_tokens,
-        total_cost: today.total_cost,
         avg_time_to_first_response_body_ms: aggregate.avg_time_to_first_response_body_ms,
         time_to_first_response_body_sample_count: aggregate
             .time_to_first_response_body_sample_count,
@@ -721,34 +645,19 @@ pub async fn get_dashboard_top_models(
     timezone: Option<&str>,
 ) -> DbResult<Vec<DashboardTopModelItem>> {
     let start_of_today = start_of_today_timestamp_ms(timezone)?;
-    load_dashboard_top_models_runtime(database, start_of_today, limit, false).await
-}
-
-pub async fn get_dashboard_top_cost_models(
-    database: &DatabaseRuntime,
-    limit: usize,
-    timezone: Option<&str>,
-) -> DbResult<Vec<DashboardTopModelItem>> {
-    let start_of_today = start_of_today_timestamp_ms(timezone)?;
-    load_dashboard_top_models_runtime(database, start_of_today, limit, true).await
+    load_dashboard_top_models_runtime(database, start_of_today, limit).await
 }
 
 async fn load_dashboard_top_models_runtime(
     database: &DatabaseRuntime,
     start_of_today: i64,
     limit: usize,
-    order_by_cost: bool,
 ) -> DbResult<Vec<DashboardTopModelItem>> {
     database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
-                let (base_rows, cost_rows) = match connection {
+                let base_rows = match connection {
                     RuntimeConnection::Postgres(conn) => {
-                        let order = if order_by_cost {
-                            "COALESCE(SUM(rr.estimated_cost_nanos), 0) DESC, request_count DESC, rr.provider_id ASC, rr.model_id ASC"
-                        } else {
-                            "request_count DESC, rr.provider_id ASC, rr.model_id ASC"
-                        };
                         let base_query = sql_query(format!(
                             "SELECT
                                 rr.provider_id AS provider_id,
@@ -768,12 +677,10 @@ async fn load_dashboard_top_models_runtime(
                              GROUP BY rr.provider_id, p.provider_key, rr.provider_key,
                                       rr.model_id, m.model_name, rr.model_name,
                                       m.real_model_name, rr.real_model_name
-                             ORDER BY {order}
-                             LIMIT $2"
+                             ORDER BY request_count DESC, rr.provider_id ASC, rr.model_id ASC"
                         ))
-                        .bind::<BigInt, _>(start_of_today)
-                        .bind::<BigInt, _>(limit as i64);
-                        let base_rows = diesel_async::RunQueryDsl::load::<DashboardTopModelBaseRow>(
+                        .bind::<BigInt, _>(start_of_today);
+                        diesel_async::RunQueryDsl::load::<DashboardTopModelBaseRow>(
                             base_query,
                             &mut **conn,
                         )
@@ -783,43 +690,9 @@ async fn load_dashboard_top_models_runtime(
                                 "Failed to load dashboard top model rows: {}",
                                 error
                             )))
-                        })?;
-                        let cost_query = sql_query(
-                            "SELECT
-                                rr.provider_id AS provider_id,
-                                rr.model_id AS model_id,
-                                rr.estimated_cost_currency AS currency,
-                                CAST(SUM(rr.estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
-                             FROM request_record rr
-                             WHERE rr.received_at >= $1
-                               AND rr.upstream_request_sent_after_ms IS NOT NULL
-                               AND rr.provider_id IS NOT NULL
-                               AND rr.model_id IS NOT NULL
-                               AND rr.estimated_cost_nanos IS NOT NULL
-                               AND rr.estimated_cost_currency IS NOT NULL
-                             GROUP BY rr.provider_id, rr.model_id, rr.estimated_cost_currency",
-                        )
-                        .bind::<BigInt, _>(start_of_today);
-                        let cost_rows =
-                            diesel_async::RunQueryDsl::load::<DashboardTopModelCostRow>(
-                                cost_query,
-                                &mut **conn,
-                            )
-                            .await
-                            .map_err(|error| {
-                                BaseError::DatabaseFatal(Some(format!(
-                                    "Failed to load dashboard top model costs: {}",
-                                    error
-                                )))
-                            })?;
-                        (base_rows, cost_rows)
+                        })?
                     }
                     RuntimeConnection::Sqlite(conn) => {
-                        let order = if order_by_cost {
-                            "COALESCE(SUM(rr.estimated_cost_nanos), 0) DESC, request_count DESC, rr.provider_id ASC, rr.model_id ASC"
-                        } else {
-                            "request_count DESC, rr.provider_id ASC, rr.model_id ASC"
-                        };
                         let base_query = sql_query(format!(
                             "SELECT
                                 rr.provider_id AS provider_id,
@@ -839,12 +712,10 @@ async fn load_dashboard_top_models_runtime(
                              GROUP BY rr.provider_id, p.provider_key, rr.provider_key,
                                       rr.model_id, m.model_name, rr.model_name,
                                       m.real_model_name, rr.real_model_name
-                             ORDER BY {order}
-                             LIMIT ?"
+                             ORDER BY request_count DESC, rr.provider_id ASC, rr.model_id ASC"
                         ))
-                        .bind::<BigInt, _>(start_of_today)
-                        .bind::<BigInt, _>(limit as i64);
-                        let base_rows = diesel_async::RunQueryDsl::load::<DashboardTopModelBaseRow>(
+                        .bind::<BigInt, _>(start_of_today);
+                        diesel_async::RunQueryDsl::load::<DashboardTopModelBaseRow>(
                             base_query,
                             &mut **conn,
                         )
@@ -854,86 +725,59 @@ async fn load_dashboard_top_models_runtime(
                                 "Failed to load dashboard top model rows: {}",
                                 error
                             )))
-                        })?;
-                        let cost_query = sql_query(
-                            "SELECT
-                                rr.provider_id AS provider_id,
-                                rr.model_id AS model_id,
-                                rr.estimated_cost_currency AS currency,
-                                CAST(SUM(rr.estimated_cost_nanos) AS BIGINT) AS total_cost_nanos
-                             FROM request_record rr
-                             WHERE rr.received_at >= ?
-                               AND rr.upstream_request_sent_after_ms IS NOT NULL
-                               AND rr.provider_id IS NOT NULL
-                               AND rr.model_id IS NOT NULL
-                               AND rr.estimated_cost_nanos IS NOT NULL
-                               AND rr.estimated_cost_currency IS NOT NULL
-                             GROUP BY rr.provider_id, rr.model_id, rr.estimated_cost_currency",
-                        )
-                        .bind::<BigInt, _>(start_of_today);
-                        let cost_rows =
-                            diesel_async::RunQueryDsl::load::<DashboardTopModelCostRow>(
-                                cost_query,
-                                &mut **conn,
-                            )
-                            .await
-                            .map_err(|error| {
-                                BaseError::DatabaseFatal(Some(format!(
-                                    "Failed to load dashboard top model costs: {}",
-                                    error
-                                )))
-                            })?;
-                        (base_rows, cost_rows)
+                        })?
                     }
                 };
-                let mut items = base_rows
-                    .into_iter()
-                    .map(|row| {
-                        (
-                            (row.provider_id, row.model_id),
-                            DashboardTopModelItem {
-                                provider_id: row.provider_id,
-                                provider_key: row.provider_key.unwrap_or_default(),
-                                model_id: row.model_id,
-                                model_name: row.model_name.unwrap_or_default(),
-                                real_model_name: row.real_model_name,
-                                request_count: row.request_count,
-                                total_tokens: row.total_tokens,
-                                total_cost: HashMap::new(),
-                            },
-                        )
-                    })
-                    .collect::<HashMap<_, _>>();
-                for row in cost_rows {
-                    if let Some(item) = items.get_mut(&(row.provider_id, row.model_id)) {
-                        item.total_cost.insert(row.currency, row.total_cost_nanos);
-                    }
-                }
-                let mut result = items.into_values().collect::<Vec<_>>();
-                if order_by_cost {
-                    result.sort_by(|left, right| {
-                        let left_cost = left.total_cost.values().copied().sum::<i64>();
-                        let right_cost = right.total_cost.values().copied().sum::<i64>();
-                        right_cost
-                            .cmp(&left_cost)
-                            .then_with(|| right.request_count.cmp(&left.request_count))
-                            .then_with(|| left.provider_id.cmp(&right.provider_id))
-                            .then_with(|| left.model_id.cmp(&right.model_id))
-                    });
-                } else {
-                    result.sort_by(|left, right| {
-                        right
-                            .request_count
-                            .cmp(&left.request_count)
-                            .then_with(|| left.provider_id.cmp(&right.provider_id))
-                            .then_with(|| left.model_id.cmp(&right.model_id))
-                    });
-                }
+                let mut result = aggregate_dashboard_top_model_rows(base_rows);
+                result.sort_by(|left, right| {
+                    right
+                        .request_count
+                        .cmp(&left.request_count)
+                        .then_with(|| left.provider_id.cmp(&right.provider_id))
+                        .then_with(|| left.model_id.cmp(&right.model_id))
+                });
                 result.truncate(limit);
                 Ok(result)
             })
         })
         .await
+}
+
+fn aggregate_dashboard_top_model_rows(
+    rows: Vec<DashboardTopModelBaseRow>,
+) -> Vec<DashboardTopModelItem> {
+    let mut aggregated = BTreeMap::<(i64, i64), DashboardTopModelItem>::new();
+    for row in rows {
+        let key = (row.provider_id, row.model_id);
+        match aggregated.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(DashboardTopModelItem {
+                    provider_id: row.provider_id,
+                    provider_key: row.provider_key.unwrap_or_default(),
+                    model_id: row.model_id,
+                    model_name: row.model_name.unwrap_or_default(),
+                    real_model_name: row.real_model_name,
+                    request_count: row.request_count,
+                    total_tokens: row.total_tokens,
+                });
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let aggregate = entry.get_mut();
+                aggregate.request_count += row.request_count;
+                aggregate.total_tokens += row.total_tokens;
+                if aggregate.provider_key.is_empty() {
+                    aggregate.provider_key = row.provider_key.unwrap_or_default();
+                }
+                if aggregate.model_name.is_empty() {
+                    aggregate.model_name = row.model_name.unwrap_or_default();
+                }
+                if aggregate.real_model_name.is_none() {
+                    aggregate.real_model_name = row.real_model_name;
+                }
+            }
+        }
+    }
+    aggregated.into_values().collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -959,7 +803,7 @@ pub async fn get_usage_stats_aggregates(
     } else {
         ""
     };
-    let (base_rows, cost_rows) = database
+    let base_rows = database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 match connection {
@@ -1024,7 +868,7 @@ pub async fn get_usage_stats_aggregates(
                         .bind::<Nullable<BigInt>, _>(model_id_filter)
                         .bind::<Nullable<BigInt>, _>(api_key_id_filter)
                         .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter);
-                        let base_rows = diesel_async::RunQueryDsl::load::<UsageStatsBaseRow>(
+                        diesel_async::RunQueryDsl::load::<UsageStatsBaseRow>(
                             base_query,
                             &mut **conn,
                         )
@@ -1034,48 +878,7 @@ pub async fn get_usage_stats_aggregates(
                                 "Failed to load usage stats base rows: {}",
                                 error
                             )))
-                        })?;
-                        let cost_query = sql_query(format!(
-                            "SELECT
-                                {bucket_sql} AS time_bucket,
-                                {group_id_sql} AS group_id,
-                                rr.estimated_cost_currency AS currency,
-                                CAST(COALESCE(SUM(rr.estimated_cost_nanos), 0) AS BIGINT) AS total_cost_nanos
-                             FROM request_record rr
-                             LEFT JOIN provider p ON p.id = rr.provider_id
-                             LEFT JOIN model m ON m.id = rr.model_id
-                             LEFT JOIN api_key ak ON ak.id = rr.api_key_id
-                             WHERE rr.received_at >= $1
-                               AND rr.received_at < $2
-                               AND {group_id_sql} IS NOT NULL
-                               AND ($3 IS NULL OR rr.provider_id = $3)
-                               AND ($4 IS NULL OR rr.model_id = $4)
-                               AND ($5 IS NULL OR rr.api_key_id = $5)
-                               AND ($6 IS NULL OR rr.provider_key_id = $6)
-                               {execution_filter_sql}
-                               AND rr.estimated_cost_nanos IS NOT NULL
-                               AND rr.estimated_cost_currency IS NOT NULL
-                             GROUP BY 1, {group_id_sql}, rr.estimated_cost_currency, {group_by_sql}
-                             ORDER BY 1 ASC"
-                        ))
-                        .bind::<BigInt, _>(start_time_ms)
-                        .bind::<BigInt, _>(end_time_ms)
-                        .bind::<Nullable<BigInt>, _>(provider_id_filter)
-                        .bind::<Nullable<BigInt>, _>(model_id_filter)
-                        .bind::<Nullable<BigInt>, _>(api_key_id_filter)
-                        .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter);
-                        let cost_rows = diesel_async::RunQueryDsl::load::<UsageStatsCostRow>(
-                            cost_query,
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
-                                "Failed to load usage stats cost rows: {}",
-                                error
-                            )))
-                        })?;
-                        Ok((base_rows, cost_rows))
+                        })
                     }
                     RuntimeConnection::Sqlite(conn) => {
                         let bucket_sql = usage_bucket_sql_sqlite(&interval);
@@ -1142,7 +945,7 @@ pub async fn get_usage_stats_aggregates(
                         .bind::<Nullable<BigInt>, _>(api_key_id_filter)
                         .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter)
                         .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter);
-                        let base_rows = diesel_async::RunQueryDsl::load::<UsageStatsBaseRow>(
+                        diesel_async::RunQueryDsl::load::<UsageStatsBaseRow>(
                             base_query,
                             &mut **conn,
                         )
@@ -1152,59 +955,14 @@ pub async fn get_usage_stats_aggregates(
                                 "Failed to load usage stats base rows: {}",
                                 error
                             )))
-                        })?;
-                        let cost_query = sql_query(format!(
-                            "SELECT
-                                {bucket_sql} AS time_bucket,
-                                {group_id_sql} AS group_id,
-                                rr.estimated_cost_currency AS currency,
-                                CAST(COALESCE(SUM(rr.estimated_cost_nanos), 0) AS BIGINT) AS total_cost_nanos
-                             FROM request_record rr
-                             LEFT JOIN provider p ON p.id = rr.provider_id
-                             LEFT JOIN model m ON m.id = rr.model_id
-                             LEFT JOIN api_key ak ON ak.id = rr.api_key_id
-                             WHERE rr.received_at >= ?
-                               AND rr.received_at < ?
-                               AND {group_id_sql} IS NOT NULL
-                               AND (? IS NULL OR rr.provider_id = ?)
-                               AND (? IS NULL OR rr.model_id = ?)
-                               AND (? IS NULL OR rr.api_key_id = ?)
-                               AND (? IS NULL OR rr.provider_key_id = ?)
-                               {execution_filter_sql}
-                               AND rr.estimated_cost_nanos IS NOT NULL
-                               AND rr.estimated_cost_currency IS NOT NULL
-                             GROUP BY 1, {group_id_sql}, rr.estimated_cost_currency, {group_by_sql}
-                             ORDER BY 1 ASC"
-                        ))
-                        .bind::<BigInt, _>(start_time_ms)
-                        .bind::<BigInt, _>(end_time_ms)
-                        .bind::<Nullable<BigInt>, _>(provider_id_filter)
-                        .bind::<Nullable<BigInt>, _>(provider_id_filter)
-                        .bind::<Nullable<BigInt>, _>(model_id_filter)
-                        .bind::<Nullable<BigInt>, _>(model_id_filter)
-                        .bind::<Nullable<BigInt>, _>(api_key_id_filter)
-                        .bind::<Nullable<BigInt>, _>(api_key_id_filter)
-                        .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter)
-                        .bind::<Nullable<BigInt>, _>(provider_api_key_id_filter);
-                        let cost_rows = diesel_async::RunQueryDsl::load::<UsageStatsCostRow>(
-                            cost_query,
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
-                                "Failed to load usage stats cost rows: {}",
-                                error
-                            )))
-                        })?;
-                        Ok((base_rows, cost_rows))
+                        })
                     }
                 }
             })
         })
         .await?;
 
-    let mut items = base_rows
+    let mut result = aggregate_usage_stats_base_rows(base_rows)
         .into_iter()
         .map(|row| {
             let time_to_first_response_body_sample_count =
@@ -1223,45 +981,35 @@ pub async fn get_usage_stats_aggregates(
             let avg_total_latency_ms = (row.total_latency_sample_count > 0).then(|| {
                 row.total_latency_sum_ms.unwrap_or(0.0) / row.total_latency_sample_count as f64
             });
-            (
-                (row.time_bucket, row.group_id),
-                UsageStatsQueryItem {
-                    time: row.time_bucket,
-                    group_id: row.group_id,
-                    provider_id: row.provider_id,
-                    model_id: row.model_id,
-                    api_key_id: row.api_key_id,
-                    provider_key: row.provider_key,
-                    model_name: row.model_name,
-                    real_model_name: row.real_model_name,
-                    api_key_name: row.api_key_name,
-                    group_label: row.group_label.unwrap_or_default(),
-                    group_detail: row.group_detail,
-                    total_input_tokens: row.total_input_tokens,
-                    total_output_tokens: row.total_output_tokens,
-                    total_reasoning_tokens: row.total_reasoning_tokens,
-                    total_tokens: row.total_tokens,
-                    request_count: row.request_count,
-                    success_count: row.success_count,
-                    error_count: row.error_count,
-                    success_rate: calculate_success_rate(row.request_count, row.success_count),
-                    avg_time_to_first_response_body_ms,
-                    time_to_first_response_body_sample_count,
-                    avg_ttft_ms,
-                    ttft_sample_count: row.ttft_sample_count,
-                    avg_total_latency_ms,
-                    total_latency_sample_count: row.total_latency_sample_count,
-                    total_cost: HashMap::new(),
-                },
-            )
+            UsageStatsQueryItem {
+                time: row.time_bucket,
+                group_id: row.group_id,
+                provider_id: row.provider_id,
+                model_id: row.model_id,
+                api_key_id: row.api_key_id,
+                provider_key: row.provider_key,
+                model_name: row.model_name,
+                real_model_name: row.real_model_name,
+                api_key_name: row.api_key_name,
+                group_label: row.group_label.unwrap_or_default(),
+                group_detail: row.group_detail,
+                total_input_tokens: row.total_input_tokens,
+                total_output_tokens: row.total_output_tokens,
+                total_reasoning_tokens: row.total_reasoning_tokens,
+                total_tokens: row.total_tokens,
+                request_count: row.request_count,
+                success_count: row.success_count,
+                error_count: row.error_count,
+                success_rate: calculate_success_rate(row.request_count, row.success_count),
+                avg_time_to_first_response_body_ms,
+                time_to_first_response_body_sample_count,
+                avg_ttft_ms,
+                ttft_sample_count: row.ttft_sample_count,
+                avg_total_latency_ms,
+                total_latency_sample_count: row.total_latency_sample_count,
+            }
         })
-        .collect::<HashMap<_, _>>();
-    for row in cost_rows {
-        if let Some(item) = items.get_mut(&(row.time_bucket, row.group_id)) {
-            item.total_cost.insert(row.currency, row.total_cost_nanos);
-        }
-    }
-    let mut result = items.into_values().collect::<Vec<_>>();
+        .collect::<Vec<_>>();
     result.sort_by(|left, right| {
         left.time
             .cmp(&right.time)
@@ -1269,6 +1017,63 @@ pub async fn get_usage_stats_aggregates(
             .then_with(|| left.group_id.cmp(&right.group_id))
     });
     Ok(result)
+}
+
+fn aggregate_usage_stats_base_rows(rows: Vec<UsageStatsBaseRow>) -> Vec<UsageStatsBaseRow> {
+    let mut aggregated = BTreeMap::<(i64, i64), UsageStatsBaseRow>::new();
+    for row in rows {
+        let key = (row.time_bucket, row.group_id);
+        match aggregated.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(row);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let aggregate = entry.get_mut();
+                fill_missing(&mut aggregate.provider_id, row.provider_id);
+                fill_missing(&mut aggregate.model_id, row.model_id);
+                fill_missing(&mut aggregate.api_key_id, row.api_key_id);
+                fill_missing(&mut aggregate.provider_key, row.provider_key);
+                fill_missing(&mut aggregate.model_name, row.model_name);
+                fill_missing(&mut aggregate.real_model_name, row.real_model_name);
+                fill_missing(&mut aggregate.api_key_name, row.api_key_name);
+                fill_missing(&mut aggregate.group_label, row.group_label);
+                fill_missing(&mut aggregate.group_detail, row.group_detail);
+                aggregate.total_input_tokens += row.total_input_tokens;
+                aggregate.total_output_tokens += row.total_output_tokens;
+                aggregate.total_reasoning_tokens += row.total_reasoning_tokens;
+                aggregate.total_tokens += row.total_tokens;
+                aggregate.request_count += row.request_count;
+                aggregate.success_count += row.success_count;
+                aggregate.error_count += row.error_count;
+                add_optional_sum(
+                    &mut aggregate.time_to_first_response_body_sum_ms,
+                    row.time_to_first_response_body_sum_ms,
+                );
+                aggregate.time_to_first_response_body_sample_count +=
+                    row.time_to_first_response_body_sample_count;
+                add_optional_sum(&mut aggregate.ttft_sum_ms, row.ttft_sum_ms);
+                aggregate.ttft_sample_count += row.ttft_sample_count;
+                add_optional_sum(
+                    &mut aggregate.total_latency_sum_ms,
+                    row.total_latency_sum_ms,
+                );
+                aggregate.total_latency_sample_count += row.total_latency_sample_count;
+            }
+        }
+    }
+    aggregated.into_values().collect()
+}
+
+fn fill_missing<T>(target: &mut Option<T>, value: Option<T>) {
+    if target.is_none() {
+        *target = value;
+    }
+}
+
+fn add_optional_sum(target: &mut Option<f64>, value: Option<f64>) {
+    if target.is_some() || value.is_some() {
+        *target = Some(target.unwrap_or(0.0) + value.unwrap_or(0.0));
+    }
 }
 
 pub(crate) fn start_of_today_timestamp_ms(timezone: Option<&str>) -> DbResult<i64> {
@@ -1405,9 +1210,9 @@ fn usage_bucket_sql_sqlite(interval: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        CostByCurrencyRow, UsageStatsGroupBy, calculate_success_rate, get_dashboard_overview_stats,
-        get_dashboard_today_stats, get_dashboard_top_cost_models, get_dashboard_top_models,
-        get_system_overview_stats, get_usage_stats_aggregates, start_of_day_timestamp_ms_at,
+        UsageStatsGroupBy, calculate_success_rate, get_dashboard_overview_stats,
+        get_dashboard_today_stats, get_dashboard_top_models, get_system_overview_stats,
+        get_usage_stats_aggregates, start_of_day_timestamp_ms_at,
     };
     use crate::database::{
         TestDatabase,
@@ -1437,44 +1242,6 @@ mod tests {
     }
 
     #[test]
-    fn single_currency_cost_rows_collect_to_currency_map() {
-        let rows = vec![CostByCurrencyRow {
-            currency: "USD".to_string(),
-            total_cost_nanos: 42,
-        }];
-
-        let map = rows
-            .into_iter()
-            .map(|row| (row.currency, row.total_cost_nanos))
-            .collect::<std::collections::HashMap<_, _>>();
-
-        assert_eq!(map.len(), 1);
-        assert_eq!(map.get("USD"), Some(&42));
-    }
-
-    #[test]
-    fn cost_rows_collect_to_currency_map() {
-        let rows = vec![
-            CostByCurrencyRow {
-                currency: "USD".to_string(),
-                total_cost_nanos: 42,
-            },
-            CostByCurrencyRow {
-                currency: "CNY".to_string(),
-                total_cost_nanos: 99,
-            },
-        ];
-
-        let map = rows
-            .into_iter()
-            .map(|row| (row.currency, row.total_cost_nanos))
-            .collect::<std::collections::HashMap<_, _>>();
-
-        assert_eq!(map.get("USD"), Some(&42));
-        assert_eq!(map.get("CNY"), Some(&99));
-    }
-
-    #[test]
     fn dashboard_stat_queries_keep_database_side_aggregation_guards() {
         let source = include_str!("stat.rs");
         let legacy_api_key_type = ["Full", "System", "Api", "Key"].join("");
@@ -1486,10 +1253,6 @@ mod tests {
         ]
         .join(" ");
 
-        assert!(
-            source.contains("GROUP BY estimated_cost_currency"),
-            "today cost aggregation should stay grouped in SQL",
-        );
         assert!(
             !source.contains(&legacy_api_key_type) && !source.contains(&legacy_api_key_join),
             "dashboard and usage stats should not depend on legacy {legacy_api_key_name} queries",
@@ -1516,14 +1279,12 @@ mod tests {
                 id, api_key_hash, key_prefix, key_last4, name, description,
                 default_action, is_enabled, expires_at, rate_limit_rpm, max_concurrent_requests,
                 quota_daily_requests, quota_daily_tokens, quota_monthly_tokens,
-                budget_daily_nanos, budget_daily_currency, budget_monthly_nanos,
-                budget_monthly_currency, deleted_at, created_at, updated_at
+                deleted_at, created_at, updated_at
             ) VALUES (
                 1, 'hash', 'ck-test', 'test', 'Ops key', NULL,
                 'ALLOW', 1, NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                NULL, NULL, NULL,
-                NULL, NULL, 1, 1
+                NULL, 1, 1
             );
 
             INSERT INTO provider (
@@ -1558,11 +1319,11 @@ mod tests {
             );
 
             INSERT INTO model (
-                id, provider_id, cost_catalog_id, model_name, real_model_name,
+                id, provider_id, model_name, real_model_name,
                 model_kind, source_selection_mode,
                 is_enabled, deleted_at, created_at, updated_at
             ) VALUES (
-                30, 10, NULL, 'gpt-test', 'gpt-test-real',
+                30, 10, 'gpt-test', 'gpt-test-real',
                 'CHAT', 'INHERIT_ALL', 1, NULL, 1, 1
             );
 
@@ -1587,9 +1348,7 @@ mod tests {
                 total_input_tokens, total_output_tokens,
                 input_text_tokens, output_text_tokens,
                 input_image_tokens, output_image_tokens,
-                cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens,
-                estimated_cost_nanos, estimated_cost_currency,
-                cost_catalog_id, cost_catalog_version_id, cost_snapshot_json
+                cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens
             ) VALUES
             (
                 100, '018fa7d8-6a00-4c9a-8f7e-100000000000', 'stat-client',
@@ -1608,8 +1367,7 @@ mod tests {
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 2500,
                 500,
                 100, 150, 200, 200, 250, 50,
-                10, 20, 10, 20, 0, 0, 0, 0, 5, 35,
-                500, 'USD', 40, 41, 'cost-snapshot'
+                10, 20, 10, 20, 0, 0, 0, 0, 5, 35
             ),
             (
                 101, '018fa7d8-6a00-4c9a-8f7e-101000000000', 'stat-client',
@@ -1628,8 +1386,7 @@ mod tests {
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1450,
                 550,
                 250, 275, 300, NULL, NULL, 25,
-                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL, NULL, NULL
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
             ),
             (
                 102, '018fa7d8-6a00-4c9a-8f7e-102000000000', NULL,
@@ -1648,8 +1405,7 @@ mod tests {
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 900,
                 100,
                 NULL, NULL, NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL, NULL, NULL
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
             );";
 
     #[tokio::test]
@@ -1688,7 +1444,6 @@ mod tests {
         assert_eq!(today.success_count, 2);
         assert_eq!(today.error_count, 1);
         assert_eq!(today.total_tokens, 35);
-        assert_eq!(today.total_cost.get("USD"), Some(&500));
         assert_eq!(today.total_latency_sample_count, 3);
 
         let top_models = get_dashboard_top_models(&database, 10, None)
@@ -1699,12 +1454,6 @@ mod tests {
         assert_eq!(top_models[0].model_id, 30);
         assert_eq!(top_models[0].request_count, 2);
         assert_eq!(top_models[0].total_tokens, 35);
-
-        let top_cost_models = get_dashboard_top_cost_models(&database, 10, None)
-            .await
-            .expect("dashboard top cost models should load");
-        assert_eq!(top_cost_models.len(), 1);
-        assert_eq!(top_cost_models[0].total_cost.get("USD"), Some(&500));
 
         let usage = get_usage_stats_aggregates(
             &database,
@@ -1725,7 +1474,163 @@ mod tests {
         assert_eq!(usage[0].success_count, 1);
         assert_eq!(usage[0].error_count, 1);
         assert_eq!(usage[0].total_tokens, 35);
-        assert_eq!(usage[0].total_cost.get("USD"), Some(&500));
+    }
+
+    #[tokio::test]
+    async fn renamed_entities_are_reaggregated_by_stable_identity() {
+        let context = TestDatabase::new_sqlite_default("stat-rename-reaggregation.sqlite").await;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        context
+            .execute_sqlite_batch(STAT_SEED_SQL)
+            .await
+            .expect("stat seed rows should insert");
+        context
+            .execute_sqlite_batch(
+                "UPDATE provider
+                    SET provider_key = 'openai-current', name = 'OpenAI Current'
+                  WHERE id = 10;
+                 UPDATE model
+                    SET model_name = 'gpt-current', real_model_name = 'gpt-current-real'
+                  WHERE id = 30;
+                 UPDATE api_key
+                    SET name = 'Ops current', key_prefix = 'ck-current', key_last4 = 'rent'
+                  WHERE id = 1;
+                 INSERT INTO request_record (
+                    record_id, request_id, client_request_id,
+                    api_key_id, api_key_name, api_key_prefix, api_key_last4,
+                    operation, downstream_protocol, stream_mode, downstream_method,
+                    requested_model_name, base_requested_model_name,
+                    provider_id, provider_key, provider_name,
+                    model_id, model_name, real_model_name, model_kind,
+                    source_id, source_profile_type, upstream_protocol, source_selection_reason,
+                    provider_key_id, provider_key_prefix, provider_key_last4,
+                    upstream_method, upstream_http_status,
+                    actual_response_mode, downstream_http_status,
+                    status, terminal_stage, visibility,
+                    error_code, error_http_status, error_summary,
+                    error_summary_truncated, error_summary_original_bytes,
+                    received_at, completed_at, total_duration_ms,
+                    upstream_request_sent_after_ms, upstream_response_headers_after_ms,
+                    upstream_first_body_chunk_after_ms, first_response_body_after_ms,
+                    first_token_after_ms, max_upstream_response_idle_ms,
+                    total_input_tokens, total_output_tokens,
+                    input_text_tokens, output_text_tokens,
+                    input_image_tokens, output_image_tokens,
+                    cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens
+                 )
+                 SELECT
+                    103, '018fa7d8-6a00-4c9a-8f7e-103000000000', client_request_id,
+                    api_key_id, 'Ops current', 'ck-current', 'rent',
+                    operation, downstream_protocol, stream_mode, downstream_method,
+                    'gpt-current', 'gpt-current',
+                    provider_id, 'openai-current', 'OpenAI Current',
+                    model_id, 'gpt-current', 'gpt-current-real', model_kind,
+                    source_id, source_profile_type, upstream_protocol, source_selection_reason,
+                    provider_key_id, provider_key_prefix, provider_key_last4,
+                    upstream_method, upstream_http_status,
+                    actual_response_mode, downstream_http_status,
+                    status, terminal_stage, visibility,
+                    error_code, error_http_status, error_summary,
+                    error_summary_truncated, error_summary_original_bytes,
+                    received_at + 1, received_at + 601, 600,
+                    upstream_request_sent_after_ms, upstream_response_headers_after_ms,
+                    upstream_first_body_chunk_after_ms, first_response_body_after_ms,
+                    first_token_after_ms, max_upstream_response_idle_ms,
+                    total_input_tokens, total_output_tokens,
+                    input_text_tokens, output_text_tokens,
+                    input_image_tokens, output_image_tokens,
+                    cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens
+                   FROM request_record
+                  WHERE record_id = 100;",
+            )
+            .await
+            .expect("current entities and one historical snapshot should be renamed");
+        let database = context.runtime();
+
+        let top_models = get_dashboard_top_models(&database, 1, None)
+            .await
+            .expect("renamed top models should load");
+        assert_eq!(top_models.len(), 1);
+        assert_eq!(top_models[0].provider_id, 10);
+        assert_eq!(top_models[0].provider_key, "openai-current");
+        assert_eq!(top_models[0].model_id, 30);
+        assert_eq!(top_models[0].model_name, "gpt-current");
+        assert_eq!(top_models[0].request_count, 3);
+        assert_eq!(top_models[0].total_tokens, 70);
+
+        let provider_usage = get_usage_stats_aggregates(
+            &database,
+            now_ms - 60_000,
+            now_ms + 1_000,
+            "day",
+            UsageStatsGroupBy::Provider,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("renamed provider usage should load");
+        assert_eq!(provider_usage.len(), 1);
+        assert_eq!(provider_usage[0].group_id, 10);
+        assert_eq!(provider_usage[0].group_label, "openai-current");
+        assert_eq!(provider_usage[0].request_count, 3);
+        assert_eq!(provider_usage[0].total_tokens, 70);
+
+        let model_usage = get_usage_stats_aggregates(
+            &database,
+            now_ms - 60_000,
+            now_ms + 1_000,
+            "day",
+            UsageStatsGroupBy::Model,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("renamed model usage should load");
+        assert_eq!(model_usage.len(), 1);
+        assert_eq!(model_usage[0].group_id, 30);
+        assert_eq!(model_usage[0].group_label, "openai-current/gpt-current");
+        assert_eq!(model_usage[0].request_count, 3);
+        assert_eq!(model_usage[0].success_count, 2);
+        assert_eq!(model_usage[0].error_count, 1);
+        assert_eq!(
+            model_usage[0].avg_time_to_first_response_body_ms,
+            Some(100.0)
+        );
+        assert_eq!(model_usage[0].time_to_first_response_body_sample_count, 2);
+        assert_eq!(model_usage[0].avg_ttft_ms, Some(150.0));
+        assert_eq!(model_usage[0].ttft_sample_count, 2);
+        assert_eq!(model_usage[0].avg_total_latency_ms, Some(400.0));
+        assert_eq!(model_usage[0].total_latency_sample_count, 3);
+
+        let api_key_usage = get_usage_stats_aggregates(
+            &database,
+            now_ms - 60_000,
+            now_ms + 1_000,
+            "day",
+            UsageStatsGroupBy::ApiKey,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("renamed API key usage should load");
+        assert_eq!(api_key_usage.len(), 1);
+        assert_eq!(api_key_usage[0].group_id, 1);
+        assert_eq!(api_key_usage[0].group_label, "Ops current");
+        assert_eq!(
+            api_key_usage[0].group_detail.as_deref(),
+            Some("ck-current***rent")
+        );
+        assert_eq!(api_key_usage[0].request_count, 4);
+        assert_eq!(api_key_usage[0].success_count, 3);
+        assert_eq!(api_key_usage[0].error_count, 1);
+        assert_eq!(api_key_usage[0].avg_total_latency_ms, Some(400.0));
+        assert_eq!(api_key_usage[0].total_latency_sample_count, 3);
     }
 
     #[tokio::test]

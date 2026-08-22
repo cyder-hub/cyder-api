@@ -365,8 +365,7 @@ const fn openai_error_type(code: ProxyErrorCode) -> &'static str {
         ProxyErrorCode::AuthenticationError => "authentication_error",
         ProxyErrorCode::ApiKeyDisabledError
         | ProxyErrorCode::ApiKeyExpiredError
-        | ProxyErrorCode::PermissionError
-        | ProxyErrorCode::BudgetExhaustedError => "permission_error",
+        | ProxyErrorCode::PermissionError => "permission_error",
         ProxyErrorCode::InvalidRequestError
         | ProxyErrorCode::UnsupportedCapabilityError
         | ProxyErrorCode::UpstreamInvalidRequestError
@@ -397,8 +396,7 @@ const fn anthropic_error_type(code: ProxyErrorCode) -> &'static str {
         ProxyErrorCode::AuthenticationError => "authentication_error",
         ProxyErrorCode::ApiKeyDisabledError
         | ProxyErrorCode::ApiKeyExpiredError
-        | ProxyErrorCode::PermissionError
-        | ProxyErrorCode::BudgetExhaustedError => "permission_error",
+        | ProxyErrorCode::PermissionError => "permission_error",
         ProxyErrorCode::InvalidRequestError
         | ProxyErrorCode::UnsupportedCapabilityError
         | ProxyErrorCode::UpstreamInvalidRequestError
@@ -430,8 +428,7 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
         ProxyErrorCode::AuthenticationError => "UNAUTHENTICATED",
         ProxyErrorCode::ApiKeyDisabledError
         | ProxyErrorCode::ApiKeyExpiredError
-        | ProxyErrorCode::PermissionError
-        | ProxyErrorCode::BudgetExhaustedError => "PERMISSION_DENIED",
+        | ProxyErrorCode::PermissionError => "PERMISSION_DENIED",
         ProxyErrorCode::InvalidRequestError
         | ProxyErrorCode::UnsupportedCapabilityError
         | ProxyErrorCode::UpstreamInvalidRequestError
@@ -637,7 +634,7 @@ mod tests {
         retry_after: Option<&'static str>,
     }
 
-    const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 27] = [
+    const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 26] = [
         ExpectedProxyContract {
             code: ProxyErrorCode::AuthenticationError,
             stable_code: "authentication_error",
@@ -783,20 +780,6 @@ mod tests {
                 "rate_limit_error",
                 "rate_limit_error",
                 "RESOURCE_EXHAUSTED",
-            ],
-            upstream: None,
-            retry_after: None,
-        },
-        ExpectedProxyContract {
-            code: ProxyErrorCode::BudgetExhaustedError,
-            stable_code: "budget_exhausted_error",
-            status: 403,
-            message: "The API key budget was exhausted.",
-            categories: [
-                "permission_error",
-                "permission_error",
-                "permission_error",
-                "PERMISSION_DENIED",
             ],
             upstream: None,
             retry_after: None,
@@ -1203,7 +1186,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn protocol_error_contracts_cover_all_108_proxy_and_8_router_combinations() {
+    async fn protocol_error_contracts_cover_all_104_proxy_and_8_router_combinations() {
         assert_eq!(EXPECTED_PROXY_CONTRACTS.len(), ProxyErrorCode::ALL.len());
         assert_eq!(EXPECTED_ROUTER_CONTRACTS.len(), RouterRejection::ALL.len());
         assert_eq!(DownstreamProtocol::ALL.len(), 4);
@@ -1232,7 +1215,7 @@ mod tests {
                 proxy_combinations += 1;
             }
         }
-        assert_eq!(proxy_combinations, 108);
+        assert_eq!(proxy_combinations, 104);
 
         let mut router_combinations = 0;
         for (expected, actual_rejection) in

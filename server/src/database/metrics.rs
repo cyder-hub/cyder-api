@@ -63,18 +63,6 @@ db_object! {
         pub updated_at: i64,
     }
 
-    #[derive(Insertable, Queryable, Selectable, Debug, Clone, Serialize, Deserialize)]
-    #[diesel(table_name = metric_cost_rollup_minute)]
-    #[diesel(primary_key(bucket_start_ms, scope_type, scope_id, currency))]
-    pub struct MetricCostRollupMinute {
-        pub bucket_start_ms: i64,
-        pub scope_type: String,
-        pub scope_id: String,
-        pub currency: String,
-        pub amount_nanos: i64,
-        pub created_at: i64,
-        pub updated_at: i64,
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -107,18 +95,11 @@ pub struct MetricHttpStatusCount {
     pub count: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MetricCostAggregate {
-    pub currency: String,
-    pub amount_nanos: i64,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricsRepairDeleteSummary {
     pub deleted_ingest_markers: usize,
     pub deleted_request_rollups: usize,
     pub deleted_http_status_rollups: usize,
-    pub deleted_cost_rollups: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, QueryableByName)]
@@ -245,51 +226,15 @@ macro_rules! upsert_http_status_rollup_delta_async_in_tx {
     }};
 }
 
-macro_rules! upsert_cost_rollup_delta_async_in_tx {
-    ($conn:expr, $delta:expr) => {{
-        let query = diesel::insert_into(metric_cost_rollup_minute::table)
-            .values(MetricCostRollupMinuteDb::to_db($delta))
-            .on_conflict((
-                metric_cost_rollup_minute::dsl::bucket_start_ms,
-                metric_cost_rollup_minute::dsl::scope_type,
-                metric_cost_rollup_minute::dsl::scope_id,
-                metric_cost_rollup_minute::dsl::currency,
-            ))
-            .do_update()
-            .set((
-                metric_cost_rollup_minute::dsl::amount_nanos
-                    .eq(metric_cost_rollup_minute::dsl::amount_nanos
-                        + excluded(metric_cost_rollup_minute::dsl::amount_nanos)),
-                metric_cost_rollup_minute::dsl::updated_at
-                    .eq(excluded(metric_cost_rollup_minute::dsl::updated_at)),
-            ));
-        diesel_async::RunQueryDsl::execute(query, &mut *$conn)
-            .await
-            .map(|_| ())
-            .map_err(|error| {
-                BaseError::DatabaseFatal(Some(format!(
-                    "Failed to add cost metrics delta for {}:{} {} bucket {}: {}",
-                    $delta.scope_type,
-                    $delta.scope_id,
-                    $delta.currency,
-                    $delta.bucket_start_ms,
-                    error
-                )))
-            })
-    }};
-}
-
 pub async fn ingest_metric_rollups(
     database: &DatabaseRuntime,
     marker: &MetricIngestedRequestRecord,
     request_rollups: &[MetricRequestRollupMinute],
     http_status_rollups: &[MetricHttpStatusRollupMinute],
-    cost_rollups: &[MetricCostRollupMinute],
 ) -> DbResult<bool> {
     let marker = marker.clone();
     let request_rollups = request_rollups.to_vec();
     let http_status_rollups = http_status_rollups.to_vec();
-    let cost_rollups = cost_rollups.to_vec();
     database
         .run_db(DatabaseWorkload::Background, move |connection| {
             Box::pin(async move {
@@ -317,9 +262,6 @@ pub async fn ingest_metric_rollups(
                         for delta in &http_status_rollups {
                             upsert_http_status_rollup_delta_async_in_tx!(conn, delta)?;
                         }
-                        for delta in &cost_rollups {
-                            upsert_cost_rollup_delta_async_in_tx!(conn, delta)?;
-                        }
                         Ok(true)
                     })
                     .await
@@ -342,26 +284,6 @@ pub async fn delete_metrics_data_in_range(
                 async_db_execute!(connection as conn, {
                     use diesel_async::AsyncConnection;
                     conn.transaction(async move |conn| {
-                        let cost_query = diesel::delete(
-                            metric_cost_rollup_minute::table
-                                .filter(
-                                    metric_cost_rollup_minute::dsl::bucket_start_ms
-                                        .ge(rollup_start_time_ms),
-                                )
-                                .filter(
-                                    metric_cost_rollup_minute::dsl::bucket_start_ms
-                                        .lt(rollup_end_time_ms),
-                                ),
-                        );
-                        let deleted_cost_rollups =
-                            diesel_async::RunQueryDsl::execute(cost_query, &mut *conn)
-                                .await
-                                .map_err(|error| {
-                                    BaseError::DatabaseFatal(Some(format!(
-                                        "Failed to delete cost metrics rollups {}..{}: {}",
-                                        rollup_start_time_ms, rollup_end_time_ms, error
-                                    )))
-                                })?;
                         let status_query = diesel::delete(
                             metric_http_status_rollup_minute::table
                                 .filter(
@@ -426,7 +348,6 @@ pub async fn delete_metrics_data_in_range(
                             deleted_ingest_markers,
                             deleted_request_rollups,
                             deleted_http_status_rollups,
-                            deleted_cost_rollups,
                         })
                     })
                     .await
@@ -873,107 +794,6 @@ pub async fn list_http_status_rollup_minutes(
         .await
 }
 
-pub async fn query_cost_window_aggregates(
-    database: &DatabaseRuntime,
-    start_time_ms: i64,
-    end_time_ms: i64,
-    scope_type_filter: &str,
-    scope_id_filter: &str,
-) -> DbResult<Vec<MetricCostAggregate>> {
-    let scope_type_filter = scope_type_filter.to_string();
-    let scope_id_filter = scope_id_filter.to_string();
-    let rows = database
-        .run_db(DatabaseWorkload::Foreground, move |connection| {
-            Box::pin(async move {
-                async_db_execute!(connection as conn, {
-                    let query = metric_cost_rollup_minute::table
-                        .filter(metric_cost_rollup_minute::dsl::bucket_start_ms.ge(start_time_ms))
-                        .filter(metric_cost_rollup_minute::dsl::bucket_start_ms.lt(end_time_ms))
-                        .filter(metric_cost_rollup_minute::dsl::scope_type.eq(&scope_type_filter))
-                        .filter(metric_cost_rollup_minute::dsl::scope_id.eq(&scope_id_filter))
-                        .select(MetricCostRollupMinuteDb::as_select());
-                    diesel_async::RunQueryDsl::load::<MetricCostRollupMinuteDb>(query, &mut **conn)
-                        .await
-                        .map(|rows| {
-                            rows.into_iter()
-                                .map(MetricCostRollupMinuteDb::from_db)
-                                .collect::<Vec<_>>()
-                        })
-                        .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
-                                "Failed to query cost metrics window {}..{} for {}:{}: {}",
-                                start_time_ms,
-                                end_time_ms,
-                                scope_type_filter,
-                                scope_id_filter,
-                                error
-                            )))
-                        })
-                })
-            })
-        })
-        .await?;
-    let mut by_currency = BTreeMap::<String, i64>::new();
-    for row in rows {
-        *by_currency.entry(row.currency).or_default() += row.amount_nanos;
-    }
-    Ok(by_currency
-        .into_iter()
-        .map(|(currency, amount_nanos)| MetricCostAggregate {
-            currency,
-            amount_nanos,
-        })
-        .collect())
-}
-
-pub async fn list_cost_rollup_minutes(
-    database: &DatabaseRuntime,
-    start_time_ms: i64,
-    end_time_ms: i64,
-    scope_type_filter: Option<&str>,
-    scope_id_filter: Option<&str>,
-) -> DbResult<Vec<MetricCostRollupMinute>> {
-    let scope_type_filter = scope_type_filter.map(str::to_string);
-    let scope_id_filter = scope_id_filter.map(str::to_string);
-    database
-        .run_db(DatabaseWorkload::Foreground, move |connection| {
-            Box::pin(async move {
-                async_db_execute!(connection as conn, {
-                    let mut query = metric_cost_rollup_minute::table
-                        .filter(metric_cost_rollup_minute::dsl::bucket_start_ms.ge(start_time_ms))
-                        .filter(metric_cost_rollup_minute::dsl::bucket_start_ms.lt(end_time_ms))
-                        .into_boxed();
-                    if let Some(scope_type_filter) = scope_type_filter.as_deref() {
-                        query = query.filter(
-                            metric_cost_rollup_minute::dsl::scope_type.eq(scope_type_filter),
-                        );
-                    }
-                    if let Some(scope_id_filter) = scope_id_filter.as_deref() {
-                        query = query
-                            .filter(metric_cost_rollup_minute::dsl::scope_id.eq(scope_id_filter));
-                    }
-                    let query = query
-                        .order(metric_cost_rollup_minute::dsl::bucket_start_ms.asc())
-                        .select(MetricCostRollupMinuteDb::as_select());
-                    diesel_async::RunQueryDsl::load::<MetricCostRollupMinuteDb>(query, &mut **conn)
-                        .await
-                        .map(|rows| {
-                            rows.into_iter()
-                                .map(MetricCostRollupMinuteDb::from_db)
-                                .collect()
-                        })
-                        .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
-                                "Failed to list cost metrics rollup minutes {}..{}: {}",
-                                start_time_ms, end_time_ms, error
-                            )))
-                        })
-                })
-            })
-        })
-        .await
-}
-
 fn aggregate_request_rows(
     rows: Vec<MetricRequestRollupMinute>,
 ) -> Vec<MetricRequestWindowAggregate> {
@@ -1095,12 +915,12 @@ mod tests {
         };
 
         assert!(
-            ingest_metric_rollups(&database, &marker, &[], &[], &[])
+            ingest_metric_rollups(&database, &marker, &[], &[])
                 .await
                 .unwrap()
         );
         assert!(
-            !ingest_metric_rollups(&database, &marker, &[], &[], &[])
+            !ingest_metric_rollups(&database, &marker, &[], &[])
                 .await
                 .unwrap()
         );
@@ -1135,7 +955,6 @@ mod tests {
                         ingested_at: 120_000,
                     },
                     &[delta],
-                    &[],
                     &[],
                 )
                 .await
@@ -1184,7 +1003,6 @@ mod tests {
                 },
                 &[delta],
                 &[],
-                &[],
             )
             .await
             .unwrap();
@@ -1219,8 +1037,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cost_and_http_status_queries_aggregate_and_sort() {
-        let context = TestDatabase::new_sqlite_default("metrics-cost-status.sqlite").await;
+    async fn http_status_queries_aggregate_and_sort() {
+        let context = TestDatabase::new_sqlite_default("metrics-http-status.sqlite").await;
         let database = context.runtime();
         insert_marker_parents(&context, &[1]).await;
         let http_status_rollups = [
@@ -1252,26 +1070,6 @@ mod tests {
                 updated_at: 1,
             },
         ];
-        let cost_rollups = [
-            MetricCostRollupMinute {
-                bucket_start_ms: 60_000,
-                scope_type: "provider".to_string(),
-                scope_id: "7".to_string(),
-                currency: "USD".to_string(),
-                amount_nanos: 100,
-                created_at: 1,
-                updated_at: 1,
-            },
-            MetricCostRollupMinute {
-                bucket_start_ms: 120_000,
-                scope_type: "provider".to_string(),
-                scope_id: "7".to_string(),
-                currency: "USD".to_string(),
-                amount_nanos: 250,
-                created_at: 1,
-                updated_at: 1,
-            },
-        ];
         ingest_metric_rollups(
             &database,
             &MetricIngestedRequestRecord {
@@ -1282,7 +1080,6 @@ mod tests {
             },
             &[],
             &http_status_rollups,
-            &cost_rollups,
         )
         .await
         .unwrap();
@@ -1302,17 +1099,6 @@ mod tests {
                     count: 3,
                 },
             ]
-        );
-
-        let costs = query_cost_window_aggregates(&database, 0, 180_000, "provider", "7")
-            .await
-            .unwrap();
-        assert_eq!(
-            costs,
-            vec![MetricCostAggregate {
-                currency: "USD".to_string(),
-                amount_nanos: 350,
-            }]
         );
     }
 }

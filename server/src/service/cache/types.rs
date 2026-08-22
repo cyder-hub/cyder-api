@@ -40,10 +40,6 @@ pub struct CacheApiKey {
     pub quota_daily_requests: Option<i64>,
     pub quota_daily_tokens: Option<i64>,
     pub quota_monthly_tokens: Option<i64>,
-    pub budget_daily_nanos: Option<i64>,
-    pub budget_daily_currency: Option<String>,
-    pub budget_monthly_nanos: Option<i64>,
-    pub budget_monthly_currency: Option<String>,
     pub acl_rules: Vec<CacheApiKeyAclRule>,
 }
 
@@ -62,7 +58,6 @@ pub struct CacheModel {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
-    pub cost_catalog_id: Option<i64>,
     pub source_selection_mode: String,
     pub source_bindings: Vec<CacheModelSourceBinding>,
     pub is_enabled: bool,
@@ -371,33 +366,6 @@ impl From<RequestPatchVariantAggregate> for CacheRequestPatchVariant {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
-pub struct CacheCostComponent {
-    pub id: i64,
-    pub catalog_version_id: i64,
-    pub meter_key: String,
-    pub charge_kind: String,
-    pub unit_price_nanos: Option<i64>,
-    pub flat_fee_nanos: Option<i64>,
-    pub tier_config_json: Option<String>,
-    pub match_attributes_json: Option<String>,
-    pub priority: i32,
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
-pub struct CacheCostCatalogVersion {
-    pub id: i64,
-    pub catalog_id: i64,
-    pub version: String,
-    pub currency: String,
-    pub source: Option<String>,
-    pub effective_from: i64,
-    pub effective_until: Option<i64>,
-    pub is_enabled: bool,
-    pub components: Vec<CacheCostComponent>,
-}
-
 // Conversion implementations from database types to cache types
 
 impl CacheApiKey {
@@ -417,10 +385,6 @@ impl CacheApiKey {
             quota_daily_requests: row.quota_daily_requests,
             quota_daily_tokens: row.quota_daily_tokens,
             quota_monthly_tokens: row.quota_monthly_tokens,
-            budget_daily_nanos: row.budget_daily_nanos,
-            budget_daily_currency: row.budget_daily_currency,
-            budget_monthly_nanos: row.budget_monthly_nanos,
-            budget_monthly_currency: row.budget_monthly_currency,
             acl_rules: acl_rules.into_iter().map(Into::into).collect(),
         }
     }
@@ -441,7 +405,6 @@ impl CacheModel {
             real_model_name: db.real_model_name,
             model_name: db.model_name,
             model_kind: db.model_kind,
-            cost_catalog_id: db.cost_catalog_id,
             source_selection_mode: db.source_selection_mode,
             source_bindings: source_bindings
                 .into_iter()
@@ -467,7 +430,6 @@ mod tests {
             model_name: "model".to_string(),
             real_model_name: Some("real-model".to_string()),
             model_kind: crate::schema::enum_def::ModelKind::Chat,
-            cost_catalog_id: None,
             source_selection_mode: "EXPLICIT".to_string(),
             source_bindings: vec![CacheModelSourceBinding {
                 source_id: 3,
@@ -545,42 +507,6 @@ impl From<crate::database::request_patch::RequestPatchRule> for CacheRequestPatc
             description: db.description,
             created_at: db.created_at,
             updated_at: db.updated_at,
-        }
-    }
-}
-
-impl From<crate::database::cost::CostComponent> for CacheCostComponent {
-    fn from(db: crate::database::cost::CostComponent) -> Self {
-        Self {
-            id: db.id,
-            catalog_version_id: db.catalog_version_id,
-            meter_key: db.meter_key,
-            charge_kind: db.charge_kind,
-            unit_price_nanos: db.unit_price_nanos,
-            flat_fee_nanos: db.flat_fee_nanos,
-            tier_config_json: db.tier_config_json,
-            match_attributes_json: db.match_attributes_json,
-            priority: db.priority,
-            description: db.description,
-        }
-    }
-}
-
-impl CacheCostCatalogVersion {
-    pub fn from_db_with_components(
-        version: crate::database::cost::CostCatalogVersion,
-        components: Vec<crate::database::cost::CostComponent>,
-    ) -> Self {
-        Self {
-            id: version.id,
-            catalog_id: version.catalog_id,
-            version: version.version,
-            currency: version.currency,
-            source: version.source,
-            effective_from: version.effective_from,
-            effective_until: version.effective_until,
-            is_enabled: version.is_enabled,
-            components: components.into_iter().map(Into::into).collect(),
         }
     }
 }

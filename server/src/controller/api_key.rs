@@ -14,17 +14,11 @@ use crate::{
         UpdateApiKeyMetadataPayload,
     },
     service::app_state::{AppState, StateRouter, create_state_router},
-    service::runtime::{ApiKeyBilledAmountSnapshot, ApiKeyGovernanceSnapshot},
+    service::runtime::ApiKeyGovernanceSnapshot,
     utils::{HttpResult, auth::ManagerAuthContext},
 };
 
 use super::{BaseError, auth::authorize_secret_governance_command};
-
-#[derive(Debug, Clone, Serialize)]
-struct ApiKeyBilledAmountSnapshotResponse {
-    currency: String,
-    amount_nanos: i64,
-}
 
 #[derive(Debug, Clone, Serialize)]
 struct ApiKeyRuntimeSnapshotResponse {
@@ -37,17 +31,6 @@ struct ApiKeyRuntimeSnapshotResponse {
     daily_token_count: i64,
     month_bucket: Option<i64>,
     monthly_token_count: i64,
-    daily_billed_amounts: Vec<ApiKeyBilledAmountSnapshotResponse>,
-    monthly_billed_amounts: Vec<ApiKeyBilledAmountSnapshotResponse>,
-}
-
-impl From<ApiKeyBilledAmountSnapshot> for ApiKeyBilledAmountSnapshotResponse {
-    fn from(value: ApiKeyBilledAmountSnapshot) -> Self {
-        Self {
-            currency: value.currency,
-            amount_nanos: value.amount_nanos,
-        }
-    }
 }
 
 impl From<ApiKeyGovernanceSnapshot> for ApiKeyRuntimeSnapshotResponse {
@@ -62,16 +45,6 @@ impl From<ApiKeyGovernanceSnapshot> for ApiKeyRuntimeSnapshotResponse {
             daily_token_count: value.daily_token_count,
             month_bucket: value.month_bucket,
             monthly_token_count: value.monthly_token_count,
-            daily_billed_amounts: value
-                .daily_billed_amounts
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            monthly_billed_amounts: value
-                .monthly_billed_amounts
-                .into_iter()
-                .map(Into::into)
-                .collect(),
         }
     }
 }
@@ -247,10 +220,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             acl_rules: None,
         }
     }

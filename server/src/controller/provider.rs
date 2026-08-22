@@ -4655,7 +4655,6 @@ mod tests {
                 model_name: "gpt-4o-mini".to_string(),
                 real_model_name: None,
                 model_kind: crate::schema::enum_def::ModelKind::Chat,
-                cost_catalog_id: None,
                 source_selection_mode: "INHERIT_ALL".to_string(),
                 deleted_at: None,
                 is_enabled: true,

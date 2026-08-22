@@ -1,20 +1,19 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{Datelike, TimeZone, Utc};
 
 use crate::controller::BaseError;
 use crate::database::api_key::ApiKey;
 use crate::database::metrics::{
-    MetricCostAggregate, MetricCostRollupMinute, MetricHttpStatusCount, MetricRequestRollupMinute,
-    MetricRequestWindowAggregate, list_cost_rollup_minutes, list_request_rollup_minutes,
-    query_cost_window_aggregates, query_http_status_breakdown, query_request_window_aggregates,
+    MetricHttpStatusCount, MetricRequestRollupMinute, MetricRequestWindowAggregate,
+    list_request_rollup_minutes, query_http_status_breakdown, query_request_window_aggregates,
 };
 use crate::database::model::{Model, ModelSummaryItem};
 use crate::database::provider::{Provider, ProviderSummaryItem};
 use crate::database::runtime::DatabaseRuntime;
 use crate::database::stat::{
-    DashboardTopModelItem, UsageStatsGroupBy, UsageStatsQueryItem, get_dashboard_top_cost_models,
-    get_dashboard_top_models, get_usage_stats_aggregates, start_of_today_timestamp_ms,
+    DashboardTopModelItem, UsageStatsGroupBy, UsageStatsQueryItem, get_dashboard_top_models,
+    get_usage_stats_aggregates, start_of_today_timestamp_ms,
 };
 
 use super::service::MetricsService;
@@ -46,23 +45,6 @@ impl MetricsService {
         scope_id_filter: &str,
     ) -> Result<Vec<MetricHttpStatusCount>, BaseError> {
         query_http_status_breakdown(
-            self.database(),
-            start_time_ms,
-            end_time_ms,
-            scope_type_filter,
-            scope_id_filter,
-        )
-        .await
-    }
-
-    pub async fn query_cost_window_metrics(
-        &self,
-        start_time_ms: i64,
-        end_time_ms: i64,
-        scope_type_filter: &str,
-        scope_id_filter: &str,
-    ) -> Result<Vec<MetricCostAggregate>, BaseError> {
-        query_cost_window_aggregates(
             self.database(),
             start_time_ms,
             end_time_ms,
@@ -152,21 +134,6 @@ impl MetricsService {
             };
             let model = model_map.get(&model_id);
             let provider = provider_map.get(&provider_id);
-            let Ok(total_cost) = query_cost_window_aggregates(
-                self.database(),
-                start_time_ms,
-                end_time_ms,
-                "provider_model",
-                &item.scope_id,
-            )
-            .await
-            else {
-                continue;
-            };
-            let total_cost = total_cost
-                .into_iter()
-                .map(|cost| (cost.currency, cost.amount_nanos))
-                .collect::<HashMap<_, _>>();
             items.push(DashboardTopModelItem {
                 provider_id,
                 provider_key: model
@@ -181,7 +148,6 @@ impl MetricsService {
                 real_model_name: model.and_then(|item| item.real_model_name.clone()),
                 request_count: item.request_count,
                 total_tokens: item.total_tokens,
-                total_cost,
             });
         }
 
@@ -194,108 +160,6 @@ impl MetricsService {
         });
         items.truncate(limit);
         Ok(items)
-    }
-
-    pub async fn dashboard_top_cost_models(
-        &self,
-        limit_per_currency: usize,
-        timezone: Option<&str>,
-    ) -> Result<Vec<DashboardTopModelItem>, BaseError> {
-        if !self.config().enabled {
-            return self
-                .dashboard_top_cost_models_fallback(
-                    limit_per_currency,
-                    timezone,
-                    "metrics_disabled",
-                )
-                .await;
-        }
-
-        let start_time_ms = start_of_today_timestamp_ms(timezone)?;
-        let end_time_ms = Utc::now().timestamp_millis();
-        let request_aggregates = query_request_window_aggregates(
-            self.database(),
-            start_time_ms,
-            end_time_ms,
-            Some("provider_model"),
-            None,
-        )
-        .await?;
-        if request_aggregates.is_empty() {
-            return self
-                .dashboard_top_cost_models_fallback(limit_per_currency, timezone, "rollup_empty")
-                .await;
-        }
-
-        let model_map = model_summary_map(self.database()).await?;
-        let provider_map = provider_summary_map(self.database()).await?;
-        let requests_by_scope = request_aggregates
-            .into_iter()
-            .map(|item| (item.scope_id.clone(), item))
-            .collect::<HashMap<_, _>>();
-        let mut cost_by_scope_currency = BTreeMap::<(String, String), i64>::new();
-        for cost in list_cost_rollup_minutes(
-            self.database(),
-            start_time_ms,
-            end_time_ms,
-            Some("provider_model"),
-            None,
-        )
-        .await?
-        {
-            if parse_provider_model_scope(&cost.scope_id).is_none() {
-                continue;
-            }
-            *cost_by_scope_currency
-                .entry((cost.scope_id, cost.currency))
-                .or_insert(0) += cost.amount_nanos;
-        }
-
-        let mut by_currency = BTreeMap::<String, Vec<DashboardTopModelItem>>::new();
-        for ((scope_id, currency), amount_nanos) in cost_by_scope_currency {
-            let Some((provider_id, model_id)) = parse_provider_model_scope(&scope_id) else {
-                continue;
-            };
-            let model = model_map.get(&model_id);
-            let provider = provider_map.get(&provider_id);
-            let request = requests_by_scope.get(&scope_id);
-            let mut total_cost = HashMap::new();
-            total_cost.insert(currency.clone(), amount_nanos);
-            by_currency
-                .entry(currency)
-                .or_default()
-                .push(DashboardTopModelItem {
-                    provider_id,
-                    provider_key: model
-                        .map(|item| item.provider_key.clone())
-                        .or_else(|| provider.map(|item| item.provider_key.clone()))
-                        .unwrap_or_else(|| provider_id.to_string()),
-                    model_id,
-                    model_name: model
-                        .map(|item| item.model_name.clone())
-                        .unwrap_or_else(|| model_id.to_string()),
-                    real_model_name: model.and_then(|item| item.real_model_name.clone()),
-                    request_count: request.map_or(0, |item| item.request_count),
-                    total_tokens: request.map_or(0, |item| item.total_tokens),
-                    total_cost,
-                });
-        }
-
-        let mut result = Vec::new();
-        for (_currency, mut items) in by_currency {
-            items.sort_by(|left, right| {
-                let left_cost = left.total_cost.values().copied().sum::<i64>();
-                let right_cost = right.total_cost.values().copied().sum::<i64>();
-                right_cost
-                    .cmp(&left_cost)
-                    .then_with(|| right.request_count.cmp(&left.request_count))
-                    .then_with(|| left.provider_id.cmp(&right.provider_id))
-                    .then_with(|| left.model_id.cmp(&right.model_id))
-            });
-            items.truncate(limit_per_currency);
-            result.extend(items);
-        }
-        Ok(result)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -374,7 +238,6 @@ impl MetricsService {
 
         let metadata = UsageMetadata::load(self.database()).await?;
         let mut items = HashMap::<(i64, i64), UsageStatsQueryItem>::new();
-        let mut seen_scope_ids = HashSet::<String>::new();
         for row in rows {
             if !source.matches_row(&row) {
                 continue;
@@ -384,7 +247,6 @@ impl MetricsService {
             };
             let time_bucket = interval_bucket_start(row.bucket_start_ms, interval)?;
             let key = (time_bucket, identity.group_id);
-            seen_scope_ids.insert(row.scope_id.clone());
             let entry = items.entry(key).or_insert_with(|| UsageStatsQueryItem {
                 time: time_bucket,
                 group_id: identity.group_id,
@@ -411,7 +273,6 @@ impl MetricsService {
                 ttft_sample_count: 0,
                 avg_total_latency_ms: None,
                 total_latency_sample_count: 0,
-                total_cost: HashMap::new(),
             });
             entry.total_input_tokens += row.input_tokens;
             entry.total_output_tokens += row.output_tokens;
@@ -445,27 +306,6 @@ impl MetricsService {
             };
         }
 
-        for cost in list_cost_rollup_minutes(
-            self.database(),
-            start_time_ms,
-            end_time_ms,
-            Some(source.scope_type),
-            source.scope_id_filter.as_deref(),
-        )
-        .await?
-        {
-            if !seen_scope_ids.contains(&cost.scope_id) || !source.matches_cost_row(&cost) {
-                continue;
-            }
-            let Some(identity) = source.identity_for_cost_row(&cost, &metadata) else {
-                continue;
-            };
-            let time_bucket = interval_bucket_start(cost.bucket_start_ms, interval)?;
-            if let Some(item) = items.get_mut(&(time_bucket, identity.group_id)) {
-                *item.total_cost.entry(cost.currency).or_insert(0) += cost.amount_nanos;
-            }
-        }
-
         let mut result = items.into_values().collect::<Vec<_>>();
         result.sort_by(|left, right| {
             left.time
@@ -489,26 +329,6 @@ impl MetricsService {
         if !rows.is_empty() {
             crate::warn_event!(
                 "metrics.dashboard_top_models_request_record_fallback",
-                reason = reason,
-                row_count = rows.len()
-            );
-        }
-        Ok(rows)
-    }
-
-    async fn dashboard_top_cost_models_fallback(
-        &self,
-        limit: usize,
-        timezone: Option<&str>,
-        reason: &'static str,
-    ) -> Result<Vec<DashboardTopModelItem>, BaseError> {
-        if !self.config().request_record_query_fallback_enabled {
-            return Ok(Vec::new());
-        }
-        let rows = get_dashboard_top_cost_models(self.database(), limit, timezone).await?;
-        if !rows.is_empty() {
-            crate::warn_event!(
-                "metrics.dashboard_top_cost_models_request_record_fallback",
                 reason = reason,
                 row_count = rows.len()
             );
@@ -649,10 +469,6 @@ impl UsageRollupSource {
         self.matches_scope_id(&row.scope_id)
     }
 
-    fn matches_cost_row(&self, row: &MetricCostRollupMinute) -> bool {
-        self.matches_scope_id(&row.scope_id)
-    }
-
     fn matches_scope_id(&self, scope_id: &str) -> bool {
         match self.group_by {
             UsageStatsGroupBy::Provider if self.scope_type == "provider_model" => {
@@ -681,14 +497,6 @@ impl UsageRollupSource {
     fn identity_for_row(
         &self,
         row: &MetricRequestRollupMinute,
-        metadata: &UsageMetadata,
-    ) -> Option<UsageIdentity> {
-        self.identity_for_scope_id(&row.scope_id, metadata)
-    }
-
-    fn identity_for_cost_row(
-        &self,
-        row: &MetricCostRollupMinute,
         metadata: &UsageMetadata,
     ) -> Option<UsageIdentity> {
         self.identity_for_scope_id(&row.scope_id, metadata)

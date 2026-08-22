@@ -28,10 +28,6 @@ export interface ApiKeyItem {
   quota_daily_requests: number | null;
   quota_daily_tokens: number | null;
   quota_monthly_tokens: number | null;
-  budget_daily_nanos: number | null;
-  budget_daily_currency: string | null;
-  budget_monthly_nanos: number | null;
-  budget_monthly_currency: string | null;
   created_at: number;
   updated_at: number;
   created_at_formatted?: string;
@@ -57,11 +53,6 @@ export interface ApiKeyCreateResponse {
   reveal: ApiKeyReveal;
 }
 
-export interface ApiKeyRuntimeBilledAmount {
-  currency: string;
-  amount_nanos: number;
-}
-
 export interface ApiKeyRuntimeSnapshot {
   api_key_id: number;
   current_concurrency: number;
@@ -72,8 +63,6 @@ export interface ApiKeyRuntimeSnapshot {
   daily_token_count: number;
   month_bucket: number | null;
   monthly_token_count: number;
-  daily_billed_amounts: ApiKeyRuntimeBilledAmount[];
-  monthly_billed_amounts: ApiKeyRuntimeBilledAmount[];
 }
 
 export interface ApiKeyAclRulePayload {
@@ -98,10 +87,6 @@ export interface ApiKeyCreatePayload {
   quota_daily_requests?: number | null;
   quota_daily_tokens?: number | null;
   quota_monthly_tokens?: number | null;
-  budget_daily_nanos?: number | null;
-  budget_daily_currency?: string | null;
-  budget_monthly_nanos?: number | null;
-  budget_monthly_currency?: string | null;
   acl_rules?: ApiKeyAclRulePayload[];
 }
 
@@ -116,9 +101,5 @@ export interface ApiKeyUpdatePayload {
   quota_daily_requests?: number | null;
   quota_daily_tokens?: number | null;
   quota_monthly_tokens?: number | null;
-  budget_daily_nanos?: number | null;
-  budget_daily_currency?: string | null;
-  budget_monthly_nanos?: number | null;
-  budget_monthly_currency?: string | null;
   acl_rules?: ApiKeyAclRulePayload[];
 }

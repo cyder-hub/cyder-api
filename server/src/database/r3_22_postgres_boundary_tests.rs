@@ -344,10 +344,6 @@ async fn r3_22_postgres_async_boundary() {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             acl_rules: None,
         })
         .await
@@ -518,7 +514,6 @@ async fn r3_22_postgres_async_boundary() {
         })
         .expect("timing should be valid"),
         usage_summary: None,
-        cost_summary: None,
     })
     .expect("PostgreSQL boundary RequestRecord should be valid");
     assert!(app_state.evidence_writer.submit(request_record));

@@ -94,7 +94,6 @@ export const diagnosticFields = (
         enumField("dimension", event.detail.dimension),
         field("limit", event.detail.limit, { mono: true }),
         field("observed", event.detail.observed, { mono: true }),
-        field("currency", event.detail.currency, { mono: true }),
         field("retryAfterMs", event.detail.retry_after_ms, { mono: true }),
       ];
     case "GOVERNANCE_FAILED":

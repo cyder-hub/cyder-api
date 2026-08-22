@@ -18,11 +18,16 @@ The codebase already has:
 - Ollama deployments are connected through the ordinary `OPENAI_COMPATIBLE` Source recipe; they do not add a fifth wire family or branded runtime path
 - deep protocol transformation, including streaming/tool/reasoning/multimodal paths
 - provider/model/api-key management
-- API key governance with expiry, RPM, concurrency, quota, and budget
+- API key governance with expiry, RPM, concurrency, request quotas, and token quotas
 - provider runtime aggregation and dashboard operational signals
 - request patch rules with explain/conflict/runtime trace
-- request-level log persistence with status, timing, token, and cost summaries
-- cost catalog/version/component/template/preview flows
+- request-level log persistence with status, timing, and token summaries
+
+R7.1 deliberately removed the legacy Cost Catalog, pricing/rating/ledger
+runtime, monetary API-key budgets, request cost snapshots, Manager contracts,
+and frontend cost surfaces. The current baseline has no active cost domain.
+R7.2—R7.6 must rebuild Usage, Rate Card, CostFact, analysis, and monetary budget
+contracts from scratch without reading or adapting legacy facts.
 
 Model routes, request attempts, retry/fallback, request replay/bundles,
 alert/notification delivery, and the generic System Config control plane were
@@ -80,7 +85,6 @@ When deciding what to build next, bias toward those areas.
 - `server/src/controller`: management API handlers
 - `server/src/proxy`: gateway runtime path, auth, routing, execution, and logging
 - `server/src/service`: app state, transform, cache, redis, runtime state, and request patch logic
-- `server/src/cost`: cost normalization, ledger, pricing engine, templates
 - `server/src/utils`: shared support utilities
 
 ## Routing And Product Guidance
@@ -92,7 +96,7 @@ Good investments:
 - direct provider/model execution stability
 - observability and runtime operations
 - API key governance
-- cost visibility
+- usage visibility and future cost capabilities built from explicit R7 contracts
 - manager authentication hardening
 - transform diagnostics with explicit evidence contracts
 
@@ -151,7 +155,7 @@ The frontend is a Vue admin console, not a Solid app.
 ### UX Priorities
 
 - Optimize for troubleshooting speed, not marketing polish.
-- Prefer surfacing runtime state, cost, and failure context over decorative UI.
+- Prefer surfacing runtime state, usage, and failure context over decorative UI.
 - When adding new screens, think "operator console" first.
 
 ## Configuration Notes

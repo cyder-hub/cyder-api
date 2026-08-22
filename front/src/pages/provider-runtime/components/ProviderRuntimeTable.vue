@@ -18,7 +18,6 @@ import { formatSafeSourceBaseUrl } from "@/utils/sourceEvidence";
 const props = defineProps<{
   items: ProviderRuntimeItem[];
   formatCount: (value: number | null | undefined) => string;
-  formatCost: (nanos: number, currency: string) => string;
   formatDateTime: (value: number | null | undefined) => string;
   formatLatencyCoverage: (value: number | null, sampleCount: number) => string;
   formatPercentage: (value: number | null) => string;
@@ -47,7 +46,6 @@ const { t: $t } = useAppI18n();
           <TableHead>{{ $t("providerRuntimePage.metrics.ttft") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.totalLatency") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.lastError") }}</TableHead>
-          <TableHead>{{ $t("providerRuntimePage.metrics.cost") }}</TableHead>
           <TableHead class="text-right">{{ $t("common.actions") }}</TableHead>
         </TableRow>
       </TableHeader>
@@ -140,16 +138,6 @@ const { t: $t } = useAppI18n();
             <p class="mt-1 text-xs text-gray-400">
               {{ $t("providerRuntimePage.metrics.lastRequest") }}
               {{ props.formatDateTime(item.last_request_at) }}
-            </p>
-          </TableCell>
-          <TableCell class="align-top">
-            <div v-if="item.total_cost.length" class="space-y-1">
-              <p v-for="cost in item.total_cost" :key="cost.currency" class="font-mono text-xs">
-                {{ props.formatCost(cost.amount_nanos, cost.currency) }}
-              </p>
-            </div>
-            <p v-else class="text-xs text-gray-500">
-              {{ $t("providerRuntimePage.detail.noCost") }}
             </p>
           </TableCell>
           <TableCell class="text-right align-top">

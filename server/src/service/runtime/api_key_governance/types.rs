@@ -18,14 +18,6 @@ pub struct ApiKeyGovernanceSnapshot {
     pub daily_token_count: i64,
     pub month_bucket: Option<i64>,
     pub monthly_token_count: i64,
-    pub daily_billed_amounts: Vec<ApiKeyBilledAmountSnapshot>,
-    pub monthly_billed_amounts: Vec<ApiKeyBilledAmountSnapshot>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ApiKeyBilledAmountSnapshot {
-    pub currency: String,
-    pub amount_nanos: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -33,8 +25,6 @@ pub struct ApiKeyCompletionDelta {
     pub api_key_id: i64,
     pub occurred_at: i64,
     pub total_tokens: i64,
-    pub billed_amount_nanos: i64,
-    pub billed_currency: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,18 +54,6 @@ pub enum ApiKeyGovernanceAdmissionError {
         current: i64,
         retry_after: Duration,
     },
-    DailyBudgetExceeded {
-        currency: String,
-        limit_nanos: i64,
-        current_nanos: i64,
-        retry_after: Duration,
-    },
-    MonthlyBudgetExceeded {
-        currency: String,
-        limit_nanos: i64,
-        current_nanos: i64,
-        retry_after: Duration,
-    },
 }
 
 impl ApiKeyGovernanceAdmissionError {
@@ -84,9 +62,7 @@ impl ApiKeyGovernanceAdmissionError {
             Self::RateLimited { retry_after, .. }
             | Self::DailyRequestQuotaExceeded { retry_after, .. }
             | Self::DailyTokenQuotaExceeded { retry_after, .. }
-            | Self::MonthlyTokenQuotaExceeded { retry_after, .. }
-            | Self::DailyBudgetExceeded { retry_after, .. }
-            | Self::MonthlyBudgetExceeded { retry_after, .. } => Some(*retry_after),
+            | Self::MonthlyTokenQuotaExceeded { retry_after, .. } => Some(*retry_after),
             Self::Internal(_) | Self::ConcurrencyLimited { .. } => None,
         }
     }
@@ -101,10 +77,8 @@ pub(crate) struct ApiKeyRuntimeState {
     pub(crate) day_bucket: Option<i64>,
     pub(crate) daily_request_count: i64,
     pub(crate) daily_token_count: i64,
-    pub(crate) daily_billed_amounts: HashMap<String, i64>,
     pub(crate) month_bucket: Option<i64>,
     pub(crate) monthly_token_count: i64,
-    pub(crate) monthly_billed_amounts: HashMap<String, i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -117,25 +91,11 @@ pub(crate) struct ApiKeyRollupBaseline {
     pub(crate) day_bucket: i64,
     pub(crate) daily_request_count: i64,
     pub(crate) daily_token_count: i64,
-    pub(crate) daily_billed_amounts: HashMap<String, i64>,
     pub(crate) month_bucket: i64,
     pub(crate) monthly_token_count: i64,
-    pub(crate) monthly_billed_amounts: HashMap<String, i64>,
 }
 
 impl ApiKeyRuntimeState {
-    fn billed_amount_snapshots(amounts: &HashMap<String, i64>) -> Vec<ApiKeyBilledAmountSnapshot> {
-        let mut snapshots = amounts
-            .iter()
-            .map(|(currency, amount_nanos)| ApiKeyBilledAmountSnapshot {
-                currency: currency.clone(),
-                amount_nanos: *amount_nanos,
-            })
-            .collect::<Vec<_>>();
-        snapshots.sort_by(|a, b| a.currency.cmp(&b.currency));
-        snapshots
-    }
-
     pub(crate) fn snapshot(&self, api_key_id: i64) -> ApiKeyGovernanceSnapshot {
         ApiKeyGovernanceSnapshot {
             api_key_id,
@@ -147,8 +107,6 @@ impl ApiKeyRuntimeState {
             daily_token_count: self.daily_token_count,
             month_bucket: self.month_bucket,
             monthly_token_count: self.monthly_token_count,
-            daily_billed_amounts: Self::billed_amount_snapshots(&self.daily_billed_amounts),
-            monthly_billed_amounts: Self::billed_amount_snapshots(&self.monthly_billed_amounts),
         }
     }
 
@@ -158,8 +116,6 @@ impl ApiKeyRuntimeState {
             || self.daily_request_count > 0
             || self.daily_token_count > 0
             || self.monthly_token_count > 0
-            || self.daily_billed_amounts.values().any(|value| *value > 0)
-            || self.monthly_billed_amounts.values().any(|value| *value > 0)
     }
 
     pub(crate) fn apply_rollup_baseline(&mut self, baseline: &ApiKeyRollupBaseline) {
@@ -167,13 +123,11 @@ impl ApiKeyRuntimeState {
             self.day_bucket = Some(baseline.day_bucket);
             self.daily_request_count = baseline.daily_request_count;
             self.daily_token_count = baseline.daily_token_count;
-            self.daily_billed_amounts = baseline.daily_billed_amounts.clone();
         }
 
         if self.month_bucket != Some(baseline.month_bucket) {
             self.month_bucket = Some(baseline.month_bucket);
             self.monthly_token_count = baseline.monthly_token_count;
-            self.monthly_billed_amounts = baseline.monthly_billed_amounts.clone();
         }
     }
 
@@ -228,46 +182,6 @@ impl ApiKeyRuntimeState {
                 return Err(ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
                     limit,
                     current: self.monthly_token_count,
-                    retry_after: retry_after_to_next_month(now_ms),
-                });
-            }
-        }
-
-        if let (Some(limit_nanos), Some(currency)) = (
-            api_key.budget_daily_nanos,
-            api_key.budget_daily_currency.as_deref(),
-        ) {
-            let normalized_currency = normalize_currency_code(currency);
-            let current_nanos = self
-                .daily_billed_amounts
-                .get(&normalized_currency)
-                .copied()
-                .unwrap_or_default();
-            if current_nanos >= limit_nanos {
-                return Err(ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
-                    currency: normalized_currency,
-                    limit_nanos,
-                    current_nanos,
-                    retry_after: retry_after_to_next_day(now_ms),
-                });
-            }
-        }
-
-        if let (Some(limit_nanos), Some(currency)) = (
-            api_key.budget_monthly_nanos,
-            api_key.budget_monthly_currency.as_deref(),
-        ) {
-            let normalized_currency = normalize_currency_code(currency);
-            let current_nanos = self
-                .monthly_billed_amounts
-                .get(&normalized_currency)
-                .copied()
-                .unwrap_or_default();
-            if current_nanos >= limit_nanos {
-                return Err(ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
-                    currency: normalized_currency,
-                    limit_nanos,
-                    current_nanos,
                     retry_after: retry_after_to_next_month(now_ms),
                 });
             }
@@ -345,21 +259,6 @@ impl ApiKeyRuntimeState {
     pub(crate) fn apply_completion(&mut self, delta: &ApiKeyCompletionDelta) {
         self.daily_token_count = self.daily_token_count.saturating_add(delta.total_tokens);
         self.monthly_token_count = self.monthly_token_count.saturating_add(delta.total_tokens);
-
-        if let Some(currency) = delta.billed_currency.as_deref() {
-            let normalized_currency = normalize_currency_code(currency);
-            let daily_amount = self
-                .daily_billed_amounts
-                .entry(normalized_currency.clone())
-                .or_default();
-            *daily_amount = daily_amount.saturating_add(delta.billed_amount_nanos);
-
-            let monthly_amount = self
-                .monthly_billed_amounts
-                .entry(normalized_currency)
-                .or_default();
-            *monthly_amount = monthly_amount.saturating_add(delta.billed_amount_nanos);
-        }
     }
 }
 
@@ -458,10 +357,6 @@ pub(crate) fn retry_after_to_next_month(timestamp_ms: i64) -> Duration {
 fn duration_until(timestamp_ms: i64, boundary_ms: i64) -> Duration {
     let remaining_ms = boundary_ms.saturating_sub(timestamp_ms).max(1);
     Duration::from_millis(u64::try_from(remaining_ms).unwrap_or(u64::MAX))
-}
-
-pub(crate) fn normalize_currency_code(currency: &str) -> String {
-    currency.trim().to_ascii_uppercase()
 }
 
 #[cfg(test)]

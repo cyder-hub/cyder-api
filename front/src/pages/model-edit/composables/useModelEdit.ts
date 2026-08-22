@@ -8,9 +8,7 @@ import { normalizeError } from "@/utils/error";
 import { toastController } from "@/services/uiFeedback";
 import { useProviderStore } from "@/store/providerStore";
 import { useModelStore } from "@/store/modelStore";
-import { useCostPage } from "@/pages/cost/composables/useCostPage";
 import type {
-  CostCatalogVersion,
   ModelDetailResponse,
   ModelSourceConfigPayload,
   ModelSourceConfigSummary,
@@ -51,23 +49,10 @@ export function useModelEdit(
   const isSourceConfigSaving = ref(false);
   const sourceConfigError = ref<string | null>(null);
   const sourceConfigExplain = ref<ModelSourceExplain | null>(null);
-  const shouldBindCreatedCatalog = ref(false);
-  const costManager = useCostPage();
-
   let fetchSequence = 0;
 
   const currentProvider = computed(() =>
     providerStore.getProviderById(editingData.value?.provider_id),
-  );
-
-  const selectedCatalog = computed(() =>
-    costManager.catalogs.value.find(
-      (item) => item.catalog.id === editingData.value?.cost_catalog_id,
-    ) ?? null,
-  );
-
-  const selectedCatalogVersions = computed<CostCatalogVersion[]>(() =>
-    selectedCatalog.value?.versions ?? [],
   );
 
   const fetchData = async () => {
@@ -88,7 +73,6 @@ export function useModelEdit(
       const [detail] = await Promise.all([
         modelService.getModelDetail(requestedModelId),
         providerStore.fetchProviders(),
-        costManager.refreshCostData(),
       ]);
 
       if (
@@ -117,7 +101,6 @@ export function useModelEdit(
         editingData.value = {
           id: detail.model.id,
           provider_id: detail.model.provider_id,
-          cost_catalog_id: detail.model.cost_catalog_id ?? null,
           model_name: detail.model.model_name,
           real_model_name: detail.model.real_model_name ?? "",
           model_kind: detail.model.model_kind,
@@ -156,7 +139,6 @@ export function useModelEdit(
       model_name: editingData.value.model_name,
       real_model_name: editingData.value.real_model_name || null,
       is_enabled: editingData.value.is_enabled,
-      cost_catalog_id: editingData.value.cost_catalog_id,
     };
 
     isSaving.value = true;
@@ -246,48 +228,6 @@ export function useModelEdit(
     void router.push("/provider");
   };
 
-  const handleOpenSelectedCostCatalog = () => {
-    if (!editingData.value?.cost_catalog_id) {
-      toastController.warn(t("costPage.alert.selectCatalogFirst"));
-      return;
-    }
-    costManager.openCatalogWorkspace(editingData.value.cost_catalog_id);
-  };
-
-  const handleCreateCostCatalog = () => {
-    shouldBindCreatedCatalog.value = true;
-    costManager.openCreateCatalogDialog(true);
-  };
-
-  const handleDuplicateSelectedCostCatalog = async () => {
-    if (!selectedCatalog.value || !editingData.value) {
-      toastController.warn(t("costPage.alert.selectCatalogFirst"));
-      return;
-    }
-
-    const duplicatedCatalogId = await costManager.duplicateCatalog(selectedCatalog.value);
-    if (duplicatedCatalogId !== null) {
-      editingData.value.cost_catalog_id = duplicatedCatalogId;
-    }
-  };
-
-  const handleCostCatalogDialogOpenChange = (open: boolean) => {
-    costManager.isCatalogDialogOpen.value = open;
-    if (!open) {
-      shouldBindCreatedCatalog.value = false;
-    }
-  };
-
-  watch(
-    () => costManager.selectedCatalogId.value,
-    (catalogId) => {
-      if (shouldBindCreatedCatalog.value && catalogId !== null && editingData.value) {
-        editingData.value.cost_catalog_id = catalogId;
-        shouldBindCreatedCatalog.value = false;
-      }
-    },
-  );
-
   watch(modelId, (newVal, oldVal) => {
     if (autoLoad && newVal !== oldVal) {
       void fetchData();
@@ -313,19 +253,12 @@ export function useModelEdit(
     isSourceConfigSaving,
     sourceConfigError,
     sourceConfigExplain,
-    costManager,
     currentProvider,
-    selectedCatalog,
-    selectedCatalogVersions,
     fetchData,
     handleSaveModel,
     handleSaveSourceConfig,
     handleExplainSourceConfig,
     handleNavigateToModels,
     handleNavigateToProviders,
-    handleOpenSelectedCostCatalog,
-    handleCreateCostCatalog,
-    handleDuplicateSelectedCostCatalog,
-    handleCostCatalogDialogOpenChange,
   };
 }

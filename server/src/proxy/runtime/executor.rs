@@ -30,8 +30,7 @@ use crate::{
             route_resolver::ExecutionPlan,
             transport::send_materialized_request,
         },
-        util::get_cost_catalog_version,
-        utility::{UtilityOperation, UtilityResponseKind, validate_utility_target},
+        utility::{UtilityOperation, validate_utility_target},
     },
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
@@ -307,9 +306,6 @@ pub(in crate::proxy) async fn execute_request(
 
     cancellation.set_stage(ExecutionStage::Capability);
     if let RequestExecutionKind::Utility { operation, .. } = &kind {
-        if operation.response_kind() == UtilityResponseKind::GeminiCountTokens {
-            evidence_context.cost_catalog_id = None;
-        }
         if execution_plan.resolved_patch_suffix.is_some() {
             let message = format!(
                 "Patch suffixes are only supported for generation requests; '{}' is a utility operation.",
@@ -480,11 +476,6 @@ pub(in crate::proxy) async fn execute_request(
     };
 
     cancellation.set_stage(ExecutionStage::Materialize);
-    let skip_cost_catalog = matches!(
-        &kind,
-        RequestExecutionKind::Utility { operation, .. }
-            if operation.response_kind() == UtilityResponseKind::GeminiCountTokens
-    );
     let mut materialized = match kind {
         RequestExecutionKind::Generation {
             is_stream, data, ..
@@ -564,11 +555,6 @@ pub(in crate::proxy) async fn execute_request(
     }
 
     cancellation.set_stage(ExecutionStage::Governance);
-    let cost_catalog_version = if skip_cost_catalog {
-        None
-    } else {
-        get_cost_catalog_version(&target.model, &app_state).await
-    };
     let request_lease =
         match admit_api_key_request_with_evidence(&app_state, &api_key, &evidence_context.evidence)
             .await
@@ -684,7 +670,6 @@ pub(in crate::proxy) async fn execute_request(
         materialized.final_headers,
         materialized.model_str,
         target.upstream_source.use_proxy,
-        cost_catalog_version,
         request_lease,
         materialized.response_mode,
         request_context.response_visibility.clone(),

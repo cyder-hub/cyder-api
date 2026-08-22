@@ -9,7 +9,6 @@ use axum::{
 use serde_json::Value;
 
 use crate::{
-    cost::UsageNormalization,
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
         transform::diagnostics::transform_failure,
@@ -17,11 +16,11 @@ use crate::{
             TransformAction, TransformDiagnosticCollector, TransformDiagnosticFact,
             TransformFailure, TransformFailureOrigin, TransformOutcomeKind,
             TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformSafeSummary,
-            TransformSemanticUnit, transform_result_with_cost,
+            TransformSemanticUnit, transform_result_with_usage,
         },
         upstream_response::normalize_content_type,
     },
-    utils::usage::UsageInfo,
+    utils::usage::{UsageInfo, UsageNormalization},
 };
 
 pub(super) fn response_content_type(headers: &HeaderMap) -> Option<String> {
@@ -69,8 +68,11 @@ pub(crate) fn process_success_response_body(
 > {
     match serde_json::from_slice::<Value>(decompressed_body) {
         Ok(original_value) => {
-            let output =
-                transform_result_with_cost(original_value, upstream_protocol, downstream_protocol)?;
+            let output = transform_result_with_usage(
+                original_value,
+                upstream_protocol,
+                downstream_protocol,
+            )?;
 
             let body_bytes = if matches!(
                 (upstream_protocol, downstream_protocol),
@@ -1283,7 +1285,7 @@ mod tests {
             assert_eq!(output, body, "{case}");
             assert_eq!(
                 outcome,
-                crate::service::transform::ResponseApplicationOutcome::SuccessUnbillable,
+                crate::service::transform::ResponseApplicationOutcome::Success,
                 "{case}"
             );
             assert!(parsed_usage.is_none(), "{case}");

@@ -486,43 +486,43 @@ evidence:
   - id: r3-17-openai-base
     kind: test
     reference: "proxy::direct_execution_regression::openai_to_responses_base_cell_success_is_verified"
-    summary: "Executes OpenAI downstream non-stream and stream text through one frozen Responses Source with terminal usage, cost, connection closure, and one RequestRecord."
+    summary: "Executes OpenAI downstream non-stream and stream text through one frozen Responses Source with terminal usage, connection closure, and one RequestRecord."
   - id: r3-17-responses-base
     kind: test
     reference: "proxy::direct_execution_regression::responses_to_responses_base_cell_success_is_verified"
-    summary: "Executes Responses downstream non-stream and stream text through one frozen Responses Source with same-wire lifecycle, terminal usage, cost, and one RequestRecord."
+    summary: "Executes Responses downstream non-stream and stream text through one frozen Responses Source with same-wire lifecycle, terminal usage, and one RequestRecord."
   - id: r3-17-anthropic-base
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_to_responses_base_cell_success_is_verified"
-    summary: "Executes Anthropic downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, cost, and one RequestRecord."
+    summary: "Executes Anthropic downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, and one RequestRecord."
   - id: r3-17-gemini-base
     kind: test
     reference: "proxy::direct_execution_regression::gemini_to_responses_base_cell_success_is_verified"
-    summary: "Executes Gemini downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, cost, and one RequestRecord."
+    summary: "Executes Gemini downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, and one RequestRecord."
   - id: r3-17-http-error
     kind: test
     reference: "proxy::direct_execution_regression::responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_downstreams"
-    summary: "Exercises authentic bounded Responses Provider 429 errors through all four downstream envelopes with one call, one Error log, lease release, and no cost."
+    summary: "Exercises authentic bounded Responses Provider 429 errors through all four downstream envelopes with one call, one Error log, and lease release."
   - id: r3-17-cancellation
     kind: test
     reference: "proxy::direct_execution_regression::responses_target_precommit_client_cancellation_returns_499_and_releases_once"
-    summary: "Exercises pre-commit client cancellation for all four downstreams, proving HTTP 499, upstream closure, one Cancelled log, one lease release, and no cost."
-  - id: r3-17-terminal-cost
+    summary: "Exercises pre-commit client cancellation for all four downstreams, proving HTTP 499, upstream closure, one Cancelled log, and one lease release."
+  - id: r3-17-terminal-usage
     kind: test
-    reference: "proxy::direct_execution_regression::responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_not"
-    summary: "Pins incomplete as billable success while failed and illegal 2xx final states remain Error without token or cost settlement."
+    reference: "proxy::direct_execution_regression::responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_not"
+    summary: "Pins incomplete as a successful terminal with reported Usage while failed and illegal 2xx final states remain Error without Usage persistence."
   - id: r3-17-stream-terminal-error
     kind: test
-    reference: "proxy::direct_execution_regression::responses_stream_failed_and_error_events_emit_one_terminal_without_cost_for_all_downstreams"
-    summary: "Pins response.failed and error to one downstream-native stream terminal, one Error log, upstream closure, and no cost for every downstream."
+    reference: "proxy::direct_execution_regression::responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstreams"
+    summary: "Pins response.failed and error to one downstream-native stream terminal, one Error log, upstream closure, and no partial Usage persistence for every downstream."
   - id: r3-17-stream-eof
     kind: test
     reference: "proxy::direct_execution_regression::responses_stream_eof_without_terminal_fails_closed_for_all_downstreams"
-    summary: "Pins Responses SSE EOF without a legal terminal to one downstream-native failure, one Error log, lease release, and no cost."
+    summary: "Pins Responses SSE EOF without a legal terminal to one downstream-native failure, one Error log, lease release, and no partial Usage persistence."
   - id: r3-17-body-limit
     kind: test
-    reference: "proxy::direct_execution_regression::responses_target_success_body_limits_fail_without_cost_for_all_downstreams"
-    summary: "Exercises raw and gzip-decoded Responses success body limits for all downstreams, proving one 502 failure and no usage or cost settlement."
+    reference: "proxy::direct_execution_regression::responses_target_success_body_limits_fail_for_all_downstreams"
+    summary: "Exercises raw and gzip-decoded Responses success body limits for all downstreams, proving one 502 failure and no Usage persistence."
   - id: r3-17-route-boundary
     kind: test
     reference: "proxy::direct_execution_regression::responses_stateful_resource_paths_are_unregistered_and_have_zero_side_effects"
@@ -630,19 +630,19 @@ evidence:
   - id: r3-18-openai-base
     kind: test
     reference: "proxy::direct_execution_regression::openai_to_anthropic_base_cell_success_is_verified"
-    summary: "Executes OpenAI non-stream and stream text through one Anthropic Source with terminal cache usage, cost, logging, lease release, and one call."
+    summary: "Executes OpenAI non-stream and stream text through one Anthropic Source with terminal cache usage, logging, lease release, and one call."
   - id: r3-18-responses-base
     kind: test
     reference: "proxy::direct_execution_regression::responses_to_anthropic_base_cell_success_is_verified"
-    summary: "Executes Responses non-stream and stream text through one Anthropic Source with terminal cache usage, cost, logging, lease release, and one call."
+    summary: "Executes Responses non-stream and stream text through one Anthropic Source with terminal cache usage, logging, lease release, and one call."
   - id: r3-18-anthropic-base
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_to_anthropic_base_cell_success_is_verified"
-    summary: "Executes same-wire Anthropic non-stream and stream text with native termination, cache usage, cost, logging, lease release, and one call."
+    summary: "Executes same-wire Anthropic non-stream and stream text with native termination, cache usage, logging, lease release, and one call."
   - id: r3-18-gemini-base
     kind: test
     reference: "proxy::direct_execution_regression::gemini_to_anthropic_base_cell_success_is_verified"
-    summary: "Executes Gemini non-stream and stream text through one Anthropic Source with terminal cache usage, cost, logging, lease release, and one call."
+    summary: "Executes Gemini non-stream and stream text through one Anthropic Source with terminal cache usage, logging, lease release, and one call."
   - id: r3-18-openai-upstream-error
     kind: test
     reference: "proxy::direct_execution_regression::openai_to_anthropic_base_request_is_verified"
@@ -662,23 +662,23 @@ evidence:
   - id: r3-18-cancellation
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_target_precommit_client_cancellation_returns_499_and_releases_once"
-    summary: "Exercises pre-commit cancellation for all four downstreams with HTTP 499, upstream closure, one Cancelled log, no cost, and one lease release."
+    summary: "Exercises pre-commit cancellation for all four downstreams with HTTP 499, upstream closure, one Cancelled log, and one lease release."
   - id: r3-18-stream-success-terminal
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_stream_message_stop_closes_hanging_upstream_for_all_downstreams"
-    summary: "Pins message_stop as the only successful terminal for all downstreams, closing a hanging upstream and settling usage/cost exactly once."
+    summary: "Pins message_stop as the only successful terminal for all downstreams, closing a hanging upstream and persisting terminal Usage exactly once."
   - id: r3-18-stream-terminal-error
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire"
-    summary: "Pins raw same-wire Anthropic error SSE and exactly one cross-wire native error terminal, with no partial usage or cost settlement."
+    summary: "Pins raw same-wire Anthropic error SSE and exactly one cross-wire native error terminal, with no partial Usage persistence."
   - id: r3-18-stream-eof
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage"
-    summary: "Pins EOF without message_stop to one native downstream failure, one Error log, lease release, and cleared partial usage/cost."
+    summary: "Pins EOF without message_stop to one native downstream failure, one Error log, lease release, and cleared partial Usage."
   - id: r3-18-non-stream-fail-closed
     kind: test
-    reference: "proxy::direct_execution_regression::anthropic_unknown_non_stream_terminal_fails_closed_cross_wire_without_cost"
-    summary: "Pins unknown cross-wire non-stream terminal semantics to a payload-free 502 with no usage or cost settlement and one upstream call."
+    reference: "proxy::direct_execution_regression::anthropic_unknown_non_stream_terminal_fails_closed_cross_wire"
+    summary: "Pins unknown cross-wire non-stream terminal semantics to a payload-free 502 with no Usage persistence and one upstream call."
   - id: r3-18-route-boundary
     kind: test
     reference: "proxy::router::tests::anthropic_public_surface_exposes_only_messages_and_local_models"
@@ -885,8 +885,8 @@ evidence:
     summary: "Pins Gemini aliases, methods, local Models, generation, countTokens, and all prohibited product routes."
   - id: r3-19-count-tokens
     kind: test
-    reference: "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_or_cost"
-    summary: "Executes both legal CountTokens shapes once through Gemini and Vertex without generation usage or cost settlement."
+    reference: "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage"
+    summary: "Executes both legal CountTokens shapes once through Gemini and Vertex without generation Usage persistence."
   - id: r3-19-count-tokens-reject
     kind: test
     reference: "proxy::direct_execution_regression::r3_19_count_tokens_invalid_shapes_and_incompatible_source_are_precredential_zero_call"
@@ -986,7 +986,7 @@ evidence:
   - id: r3-16-embeddings-direct
     kind: test
     reference: "proxy::direct_execution_regression::embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_response"
-    summary: "Pins all three OpenAI-wire Embeddings field policies, exact operation path, response preservation, usage, and cost."
+    summary: "Pins all three OpenAI-wire Embeddings field policies, exact operation path, response preservation, and Usage."
   - id: r3-16-embeddings-reject
     kind: test
     reference: "proxy::direct_execution_regression::invalid_embeddings_requests_are_rejected_before_credentials_and_network"
@@ -1298,8 +1298,8 @@ generation_cells:
     base:
       non_stream_text: { status: verified, evidence: [r3-17-openai-base, r3-17-materializer] }
       stream_text: { status: verified, evidence: [r3-17-openai-base, r3-17-materializer] }
-      usage: { status: verified, evidence: [r3-17-openai-base, r3-17-terminal-cost] }
-      normal_termination: { status: verified, evidence: [r3-17-openai-base, r3-17-terminal-cost] }
+      usage: { status: verified, evidence: [r3-17-openai-base, r3-17-terminal-usage] }
+      normal_termination: { status: verified, evidence: [r3-17-openai-base, r3-17-terminal-usage] }
       upstream_error: { status: verified, evidence: [r3-17-http-error, r3-17-stream-terminal-error, r3-17-stream-eof, r3-17-body-limit] }
       cancellation: { status: verified, evidence: [r3-17-cancellation] }
     advanced:
@@ -1354,8 +1354,8 @@ generation_cells:
     base:
       non_stream_text: { status: verified, evidence: [r3-17-responses-base, r3-17-materializer] }
       stream_text: { status: verified, evidence: [r3-17-responses-base, r3-17-materializer] }
-      usage: { status: verified, evidence: [r3-17-responses-base, r3-17-terminal-cost] }
-      normal_termination: { status: verified, evidence: [r3-17-responses-base, r3-17-terminal-cost] }
+      usage: { status: verified, evidence: [r3-17-responses-base, r3-17-terminal-usage] }
+      normal_termination: { status: verified, evidence: [r3-17-responses-base, r3-17-terminal-usage] }
       upstream_error: { status: verified, evidence: [r3-17-http-error, r3-17-stream-terminal-error, r3-17-stream-eof, r3-17-body-limit] }
       cancellation: { status: verified, evidence: [r3-17-cancellation] }
     advanced:
@@ -1410,8 +1410,8 @@ generation_cells:
     base:
       non_stream_text: { status: verified, evidence: [r3-17-anthropic-base, r3-17-materializer] }
       stream_text: { status: verified, evidence: [r3-17-anthropic-base, r3-17-materializer] }
-      usage: { status: verified, evidence: [r3-17-anthropic-base, r3-17-terminal-cost] }
-      normal_termination: { status: verified, evidence: [r3-17-anthropic-base, r3-17-terminal-cost] }
+      usage: { status: verified, evidence: [r3-17-anthropic-base, r3-17-terminal-usage] }
+      normal_termination: { status: verified, evidence: [r3-17-anthropic-base, r3-17-terminal-usage] }
       upstream_error: { status: verified, evidence: [r3-17-http-error, r3-17-stream-terminal-error, r3-17-stream-eof, r3-17-body-limit] }
       cancellation: { status: verified, evidence: [r3-17-cancellation] }
     advanced:
@@ -1466,8 +1466,8 @@ generation_cells:
     base:
       non_stream_text: { status: verified, evidence: [r3-17-gemini-base, r3-17-materializer] }
       stream_text: { status: verified, evidence: [r3-17-gemini-base, r3-17-materializer] }
-      usage: { status: verified, evidence: [r3-17-gemini-base, r3-17-terminal-cost] }
-      normal_termination: { status: verified, evidence: [r3-17-gemini-base, r3-17-terminal-cost] }
+      usage: { status: verified, evidence: [r3-17-gemini-base, r3-17-terminal-usage] }
+      normal_termination: { status: verified, evidence: [r3-17-gemini-base, r3-17-terminal-usage] }
       upstream_error: { status: verified, evidence: [r3-17-http-error, r3-17-stream-terminal-error, r3-17-stream-eof, r3-17-body-limit] }
       cancellation: { status: verified, evidence: [r3-17-cancellation] }
     advanced:

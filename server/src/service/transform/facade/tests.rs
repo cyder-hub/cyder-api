@@ -4095,7 +4095,7 @@ fn openai_response_target_rejects_cross_wire_audio_and_file_data() {
 #[test]
 fn successful_response_without_usage_has_a_payload_free_degraded_observation() {
     const PRIVATE_MARKER: &str = "missing-usage-private-payload-marker";
-    let transformed = transform_result_with_cost(
+    let transformed = transform_result_with_usage(
         json!({
             "id": "chatcmpl-missing-usage",
             "object": "chat.completion",

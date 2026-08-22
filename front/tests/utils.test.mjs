@@ -10,15 +10,6 @@ import {
 } from "../src/i18n/locale.ts";
 import { formatTimestamp } from "../src/utils/datetime.ts";
 import { normalizeError } from "../src/utils/error.ts";
-import {
-  formatCostRateFromNanos,
-  formatCostRateInputFromNanos,
-  formatPriceFromNanos,
-  formatPriceInputFromNanos,
-  majorUnitToNanos,
-  nanosToMajorUnit,
-  parseCostRateInputToNanos,
-} from "../src/utils/money.ts";
 import { formatNumberValue } from "../src/utils/number.ts";
 
 function withMockLocalStorage(callback) {
@@ -78,24 +69,6 @@ test("formatNumberValue uses explicit locale input", () => {
   assert.equal(
     formatNumberValue(1234.5, options, "de-DE"),
     new Intl.NumberFormat("de-DE", options).format(1234.5),
-  );
-});
-
-test("money helpers convert major units, nanos, and per-million rates", () => {
-  assert.equal(majorUnitToNanos("1.25", "USD"), 1_250_000_00000);
-  assert.equal(nanosToMajorUnit(1_250_000_00000, "USD"), 1.25);
-  assert.equal(formatPriceInputFromNanos(1_250_000_00000, "USD"), "1.25");
-  assert.equal(formatPriceFromNanos(1_250_000_00000, "USD"), "USD 1.25");
-
-  assert.equal(parseCostRateInputToNanos("0.12", "per_million_units", "USD"), 12000);
-  assert.equal(formatCostRateInputFromNanos(12000, "per_million_units", "USD"), "0.12");
-  assert.equal(formatCostRateFromNanos(12000, "per_million_units", "USD"), "USD 0.12 / 1M");
-  assert.equal(
-    formatPriceFromNanos(1_250_000_00000, "USD", "-", "de-DE"),
-    `USD ${new Intl.NumberFormat("de-DE", {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 11,
-    }).format(1.25)}`,
   );
 });
 

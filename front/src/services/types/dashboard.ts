@@ -15,7 +15,6 @@ export interface TodayRequestRecordStats {
   total_output_tokens: number;
   total_reasoning_tokens: number;
   total_tokens: number;
-  total_cost: Record<string, number>;
 }
 
 export type DashboardRuntimeWindow = "15m" | "1h" | "6h" | "24h";
@@ -40,7 +39,6 @@ export interface DashboardTodayStats {
   total_output_tokens: number;
   total_reasoning_tokens: number;
   total_tokens: number;
-  total_cost: Record<string, number>;
   avg_time_to_first_response_body_ms: number | null;
   time_to_first_response_body_sample_count: number;
   avg_ttft_ms: number | null;
@@ -76,32 +74,9 @@ export interface DashboardProviderSignalItem {
   last_error_summary: string | null;
 }
 
-export interface DashboardCostProviderItem {
-  provider_id: number;
-  provider_key: string;
-  provider_name: string;
-  request_count: number;
-  success_rate: number | null;
-  avg_total_latency_ms: number | null;
-  total_cost: Record<string, number>;
-}
-
-export interface DashboardCostModelItem {
-  provider_id: number;
-  provider_key: string;
-  model_id: number;
-  model_name: string;
-  real_model_name: string | null;
-  request_count: number;
-  total_tokens: number;
-  total_cost: Record<string, number>;
-}
-
 export interface DashboardOperationalSignals {
   degraded_providers: DashboardProviderSignalItem[];
   top_error_providers: DashboardProviderSignalItem[];
-  top_cost_providers: DashboardCostProviderItem[];
-  top_cost_models: DashboardCostModelItem[];
 }
 
 export interface DashboardTopProviderItem {
@@ -112,7 +87,6 @@ export interface DashboardTopProviderItem {
   success_count: number;
   error_count: number;
   success_rate: number | null;
-  total_cost: Record<string, number>;
   avg_time_to_first_response_body_ms: number | null;
   time_to_first_response_body_sample_count: number;
   avg_ttft_ms: number | null;
@@ -129,7 +103,6 @@ export interface DashboardTopModelItem {
   real_model_name: string | null;
   request_count: number;
   total_tokens: number;
-  total_cost: Record<string, number>;
 }
 
 export interface DashboardResponse {
@@ -185,7 +158,6 @@ export interface UsageStatItem {
   ttft_sample_count: number;
   avg_total_latency_ms: number | null;
   total_latency_sample_count: number;
-  total_cost: Record<string, number>;
   is_other: boolean;
 }
 

@@ -77,7 +77,6 @@ test("dynamic i18n key candidates cover known high-risk sources", () => {
     "sidebar-item",
     "request-patch-prefix",
     "api-key-governance",
-    "cost-options",
   ]) {
     assert.equal(sourceIds.has(id), true, `${id} dynamic key source exists`);
   }

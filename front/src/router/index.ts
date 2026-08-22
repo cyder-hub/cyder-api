@@ -41,17 +41,6 @@ const router = createRouter({
           },
         },
         {
-          path: "cost",
-          name: "Cost",
-          component: () => import("@/pages/cost/CostPage.vue"),
-          meta: {
-            titleKey: "costPage.title",
-            navKey: "cost",
-            navGroup: "governance",
-            operatorPriority: "secondary",
-          },
-        },
-        {
           path: "security",
           name: "Security",
           component: () => import("@/pages/security/SecurityPage.vue"),

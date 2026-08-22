@@ -1,10 +1,9 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Utc;
 
 use crate::controller::BaseError;
-use crate::database::metrics::{query_cost_window_aggregates, query_request_window_aggregates};
+use crate::database::metrics::query_request_window_aggregates;
 use crate::database::stat::{
     DashboardOverviewStats as DbDashboardOverviewStats,
     DashboardTodayStats as DbDashboardTodayStats, get_dashboard_overview_stats,
@@ -25,7 +24,6 @@ pub struct MetricsDashboardTodayStats {
     pub total_output_tokens: i64,
     pub total_reasoning_tokens: i64,
     pub total_tokens: i64,
-    pub total_cost: HashMap<String, i64>,
     pub avg_time_to_first_response_body_ms: Option<f64>,
     pub time_to_first_response_body_sample_count: i64,
     pub avg_ttft_ms: Option<f64>,
@@ -56,7 +54,6 @@ impl From<DbDashboardTodayStats> for MetricsDashboardTodayStats {
             total_output_tokens: value.total_output_tokens,
             total_reasoning_tokens: value.total_reasoning_tokens,
             total_tokens: value.total_tokens,
-            total_cost: value.total_cost,
             avg_time_to_first_response_body_ms: value.avg_time_to_first_response_body_ms,
             time_to_first_response_body_sample_count: value
                 .time_to_first_response_body_sample_count,
@@ -122,18 +119,6 @@ impl MetricsService {
             return Ok(MetricsDashboardTodayStats::default());
         };
 
-        let total_cost = query_cost_window_aggregates(
-            self.database(),
-            start_time_ms,
-            end_time_ms,
-            "global",
-            "global",
-        )
-        .await?
-        .into_iter()
-        .map(|item| (item.currency, item.amount_nanos))
-        .collect::<HashMap<_, _>>();
-
         Ok(MetricsDashboardTodayStats {
             request_count: global.request_count,
             success_count: global.success_count,
@@ -143,7 +128,6 @@ impl MetricsService {
             total_output_tokens: global.output_tokens,
             total_reasoning_tokens: global.reasoning_tokens,
             total_tokens: global.total_tokens,
-            total_cost,
             avg_time_to_first_response_body_ms: average_or_none(
                 global.time_to_first_response_body_sum_ms,
                 global.time_to_first_response_body_count,

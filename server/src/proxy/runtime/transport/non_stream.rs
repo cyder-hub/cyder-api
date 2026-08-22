@@ -34,7 +34,6 @@ use crate::{
             ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
             ArtifactPlaintextReservation, ArtifactStore, FailedArtifactManifestInputV4,
         },
-        cache::types::CacheCostCatalogVersion,
         request_evidence::{RequestEvidenceHandle, RequestRecordId, TransformSegmentV2},
         transform::{
             ResponseApplicationOutcome, TransformAction, TransformDiagnosticCollector,
@@ -165,7 +164,6 @@ pub(super) async fn handle_non_streaming_response(
     model_str: String,
     response: reqwest::Response,
     url: &str,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     response_mode: ProxyResponseMode,
     upstream_error_body_limit_bytes: usize,
@@ -235,7 +233,6 @@ pub(super) async fn handle_non_streaming_response(
             context.request_url = Some(url.to_string());
             context.llm_status = Some(status_code);
             context.completed_at = Some(completed_at);
-            context.cost_catalog_version = cost_catalog_version.cloned();
             context.overall_status = if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
                 RequestEvidenceStatus::Cancelled
             } else {
@@ -357,7 +354,6 @@ pub(super) async fn handle_non_streaming_response(
                 context.request_url = Some(url.to_string());
                 context.llm_status = Some(status_code);
                 context.completed_at = Some(completed_at);
-                context.cost_catalog_version = cost_catalog_version.cloned();
                 context.overall_status = RequestEvidenceStatus::Error;
                 apply_final_error_fact(&mut context, &proxy_error);
                 record_non_stream_response_transform_diagnostics(
@@ -398,9 +394,7 @@ pub(super) async fn handle_non_streaming_response(
         let mut context = evidence_context.lock().await;
         record_non_stream_response_transform_diagnostics(&context, &transform_summary, None);
         let overall_status = match application_outcome {
-            ResponseApplicationOutcome::Success | ResponseApplicationOutcome::SuccessUnbillable => {
-                RequestEvidenceStatus::Success
-            }
+            ResponseApplicationOutcome::Success => RequestEvidenceStatus::Success,
             ResponseApplicationOutcome::Failed | ResponseApplicationOutcome::Indeterminate => {
                 RequestEvidenceStatus::Error
             }
@@ -416,11 +410,6 @@ pub(super) async fn handle_non_streaming_response(
             url,
             status_code,
             completed_at,
-            if application_outcome == ResponseApplicationOutcome::SuccessUnbillable {
-                None
-            } else {
-                cost_catalog_version
-            },
             overall_status.clone(),
             logged_usage,
             logged_usage_normalization,
@@ -460,10 +449,7 @@ pub(super) async fn handle_non_streaming_response(
             log_upstream_usage_missing(&context, &model_str, status_code);
         }
         log_usage_normalization_warnings(&context, &model_str, status_code);
-        if matches!(
-            application_outcome,
-            ResponseApplicationOutcome::Success | ResponseApplicationOutcome::SuccessUnbillable
-        ) {
+        if matches!(application_outcome, ResponseApplicationOutcome::Success) {
             crate::debug_event!(
                 "proxy.request_succeeded_debug",
                 request_id = &context.request_id,
@@ -560,7 +546,6 @@ pub(super) async fn handle_non_streaming_response(
             url,
             status_code,
             completed_at,
-            cost_catalog_version,
             RequestEvidenceStatus::Error,
             None,
             None,

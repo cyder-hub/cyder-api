@@ -32,8 +32,6 @@ export interface RecordFilters {
   total_duration_ms_max: string;
   total_tokens_min: string;
   total_tokens_max: string;
-  estimated_cost_nanos_min: string;
-  estimated_cost_nanos_max: string;
 }
 
 export interface FilterOption {

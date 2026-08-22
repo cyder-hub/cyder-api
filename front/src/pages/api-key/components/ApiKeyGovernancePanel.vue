@@ -9,7 +9,6 @@ import type { ApiKeyDetail, ApiKeyRuntimeSnapshot } from "@/services/types";
 import {
   aclRuleTarget,
   actionLabel,
-  billedAmountLabel,
   buildApiKeyGovernanceItems,
   buildRuntimeRejectionView,
   lifecycleLabel,
@@ -224,22 +223,6 @@ const runtimeRejection = computed(() =>
           </dt>
           <dd class="mt-1 text-sm text-gray-900">
             {{ runtimeRejection.label }}
-          </dd>
-        </div>
-        <div class="bg-white px-3 py-3">
-          <dt class="text-xs uppercase tracking-wide text-gray-500">
-            {{ t("apiKeyPage.runtime.dailyBudgetUsage") }}
-          </dt>
-          <dd class="mt-1 text-sm text-gray-900">
-            {{ billedAmountLabel(runtime.daily_billed_amounts, t) }}
-          </dd>
-        </div>
-        <div class="bg-white px-3 py-3">
-          <dt class="text-xs uppercase tracking-wide text-gray-500">
-            {{ t("apiKeyPage.runtime.monthlyBudgetUsage") }}
-          </dt>
-          <dd class="mt-1 text-sm text-gray-900">
-            {{ billedAmountLabel(runtime.monthly_billed_amounts, t) }}
           </dd>
         </div>
       </dl>

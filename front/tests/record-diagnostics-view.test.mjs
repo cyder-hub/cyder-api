@@ -69,10 +69,9 @@ const events = [
   }),
   common(5, "GOVERNANCE_ADMITTED", "API_KEY_GOVERNANCE", {}),
   common(6, "GOVERNANCE_REJECTED", "API_KEY_GOVERNANCE", {
-    dimension: "DAILY_BUDGET",
+    dimension: "DAILY_TOKENS",
     limit: 200,
     observed: 201,
-    currency: "USD",
     retry_after_ms: 500,
   }),
   common(7, "GOVERNANCE_FAILED", "API_KEY_GOVERNANCE", {
@@ -391,7 +390,7 @@ test("Drawer integrates complete responsive panels without raw JSON rendering", 
   assert.match(drawer, /RecordTransformPanel/);
   assert.match(drawer, /RecordPayloadPanel/);
 
-  for (const section of ["identity", "request", "target", "upstream", "outcome", "timing", "usage", "cost"]) {
+  for (const section of ["identity", "request", "target", "upstream", "outcome", "timing", "usage"]) {
     assert.match(overview, new RegExp(`sections\\.${section}`));
   }
   assert.match(overview, /copyValue/);

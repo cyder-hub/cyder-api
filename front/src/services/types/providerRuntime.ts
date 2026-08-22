@@ -26,11 +26,6 @@ export interface ProviderRuntimeStatusCodeStat {
   count: number;
 }
 
-export interface ProviderRuntimeCostStat {
-  currency: string;
-  amount_nanos: number;
-}
-
 export interface ProviderRuntimeItem {
   provider_id: number;
   provider_key: string;
@@ -62,7 +57,6 @@ export interface ProviderRuntimeItem {
   last_error_at: number | null;
   last_error_summary: string | null;
   status_code_breakdown: ProviderRuntimeStatusCodeStat[];
-  total_cost: ProviderRuntimeCostStat[];
 }
 
 export interface ProviderRuntimeSummary {

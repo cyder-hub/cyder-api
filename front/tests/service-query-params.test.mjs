@@ -12,10 +12,10 @@ test("record list query supports typed filters and opaque keyset paging", () => 
       cursor: "opaque-cursor",
       limit: 25,
       operation: "GENERATION",
-      estimated_cost_nanos_min: 1000,
+      total_tokens_min: 1000,
       error_code: "",
     }),
-    "cursor=opaque-cursor&limit=25&operation=GENERATION&estimated_cost_nanos_min=1000",
+    "cursor=opaque-cursor&limit=25&operation=GENERATION&total_tokens_min=1000",
   );
 });
 

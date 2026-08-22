@@ -125,10 +125,6 @@ export interface RequestRecordListItem {
     total_duration_ms: number;
   };
   usage_summary: { total_tokens: number } | null;
-  cost_summary: {
-    estimated_cost_nanos: number;
-    estimated_cost_currency: string;
-  } | null;
 }
 
 export interface RequestRecordListPage {
@@ -187,13 +183,6 @@ export interface RequestRecordDetail {
     cache_write_tokens: number;
     reasoning_tokens: number;
     total_tokens: number;
-  } | null;
-  cost_summary: {
-    estimated_cost_nanos: number;
-    estimated_cost_currency: string;
-    cost_catalog_id: number;
-    cost_catalog_version_id: number;
-    snapshot: unknown;
   } | null;
 }
 
@@ -381,15 +370,12 @@ export type GovernanceDimension =
   | "CONCURRENCY"
   | "DAILY_REQUESTS"
   | "DAILY_TOKENS"
-  | "MONTHLY_TOKENS"
-  | "DAILY_BUDGET"
-  | "MONTHLY_BUDGET";
+  | "MONTHLY_TOKENS";
 
 export interface GovernanceRejectedDiagnosticDetail {
   dimension: GovernanceDimension;
   limit: number;
   observed: number;
-  currency: string | null;
   retry_after_ms: number | null;
 }
 
@@ -763,8 +749,6 @@ export interface RequestRecordListParams {
   total_duration_ms_max?: number;
   total_tokens_min?: number;
   total_tokens_max?: number;
-  estimated_cost_nanos_min?: number;
-  estimated_cost_nanos_max?: number;
   cursor?: string;
   limit?: number;
 }

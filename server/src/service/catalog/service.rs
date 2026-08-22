@@ -10,19 +10,19 @@ use sha2::{Digest, Sha256};
 use crate::config::{CONFIG, CacheBackendType};
 use crate::controller::BaseError;
 use crate::database::api_key::ApiKey;
-use crate::database::cost::{CostCatalogVersion, CostComponent};
 use crate::database::model::Model;
 use crate::database::model_source_binding::list_visible_by_model_id;
 use crate::database::provider::{Provider, ProviderApiKeyRepository};
 use crate::database::request_patch::RequestPatchVariantRepository;
 use crate::database::runtime::DatabaseRuntime;
 use crate::service::app_state::AppStoreError;
+use crate::service::cache::CacheBackend;
 use crate::service::cache::memory::MemoryCacheBackend;
 use crate::service::cache::redis::RedisCacheBackend;
 use crate::service::cache::repository::{CacheRepository, DynCacheRepo};
 use crate::service::cache::types::{
-    CacheApiKey, CacheCostCatalogVersion, CacheEntry, CacheModel, CacheModelsCatalog,
-    CacheProvider, CacheProviderKey, CacheRequestPatchVariant,
+    CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog, CacheProvider, CacheProviderKey,
+    CacheRequestPatchVariant,
 };
 use crate::service::redis::{self, RedisPool};
 
@@ -32,7 +32,8 @@ use super::reload::{
 };
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r312:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r313:";
+const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r312:";
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
         + Send
@@ -59,7 +60,6 @@ pub struct CatalogService {
     provider_cache: CacheRepo<CacheProvider>,
     model_cache: CacheRepo<CacheModel>,
     provider_api_keys_cache: CacheRepo<Vec<CacheProviderKey>>,
-    cost_catalog_version_cache: CacheRepo<CacheCostCatalogVersion>,
     backend_status: CatalogCacheBackendStatus,
     negative_cache_ttl: Duration,
     provider_api_keys_invalidation_hook:
@@ -96,6 +96,21 @@ impl CatalogService {
 
         let pool = if use_redis { redis_pool.as_ref() } else { None };
 
+        if let Some(pool) = pool {
+            if let Err(error) = Self::clear_retired_catalog_cache_namespace(pool).await {
+                crate::warn_event!(
+                    "cache.catalog.retired_namespace_cleanup_failed",
+                    schema_prefix = RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
+                    error = &error,
+                );
+            } else {
+                crate::info_event!(
+                    "cache.catalog.retired_namespace_removed",
+                    schema_prefix = RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
+                );
+            }
+        }
+
         Self {
             database,
             api_key_cache: Self::create_repo(ttl, pool),
@@ -103,7 +118,6 @@ impl CatalogService {
             provider_cache: Self::create_repo(ttl, pool),
             model_cache: Self::create_repo(ttl, pool),
             provider_api_keys_cache: Self::create_repo(ttl, pool),
-            cost_catalog_version_cache: Self::create_repo(ttl, pool),
             backend_status,
             negative_cache_ttl,
             provider_api_keys_invalidation_hook: tokio::sync::RwLock::new(None),
@@ -156,6 +170,25 @@ impl CatalogService {
         }
     }
 
+    async fn clear_retired_catalog_cache_namespace(pool: &RedisPool) -> Result<(), String> {
+        let redis_config = CONFIG
+            .redis
+            .as_ref()
+            .ok_or_else(|| "redis config is missing".to_string())?;
+        let key_prefix = format!(
+            "{}{}{}",
+            redis_config.key_prefix,
+            CONFIG.cache.catalog_redis_key_prefix(),
+            RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
+        );
+        let retired_backend =
+            RedisCacheBackend::<CacheModelsCatalog>::new(pool.clone(), key_prefix);
+        retired_backend
+            .clear()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     fn hash_api_key(key: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(key.as_bytes());
@@ -198,7 +231,6 @@ impl CatalogService {
         let mut provider_api_key_count = 0usize;
         let mut provider_api_key_group_count = 0usize;
         let mut request_patch_variant_count = 0usize;
-        let mut cost_catalog_version_count = 0usize;
 
         match ApiKey::list_all_active(&self.database).await {
             Ok(keys) => {
@@ -382,44 +414,6 @@ impl CatalogService {
             }
         }
 
-        match CostCatalogVersion::list_all(&self.database).await {
-            Ok(versions) => {
-                cost_catalog_version_count = versions.len();
-                let mut components_by_version: HashMap<i64, Vec<CostComponent>> = HashMap::new();
-                match CostComponent::list_all(&self.database).await {
-                    Ok(components) => {
-                        for component in components {
-                            components_by_version
-                                .entry(component.catalog_version_id)
-                                .or_default()
-                                .push(component);
-                        }
-                    }
-                    Err(_) => {
-                        increment_failure_counter(&mut failure_counts, "cost_component_list");
-                    }
-                }
-
-                for version in versions {
-                    let components = components_by_version
-                        .remove(&version.id)
-                        .unwrap_or_default();
-                    let cache_item =
-                        CacheCostCatalogVersion::from_db_with_components(version, components);
-                    let _ = self
-                        .cost_catalog_version_cache
-                        .set_positive(
-                            &CacheKey::CostCatalogVersion(cache_item.id).to_compact_string(),
-                            &cache_item,
-                        )
-                        .await;
-                }
-            }
-            Err(_) => {
-                increment_failure_counter(&mut failure_counts, "cost_catalog_version_list");
-            }
-        }
-
         let failure_summary = summarize_failures(&failure_counts);
         if failure_counts.is_empty() {
             crate::info_event!(
@@ -431,7 +425,6 @@ impl CatalogService {
                 provider_api_key_count = provider_api_key_count,
                 provider_api_key_group_count = provider_api_key_group_count,
                 request_patch_variant_count = request_patch_variant_count,
-                cost_catalog_version_count = cost_catalog_version_count,
                 failed_group_count = 0usize,
             );
         } else {
@@ -444,7 +437,6 @@ impl CatalogService {
                 provider_api_key_count = provider_api_key_count,
                 provider_api_key_group_count = provider_api_key_group_count,
                 request_patch_variant_count = request_patch_variant_count,
-                cost_catalog_version_count = cost_catalog_version_count,
                 failed_group_count = failure_counts.len(),
                 failed_groups = failure_summary.as_deref(),
             );
@@ -476,11 +468,7 @@ impl CatalogService {
         if self.provider_api_keys_cache.clear().await.is_err() {
             failed_repos.push("provider_api_keys_cache");
         }
-        if self.cost_catalog_version_cache.clear().await.is_err() {
-            failed_repos.push("cost_catalog_version_cache");
-        }
-
-        let total_repo_count = 6usize;
+        let total_repo_count = 5usize;
         let failed_repo_count = failed_repos.len();
         let failed_repo_summary = summarize_repo_names(&failed_repos);
 
@@ -984,73 +972,6 @@ impl CatalogService {
         self.invalidate_models_catalog().await
     }
 
-    pub async fn get_cost_catalog_version_by_id(
-        &self,
-        id: i64,
-    ) -> Result<Option<Arc<CacheCostCatalogVersion>>, AppStoreError> {
-        let cache_key = CacheKey::CostCatalogVersion(id).to_compact_string();
-
-        self.get_or_load(&self.cost_catalog_version_cache, &cache_key, || async {
-            match CostCatalogVersion::get_by_id(&self.database, id).await {
-                Ok(version) => {
-                    let components = CostComponent::list_by_catalog_version_id(&self.database, id)
-                        .await
-                        .map_err(|e| {
-                            AppStoreError::DatabaseError(format!(
-                                "failed to list cost components for version {}: {:?}",
-                                id, e
-                            ))
-                        })?;
-                    Ok(Some(CacheCostCatalogVersion::from_db_with_components(
-                        version, components,
-                    )))
-                }
-                Err(BaseError::ParamInvalid(_)) => Ok(None),
-                Err(err) => Err(AppStoreError::DatabaseError(format!(
-                    "failed to get cost catalog version {}: {:?}",
-                    id, err
-                ))),
-            }
-        })
-        .await
-    }
-
-    pub async fn get_cost_catalog_version_by_model(
-        &self,
-        model_id: i64,
-        at_time_ms: i64,
-    ) -> Result<Option<Arc<CacheCostCatalogVersion>>, AppStoreError> {
-        let Some(model) = self.get_model_by_id(model_id).await? else {
-            return Ok(None);
-        };
-        let Some(cost_catalog_id) = model.cost_catalog_id else {
-            return Ok(None);
-        };
-
-        let active_version = CostCatalogVersion::get_active_by_catalog_id(
-            &self.database,
-            cost_catalog_id,
-            at_time_ms,
-        )
-        .await
-        .map_err(|e| {
-            AppStoreError::DatabaseError(format!(
-                "failed to resolve active cost catalog version for catalog {} at {}: {:?}",
-                cost_catalog_id, at_time_ms, e
-            ))
-        })?;
-
-        match active_version {
-            Some(version) => self.get_cost_catalog_version_by_id(version.id).await,
-            None => Ok(None),
-        }
-    }
-
-    pub async fn invalidate_cost_catalog_version(&self, id: i64) -> Result<(), AppStoreError> {
-        let cache_key = CacheKey::CostCatalogVersion(id).to_compact_string();
-        Ok(self.cost_catalog_version_cache.delete(&cache_key).await?)
-    }
-
     async fn load_models_catalog(&self) -> Result<CacheModelsCatalog, AppStoreError> {
         let providers: Vec<CacheProvider> = Provider::list_all(&self.database)
             .await
@@ -1140,7 +1061,10 @@ fn select_catalog_cache_backend_status(
 
 #[cfg(test)]
 mod tests {
-    use super::{CATALOG_CACHE_SCHEMA_PREFIX, CatalogService, select_catalog_cache_backend_status};
+    use super::{
+        CATALOG_CACHE_SCHEMA_PREFIX, CatalogService, RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
+        select_catalog_cache_backend_status,
+    };
     use crate::config::{CacheBackendType, DatabaseIoConfig};
     use crate::database::TestDatabase;
     use crate::database::model::Model;
@@ -1173,10 +1097,6 @@ mod tests {
             quota_daily_requests: Some(3),
             quota_daily_tokens: Some(100),
             quota_monthly_tokens: Some(200),
-            budget_daily_nanos: Some(50),
-            budget_daily_currency: Some("usd".to_string()),
-            budget_monthly_nanos: Some(80),
-            budget_monthly_currency: Some("usd".to_string()),
             acl_rules: vec![],
         }
     }
@@ -1289,9 +1209,13 @@ mod tests {
     }
 
     #[test]
-    fn catalog_cache_schema_uses_the_r312_namespace() {
-        assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r312:");
-        assert_ne!(CATALOG_CACHE_SCHEMA_PREFIX, "r311:");
+    fn catalog_cache_schema_uses_r313_and_retires_only_r312() {
+        assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r313:");
+        assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIX, "r312:");
+        assert_ne!(
+            CATALOG_CACHE_SCHEMA_PREFIX,
+            RETIRED_CATALOG_CACHE_SCHEMA_PREFIX
+        );
     }
 
     #[tokio::test]

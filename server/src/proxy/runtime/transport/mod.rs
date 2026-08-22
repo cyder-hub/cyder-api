@@ -32,10 +32,7 @@ use crate::{
         runtime::api_key_lease::ApiKeyRequestLeaseFinalizer,
     },
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
-    service::{
-        app_state::AppState, cache::types::CacheCostCatalogVersion,
-        upstream_response::normalize_content_type,
-    },
+    service::{app_state::AppState, upstream_response::normalize_content_type},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -95,12 +92,10 @@ fn finalize_send_failure_evidence_context(
     context: &mut RequestEvidenceContext,
     url: &str,
     completed_at: i64,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     proxy_error: &ProxyError,
 ) {
     context.request_url = Some(url.to_string());
     context.completed_at = Some(completed_at);
-    context.cost_catalog_version = cost_catalog_version.cloned();
     context.overall_status = if proxy_error.code() == ProxyErrorCode::ClientCancelledError {
         RequestEvidenceStatus::Cancelled
     } else {
@@ -118,7 +113,6 @@ pub(in crate::proxy) async fn send_materialized_request(
     headers: HeaderMap,
     model_str: String,
     use_proxy: bool,
-    cost_catalog_version: Option<CacheCostCatalogVersion>,
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     response_mode: ProxyResponseMode,
     response_visibility: ResponseVisibilityTracker,
@@ -155,7 +149,6 @@ pub(in crate::proxy) async fn send_materialized_request(
                     &mut context,
                     &url,
                     completed_at,
-                    cost_catalog_version.as_ref(),
                     &proxy_error,
                 );
                 context.clone()
@@ -204,13 +197,7 @@ pub(in crate::proxy) async fn send_materialized_request(
             let completed_at = Utc::now().timestamp_millis();
 
             let mut context = evidence_context.lock().await;
-            finalize_send_failure_evidence_context(
-                &mut context,
-                &url,
-                completed_at,
-                cost_catalog_version.as_ref(),
-                &proxy_error,
-            );
+            finalize_send_failure_evidence_context(&mut context, &url, completed_at, &proxy_error);
             api_key_request_lease.release().await;
 
             return Err(ProxyRequestFailure {
@@ -246,7 +233,6 @@ pub(in crate::proxy) async fn send_materialized_request(
             model_str,
             response,
             &url,
-            cost_catalog_version,
             api_key_request_lease,
             downstream_protocol,
             upstream_protocol,
@@ -277,7 +263,6 @@ pub(in crate::proxy) async fn send_materialized_request(
             model_str,
             response,
             &url,
-            cost_catalog_version.as_ref(),
             api_key_request_lease,
             response_mode,
             upstream_error_body_limit_bytes,

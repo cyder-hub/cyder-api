@@ -11,7 +11,6 @@ import { formatSafeSourceBaseUrl } from "@/utils/sourceEvidence";
 const props = defineProps<{
   items: ProviderRuntimeItem[];
   buildPrimaryMetrics: (item: ProviderRuntimeItem) => ProviderRuntimeMetric[];
-  formatCost: (nanos: number, currency: string) => string;
   formatDateTime: (value: number | null | undefined) => string;
   runtimeBadgeClass: (level: ProviderRuntimeLevel) => string;
   runtimeLevelLabel: (level: ProviderRuntimeLevel) => string;
@@ -153,7 +152,7 @@ const { t: $t } = useI18n();
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+        <div>
           <div class="rounded-lg bg-gray-50/70 px-3 py-3">
             <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">
               {{ $t("providerRuntimePage.detail.statusCode") }}
@@ -173,19 +172,6 @@ const { t: $t } = useI18n();
             </p>
           </div>
 
-          <div class="rounded-lg bg-gray-50/70 px-3 py-3">
-            <p class="text-[11px] font-medium uppercase tracking-wide text-gray-500">
-              {{ $t("providerRuntimePage.metrics.cost") }}
-            </p>
-            <div v-if="item.total_cost.length" class="mt-2 space-y-1 text-sm text-gray-900">
-              <p v-for="cost in item.total_cost" :key="cost.currency" class="font-mono">
-                {{ props.formatCost(cost.amount_nanos, cost.currency) }}
-              </p>
-            </div>
-            <p v-else class="mt-2 text-xs text-gray-500">
-              {{ $t("providerRuntimePage.detail.noCost") }}
-            </p>
-          </div>
         </div>
       </div>
     </article>

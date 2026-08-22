@@ -188,20 +188,6 @@
             inputmode="numeric"
             @update:model-value="update('total_tokens_max', $event)"
           />
-          <FilterInput
-            :label="t('recordPage.filter.costMinLabel')"
-            :model-value="filters.estimated_cost_nanos_min"
-            inputmode="numeric"
-            suffix="nanos"
-            @update:model-value="update('estimated_cost_nanos_min', $event)"
-          />
-          <FilterInput
-            :label="t('recordPage.filter.costMaxLabel')"
-            :model-value="filters.estimated_cost_nanos_max"
-            inputmode="numeric"
-            suffix="nanos"
-            @update:model-value="update('estimated_cost_nanos_max', $event)"
-          />
         </div>
       </div>
 
@@ -323,7 +309,6 @@ const errorCodeOptions = computed(() => [
     "rate_limit_error",
     "concurrency_limit_error",
     "quota_exhausted_error",
-    "budget_exhausted_error",
     "client_cancelled_error",
     "server_error",
     "protocol_transform_error",

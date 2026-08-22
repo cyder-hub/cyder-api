@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { formatTimestamp } from "@/utils/datetime";
-import { formatPriceFromNanos, nanosToMajorUnit } from "@/utils/money";
 import { formatNumberValue } from "@/utils/number";
 import * as dashboardService from "@/services/dashboard";
 import type { UsageStatItem, UsageStatsPeriod } from "@/services/types";
@@ -245,7 +244,6 @@ const chartTypeOptions = computed(() => [
 const metricOptions = computed(() => [
   { value: "total_tokens", label: t("dashboard.usageStats.metrics.total_tokens") },
   { value: "request_count", label: t("dashboard.usageStats.metrics.request_count") },
-  { value: "total_cost", label: t("dashboard.usageStats.metrics.total_cost") },
   { value: "success_rate", label: t("dashboard.usageStats.metrics.success_rate") },
   { value: "error_count", label: t("dashboard.usageStats.metrics.error_count") },
   { value: "avg_latency", label: t("dashboard.usageStats.metrics.avg_latency") },
@@ -305,10 +303,8 @@ const timeRangeOptions = computed(() => [
   { value: "last_1_year", label: t("dashboard.usageStats.timeRanges.last_1_year") },
 ]);
 
-const formatMetric = (value: number, metric: UsageMetric, currency?: string) => {
+const formatMetric = (value: number, metric: UsageMetric) => {
   switch (metric) {
-    case "total_cost":
-      return formatPriceFromNanos(value, currency, "-", locale.value);
     case "success_rate":
       return `${(value * 100).toFixed(1)}%`;
     case "avg_latency":
@@ -320,16 +316,7 @@ const formatMetric = (value: number, metric: UsageMetric, currency?: string) => 
   }
 };
 
-const formatCostAxisLabel = (value: number) =>
-  formatNumberValue(nanosToMajorUnit(value), {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 6,
-    notation:
-      Math.abs(nanosToMajorUnit(value)) >= 100000 ? "compact" : "standard",
-  }, locale.value);
-
 const formatAxisLabel = (value: number, metric: UsageMetric) => {
-  if (metric === "total_cost") return formatCostAxisLabel(value);
   if (metric === "success_rate") return `${(value * 100).toFixed(0)}%`;
   if (isAverageUsageMetric(metric)) return `${Math.round(value)}ms`;
   return formatNumberValue(value, undefined, locale.value);
@@ -382,18 +369,6 @@ const totalMetricSumText = computed(() => {
   const items = usageData.value.stats.flatMap((period) => period.data);
   if (!items.length) return "";
 
-  if (selectedMetric.value === "total_cost") {
-    const costSums: Record<string, number> = {};
-    items.forEach((item) => {
-      Object.entries(item.total_cost).forEach(([currency, amount]) => {
-        costSums[currency] = (costSums[currency] || 0) + amount;
-      });
-    });
-    return Object.entries(costSums)
-      .map(([currency, amount]) => formatMetric(amount, "total_cost", currency))
-      .join(" / ");
-  }
-
   if (selectedMetric.value === "success_rate") {
     const requestCount = items.reduce((sum, item) => sum + item.request_count, 0);
     const successCount = items.reduce((sum, item) => sum + item.success_count, 0);
@@ -436,7 +411,6 @@ const groupSummaryRows = computed<GroupSummaryRow[]>(() => {
       ttftSampleCount: number;
       ttftWeighted: number;
       metrics: Record<string, number>;
-      costMap: Record<string, number>;
     }
   >();
 
@@ -456,7 +430,6 @@ const groupSummaryRows = computed<GroupSummaryRow[]>(() => {
         ttftSampleCount: 0,
         ttftWeighted: 0,
         metrics: {},
-        costMap: {},
       };
 
       current.requestCount += item.request_count;
@@ -484,29 +457,12 @@ const groupSummaryRows = computed<GroupSummaryRow[]>(() => {
       current.metrics.error_count =
         (current.metrics.error_count || 0) + item.error_count;
 
-      Object.entries(item.total_cost).forEach(([currency, amount]) => {
-        current.costMap[currency] = (current.costMap[currency] || 0) + amount;
-      });
-
       groups.set(key, current);
     });
   });
 
   return Array.from(groups.entries())
     .map(([key, group]) => {
-      if (selectedMetric.value === "total_cost") {
-        const valueText = Object.entries(group.costMap)
-          .map(([currency, amount]) => formatMetric(amount, "total_cost", currency))
-          .join(" / ");
-        return {
-          key,
-          label: group.label,
-          detail: group.detail,
-          valueText,
-          sortValue: Object.values(group.costMap).reduce((sum, value) => sum + value, 0),
-        };
-      }
-
       if (selectedMetric.value === "success_rate") {
         const ratio =
           group.requestCount > 0 ? group.successCount / group.requestCount : 0;
@@ -591,31 +547,12 @@ const chartOptions = computed<EChartsOption>(() => {
       observed: boolean[];
       stack?: string;
       groupKey: string;
-      currency?: string;
     }
   >();
 
   stats.forEach((period) => {
     period.data.forEach((item) => {
       const label = displayGroupLabel(item);
-      if (selectedMetric.value === "total_cost") {
-        Object.keys(item.total_cost).forEach((currency) => {
-          const key = `${item.group_key}:${currency}`;
-          if (!seriesMap.has(key)) {
-            seriesMap.set(key, {
-              name: `${label} (${currency})`,
-              type: chartType.value,
-              data: [],
-              observed: [],
-              stack: chartType.value === "bar" ? currency : undefined,
-              groupKey: item.group_key,
-              currency,
-            });
-          }
-        });
-        return;
-      }
-
       if (!seriesMap.has(item.group_key)) {
         seriesMap.set(item.group_key, {
           name: label,
@@ -639,9 +576,6 @@ const chartOptions = computed<EChartsOption>(() => {
           isAverageUsageMetric(selectedMetric.value) ? 0 : null,
         ];
       }
-      if (selectedMetric.value === "total_cost") {
-        return [bucketTime, item.total_cost[series.currency || ""] || 0, null];
-      }
       return [
         bucketTime,
         metricValueFromItem(item, selectedMetric.value),
@@ -653,8 +587,7 @@ const chartOptions = computed<EChartsOption>(() => {
     series.observed = timeBuckets.map((bucketTime) => {
       const item = statsByTime.get(bucketTime)?.get(series.groupKey);
       return item != null &&
-        (selectedMetric.value === "total_cost" ||
-          !isAverageUsageMetric(selectedMetric.value) ||
+        (!isAverageUsageMetric(selectedMetric.value) ||
           (metricSampleCountFromItem(item, selectedMetric.value) ?? 0) > 0);
     });
   });
@@ -679,16 +612,6 @@ const chartOptions = computed<EChartsOption>(() => {
       trigger: "axis",
       axisPointer: {
         type: "cross",
-        ...(selectedMetric.value === "total_cost"
-          ? {
-              label: {
-                formatter: (params: any) =>
-                  params?.axisDimension === "y" && typeof params?.value === "number"
-                    ? formatCostAxisLabel(params.value)
-                    : String(params?.value ?? ""),
-              },
-            }
-          : {}),
       },
       formatter: (rawParams: TopLevelFormatterParams) => {
         const params = Array.isArray(rawParams) ? rawParams : [rawParams];
@@ -696,17 +619,13 @@ const chartOptions = computed<EChartsOption>(() => {
         if (!rows.length) return "";
         return `${formatTimestamp(rows[0].axisValue, locale.value)}<br/>${rows
           .map((row) => {
-            const currency =
-              selectedMetric.value === "total_cost"
-                ? row.seriesName.match(/ \((.*)\)$/)?.[1]
-                : undefined;
             const formattedValue = isAverageUsageMetric(selectedMetric.value)
               ? formatAverageValue(
                   row.value[1],
                   row.value[2] ?? 0,
                   selectedMetric.value,
                 )
-              : formatMetric(row.value[1] ?? 0, selectedMetric.value, currency);
+              : formatMetric(row.value[1] ?? 0, selectedMetric.value);
             return `${row.marker} ${row.seriesName}: ${formattedValue}`;
           })
           .join("<br/>")}`;

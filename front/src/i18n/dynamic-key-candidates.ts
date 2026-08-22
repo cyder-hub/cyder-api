@@ -42,7 +42,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     values: [
       "total_tokens",
       "request_count",
-      "total_cost",
       "success_rate",
       "error_count",
       "avg_latency",
@@ -56,7 +55,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       metric: [
         "total_tokens",
         "request_count",
-        "total_cost",
         "success_rate",
         "error_count",
         "avg_latency",
@@ -100,8 +98,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       "dailyRequests",
       "dailyTokens",
       "monthlyTokens",
-      "dailyBudget",
-      "monthlyBudget",
     ],
     placeholders: {
       lifecycle: ["active", "disabled", "expired", "expiringSoon"],
@@ -114,8 +110,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
         "dailyRequests",
         "dailyTokens",
         "monthlyTokens",
-        "dailyBudget",
-        "monthlyBudget",
       ],
     },
     valueSource: "front/src/pages/api-key/** lifecycle and runtime rejection values",
@@ -125,13 +119,11 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     keyTemplates: [
       "apiKeyEditModal.action.{action}",
       "apiKeyEditModal.scope.{scope}",
-      "apiKeyEditModal.currency.{currency}",
     ],
-    values: ["ALLOW", "DENY", "PROVIDER", "MODEL", "USD", "CNY"],
+    values: ["ALLOW", "DENY", "PROVIDER", "MODEL"],
     placeholders: {
       action: ["ALLOW", "DENY"],
       scope: ["PROVIDER", "MODEL"],
-      currency: ["USD", "CNY"],
     },
     valueSource: "front/src/pages/api-key/components/ApiKeyEditDialog.vue",
   },
@@ -180,43 +172,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       operation: ["chatCompletions", "embeddings", "rerank"],
     },
     valueSource: "front/src/pages/provider-edit/** operationRows",
-  },
-  {
-    id: "cost-options",
-    keyTemplates: ["{option.labelKey}"],
-    values: [],
-    valueSource:
-      "front/src/pages/cost/helpers.ts METER_OPTIONS, CHARGE_KIND_OPTIONS, TIER_BASIS_OPTIONS",
-  },
-  {
-    id: "cost-version-state",
-    keyTemplates: [
-      "costPage.state.{state}",
-      "costPage.versionDetail.{state}Description",
-    ],
-    values: ["archived", "active", "frozen", "draft"],
-    placeholders: {
-      state: ["archived", "active", "frozen", "draft"],
-    },
-    valueSource:
-      "front/src/pages/cost/** versionStateLabel and readOnlyStateDescription",
-  },
-  {
-    id: "cost-validation-alert",
-    keyTemplates: ["costPage.alert.{messagePath}"],
-    values: [
-      "tier.multiple_unbounded",
-      "tier.not_increasing",
-      "tier.unbounded_not_last",
-    ],
-    placeholders: {
-      messagePath: [
-        "tier.multiple_unbounded",
-        "tier.not_increasing",
-        "tier.unbounded_not_last",
-      ],
-    },
-    valueSource: "front/src/pages/cost/** validation message path mapping",
   },
 ] as const satisfies readonly DynamicI18nKeySource[];
 

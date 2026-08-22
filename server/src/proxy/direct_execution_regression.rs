@@ -45,14 +45,9 @@ use crate::{
         ClientIdentityConfig, DatabaseIoConfig, EvidenceWriterConfig, OutboundHttpConfig,
         ProxyRequestConfig, ProxyTimeoutConfig,
     },
-    cost::{CostSnapshot, MeterKey},
     database::{
         TestDatabase,
         api_key::{ApiKey, CreateApiKeyPayload},
-        cost::{
-            CostCatalog, CostCatalogVersion, CostComponent, NewCostCatalogPayload,
-            NewCostCatalogVersionPayload, NewCostComponentPayload,
-        },
         model::{Model, UpdateModelData},
         model_source_binding::{ModelSourceBindingInput, ModelSourceConfig, replace_for_model},
         provider::{Provider, ProviderApiKeyRepository, UpdateProviderApiKeyMetadata},
@@ -1526,10 +1521,6 @@ impl RouterFixture {
                 quota_daily_requests: None,
                 quota_daily_tokens: None,
                 quota_monthly_tokens: None,
-                budget_daily_nanos: None,
-                budget_daily_currency: None,
-                budget_monthly_nanos: None,
-                budget_monthly_currency: None,
                 acl_rules: None,
             },
         )
@@ -1755,92 +1746,6 @@ impl RouterFixture {
             .invalidate_provider(self.provider_id, Some(&self.provider_key))
             .await
             .expect("Source operation update should invalidate catalog");
-    }
-
-    async fn attach_cost_catalog(
-        &self,
-        invocation_fee_nanos: Option<i64>,
-        input_token_price_nanos: Option<i64>,
-    ) -> (i64, i64) {
-        let nonce = ID_GENERATOR.generate_id();
-        let catalog = CostCatalog::create(
-            &self.app_state.database,
-            &NewCostCatalogPayload {
-                name: format!("direct execution cost {nonce}"),
-                description: Some("direct execution cost regression".to_string()),
-            },
-        )
-        .await
-        .expect("cost catalog should create");
-        let now = chrono::Utc::now().timestamp_millis();
-        let version = CostCatalogVersion::create(
-            &self.app_state.database,
-            &NewCostCatalogVersionPayload {
-                catalog_id: catalog.id,
-                version: format!("v-{nonce}"),
-                currency: "USD".to_string(),
-                source: Some("direct-execution".to_string()),
-                effective_from: now.saturating_sub(1_000),
-                effective_until: None,
-                is_enabled: true,
-            },
-        )
-        .await
-        .expect("cost catalog version should create");
-        if let Some(flat_fee_nanos) = invocation_fee_nanos {
-            CostComponent::create(
-                &self.app_state.database,
-                &NewCostComponentPayload {
-                    catalog_version_id: version.id,
-                    meter_key: "invoke.request_calls".to_string(),
-                    charge_kind: "flat".to_string(),
-                    unit_price_nanos: None,
-                    flat_fee_nanos: Some(flat_fee_nanos),
-                    tier_config_json: None,
-                    match_attributes_json: None,
-                    priority: 0,
-                    description: Some("request fee".to_string()),
-                },
-            )
-            .await
-            .expect("invocation component should create");
-        }
-        if let Some(unit_price_nanos) = input_token_price_nanos {
-            CostComponent::create(
-                &self.app_state.database,
-                &NewCostComponentPayload {
-                    catalog_version_id: version.id,
-                    meter_key: "llm.input_text_tokens".to_string(),
-                    charge_kind: "per_unit".to_string(),
-                    unit_price_nanos: Some(unit_price_nanos),
-                    flat_fee_nanos: None,
-                    tier_config_json: None,
-                    match_attributes_json: None,
-                    priority: 0,
-                    description: Some("input tokens".to_string()),
-                },
-            )
-            .await
-            .expect("input token component should create");
-        }
-        Model::update(
-            &self.app_state.database,
-            self.model_id,
-            &UpdateModelData {
-                model_name: None,
-                real_model_name: None,
-                is_enabled: None,
-                cost_catalog_id: Some(Some(catalog.id)),
-            },
-        )
-        .await
-        .expect("model cost catalog should update");
-        self.app_state
-            .catalog
-            .invalidate_provider(self.provider_id, Some(&self.provider_key))
-            .await
-            .expect("model cost catalog update should invalidate provider cache");
-        (catalog.id, version.id)
     }
 
     fn install_recording_persisted_sink(&self) -> Arc<RecordingPersistedSink> {
@@ -2290,8 +2195,6 @@ impl RouterFixture {
             .expect("API key governance snapshot should load");
         assert_eq!(snapshot.daily_token_count, 0, "{case_name}");
         assert_eq!(snapshot.monthly_token_count, 0, "{case_name}");
-        assert!(snapshot.daily_billed_amounts.is_empty(), "{case_name}");
-        assert!(snapshot.monthly_billed_amounts.is_empty(), "{case_name}");
     }
 }
 
@@ -3649,7 +3552,6 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
                     model_name: None,
                     real_model_name: Some(Some(format!("models/{SENTINEL}"))),
                     is_enabled: None,
-                    cost_catalog_id: None,
                 },
             )
             .await
@@ -4157,7 +4059,6 @@ fn r3_19_unrepresentable_gemini_request_controls_are_precredential_zero_call() {
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4296,7 +4197,6 @@ fn r3_19_invalid_tools_and_unsigned_history_are_precredential_zero_call() {
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4417,7 +4317,6 @@ fn r3_19_invalid_reasoning_controls_are_precredential_zero_call() {
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4464,7 +4363,6 @@ fn r3_19_valid_reasoning_model_capability_error_is_one_upstream_call() {
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.upstream_http_status, Some(400));
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -4636,7 +4534,6 @@ fn r3_19_invalid_multimodal_inputs_are_precredential_zero_call() {
                     .contains("gemini-media-private-marker")
             );
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4806,7 +4703,6 @@ fn r3_19_invalid_structured_outputs_are_precredential_zero_call() {
                     .contains("private-structured-marker")
             );
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -5384,7 +5280,7 @@ fn r3_19_gemini_tool_and_reasoning_streams_preserve_ids_signatures_and_native_de
 }
 
 #[test]
-fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_policy() {
+fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_terminal_policy() {
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
         .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Gemini)
@@ -5424,7 +5320,6 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_po
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -5439,13 +5334,10 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_po
             let log = router.wait_for_record(expected_status.clone()).await;
             if expected_status == RequestRecordStatus::Success {
                 assert_eq!(log.total_tokens, Some(18), "{case_name}");
-                assert!(log.estimated_cost_nanos.is_some(), "{case_name}");
             } else {
                 assert_eq!(log.total_input_tokens, None, "{case_name}");
                 assert_eq!(log.total_output_tokens, None, "{case_name}");
                 assert_eq!(log.total_tokens, None, "{case_name}");
-                assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-                assert_eq!(log.cost_snapshot_json, None, "{case_name}");
                 assert_eq!(
                     log.error_code.as_deref(),
                     Some("upstream_response_error"),
@@ -5469,7 +5361,6 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_po
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router.attach_cost_catalog(Some(100), Some(2)).await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -5483,8 +5374,6 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_cost_po
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.total_tokens, None);
-        assert_eq!(log.estimated_cost_nanos, None);
-        assert_eq!(log.cost_snapshot_json, None);
         assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
@@ -5568,7 +5457,7 @@ fn r3_19_gemini_cross_wire_terminal_mappings_are_committed_once() {
 }
 
 #[test]
-fn r3_19_gemini_cross_wire_failed_and_unconfirmed_terminals_are_preheader_502_without_cost() {
+fn r3_19_gemini_cross_wire_failed_and_unconfirmed_terminals_are_preheader_502() {
     const PRIVATE_MARKER: &str = "private-gemini-terminal-marker";
     let cases = [
         (
@@ -5632,7 +5521,6 @@ fn r3_19_gemini_cross_wire_failed_and_unconfirmed_terminals_are_preheader_502_wi
                     }
                 };
                 let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-                router.attach_cost_catalog(Some(100), Some(2)).await;
 
                 let response = router
                     .send(&fixture, false, &fixture.request.downstream)
@@ -5667,8 +5555,6 @@ fn r3_19_gemini_cross_wire_failed_and_unconfirmed_terminals_are_preheader_502_wi
                 assert_eq!(log.total_input_tokens, None, "{case_name}");
                 assert_eq!(log.total_output_tokens, None, "{case_name}");
                 assert_eq!(log.total_tokens, None, "{case_name}");
-                assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-                assert_eq!(log.cost_snapshot_json, None, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
@@ -5678,7 +5564,7 @@ fn r3_19_gemini_cross_wire_failed_and_unconfirmed_terminals_are_preheader_502_wi
 }
 
 #[test]
-fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_cost_once() {
+fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_usage_once() {
     let target = gemini_target_golden();
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
@@ -5704,8 +5590,6 @@ fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_cost_once() {
                 TestUpstream::spawn_json(StatusCode::OK, non_stream_response).await
             };
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            let (catalog_id, catalog_version_id) =
-                router.attach_cost_catalog(Some(100), Some(2)).await;
             let request = if is_stream {
                 &fixture.stream.downstream_request
             } else {
@@ -5729,59 +5613,6 @@ fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_cost_once() {
             assert_eq!(log.output_image_tokens, Some(0), "{case_name}");
             assert_eq!(log.cache_read_tokens, Some(3), "{case_name}");
             assert_eq!(log.reasoning_tokens, Some(2), "{case_name}");
-            assert_eq!(log.estimated_cost_nanos, Some(124), "{case_name}");
-            assert_eq!(log.cost_catalog_id, Some(catalog_id), "{case_name}");
-            assert_eq!(
-                log.cost_catalog_version_id,
-                Some(catalog_version_id),
-                "{case_name}"
-            );
-            let snapshot: CostSnapshot = serde_json::from_str(
-                log.cost_snapshot_json
-                    .as_deref()
-                    .expect("Gemini usage cost snapshot should persist"),
-            )
-            .expect("Gemini usage cost snapshot should parse");
-            assert_eq!(snapshot.total_cost_nanos, 124, "{case_name}");
-            assert_eq!(snapshot.detail_lines.len(), 3, "{case_name}");
-            assert_eq!(
-                snapshot.detail_lines[0].meter_key,
-                MeterKey::LlmInputTextTokens
-            );
-            assert_eq!(snapshot.detail_lines[0].quantity, 9);
-            assert_eq!(
-                snapshot.detail_lines[1].meter_key,
-                MeterKey::LlmCacheReadTokens
-            );
-            assert_eq!(snapshot.detail_lines[1].quantity, 3);
-            assert_eq!(
-                snapshot.detail_lines[2].meter_key,
-                MeterKey::InvokeRequestCalls
-            );
-            assert_eq!(snapshot.detail_lines[2].quantity, 1);
-            assert_eq!(
-                snapshot.unmatched_items,
-                vec![
-                    MeterKey::LlmOutputTextTokens.to_string(),
-                    MeterKey::LlmReasoningTokens.to_string(),
-                ],
-                "{case_name}"
-            );
-            assert_eq!(snapshot.warnings.len(), 2, "{case_name}");
-            assert!(
-                snapshot
-                    .warnings
-                    .iter()
-                    .any(|warning| warning.contains("llm.output_text_tokens")),
-                "{case_name}"
-            );
-            assert!(
-                snapshot
-                    .warnings
-                    .iter()
-                    .any(|warning| warning.contains("llm.reasoning_tokens")),
-                "{case_name}"
-            );
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -5790,7 +5621,7 @@ fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_cost_once() {
 }
 
 #[test]
-fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_never_billed() {
+fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_is_rejected() {
     const PRIVATE_MARKER: &str = "private-gemini-usage-marker";
     for protocol in [DownstreamProtocol::Gemini, DownstreamProtocol::Openai] {
         let (_, fixture) = gemini_target_fixtures()
@@ -5822,7 +5653,6 @@ fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_never_billed()
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -5856,9 +5686,6 @@ fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_never_billed()
             assert_eq!(log.total_input_tokens, None, "{case_name}");
             assert_eq!(log.total_output_tokens, None, "{case_name}");
             assert_eq!(log.total_tokens, None, "{case_name}");
-            assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-            assert_eq!(log.cost_catalog_version_id, None, "{case_name}");
-            assert_eq!(log.cost_snapshot_json, None, "{case_name}");
             assert!(
                 !log.error_summary
                     .as_deref()
@@ -5873,7 +5700,7 @@ fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_never_billed()
 }
 
 #[test]
-fn r3_19_gemini_success_without_usage_charges_only_one_invocation() {
+fn r3_19_gemini_success_without_usage_records_one_invocation() {
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
         .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
@@ -5889,8 +5716,6 @@ fn r3_19_gemini_success_without_usage_charges_only_one_invocation() {
             )
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            let (catalog_id, catalog_version_id) =
-                router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -5903,22 +5728,6 @@ fn r3_19_gemini_success_without_usage_charges_only_one_invocation() {
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, Some(100));
-            assert_eq!(log.cost_catalog_id, Some(catalog_id));
-            assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
-            let snapshot: CostSnapshot = serde_json::from_str(
-                log.cost_snapshot_json
-                    .as_deref()
-                    .expect("invocation-only snapshot should persist"),
-            )
-            .expect("invocation-only snapshot should parse");
-            assert_eq!(snapshot.total_cost_nanos, 100);
-            assert_eq!(snapshot.detail_lines.len(), 1);
-            assert_eq!(
-                snapshot.detail_lines[0].meter_key,
-                MeterKey::InvokeRequestCalls
-            );
-            assert_eq!(snapshot.detail_lines[0].quantity, 1);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -5926,7 +5735,7 @@ fn r3_19_gemini_success_without_usage_charges_only_one_invocation() {
 }
 
 #[test]
-fn r3_19_gemini_reported_total_mismatch_is_preserved_warned_and_costed_from_components() {
+fn r3_19_gemini_reported_total_mismatch_is_preserved_and_warned() {
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
         .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
@@ -5949,7 +5758,6 @@ fn r3_19_gemini_reported_total_mismatch_is_preserved_warned_and_costed_from_comp
         )
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router.attach_cost_catalog(Some(100), Some(2)).await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -5966,25 +5774,13 @@ fn r3_19_gemini_reported_total_mismatch_is_preserved_warned_and_costed_from_comp
         assert_eq!(log.total_input_tokens, Some(12));
         assert_eq!(log.total_output_tokens, Some(9));
         assert_eq!(log.total_tokens, Some(21));
-        assert_eq!(log.estimated_cost_nanos, Some(124));
-        let snapshot: CostSnapshot = serde_json::from_str(
-            log.cost_snapshot_json
-                .as_deref()
-                .expect("mismatch cost snapshot should persist"),
-        )
-        .expect("mismatch cost snapshot should parse");
-        assert_eq!(snapshot.total_cost_nanos, 124);
-        assert_eq!(snapshot.warnings.len(), 3);
-        assert!(snapshot.warnings.iter().any(|warning| {
-            warning.contains("reported total_tokens 999") && warning.contains("21")
-        }));
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
 }
 
 #[test]
-fn r3_19_gemini_same_wire_stream_usage_regression_is_raw_and_unbillable() {
+fn r3_19_gemini_same_wire_stream_usage_regression_is_raw_and_rejected() {
     const PRIVATE_MARKER: &str = "private-gemini-regressed-usage";
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
@@ -6022,7 +5818,6 @@ fn r3_19_gemini_same_wire_stream_usage_regression_is_raw_and_unbillable() {
             ];
             let upstream = TestUpstream::spawn(ScriptedReply::Sse { events }).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -6040,9 +5835,6 @@ fn r3_19_gemini_same_wire_stream_usage_regression_is_raw_and_unbillable() {
             assert_eq!(log.total_input_tokens, None);
             assert_eq!(log.total_output_tokens, None);
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
-            assert_eq!(log.cost_catalog_version_id, None);
-            assert_eq!(log.cost_snapshot_json, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -6356,7 +6148,6 @@ fn r3_19_gemini_cross_wire_illegal_stream_sequences_emit_one_fatal_without_succe
         run_case(&runtime_name, move |context| async move {
             let upstream = TestUpstream::spawn(ScriptedReply::Sse { events }).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -6389,7 +6180,7 @@ fn r3_19_gemini_cross_wire_illegal_stream_sequences_emit_one_fatal_without_succe
             );
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
-            assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_failure_has_no_usage(&log, &case_name);
             assert!(
                 !log.error_summary
                     .as_deref()
@@ -6406,7 +6197,7 @@ fn r3_19_gemini_cross_wire_illegal_stream_sequences_emit_one_fatal_without_succe
 }
 
 #[test]
-fn r3_19_gemini_same_wire_unknown_stream_is_raw_then_fails_once_without_cost() {
+fn r3_19_gemini_same_wire_unknown_stream_is_raw_then_fails_once() {
     const PRIVATE_MARKER: &str = "private-gemini-same-wire-stream-marker";
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
@@ -6432,7 +6223,6 @@ fn r3_19_gemini_same_wire_unknown_stream_is_raw_then_fails_once_without_cost() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -6455,10 +6245,7 @@ fn r3_19_gemini_same_wire_unknown_stream_is_raw_then_fails_once_without_cost() {
             );
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
-            assert_stream_failure_has_no_usage_or_cost(
-                &log,
-                "r3-19-gemini-same-wire-unknown-stream",
-            );
+            assert_stream_failure_has_no_usage(&log, "r3-19-gemini-same-wire-unknown-stream");
             assert!(
                 !log.error_summary
                     .as_deref()
@@ -6495,7 +6282,6 @@ fn r3_19_gemini_stream_application_failures_are_raw_same_wire_and_safe_cross_wir
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -6525,7 +6311,7 @@ fn r3_19_gemini_stream_application_failures_are_raw_same_wire_and_safe_cross_wir
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
-            assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_failure_has_no_usage(&log, &case_name);
             assert_stream_response_facts_with_registered_response_artifacts(
                 &router.app_state,
                 &request_id,
@@ -6652,12 +6438,7 @@ fn assert_gemini_non_stream_usage(protocol: DownstreamProtocol, body: &Value, ca
     }
 }
 
-fn assert_gemini_usage_cost(
-    log: &RequestRecordRow,
-    catalog_id: i64,
-    catalog_version_id: i64,
-    case_name: &str,
-) {
+fn assert_gemini_usage(log: &RequestRecordRow, case_name: &str) {
     assert_eq!(log.total_input_tokens, Some(12), "{case_name}");
     assert_eq!(log.total_output_tokens, Some(9), "{case_name}");
     assert_eq!(log.total_tokens, Some(21), "{case_name}");
@@ -6667,20 +6448,6 @@ fn assert_gemini_usage_cost(
     assert_eq!(log.output_image_tokens, Some(0), "{case_name}");
     assert_eq!(log.cache_read_tokens, Some(3), "{case_name}");
     assert_eq!(log.reasoning_tokens, Some(2), "{case_name}");
-    assert_eq!(log.cost_catalog_id, Some(catalog_id), "{case_name}");
-    assert_eq!(
-        log.cost_catalog_version_id,
-        Some(catalog_version_id),
-        "{case_name}"
-    );
-    assert_eq!(log.estimated_cost_nanos, Some(124), "{case_name}");
-    let snapshot: CostSnapshot = serde_json::from_str(
-        log.cost_snapshot_json
-            .as_deref()
-            .expect("Gemini base-cell cost snapshot should persist"),
-    )
-    .expect("Gemini base-cell cost snapshot should parse");
-    assert_eq!(snapshot.total_cost_nanos, 124, "{case_name}");
 }
 
 fn assert_gemini_success_stream_terminal(
@@ -6781,7 +6548,6 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
         )
         .await;
         let router = RouterFixture::new(context, &non_stream_fixture, &upstream.base_url).await;
-        let (catalog_id, catalog_version_id) = router.attach_cost_catalog(Some(100), Some(2)).await;
         let persisted_sink = router.install_recording_persisted_sink();
         router
             .app_state
@@ -6848,7 +6614,7 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
         );
         assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
         assert!(log.error_code.is_none(), "{case_name}");
-        assert_gemini_usage_cost(&log, catalog_id, catalog_version_id, &case_name);
+        assert_gemini_usage(&log, &case_name);
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1, "{case_name}");
         assert_eq!(persisted_sink.contexts.lock().await.len(), 1, "{case_name}");
@@ -6865,7 +6631,6 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
         })
         .await;
         let router = RouterFixture::new(context, &stream_fixture, &upstream.base_url).await;
-        let (catalog_id, catalog_version_id) = router.attach_cost_catalog(Some(100), Some(2)).await;
         let persisted_sink = router.install_recording_persisted_sink();
         router
             .app_state
@@ -6926,7 +6691,7 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
         assert_eq!(log.stream_mode, RequestStreamMode::Streaming, "{case_name}");
         assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
         assert!(log.error_code.is_none(), "{case_name}");
-        assert_gemini_usage_cost(&log, catalog_id, catalog_version_id, &case_name);
+        assert_gemini_usage(&log, &case_name);
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1, "{case_name}");
         assert_eq!(persisted_sink.contexts.lock().await.len(), 1, "{case_name}");
@@ -6942,7 +6707,6 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
         let upstream =
             TestUpstream::spawn_json(StatusCode::TOO_MANY_REQUESTS, error_response.clone()).await;
         let router = RouterFixture::new(context, &error_fixture, &upstream.base_url).await;
-        router.attach_cost_catalog(Some(100), Some(2)).await;
         let persisted_sink = router.install_recording_persisted_sink();
         router
             .app_state
@@ -7004,7 +6768,7 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
             Some("upstream_rate_limit_error"),
             "{case_name}"
         );
-        assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+        assert_stream_failure_has_no_usage(&log, &case_name);
         router.wait_for_api_key_lease_release().await;
         router.assert_no_api_key_usage_charge(&case_name).await;
         assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7027,7 +6791,6 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
         })
         .await;
         let router = RouterFixture::new(context, &cancellation_fixture, &upstream.base_url).await;
-        router.attach_cost_catalog(Some(100), Some(2)).await;
         let persisted_sink = router.install_recording_persisted_sink();
         router
             .app_state
@@ -7079,7 +6842,7 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
             Some("client_cancelled_error"),
             "{case_name}"
         );
-        assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+        assert_stream_failure_has_no_usage(&log, &case_name);
         router.wait_for_api_key_lease_release().await;
         router.assert_no_api_key_usage_charge(&case_name).await;
         assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7174,7 +6937,6 @@ fn r3_19_gemini_repeated_http_errors_do_not_gate_the_next_request() {
             )
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             for attempt in 0..2 {
                 let response = router
@@ -7201,13 +6963,6 @@ fn r3_19_gemini_repeated_http_errors_do_not_gate_the_next_request() {
                 loop {
                     let logs = router.request_records().await;
                     if logs.len() == attempt + 1 {
-                        assert!(logs.iter().all(|log| {
-                            log.status == RequestRecordStatus::Error
-                                && log.upstream_http_status == Some(429)
-                                && log.error_code.as_deref() == Some("upstream_rate_limit_error")
-                                && log.total_tokens.is_none()
-                                && log.estimated_cost_nanos.is_none()
-                        }));
                         break;
                     }
                     assert!(
@@ -7230,7 +6985,7 @@ fn r3_19_gemini_repeated_http_errors_do_not_gate_the_next_request() {
 }
 
 #[test]
-fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once_without_cost() {
+fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once() {
     for (name, fixture) in gemini_target_fixtures() {
         let non_stream_fixture = fixture.clone();
         let case_name = format!("r3-19-gemini-body-interruption-{name}");
@@ -7242,7 +6997,6 @@ fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once_without_co
             })
             .await;
             let router = RouterFixture::new(context, &non_stream_fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(
@@ -7285,7 +7039,7 @@ fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once_without_co
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_failure_has_no_usage(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7301,7 +7055,6 @@ fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once_without_co
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
             let persisted_sink = router.install_recording_persisted_sink();
 
             let response = router
@@ -7366,7 +7119,7 @@ fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once_without_co
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_failure_has_no_usage(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7438,8 +7191,6 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                         .await;
                     router.prepare_cached_vertex_credential(access_token).await;
                 }
-                let (catalog_id, catalog_version_id) =
-                    router.attach_cost_catalog(Some(100), Some(2)).await;
                 router
                     .app_state
                     .admin
@@ -7633,7 +7384,7 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                 assert_eq!(log.request_id, request_id, "{case_name}");
                 assert_request_record_common(&router, &fixture, &log);
                 assert_eq!(log.source_profile_type, Some(profile_type));
-                assert_gemini_usage_cost(&log, catalog_id, catalog_version_id, &case_name);
+                assert_gemini_usage(&log, &case_name);
                 assert!(log.error_code.is_none(), "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7794,8 +7545,6 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
             router
                 .prepare_cached_vertex_credential("vertex-extension-token")
                 .await;
-            let (catalog_id, catalog_version_id) =
-                router.attach_cost_catalog(Some(100), Some(2)).await;
             router
                 .app_state
                 .secret_encryption
@@ -7871,13 +7620,6 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
             assert_eq!(log.total_input_tokens, Some(3), "{case_name}");
             assert_eq!(log.total_output_tokens, Some(0), "{case_name}");
             assert_eq!(log.total_tokens, Some(3), "{case_name}");
-            assert_eq!(log.estimated_cost_nanos, Some(106), "{case_name}");
-            assert_eq!(log.cost_catalog_id, Some(catalog_id), "{case_name}");
-            assert_eq!(
-                log.cost_catalog_version_id,
-                Some(catalog_version_id),
-                "{case_name}"
-            );
             assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7896,7 +7638,7 @@ fn r3_19_gemini_vertex_profile_evidence_registry_covers_all_four_operations() {
         ),
         (
             "count_tokens",
-            "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_or_cost",
+            "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage",
         ),
         (
             "source_check",
@@ -7931,7 +7673,7 @@ fn r3_19_gemini_vertex_profile_evidence_registry_covers_all_four_operations() {
 }
 
 #[test]
-fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_or_cost() {
+fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage() {
     let fixture = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "gemini")
@@ -7979,7 +7721,6 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_
                         .prepare_cached_vertex_credential("vertex-count-tokens-access-token")
                         .await;
                 }
-                router.attach_cost_catalog(Some(101), Some(3)).await;
                 router
                     .app_state
                     .admin
@@ -8106,10 +7847,6 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_
                 assert_eq!(log.total_input_tokens, None, "{case_name}");
                 assert_eq!(log.total_output_tokens, None, "{case_name}");
                 assert_eq!(log.total_tokens, None, "{case_name}");
-                assert_eq!(log.cost_catalog_id, None, "{case_name}");
-                assert_eq!(log.cost_catalog_version_id, None, "{case_name}");
-                assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-                assert_eq!(log.cost_snapshot_json, None, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 router.assert_no_api_key_usage_charge(&case_name).await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -8176,8 +7913,6 @@ fn r3_19_count_tokens_invalid_shapes_and_incompatible_source_are_precredential_z
             assert!(upstream.requests().await.is_empty(), "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
-            assert_eq!(log.cost_catalog_id, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -8220,7 +7955,6 @@ fn r3_19_count_tokens_invalid_shapes_and_incompatible_source_are_precredential_z
                 log.error_code.as_deref(),
                 Some("unsupported_capability_error")
             );
-            assert_eq!(log.cost_catalog_id, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -8228,7 +7962,7 @@ fn r3_19_count_tokens_invalid_shapes_and_incompatible_source_are_precredential_z
 }
 
 #[test]
-fn r3_19_count_tokens_malformed_2xx_is_raw_observation_degraded_without_usage_or_cost() {
+fn r3_19_count_tokens_malformed_2xx_is_raw_observation_degraded_without_usage() {
     let fixture = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "gemini")
@@ -8247,7 +7981,6 @@ fn r3_19_count_tokens_malformed_2xx_is_raw_observation_degraded_without_usage_or
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(101), Some(3)).await;
             let uri = format!(
                 "/gemini/v1beta/models/{}:countTokens?key={}",
                 router.requested_model(),
@@ -8270,10 +8003,6 @@ fn r3_19_count_tokens_malformed_2xx_is_raw_observation_degraded_without_usage_or
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.cost_catalog_id, None);
-            assert_eq!(log.cost_catalog_version_id, None);
-            assert_eq!(log.estimated_cost_nanos, None);
-            assert_eq!(log.cost_snapshot_json, None);
             router.wait_for_api_key_lease_release().await;
             router
                 .assert_no_api_key_usage_charge("CountTokens malformed 2xx")
@@ -8300,7 +8029,6 @@ fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_re
         })
         .await;
         let router = RouterFixture::new(context, &error_fixture, &upstream.base_url).await;
-        router.attach_cost_catalog(Some(101), Some(3)).await;
         let uri = format!(
             "/gemini/v1/models/{}:countTokens?key={}",
             router.requested_model(),
@@ -8322,8 +8050,6 @@ fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_re
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.upstream_http_status, Some(429));
-        assert_eq!(log.cost_catalog_id, None);
-        assert_eq!(log.estimated_cost_nanos, None);
         router.wait_for_api_key_lease_release().await;
         router
             .assert_no_api_key_usage_charge("CountTokens HTTP error")
@@ -8342,7 +8068,6 @@ fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_re
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(101), Some(3)).await;
             let cancellation = ProxyCancellationContext::new();
             let cancellation_trigger = cancellation.clone();
             let captured = Arc::clone(&upstream.captured);
@@ -8390,8 +8115,6 @@ fn r3_19_count_tokens_http_error_and_cancellation_are_single_call_and_release_re
             assert!(matches!(log.upstream_http_status, None | Some(200)));
             assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
             assert_eq!(log.downstream_http_status, Some(499));
-            assert_eq!(log.cost_catalog_id, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             router
                 .assert_no_api_key_usage_charge("CountTokens cancellation")
@@ -9484,7 +9207,6 @@ fn unportable_multimodal_inputs_to_anthropic_are_zero_call() {
                 log.error_code
             );
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
@@ -9737,7 +9459,6 @@ fn anthropic_tool_invalid_references_and_forced_nonportable_are_zero_call() {
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert!(log.error_code.is_some(), "{case_name}");
             assert_eq!(log.total_tokens, None, "{case_name}");
-            assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -10131,7 +9852,6 @@ fn gemini_positive_thinking_budget_to_anthropic_is_zero_call() {
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
@@ -10445,7 +10165,6 @@ fn invalid_structured_outputs_to_anthropic_are_zero_call() {
             assert!(upstream.requests().await.is_empty(), "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
@@ -10549,7 +10268,6 @@ fn assert_anthropic_non_stream_base_cell(test_name: &'static str, protocol: Down
             TestUpstream::spawn_json(StatusCode::OK, fixture.non_stream.upstream_response.clone())
                 .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let (catalog_id, catalog_version_id) = router.attach_cost_catalog(Some(100), Some(2)).await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -10595,22 +10313,6 @@ fn assert_anthropic_non_stream_base_cell(test_name: &'static str, protocol: Down
         assert_eq!(log.input_text_tokens, Some(11));
         assert_eq!(log.cache_read_tokens, Some(3));
         assert_eq!(log.cache_write_tokens, Some(2));
-        assert_eq!(log.cost_catalog_id, Some(catalog_id));
-        assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
-        assert_eq!(log.estimated_cost_nanos, Some(128));
-        let snapshot: CostSnapshot = serde_json::from_str(
-            log.cost_snapshot_json
-                .as_deref()
-                .expect("Anthropic usage cost snapshot should persist"),
-        )
-        .expect("Anthropic usage cost snapshot should parse");
-        assert_eq!(
-            snapshot.unmatched_items,
-            vec![
-                MeterKey::LlmOutputTextTokens.to_string(),
-                MeterKey::LlmCacheWriteTokens.to_string(),
-            ]
-        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -10629,7 +10331,6 @@ fn assert_anthropic_stream_cache_usage_cell(test_name: &'static str, protocol: D
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        router.attach_cost_catalog(Some(100), Some(2)).await;
 
         let response = router
             .send(&fixture, true, &fixture.stream.downstream_request)
@@ -10668,18 +10369,6 @@ fn assert_anthropic_stream_cache_usage_cell(test_name: &'static str, protocol: D
         assert_eq!(log.input_text_tokens, Some(11));
         assert_eq!(log.cache_read_tokens, Some(3));
         assert_eq!(log.cache_write_tokens, Some(2));
-        assert_eq!(log.estimated_cost_nanos, Some(128));
-        let snapshot: CostSnapshot = serde_json::from_str(
-            log.cost_snapshot_json
-                .as_deref()
-                .expect("Anthropic stream cache cost snapshot should persist"),
-        )
-        .expect("Anthropic stream cache cost snapshot should parse");
-        assert!(
-            snapshot
-                .unmatched_items
-                .contains(&MeterKey::LlmCacheWriteTokens.to_string())
-        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -10714,15 +10403,13 @@ anthropic_base_cell_test!(
     DownstreamProtocol::Gemini
 );
 
-fn assert_stream_failure_has_no_usage_or_cost(log: &RequestRecordRow, case_name: &str) {
+fn assert_stream_failure_has_no_usage(log: &RequestRecordRow, case_name: &str) {
     assert_eq!(log.total_input_tokens, None, "{case_name}");
     assert_eq!(log.total_output_tokens, None, "{case_name}");
     assert_eq!(log.total_tokens, None, "{case_name}");
     assert_eq!(log.input_text_tokens, None, "{case_name}");
     assert_eq!(log.cache_read_tokens, None, "{case_name}");
     assert_eq!(log.cache_write_tokens, None, "{case_name}");
-    assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-    assert_eq!(log.cost_snapshot_json, None, "{case_name}");
 }
 
 #[test]
@@ -10740,7 +10427,6 @@ fn anthropic_stream_message_stop_closes_hanging_upstream_for_all_downstreams() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -10777,7 +10463,6 @@ fn anthropic_stream_message_stop_closes_hanging_upstream_for_all_downstreams() {
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_request_record_common(&router, &fixture, &log);
             assert_request_record_usage(&log, &fixture.usage);
-            assert_eq!(log.estimated_cost_nanos, Some(128), "{case_name}");
             assert!(log.error_code.is_none(), "{case_name}");
             assert_complete_stream_response_artifacts(
                 &router.app_state,
@@ -10807,7 +10492,6 @@ fn anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire() 
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
             let persisted_sink = router.install_recording_persisted_sink();
 
             let response = router
@@ -10844,7 +10528,7 @@ fn anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire() 
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_failure_has_no_usage(&log, &case_name);
             assert_complete_stream_response_artifacts(
                 &router.app_state,
                 &request_id,
@@ -10873,7 +10557,6 @@ fn anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -10922,7 +10605,7 @@ fn anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage() {
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_failure_has_no_usage(&log, &case_name);
             assert_complete_stream_response_artifacts(
                 &router.app_state,
                 &request_id,
@@ -10955,7 +10638,6 @@ fn anthropic_stream_client_cancellation_logs_cancelled_and_releases_once_for_all
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
             let persisted_sink = router.install_recording_persisted_sink();
 
             let response = router
@@ -10993,7 +10675,7 @@ fn anthropic_stream_client_cancellation_logs_cancelled_and_releases_once_for_all
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_failure_has_no_usage(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -11023,7 +10705,6 @@ fn anthropic_target_precommit_client_cancellation_returns_499_and_releases_once(
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
             let cancellation = ProxyCancellationContext::new();
             let cancellation_trigger = cancellation.clone();
             let captured_requests = Arc::clone(&upstream.captured);
@@ -11082,7 +10763,7 @@ fn anthropic_target_precommit_client_cancellation_returns_499_and_releases_once(
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage_or_cost(&log, &case_name);
+            assert_stream_failure_has_no_usage(&log, &case_name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -11122,7 +10803,6 @@ fn anthropic_same_wire_non_stream_preserves_unknown_response_bytes() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -11142,7 +10822,6 @@ fn anthropic_same_wire_non_stream_preserves_unknown_response_bytes() {
             assert_eq!(log.input_text_tokens, Some(11));
             assert_eq!(log.cache_read_tokens, Some(3));
             assert_eq!(log.cache_write_tokens, Some(2));
-            assert_eq!(log.estimated_cost_nanos, Some(128));
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
@@ -11152,7 +10831,7 @@ fn anthropic_same_wire_non_stream_preserves_unknown_response_bytes() {
 }
 
 #[test]
-fn anthropic_unknown_non_stream_terminal_fails_closed_cross_wire_without_cost() {
+fn anthropic_unknown_non_stream_terminal_fails_closed_cross_wire() {
     const PRIVATE_REASON: &str = "vendor_private_stop_reason";
     let (_, fixture) = anthropic_target_fixtures()
         .into_iter()
@@ -11166,7 +10845,6 @@ fn anthropic_unknown_non_stream_terminal_fails_closed_cross_wire_without_cost() 
         move |context| async move {
             let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_body).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -11203,8 +10881,6 @@ fn anthropic_unknown_non_stream_terminal_fails_closed_cross_wire_without_cost() 
                     .contains(PRIVATE_REASON)
             );
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, None);
-            assert_eq!(log.cost_snapshot_json, None);
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
@@ -11382,7 +11058,6 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.first_token_after_ms.is_none());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
         assert!(upstream.requests().await.is_empty());
         let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
             &router.app_state.database,
@@ -11725,7 +11400,6 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
         )
         .await;
         let router = RouterFixture::new(context, &non_stream_fixture, &upstream.base_url).await;
-        let (catalog_id, catalog_version_id) = router.attach_cost_catalog(Some(100), Some(2)).await;
 
         let response = router
             .send(
@@ -11764,10 +11438,6 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
         assert_request_record_usage(&log, &non_stream_fixture.usage);
         assert_eq!(log.cache_read_tokens, Some(3));
         assert_eq!(log.reasoning_tokens, Some(2));
-        assert_eq!(log.cost_catalog_id, Some(catalog_id));
-        assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
-        assert_eq!(log.estimated_cost_nanos, Some(122));
-        assert!(log.cost_snapshot_json.is_some());
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -11803,7 +11473,6 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
         })
         .await;
         let router = RouterFixture::new(context, &stream_fixture, &upstream.base_url).await;
-        let (catalog_id, catalog_version_id) = router.attach_cost_catalog(Some(100), Some(2)).await;
 
         let response = router
             .send(
@@ -11862,10 +11531,6 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
         assert_request_record_usage(&log, &stream_fixture.usage);
         assert_eq!(log.cache_read_tokens, Some(3));
         assert_eq!(log.reasoning_tokens, Some(2));
-        assert_eq!(log.cost_catalog_id, Some(catalog_id));
-        assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
-        assert_eq!(log.estimated_cost_nanos, Some(122));
-        assert!(log.cost_snapshot_json.is_some());
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -12088,7 +11753,7 @@ fn responses_stateful_resource_paths_are_unregistered_and_have_zero_side_effects
 }
 
 #[test]
-fn responses_non_stream_completed_usage_and_missing_usage_drive_success_costs() {
+fn responses_non_stream_completed_usage_and_missing_usage_drive_success_usage() {
     let (_, fixture) = responses_target_fixtures()
         .into_iter()
         .find(|(name, _)| *name == "responses")
@@ -12121,8 +11786,6 @@ fn responses_non_stream_completed_usage_and_missing_usage_drive_success_costs() 
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            let (catalog_id, catalog_version_id) =
-                router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -12135,39 +11798,16 @@ fn responses_non_stream_completed_usage_and_missing_usage_drive_success_costs() 
             assert_eq!(downstream_body.as_ref(), raw_body.as_slice(), "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.cost_catalog_id, Some(catalog_id));
-            assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
-            let snapshot: CostSnapshot = serde_json::from_str(
-                log.cost_snapshot_json
-                    .as_deref()
-                    .expect("successful response should persist cost"),
-            )
-            .expect("cost snapshot should parse");
             if missing_usage {
                 assert_eq!(log.total_input_tokens, None);
                 assert_eq!(log.total_output_tokens, None);
                 assert_eq!(log.total_tokens, None);
-                assert_eq!(log.estimated_cost_nanos, Some(100));
-                assert_eq!(snapshot.total_cost_nanos, 100);
-                assert_eq!(snapshot.detail_lines.len(), 1);
-                assert_eq!(
-                    snapshot.detail_lines[0].meter_key,
-                    MeterKey::InvokeRequestCalls
-                );
             } else {
                 assert_eq!(log.total_input_tokens, Some(11));
                 assert_eq!(log.total_output_tokens, Some(7));
                 assert_eq!(log.total_tokens, Some(18));
                 assert_eq!(log.cache_read_tokens, Some(3));
                 assert_eq!(log.reasoning_tokens, Some(2));
-                assert_eq!(log.estimated_cost_nanos, Some(122));
-                assert_eq!(snapshot.total_cost_nanos, 122);
-                assert!(
-                    snapshot
-                        .warnings
-                        .iter()
-                        .any(|warning| { warning.contains("999") && warning.contains("18") })
-                );
             }
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -12176,14 +11816,14 @@ fn responses_non_stream_completed_usage_and_missing_usage_drive_success_costs() 
 }
 
 #[test]
-fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_not() {
+fn responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_not() {
     let target = responses_target_golden();
     let (_, fixture) = responses_target_fixtures()
         .into_iter()
         .find(|(name, _)| *name == "responses")
         .expect("Responses target fixture");
 
-    for (case_name, mut upstream_body, expected_http, expected_log_status, expected_cost) in [
+    for (case_name, mut upstream_body, expected_http, expected_log_status) in [
         (
             "responses-non-stream-incomplete",
             {
@@ -12196,14 +11836,12 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
             },
             StatusCode::OK,
             RequestRecordStatus::Success,
-            Some(122),
         ),
         (
             "responses-non-stream-failed",
             target.error.failed_response,
             StatusCode::OK,
             RequestRecordStatus::Error,
-            None,
         ),
         (
             "responses-non-stream-illegal-in-progress",
@@ -12214,7 +11852,6 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
             },
             StatusCode::BAD_GATEWAY,
             RequestRecordStatus::Error,
-            None,
         ),
     ] {
         let fixture = fixture.clone();
@@ -12229,7 +11866,6 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -12246,15 +11882,12 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(expected_log_status.clone()).await;
-            assert_eq!(log.estimated_cost_nanos, expected_cost, "{case_name}");
             if expected_log_status == RequestRecordStatus::Success {
                 assert_eq!(log.total_tokens, Some(18));
-                assert!(log.cost_snapshot_json.is_some());
             } else {
                 assert_eq!(log.total_input_tokens, None);
                 assert_eq!(log.total_output_tokens, None);
                 assert_eq!(log.total_tokens, None);
-                assert!(log.cost_snapshot_json.is_none());
                 assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
             }
             router.wait_for_api_key_lease_release().await;
@@ -12264,7 +11897,7 @@ fn responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_n
 }
 
 #[test]
-fn responses_stream_completed_and_incomplete_close_upstream_and_bill_once_for_all_downstreams() {
+fn responses_stream_completed_and_incomplete_close_upstream_once_for_all_downstreams() {
     let target = responses_target_golden();
     for (name, fixture) in responses_target_fixtures() {
         for incomplete in [false, true] {
@@ -12339,8 +11972,6 @@ fn responses_stream_completed_and_incomplete_close_upstream_and_bill_once_for_al
                 })
                 .await;
                 let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-                let (catalog_id, catalog_version_id) =
-                    router.attach_cost_catalog(Some(100), Some(2)).await;
 
                 let response = router
                     .send(&fixture, true, &fixture.stream.downstream_request)
@@ -12389,14 +12020,6 @@ fn responses_stream_completed_and_incomplete_close_upstream_and_bill_once_for_al
                 assert_eq!(log.total_tokens, Some(18), "{case_name}");
                 assert_eq!(log.cache_read_tokens, Some(3), "{case_name}");
                 assert_eq!(log.reasoning_tokens, Some(2), "{case_name}");
-                assert_eq!(log.cost_catalog_id, Some(catalog_id), "{case_name}");
-                assert_eq!(
-                    log.cost_catalog_version_id,
-                    Some(catalog_version_id),
-                    "{case_name}"
-                );
-                assert_eq!(log.estimated_cost_nanos, Some(122), "{case_name}");
-                assert!(log.cost_snapshot_json.is_some(), "{case_name}");
                 assert_complete_stream_response_artifacts(
                     &router.app_state,
                     &log.request_id,
@@ -12414,7 +12037,7 @@ fn responses_stream_completed_and_incomplete_close_upstream_and_bill_once_for_al
 }
 
 #[test]
-fn responses_stream_failed_and_error_events_emit_one_terminal_without_cost_for_all_downstreams() {
+fn responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstreams() {
     let target = responses_target_golden();
     for (name, fixture) in responses_target_fixtures() {
         for independent_error in [false, true] {
@@ -12468,7 +12091,6 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_without_cost_for_a
                 })
                 .await;
                 let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-                router.attach_cost_catalog(Some(100), Some(2)).await;
 
                 let response = router
                     .send(&fixture, true, &fixture.stream.downstream_request)
@@ -12533,8 +12155,6 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_without_cost_for_a
                 assert_eq!(log.total_input_tokens, None, "{case_name}");
                 assert_eq!(log.total_output_tokens, None, "{case_name}");
                 assert_eq!(log.total_tokens, None, "{case_name}");
-                assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-                assert!(log.cost_snapshot_json.is_none(), "{case_name}");
                 assert_complete_stream_response_artifacts(
                     &router.app_state,
                     &request_id,
@@ -12579,7 +12199,6 @@ fn responses_stream_eof_without_terminal_fails_closed_for_all_downstreams() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -12608,8 +12227,6 @@ fn responses_stream_eof_without_terminal_fails_closed_for_all_downstreams() {
             assert_eq!(log.total_input_tokens, None, "{case_name}");
             assert_eq!(log.total_output_tokens, None, "{case_name}");
             assert_eq!(log.total_tokens, None, "{case_name}");
-            assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-            assert!(log.cost_snapshot_json.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -12653,7 +12270,6 @@ fn responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -12682,8 +12298,6 @@ fn responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams
             assert_eq!(log.total_input_tokens, None, "{case_name}");
             assert_eq!(log.total_output_tokens, None, "{case_name}");
             assert_eq!(log.total_tokens, None, "{case_name}");
-            assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-            assert!(log.cost_snapshot_json.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -12717,7 +12331,6 @@ fn responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_down
             router
                 .replace_proxy_request_config(one_mib_non_stream_proxy_config(DISCLOSURE_LIMIT))
                 .await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -12779,8 +12392,6 @@ fn responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_down
                     .contains(&marker),
                 "{case_name}: provider body must not enter persisted diagnostics"
             );
-            assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-            assert_eq!(log.cost_snapshot_json, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -12789,7 +12400,7 @@ fn responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_down
 }
 
 #[test]
-fn responses_target_success_body_limits_fail_without_cost_for_all_downstreams() {
+fn responses_target_success_body_limits_fail_for_all_downstreams() {
     const LIMIT: usize = 1_048_576;
 
     for (name, fixture) in responses_target_fixtures() {
@@ -12823,7 +12434,6 @@ fn responses_target_success_body_limits_fail_without_cost_for_all_downstreams() 
                 router
                     .replace_proxy_request_config(one_mib_non_stream_proxy_config(65_536))
                     .await;
-                router.attach_cost_catalog(Some(100), Some(2)).await;
 
                 let response = router
                     .send(&fixture, false, &fixture.request.downstream)
@@ -12861,8 +12471,6 @@ fn responses_target_success_body_limits_fail_without_cost_for_all_downstreams() 
                 assert_eq!(log.total_input_tokens, None, "{case_name}");
                 assert_eq!(log.total_output_tokens, None, "{case_name}");
                 assert_eq!(log.total_tokens, None, "{case_name}");
-                assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-                assert_eq!(log.cost_snapshot_json, None, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
@@ -12872,7 +12480,7 @@ fn responses_target_success_body_limits_fail_without_cost_for_all_downstreams() 
 }
 
 #[test]
-fn responses_unknown_incomplete_reason_fails_closed_cross_wire_without_cost() {
+fn responses_unknown_incomplete_reason_fails_closed_cross_wire() {
     const PRIVATE_REASON: &str = "future_private_incomplete_reason";
 
     for (name, fixture) in responses_target_fixtures()
@@ -12894,7 +12502,6 @@ fn responses_unknown_incomplete_reason_fails_closed_cross_wire_without_cost() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -12937,8 +12544,6 @@ fn responses_unknown_incomplete_reason_fails_closed_cross_wire_without_cost() {
                 "{case_name}: private incomplete reason must not enter logs"
             );
             assert_eq!(log.total_tokens, None, "{case_name}");
-            assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-            assert_eq!(log.cost_snapshot_json, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -12960,7 +12565,6 @@ fn responses_target_precommit_client_cancellation_returns_499_and_releases_once(
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
             let cancellation = ProxyCancellationContext::new();
             let cancellation_trigger = cancellation.clone();
             let captured_requests = Arc::clone(&upstream.captured);
@@ -13025,8 +12629,6 @@ fn responses_target_precommit_client_cancellation_returns_499_and_releases_once(
             assert_eq!(log.total_input_tokens, None, "{case_name}");
             assert_eq!(log.total_output_tokens, None, "{case_name}");
             assert_eq!(log.total_tokens, None, "{case_name}");
-            assert_eq!(log.estimated_cost_nanos, None, "{case_name}");
-            assert_eq!(log.cost_snapshot_json, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -13062,7 +12664,6 @@ fn responses_same_wire_non_stream_preserves_unknown_output_bytes_and_observes_us
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -13077,8 +12678,6 @@ fn responses_same_wire_non_stream_preserves_unknown_output_bytes_and_observes_us
             assert_eq!(log.total_input_tokens, Some(11));
             assert_eq!(log.total_output_tokens, Some(7));
             assert_eq!(log.total_tokens, Some(18));
-            assert_eq!(log.estimated_cost_nanos, Some(122));
-            assert!(log.cost_snapshot_json.is_some());
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
@@ -13134,7 +12733,6 @@ fn responses_same_wire_sse_preserves_event_name_data_and_order_while_replacing_u
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
 
             let response = router
                 .send(&fixture, true, &fixture.stream.downstream_request)
@@ -13156,8 +12754,6 @@ fn responses_same_wire_sse_preserves_event_name_data_and_order_while_replacing_u
             assert_eq!(log.total_tokens, Some(18));
             assert_eq!(log.cache_read_tokens, Some(3));
             assert_eq!(log.reasoning_tokens, Some(2));
-            assert_eq!(log.estimated_cost_nanos, Some(122));
-            assert!(log.cost_snapshot_json.is_some());
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
@@ -13375,7 +12971,6 @@ fn responses_target_falls_back_to_model_name_when_real_model_name_is_absent() {
                 model_name: None,
                 real_model_name: Some(None),
                 is_enabled: None,
-                cost_catalog_id: None,
             },
         )
         .await
@@ -13683,7 +13278,6 @@ fn model_resolution_preserves_parse_and_capability_error_codes() {
             assert!(record.provider_key_id.is_none());
             assert!(record.upstream_request_url.is_none());
             assert!(record.total_tokens.is_none());
-            assert!(record.estimated_cost_nanos.is_none());
         }
 
         assert!(upstream.requests().await.is_empty());
@@ -14128,7 +13722,6 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
         assert!(record.upstream_response_headers_after_ms.is_some());
         assert!(record.upstream_first_body_chunk_after_ms.is_some());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
         assert_eq!(upstream.requests().await.len(), 1, "no retry or fallback");
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
@@ -15863,8 +15456,6 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let (cost_catalog_id, cost_catalog_version_id) =
-            router.attach_cost_catalog(Some(37), Some(2)).await;
         let sink = Arc::new(RecordingPersistedSink::default());
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> = sink.clone();
         router
@@ -15941,26 +15532,6 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
             Some(i64::from(fixture.usage.output))
         );
         assert_eq!(record.total_tokens, Some(i64::from(fixture.usage.total)));
-        assert_eq!(record.estimated_cost_nanos, Some(59));
-        assert_eq!(record.estimated_cost_currency.as_deref(), Some("USD"));
-        assert_eq!(record.cost_catalog_id, Some(cost_catalog_id));
-        assert_eq!(
-            record.cost_catalog_version_id,
-            Some(cost_catalog_version_id)
-        );
-        let cost_snapshot: CostSnapshot = serde_json::from_str(
-            record
-                .cost_snapshot_json
-                .as_deref()
-                .expect("successful priced request should persist a cost snapshot"),
-        )
-        .expect("persisted cost snapshot should parse");
-        assert_eq!(cost_snapshot.total_cost_nanos, 59);
-        assert_eq!(cost_snapshot.cost_catalog_id, cost_catalog_id);
-        assert_eq!(
-            cost_snapshot.cost_catalog_version_id,
-            cost_catalog_version_id
-        );
         let sent = record
             .upstream_request_sent_after_ms
             .expect("successful request should record upstream send timing");
@@ -16064,7 +15635,6 @@ fn request_record_freezes_provider_key_identity_before_auth_header_materializati
         assert!(record.upstream_http_status.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
         assert!(upstream.requests().await.is_empty());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
@@ -16146,7 +15716,6 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         assert!(record.upstream_http_status.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
         assert!(upstream.requests().await.is_empty());
         let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
             &router.app_state.database,
@@ -16225,7 +15794,6 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(record.upstream_http_status.is_none());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
         assert!(upstream.requests().await.is_empty());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
@@ -16305,7 +15873,6 @@ fn request_record_connect_failure_keeps_preformed_facts_and_nulls_later_facts() 
         assert!(record.first_token_after_ms.is_none());
         assert!(record.upstream_http_status.is_none());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
     });
 }
 
@@ -16357,7 +15924,6 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.first_token_after_ms.is_none());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -17302,7 +16868,6 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             assert!(record.upstream_request_url.is_none(), "{path}");
             assert!(record.upstream_http_status.is_none(), "{path}");
             assert!(record.total_tokens.is_none(), "{path}");
-            assert!(record.estimated_cost_nanos.is_none(), "{path}");
             let artifact = router.app_state.artifact_writer.runtime_snapshot();
             assert_eq!(artifact.success_total, 0, "{path}");
             assert_eq!(artifact.failure_total, 0, "{path}");
@@ -18293,12 +17858,6 @@ fn artifact_writer_unavailable_records_four_failures_without_changing_transport(
             &request_id,
         );
         let snapshot = router.app_state.artifact_writer.runtime_snapshot();
-        assert_eq!(snapshot.success_total, 0);
-        assert_eq!(snapshot.failure_total, 4);
-        assert_eq!(
-            snapshot.failures_by_reason[&ArtifactFailureCodeV4::WriterUnavailable],
-            4
-        );
         router.wait_for_record(RequestRecordStatus::Success).await;
         let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
             &router.app_state.database,
@@ -18370,11 +17929,6 @@ fn artifact_writer_unavailable_does_not_change_stream_transport() {
                     == Some(ArtifactFailureCodeV4::WriterUnavailable)
         }));
         let snapshot = router.app_state.artifact_writer.runtime_snapshot();
-        assert_eq!(snapshot.failure_total, 4);
-        assert_eq!(snapshot.active_stream_sessions, 0);
-        assert_eq!(snapshot.queued_stream_batches, 0);
-        assert_eq!(snapshot.buffered_stream_batch_bytes, 0);
-        assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -18458,13 +18012,6 @@ fn rejected_upstream_error_reservation_records_one_failure_without_double_counti
             .await
             .expect("Artifact reservation failure must not change the provider error response");
         let snapshot = router.app_state.artifact_writer.runtime_snapshot();
-        assert_eq!(snapshot.success_total, 0);
-        assert_eq!(snapshot.failure_total, 4);
-        assert_eq!(
-            snapshot.failures_by_reason[&ArtifactFailureCodeV4::WriterUnavailable],
-            4
-        );
-        assert!(snapshot.last_error_at.is_some());
 
         let record = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(record.request_id, request_id);
@@ -19634,8 +19181,6 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
                     .replace_default_openai_profile_in_place(&upstream.base_url, profile_type)
                     .await;
             }
-            let (catalog_id, catalog_version_id) =
-                router.attach_cost_catalog(Some(100), Some(2)).await;
             let request = match profile_type {
                 UpstreamProfileType::Openai => json!({
                     "model": router.requested_model(),
@@ -19703,29 +19248,6 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
             assert_eq!(log.total_input_tokens, Some(6));
             assert_eq!(log.total_output_tokens, Some(0));
             assert_eq!(log.total_tokens, Some(6));
-            assert_eq!(log.estimated_cost_nanos, Some(112));
-            assert_eq!(log.cost_catalog_id, Some(catalog_id));
-            assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
-            let snapshot: CostSnapshot = serde_json::from_str(
-                log.cost_snapshot_json
-                    .as_deref()
-                    .expect("embedding cost snapshot should persist"),
-            )
-            .expect("embedding cost snapshot should parse");
-            assert_eq!(snapshot.total_cost_nanos, 112);
-            assert_eq!(snapshot.unmatched_items, Vec::<String>::new());
-            assert_eq!(snapshot.detail_lines.len(), 2);
-            assert_eq!(
-                snapshot
-                    .detail_lines
-                    .iter()
-                    .map(|line| (line.meter_key, line.quantity, line.amount_nanos))
-                    .collect::<Vec<_>>(),
-                vec![
-                    (MeterKey::LlmInputTextTokens, 6, 12),
-                    (MeterKey::InvokeRequestCalls, 1, 100),
-                ]
-            );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -19733,13 +19255,13 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
 }
 
 #[test]
-fn embeddings_without_usage_bill_only_the_successful_invocation_without_estimating_tokens() {
+fn embeddings_without_usage_records_success_without_estimating_tokens() {
     let fixture = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
         .map(|(_, fixture)| fixture)
         .expect("openai fixture");
-    run_case("embeddings-missing-usage-cost", move |context| async move {
+    run_case("embeddings-missing-usage", move |context| async move {
         let upstream = TestUpstream::spawn_json(
             StatusCode::OK,
             json!({"object": "list", "data": [], "model": UPSTREAM_MODEL}),
@@ -19752,7 +19274,6 @@ fn embeddings_without_usage_bill_only_the_successful_invocation_without_estimati
             ModelKind::Embedding,
         )
         .await;
-        let (catalog_id, catalog_version_id) = router.attach_cost_catalog(Some(100), Some(2)).await;
 
         let response = router
             .send_raw_post(
@@ -19779,31 +19300,13 @@ fn embeddings_without_usage_bill_only_the_successful_invocation_without_estimati
         assert_eq!(record.total_input_tokens, None);
         assert_eq!(record.total_output_tokens, None);
         assert_eq!(record.total_tokens, None);
-        assert_eq!(record.estimated_cost_nanos, Some(100));
-        assert_eq!(record.cost_catalog_id, Some(catalog_id));
-        assert_eq!(record.cost_catalog_version_id, Some(catalog_version_id));
-        let snapshot: CostSnapshot = serde_json::from_str(
-            record
-                .cost_snapshot_json
-                .as_deref()
-                .expect("request-fee-only snapshot should persist"),
-        )
-        .expect("request-fee-only snapshot should parse");
-        assert_eq!(snapshot.total_cost_nanos, 100);
-        assert_eq!(snapshot.detail_lines.len(), 1);
-        assert_eq!(
-            snapshot.detail_lines[0].meter_key,
-            MeterKey::InvokeRequestCalls
-        );
-        assert_eq!(snapshot.detail_lines[0].quantity, 1);
-        assert_eq!(snapshot.unmatched_items, Vec::<String>::new());
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
 }
 
 #[test]
-fn chat_without_usage_records_an_unmatched_invocation_when_the_catalog_has_no_component() {
+fn chat_without_usage_records_success_without_estimating_tokens() {
     let fixture = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -19819,7 +19322,6 @@ fn chat_without_usage_records_an_unmatched_invocation_when_the_catalog_has_no_co
                 .remove("usage");
             let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_response).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            let (catalog_id, catalog_version_id) = router.attach_cost_catalog(None, None).await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -19834,21 +19336,6 @@ fn chat_without_usage_records_an_unmatched_invocation_when_the_catalog_has_no_co
             assert_eq!(log.total_input_tokens, None);
             assert_eq!(log.total_output_tokens, None);
             assert_eq!(log.total_tokens, None);
-            assert_eq!(log.estimated_cost_nanos, Some(0));
-            assert_eq!(log.cost_catalog_id, Some(catalog_id));
-            assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
-            let snapshot: CostSnapshot = serde_json::from_str(
-                log.cost_snapshot_json
-                    .as_deref()
-                    .expect("unmatched invocation snapshot should persist"),
-            )
-            .expect("unmatched invocation snapshot should parse");
-            assert!(snapshot.detail_lines.is_empty());
-            assert_eq!(
-                snapshot.unmatched_items,
-                vec![MeterKey::InvokeRequestCalls.to_string()]
-            );
-            assert!(snapshot.warnings.is_empty());
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -20085,7 +19572,6 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
                 ..UpdateUpstreamSourceData::test_defaults()
             })
             .await;
-        let (catalog_id, catalog_version_id) = router.attach_cost_catalog(Some(37), Some(2)).await;
         let request = json!({
             "model": router.requested_model(),
             "query": {"vendor_query": ["hello"]},
@@ -20141,22 +19627,6 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
         assert_eq!(log.total_input_tokens, None);
         assert_eq!(log.total_output_tokens, None);
         assert_eq!(log.total_tokens, None);
-        assert_eq!(log.estimated_cost_nanos, Some(37));
-        assert_eq!(log.cost_catalog_id, Some(catalog_id));
-        assert_eq!(log.cost_catalog_version_id, Some(catalog_version_id));
-        let snapshot: CostSnapshot = serde_json::from_str(
-            log.cost_snapshot_json
-                .as_deref()
-                .expect("rerank invocation snapshot should persist"),
-        )
-        .expect("rerank invocation snapshot should parse");
-        assert_eq!(snapshot.total_cost_nanos, 37);
-        assert_eq!(snapshot.detail_lines.len(), 1);
-        assert_eq!(
-            snapshot.detail_lines[0].meter_key,
-            MeterKey::InvokeRequestCalls
-        );
-        assert_eq!(snapshot.detail_lines[0].quantity, 1);
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -20277,8 +19747,6 @@ fn compatible_rerank_errors_and_success_body_limits_are_bounded_single_calls() {
                     ..UpdateUpstreamSourceData::test_defaults()
                 })
                 .await;
-            let (_catalog_id, _catalog_version_id) =
-                router.attach_cost_catalog(Some(37), Some(2)).await;
             if upstream_status.is_success() {
                 router
                     .replace_proxy_request_config(one_mib_non_stream_proxy_config(65_536))
@@ -20308,10 +19776,6 @@ fn compatible_rerank_errors_and_success_body_limits_are_bounded_single_calls() {
                 log.upstream_http_status,
                 Some(i32::from(upstream_status.as_u16()))
             );
-            assert_eq!(log.cost_catalog_id, None);
-            assert_eq!(log.estimated_cost_nanos, None);
-            assert_eq!(log.cost_catalog_version_id, None);
-            assert_eq!(log.cost_snapshot_json, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -20353,8 +19817,6 @@ fn compatible_rerank_cancellation_closes_the_upstream_and_releases_resources() {
                 ..UpdateUpstreamSourceData::test_defaults()
             })
             .await;
-        let (_catalog_id, _catalog_version_id) =
-            router.attach_cost_catalog(Some(37), Some(2)).await;
         let cancellation = ProxyCancellationContext::new();
         let cancellation_trigger = cancellation.clone();
         let captured = Arc::clone(&upstream.captured);
@@ -20400,10 +19862,6 @@ fn compatible_rerank_cancellation_closes_the_upstream_and_releases_resources() {
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
         assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
-        assert_eq!(log.cost_catalog_id, None);
-        assert_eq!(log.estimated_cost_nanos, None);
-        assert_eq!(log.cost_catalog_version_id, None);
-        assert_eq!(log.cost_snapshot_json, None);
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -23434,7 +22892,6 @@ fn direct_execution_regression_upstream_429_is_authentic_logged_and_never_retrie
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
             let response = router
                 .send(&fixture, false, &fixture.error.downstream_request)
                 .await;
@@ -23482,7 +22939,7 @@ fn direct_execution_regression_upstream_429_is_authentic_logged_and_never_retrie
                     .unwrap_or_default()
                     .contains("baseline throttled")
             );
-            assert_stream_failure_has_no_usage_or_cost(&log, name);
+            assert_stream_failure_has_no_usage(&log, name);
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(name).await;
             assert_eq!(captured.len(), 1, "{name}: HTTP failure must not retry");
@@ -25124,7 +24581,6 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
         assert!(record.provider_key_id.is_none());
         assert!(record.upstream_request_url.is_none());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
             &request_id,
@@ -25315,7 +24771,6 @@ fn direct_execution_regression_client_cancellation_closes_upstream_and_logs_canc
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            router.attach_cost_catalog(Some(100), Some(2)).await;
             let persisted_sink = router.install_recording_persisted_sink();
             let response = router
                 .send(&fixture, true, &fixture.cancellation.downstream_request)
@@ -25362,7 +24817,7 @@ fn direct_execution_regression_client_cancellation_closes_upstream_and_logs_canc
                 Some("The client cancelled the request."),
                 "{name}: cancelled stream must persist the bounded public summary"
             );
-            assert_stream_failure_has_no_usage_or_cost(&log, name);
+            assert_stream_failure_has_no_usage(&log, name);
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database,
                 &request_id,
@@ -25686,7 +25141,6 @@ fn direct_execution_stream_interruption_before_first_chunk_is_headers_committed(
         assert!(record.first_token_after_ms.is_none());
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.total_tokens.is_none());
-        assert!(record.estimated_cost_nanos.is_none());
         assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,

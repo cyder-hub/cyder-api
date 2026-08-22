@@ -345,7 +345,7 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV7"));
+    assert!(production.contains("EvidenceEnvelopeV8"));
     assert!(!production.contains("EvidenceEnvelopeV2"));
     assert!(!production.contains("EvidenceEnvelopeV1"));
     assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V2: usize = 128"));

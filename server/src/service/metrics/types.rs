@@ -57,7 +57,6 @@ pub struct MetricsIngestOutcome {
     pub skipped_existing: bool,
     pub request_rollup_deltas: usize,
     pub http_status_deltas: usize,
-    pub cost_rollup_deltas: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,7 +95,6 @@ pub struct MetricsRepairSummary {
     pub deleted_ingest_markers: usize,
     pub deleted_request_rollups: usize,
     pub deleted_http_status_rollups: usize,
-    pub deleted_cost_rollups: usize,
     pub reconciliation: MetricsReconciliationSummary,
 }
 

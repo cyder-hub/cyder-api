@@ -4,9 +4,9 @@ use crate::service::metrics::provider_runtime::{
     ProviderRuntimeItem, ProviderRuntimeLevel, ProviderRuntimeSummary, ProviderRuntimeWindow,
 };
 use crate::service::metrics::runtime_overview::{
-    DashboardCostProviderReadItem, DashboardOperationalSignalsReadModel,
-    DashboardProviderSignalReadItem, DashboardTopProviderReadItem,
-    operational_signals_from_runtime_items, top_providers_from_runtime_items,
+    DashboardOperationalSignalsReadModel, DashboardProviderSignalReadItem,
+    DashboardTopProviderReadItem, operational_signals_from_runtime_items,
+    top_providers_from_runtime_items,
 };
 use crate::service::runtime::RuntimeStateBackendOperatorStatus;
 use crate::{
@@ -148,7 +148,6 @@ enum UsageMetric {
     TotalReasoningTokens,
     TotalTokens,
     RequestCount,
-    TotalCost,
     SuccessRate,
     AvgLatency,
     AvgTimeToFirstResponseBody,
@@ -182,7 +181,6 @@ pub struct UsageStatItem {
     ttft_sample_count: i64,
     avg_total_latency_ms: Option<f64>,
     total_latency_sample_count: i64,
-    total_cost: HashMap<String, i64>,
     is_other: bool,
 }
 
@@ -223,7 +221,6 @@ pub struct DashboardTodayStats {
     total_output_tokens: i64,
     total_reasoning_tokens: i64,
     total_tokens: i64,
-    total_cost: HashMap<String, i64>,
     avg_time_to_first_response_body_ms: Option<f64>,
     time_to_first_response_body_sample_count: i64,
     avg_ttft_ms: Option<f64>,
@@ -246,7 +243,6 @@ impl From<MetricsDashboardTodayStats> for DashboardTodayStats {
             total_output_tokens: value.total_output_tokens,
             total_reasoning_tokens: value.total_reasoning_tokens,
             total_tokens: value.total_tokens,
-            total_cost: value.total_cost,
             avg_time_to_first_response_body_ms: value.avg_time_to_first_response_body_ms,
             time_to_first_response_body_sample_count: value
                 .time_to_first_response_body_sample_count,
@@ -316,8 +312,6 @@ impl From<ProviderRuntimeSummary> for DashboardRuntimeSummary {
 pub struct DashboardOperationalSignals {
     degraded_providers: Vec<DashboardProviderSignalItem>,
     top_error_providers: Vec<DashboardProviderSignalItem>,
-    top_cost_providers: Vec<DashboardCostProviderItem>,
-    top_cost_models: Vec<DashboardCostModelItem>,
 }
 
 #[derive(Serialize, Debug)]
@@ -335,29 +329,6 @@ pub struct DashboardProviderSignalItem {
 }
 
 #[derive(Serialize, Debug)]
-pub struct DashboardCostProviderItem {
-    provider_id: i64,
-    provider_key: String,
-    provider_name: String,
-    request_count: i64,
-    success_rate: Option<f64>,
-    avg_total_latency_ms: Option<f64>,
-    total_cost: HashMap<String, i64>,
-}
-
-#[derive(Serialize, Debug)]
-pub struct DashboardCostModelItem {
-    provider_id: i64,
-    provider_key: String,
-    model_id: i64,
-    model_name: String,
-    real_model_name: Option<String>,
-    request_count: i64,
-    total_tokens: i64,
-    total_cost: HashMap<String, i64>,
-}
-
-#[derive(Serialize, Debug)]
 pub struct DashboardTopProviderItem {
     provider_id: i64,
     provider_key: String,
@@ -366,7 +337,6 @@ pub struct DashboardTopProviderItem {
     success_count: i64,
     error_count: i64,
     success_rate: Option<f64>,
-    total_cost: HashMap<String, i64>,
     avg_time_to_first_response_body_ms: Option<f64>,
     time_to_first_response_body_sample_count: i64,
     avg_ttft_ms: Option<f64>,
@@ -392,20 +362,6 @@ impl From<DashboardProviderSignalReadItem> for DashboardProviderSignalItem {
     }
 }
 
-impl From<DashboardCostProviderReadItem> for DashboardCostProviderItem {
-    fn from(value: DashboardCostProviderReadItem) -> Self {
-        Self {
-            provider_id: value.provider_id,
-            provider_key: value.provider_key,
-            provider_name: value.provider_name,
-            request_count: value.request_count,
-            success_rate: value.success_rate,
-            avg_total_latency_ms: value.avg_total_latency_ms,
-            total_cost: value.total_cost,
-        }
-    }
-}
-
 impl From<DashboardTopProviderReadItem> for DashboardTopProviderItem {
     fn from(value: DashboardTopProviderReadItem) -> Self {
         Self {
@@ -416,7 +372,6 @@ impl From<DashboardTopProviderReadItem> for DashboardTopProviderItem {
             success_count: value.success_count,
             error_count: value.error_count,
             success_rate: value.success_rate,
-            total_cost: value.total_cost,
             avg_time_to_first_response_body_ms: value.avg_time_to_first_response_body_ms,
             time_to_first_response_body_sample_count: value
                 .time_to_first_response_body_sample_count,
@@ -441,12 +396,6 @@ impl From<DashboardOperationalSignalsReadModel> for DashboardOperationalSignals 
                 .into_iter()
                 .map(Into::into)
                 .collect(),
-            top_cost_providers: value
-                .top_cost_providers
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            top_cost_models: Vec::new(),
         }
     }
 }
@@ -477,7 +426,6 @@ fn usage_stat_item_from_query_item(item: UsageStatsQueryItem) -> UsageStatItem {
         ttft_sample_count: item.ttft_sample_count,
         avg_total_latency_ms: item.avg_total_latency_ms,
         total_latency_sample_count: item.total_latency_sample_count,
-        total_cost: item.total_cost,
         is_other: false,
     }
 }
@@ -489,7 +437,6 @@ fn metric_rank_value(item: &UsageStatItem, metric: UsageMetric) -> f64 {
         UsageMetric::TotalReasoningTokens => item.total_reasoning_tokens as f64,
         UsageMetric::TotalTokens => item.total_tokens as f64,
         UsageMetric::RequestCount => item.request_count as f64,
-        UsageMetric::TotalCost => item.total_cost.values().sum::<i64>() as f64,
         UsageMetric::SuccessRate => item.success_rate.unwrap_or(0.0),
         UsageMetric::AvgLatency => item.avg_total_latency_ms.unwrap_or(0.0),
         UsageMetric::AvgTimeToFirstResponseBody => {
@@ -553,10 +500,6 @@ fn merge_usage_stat_item(target: &mut UsageStatItem, item: &UsageStatItem) {
     } else {
         None
     };
-
-    for (currency, amount) in &item.total_cost {
-        *target.total_cost.entry(currency.clone()).or_insert(0) += amount;
-    }
 }
 
 fn top_group_keys(items: &[UsageStatItem], metric: UsageMetric, top_n: usize) -> Vec<String> {
@@ -725,36 +668,15 @@ fn runtime_summary_from_items(items: &[ProviderRuntimeItem]) -> DashboardRuntime
     summary
 }
 
-fn cost_model_item_from_top_model_item(item: DashboardTopModelItem) -> DashboardCostModelItem {
-    DashboardCostModelItem {
-        provider_id: item.provider_id,
-        provider_key: item.provider_key,
-        model_id: item.model_id,
-        model_name: item.model_name,
-        real_model_name: item.real_model_name,
-        request_count: item.request_count,
-        total_tokens: item.total_tokens,
-        total_cost: item.total_cost,
-    }
-}
-
 async fn build_dashboard_operations_section(
     app_state: &Arc<AppState>,
     runtime_items: &[ProviderRuntimeItem],
     timezone: Option<&str>,
 ) -> Result<DashboardOperationsSection, BaseError> {
-    let mut operational_signals =
-        DashboardOperationalSignals::from(operational_signals_from_runtime_items(runtime_items));
-    operational_signals.top_cost_models = app_state
-        .metrics
-        .dashboard_top_cost_models(5, timezone)
-        .await?
-        .into_iter()
-        .map(cost_model_item_from_top_model_item)
-        .collect();
-
     Ok(DashboardOperationsSection {
-        operational_signals,
+        operational_signals: DashboardOperationalSignals::from(
+            operational_signals_from_runtime_items(runtime_items),
+        ),
         top_providers: top_providers_from_runtime_items(runtime_items)
             .into_iter()
             .map(Into::into)
@@ -876,7 +798,6 @@ async fn system_usage_stats(
                 ttft_sample_count: item.ttft_sample_count,
                 avg_total_latency_ms: item.avg_total_latency_ms,
                 total_latency_sample_count: item.total_latency_sample_count,
-                total_cost: item.total_cost.clone(),
             })
         })
         .collect::<Vec<_>>();
@@ -948,14 +869,13 @@ mod tests {
     };
     use crate::schema::enum_def::UpstreamProfileType;
     use crate::service::metrics::provider_runtime::{
-        ProviderRuntimeCostStat, ProviderRuntimeItem, ProviderRuntimeLevel,
-        ProviderRuntimeStatusCodeStat, ProviderRuntimeWindow, first_runtime_backend_read_error,
+        ProviderRuntimeItem, ProviderRuntimeLevel, ProviderRuntimeStatusCodeStat,
+        ProviderRuntimeWindow, first_runtime_backend_read_error,
     };
     use crate::service::metrics::runtime_overview::{
         operational_signals_from_runtime_items, top_providers_from_runtime_items,
     };
     use serde_json::to_value;
-    use std::collections::HashMap;
 
     fn sample_runtime_item(
         provider_id: i64,
@@ -998,10 +918,6 @@ mod tests {
             last_error_at: None,
             last_error_summary: None,
             status_code_breakdown: Vec::<ProviderRuntimeStatusCodeStat>::new(),
-            total_cost: vec![ProviderRuntimeCostStat {
-                currency: "USD".to_string(),
-                amount_nanos: provider_id * 10,
-            }],
         }
     }
 
@@ -1023,7 +939,6 @@ mod tests {
             },
             avg_total_latency_ms,
             total_latency_sample_count,
-            total_cost: HashMap::new(),
             ..Default::default()
         }
     }
@@ -1061,17 +976,12 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_operational_signals_include_degraded_and_cost_hotspots() {
-        let mut expensive = sample_runtime_item(1, ProviderRuntimeLevel::Degraded, 20, 5);
-        expensive.total_cost[0].amount_nanos = 500;
+    fn dashboard_operational_signals_include_degraded_providers() {
+        let degraded = sample_runtime_item(1, ProviderRuntimeLevel::Degraded, 20, 5);
+        let recovering = sample_runtime_item(2, ProviderRuntimeLevel::Degraded, 8, 2);
+        let steady = sample_runtime_item(3, ProviderRuntimeLevel::Healthy, 30, 1);
 
-        let mut recovering = sample_runtime_item(2, ProviderRuntimeLevel::Degraded, 8, 2);
-        recovering.total_cost[0].amount_nanos = 200;
-
-        let mut steady = sample_runtime_item(3, ProviderRuntimeLevel::Healthy, 30, 1);
-        steady.total_cost[0].amount_nanos = 900;
-
-        let signals = operational_signals_from_runtime_items(&[expensive, recovering, steady]);
+        let signals = operational_signals_from_runtime_items(&[degraded, recovering, steady]);
 
         assert_eq!(
             signals
@@ -1080,14 +990,6 @@ mod tests {
                 .map(|item| item.provider_id)
                 .collect::<Vec<_>>(),
             vec![1, 2]
-        );
-        assert_eq!(
-            signals
-                .top_cost_providers
-                .iter()
-                .map(|item| item.provider_id)
-                .collect::<Vec<_>>(),
-            vec![3, 1, 2]
         );
     }
 

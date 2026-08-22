@@ -1,16 +1,10 @@
-use std::sync::Arc;
-
-use cyder_tools::log::debug;
 use serde_json::Value;
 
 use crate::{
-    cost::UsageNormalization,
     schema::enum_def::UpstreamProtocol,
-    service::app_state::AppState,
-    service::cache::types::{
-        CacheCostCatalogVersion, CacheModel, CacheProvider, CacheUpstreamSource,
-    },
+    service::cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
     service::upstream_profile::upstream_runtime_profile,
+    utils::usage::UsageNormalization,
 };
 
 pub(super) fn top_level_json_field_count(value: &Value) -> usize {
@@ -26,27 +20,6 @@ pub(super) fn json_top_level_field_count_from_bytes(body: impl AsRef<[u8]>) -> O
     serde_json::from_slice::<Value>(body.as_ref())
         .ok()
         .map(|value| top_level_json_field_count(&value))
-}
-
-pub(super) async fn get_cost_catalog_version(
-    model: &CacheModel,
-    app_state: &Arc<AppState>,
-) -> Option<CacheCostCatalogVersion> {
-    debug!(
-        "Fetching active cost catalog version for model: {}, cost_catalog_id: {:?}",
-        model.model_name, model.cost_catalog_id
-    );
-    if model.cost_catalog_id.is_some() {
-        app_state
-            .catalog
-            .get_cost_catalog_version_by_model(model.id, chrono::Utc::now().timestamp_millis())
-            .await
-            .ok()
-            .flatten()
-            .map(|version| (*version).clone())
-    } else {
-        None
-    }
 }
 
 pub(super) fn parse_utility_usage_normalization(
@@ -138,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_utility_usage_normalization_supports_billable_utility_shapes_only() {
+    fn parse_utility_usage_normalization_supports_recordable_utility_shapes_only() {
         let openai_usage = parse_utility_usage_normalization(&serde_json::json!({
             "usage": {"prompt_tokens": 4, "total_tokens": 7}
         }))

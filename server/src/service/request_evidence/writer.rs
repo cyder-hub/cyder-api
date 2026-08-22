@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    EvidenceEnvelopeV7, EvidenceErrorCategory, EvidenceGapReason, EvidenceGapSample,
+    EvidenceEnvelopeV8, EvidenceErrorCategory, EvidenceGapReason, EvidenceGapSample,
     EvidenceSubmissionOutcome, EvidenceWriterLifecycle, EvidenceWriterSnapshot,
     RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence,
 };
@@ -102,7 +102,7 @@ pub(crate) struct RequestRecordPersistedContext {
 trait EvidencePersister: Send + Sync {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV7,
+        envelope: &EvidenceEnvelopeV8,
     ) -> Result<PersistOutcome, EvidencePersistenceError>;
 }
 
@@ -114,7 +114,7 @@ struct RepositoryEvidencePersister {
 impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV7,
+        envelope: &EvidenceEnvelopeV8,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         RequestRecordRepository::persist_envelope(self.database.as_ref(), envelope).await
     }
@@ -145,11 +145,11 @@ pub(crate) enum EvidenceAdmissionResult {
 
 pub(crate) struct EvidenceSubmission {
     sequence: SubmissionSequence,
-    envelope: EvidenceEnvelopeV7,
+    envelope: EvidenceEnvelopeV8,
 }
 
 impl EvidenceSubmission {
-    pub(crate) fn new(sequence: SubmissionSequence, envelope: EvidenceEnvelopeV7) -> Self {
+    pub(crate) fn new(sequence: SubmissionSequence, envelope: EvidenceEnvelopeV8) -> Self {
         Self { sequence, envelope }
     }
 }
@@ -1050,7 +1050,7 @@ impl Drop for AdmissionWaiterGuard {
 struct PendingAdmission {
     sequence: SubmissionSequence,
     request_id: RequestRecordId,
-    envelope: Option<EvidenceEnvelopeV7>,
+    envelope: Option<EvidenceEnvelopeV8>,
     reservation: Option<ByteReservation>,
     shared: Arc<WriterShared>,
     completed: bool,
@@ -1059,7 +1059,7 @@ struct PendingAdmission {
 impl PendingAdmission {
     fn new(
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV7,
+        envelope: EvidenceEnvelopeV8,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,
     ) -> Self {
@@ -1117,7 +1117,7 @@ enum SubmissionPhase {
 struct BufferedSubmission {
     sequence: SubmissionSequence,
     request_id: RequestRecordId,
-    envelope: Option<EvidenceEnvelopeV7>,
+    envelope: Option<EvidenceEnvelopeV8>,
     _reservation: ByteReservation,
     shared: Arc<WriterShared>,
     phase: SubmissionPhase,
@@ -1127,7 +1127,7 @@ struct BufferedSubmission {
 impl BufferedSubmission {
     fn new(
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV7,
+        envelope: EvidenceEnvelopeV8,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,
     ) -> Self {
@@ -1147,7 +1147,7 @@ impl BufferedSubmission {
         self.shared.mark_in_flight();
     }
 
-    fn take_envelope(&mut self) -> EvidenceEnvelopeV7 {
+    fn take_envelope(&mut self) -> EvidenceEnvelopeV8 {
         self.envelope
             .take()
             .expect("buffered evidence Envelope should be consumed once")
@@ -1418,7 +1418,7 @@ impl EvidenceWriter {
         let sequence = self.next_sequence();
         let request_id = record.request_id.clone();
         let envelope =
-            match EvidenceEnvelopeV7::try_new(request_id.clone(), record, Vec::new(), Vec::new()) {
+            match EvidenceEnvelopeV8::try_new(request_id.clone(), record, Vec::new(), Vec::new()) {
                 Ok(envelope) => envelope,
                 Err(error) => {
                     let reason = envelope_error_reason(&error);
@@ -1438,7 +1438,7 @@ impl EvidenceWriter {
     #[cfg(test)]
     pub(crate) async fn admit_envelope(
         &self,
-        envelope: EvidenceEnvelopeV7,
+        envelope: EvidenceEnvelopeV8,
     ) -> EvidenceAdmissionResult {
         let submission = EvidenceSubmission::new(self.next_sequence(), envelope);
         self.admit_submission(submission).await
@@ -1447,7 +1447,7 @@ impl EvidenceWriter {
     async fn admit(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV7,
+        envelope: EvidenceEnvelopeV8,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
         let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {
@@ -1522,7 +1522,7 @@ impl EvidenceWriter {
     fn admit_detached(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV7,
+        envelope: EvidenceEnvelopeV8,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
         let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {
@@ -2157,7 +2157,6 @@ mod tests {
     use super::*;
     use crate::{
         config::DatabaseIoConfig,
-        cost::{COST_SNAPSHOT_SCHEMA_VERSION_V1, CostSnapshot},
         database::{
             TestDatabase, error::PersistenceError, runtime::DatabaseWorkload,
             test_support::TestPostgresAdvisoryLock,
@@ -2172,10 +2171,9 @@ mod tests {
                 ArtifactInitialManifestV4, ArtifactKindV4, FailedArtifactManifestInputV4,
             },
             request_evidence::{
-                ApiKeySnapshot, CostSummary, DiagnosticCollectorV2, ModelSnapshot,
-                ProviderSnapshot, RequestRecordId, RequestRecordInput, RequestTiming,
-                RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome,
-                UpstreamSnapshot, normalize_url,
+                ApiKeySnapshot, DiagnosticCollectorV2, ModelSnapshot, ProviderSnapshot,
+                RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput,
+                SourceSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
             },
             source_selector::SourceSelectionReason,
         },
@@ -2183,10 +2181,6 @@ mod tests {
     use tokio::sync::{Mutex as TokioMutex, Notify};
 
     fn record(request_id: &str) -> RequestRecord {
-        record_with_cost(request_id, None)
-    }
-
-    fn record_with_cost(request_id: &str, cost_summary: Option<CostSummary>) -> RequestRecord {
         RequestRecord::try_new(RequestRecordInput {
             request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
             client_request_id: None,
@@ -2246,23 +2240,22 @@ mod tests {
             })
             .expect("timing should be valid"),
             usage_summary: None,
-            cost_summary,
         })
         .expect("record should be valid")
     }
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV7 {
-        EvidenceEnvelopeV7::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV8 {
+        EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
             .expect("test RequestRecord should form a valid Envelope")
     }
 
-    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV7 {
+    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV8 {
         let events = DiagnosticCollectorV2::full_contract_for_test(
             record.request_id.clone(),
             &"writer-target.".repeat(128),
         )
         .into_events();
-        EvidenceEnvelopeV7::try_new(record.request_id.clone(), record, events, Vec::new())
+        EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, events, Vec::new())
             .expect("full diagnostic Envelope should be valid")
     }
 
@@ -2452,7 +2445,7 @@ mod tests {
     impl EvidencePersister for ScriptedPersister {
         async fn persist(
             &self,
-            envelope: &EvidenceEnvelopeV7,
+            envelope: &EvidenceEnvelopeV8,
         ) -> Result<PersistOutcome, EvidencePersistenceError> {
             self.calls.fetch_add(1, Ordering::AcqRel);
             self.observed_envelopes.lock().await.push((
@@ -2495,7 +2488,7 @@ mod tests {
     impl EvidencePersister for FirstCallBlockingPersister {
         async fn persist(
             &self,
-            _envelope: &EvidenceEnvelopeV7,
+            _envelope: &EvidenceEnvelopeV8,
         ) -> Result<PersistOutcome, EvidencePersistenceError> {
             if self.first.swap(false, Ordering::AcqRel) {
                 self.started.notify_one();
@@ -2670,7 +2663,7 @@ mod tests {
                 captured_at: 1_700_000_000_000,
             })
             .expect("failed Artifact retry fixture should be valid");
-        let frozen = EvidenceEnvelopeV7::try_new(
+        let frozen = EvidenceEnvelopeV8::try_new(
             request_id.clone(),
             record,
             Vec::new(),
@@ -3619,112 +3612,6 @@ mod tests {
         assert_eq!(snapshot.inserted, 1);
         assert!(snapshot.buffered_bytes_high_water > 256 * 1024);
         assert_eq!(snapshot.buffered_bytes, 0);
-    }
-
-    #[tokio::test]
-    async fn writer_freezes_cost_catalog_first_used_in_the_record_transaction() {
-        let database = TestDatabase::new_sqlite_default("evidence-writer-cost.sqlite").await;
-        database
-            .execute_sqlite_batch(
-                "INSERT INTO cost_catalogs (id, name, created_at, updated_at)
-                 VALUES (901, 'writer catalog', 1, 1);
-                 INSERT INTO cost_catalog_versions (
-                    id, catalog_id, version, currency, effective_from,
-                    is_enabled, created_at, updated_at, is_archived
-                 ) VALUES (902, 901, 'v1', 'USD', 1, 1, 1, 1, 0);",
-            )
-            .await
-            .expect("cost catalog fixture should insert");
-        let record = record_with_cost(
-            "5f1cc9e5-12f7-45eb-a020-71a0b742fef5",
-            Some(CostSummary {
-                estimated_cost_nanos: 25,
-                estimated_cost_currency: "USD".to_string(),
-                cost_catalog_id: 901,
-                cost_catalog_version_id: 902,
-                snapshot: CostSnapshot {
-                    schema_version: COST_SNAPSHOT_SCHEMA_VERSION_V1,
-                    cost_catalog_id: 901,
-                    cost_catalog_version_id: 902,
-                    total_cost_nanos: 25,
-                    currency: "USD".to_string(),
-                    detail_lines: Vec::new(),
-                    unmatched_items: Vec::new(),
-                    warnings: Vec::new(),
-                },
-            }),
-        );
-        let writer = EvidenceWriter::new(database.runtime());
-        assert!(writer.submit(record));
-        let _ = writer.flush().await;
-
-        let version = crate::database::cost::CostCatalogVersion::get_by_id(&database, 902)
-            .await
-            .expect("cost catalog version should query");
-        assert_eq!(version.first_used_at, Some(1_700_000_000_000));
-        writer.close_and_drain().await;
-    }
-
-    #[tokio::test]
-    async fn writer_rolls_back_record_when_cost_first_used_update_fails() {
-        let database =
-            TestDatabase::new_sqlite_default("evidence-writer-cost-rollback.sqlite").await;
-        database
-            .execute_sqlite_batch(
-                "INSERT INTO cost_catalogs (id, name, created_at, updated_at)
-                 VALUES (911, 'rollback catalog', 1, 1);
-                 INSERT INTO cost_catalog_versions (
-                    id, catalog_id, version, currency, effective_from,
-                    is_enabled, created_at, updated_at, is_archived
-                 ) VALUES (912, 911, 'v1', 'USD', 1, 1, 1, 1, 0);
-                 CREATE TRIGGER reject_cost_first_used
-                 BEFORE UPDATE ON cost_catalog_versions
-                 BEGIN
-                    SELECT RAISE(ABORT, 'forced cost freeze failure');
-                 END;",
-            )
-            .await
-            .expect("cost rollback fixture should insert");
-        let record = record_with_cost(
-            "5f1cc9e5-12f7-45eb-a020-71a0b742fef6",
-            Some(CostSummary {
-                estimated_cost_nanos: 25,
-                estimated_cost_currency: "USD".to_string(),
-                cost_catalog_id: 911,
-                cost_catalog_version_id: 912,
-                snapshot: CostSnapshot {
-                    schema_version: COST_SNAPSHOT_SCHEMA_VERSION_V1,
-                    cost_catalog_id: 911,
-                    cost_catalog_version_id: 912,
-                    total_cost_nanos: 25,
-                    currency: "USD".to_string(),
-                    detail_lines: Vec::new(),
-                    unmatched_items: Vec::new(),
-                    warnings: Vec::new(),
-                },
-            }),
-        );
-        let writer = EvidenceWriter::new(database.runtime());
-        assert!(writer.submit(record));
-        let _ = writer.flush().await;
-
-        assert!(
-            RequestRecordRepository::get_by_request_id(
-                &database,
-                "5f1cc9e5-12f7-45eb-a020-71a0b742fef6",
-            )
-            .await
-            .is_err(),
-            "the RequestRecord insert must roll back with the cost update"
-        );
-        let snapshot = writer.snapshot();
-        assert_eq!(snapshot.permanent_failures, 1);
-        assert_eq!(snapshot.gap_total, 1);
-        let version = crate::database::cost::CostCatalogVersion::get_by_id(&database, 912)
-            .await
-            .expect("cost catalog version should query");
-        assert_eq!(version.first_used_at, None);
-        writer.close_and_drain().await;
     }
 
     #[tokio::test]

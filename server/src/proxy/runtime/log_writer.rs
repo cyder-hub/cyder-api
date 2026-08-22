@@ -5,12 +5,11 @@ use chrono::Utc;
 use tokio::sync::{Mutex as TokioMutex, oneshot};
 
 use crate::{
-    cost::UsageNormalization,
     proxy::{
         ProxyError, ProxyErrorCode,
         logging::{
             RequestEvidenceContext, RequestEvidenceStatus, record_request_completion,
-            request_evidence_summaries,
+            request_evidence_usage_summary,
         },
         request_context::ProxyRequestContext,
         runtime::route_resolver::{ExecutionTarget, SourceSelectionReason},
@@ -18,7 +17,7 @@ use crate::{
     schema::enum_def::{DownstreamProtocol, ResponseVisibility},
     service::{
         app_state::AppState,
-        cache::types::{CacheApiKey, CacheCostCatalogVersion},
+        cache::types::CacheApiKey,
         provider_http::normalize_provider_base_url,
         request_evidence::{
             ErrorFacts, ModelSnapshot, ProviderSnapshot, RequestEvidenceFinish,
@@ -27,6 +26,7 @@ use crate::{
         },
     },
     utils::usage::UsageInfo,
+    utils::usage::UsageNormalization,
 };
 
 pub(in crate::proxy) struct RequestEvidenceContextInput<'a> {
@@ -278,10 +278,9 @@ async fn finish_request_evidence_from_context(
 
     match context.overall_status {
         RequestEvidenceStatus::Success => {
-            let (usage_summary, cost_summary) = request_evidence_summaries(context);
             context
                 .evidence
-                .record_summaries(usage_summary, cost_summary);
+                .record_usage_summary(request_evidence_usage_summary(context));
             let visibility = if context.is_stream
                 && context
                     .transport_timing
@@ -361,7 +360,6 @@ pub(in crate::proxy) fn finalize_non_streaming_evidence_context(
     url: &str,
     status_code: StatusCode,
     completed_at: i64,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     overall_status: RequestEvidenceStatus,
     usage: Option<UsageInfo>,
     usage_normalization: Option<UsageNormalization>,
@@ -371,7 +369,6 @@ pub(in crate::proxy) fn finalize_non_streaming_evidence_context(
     context.completed_at = Some(completed_at);
     context.usage = usage;
     context.usage_normalization = usage_normalization;
-    context.cost_catalog_version = cost_catalog_version.cloned();
     context.overall_status = overall_status;
 }
 
@@ -380,14 +377,12 @@ pub(in crate::proxy) fn finalize_streaming_evidence_context(
     url: &str,
     status_code: StatusCode,
     completed_at: i64,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     overall_status: RequestEvidenceStatus,
     final_error: Option<&ProxyError>,
 ) {
     context.request_url = Some(url.to_string());
     context.llm_status = Some(status_code);
     context.completed_at = Some(completed_at);
-    context.cost_catalog_version = cost_catalog_version.cloned();
     let succeeded = overall_status == RequestEvidenceStatus::Success;
     context.overall_status = overall_status;
     if !succeeded {
@@ -404,14 +399,12 @@ pub(in crate::proxy) async fn finalize_cancelled_evidence_context(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: Option<StatusCode>,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     proxy_error: &ProxyError,
 ) -> bool {
     let mut context = evidence_context.lock().await;
     context.request_url = Some(url.to_string());
     context.llm_status = status_code;
     context.completed_at = Some(Utc::now().timestamp_millis());
-    context.cost_catalog_version = cost_catalog_version.cloned();
     context.overall_status = RequestEvidenceStatus::Cancelled;
     context.usage = None;
     context.usage_normalization = None;
@@ -443,7 +436,7 @@ mod tests {
         },
         service::{
             app_state::create_test_app_state,
-            cache::types::{CacheCostComponent, CacheModel, CacheProvider, CacheUpstreamSource},
+            cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
             request_evidence::{
                 ApiKeySnapshot, EvidenceWriter, RequestEvidenceStart, normalize_url,
             },
@@ -501,50 +494,7 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             acl_rules: vec![],
-        }
-    }
-
-    fn cost_catalog_version() -> CacheCostCatalogVersion {
-        CacheCostCatalogVersion {
-            id: 11,
-            catalog_id: 10,
-            version: "v1".to_string(),
-            currency: "USD".to_string(),
-            source: Some("governance-cancellation-test".to_string()),
-            effective_from: 0,
-            effective_until: None,
-            is_enabled: true,
-            components: vec![
-                CacheCostComponent {
-                    id: 12,
-                    catalog_version_id: 11,
-                    meter_key: "invoke.request_calls".to_string(),
-                    charge_kind: "flat".to_string(),
-                    unit_price_nanos: None,
-                    flat_fee_nanos: Some(7),
-                    tier_config_json: None,
-                    match_attributes_json: None,
-                    priority: 0,
-                    description: None,
-                },
-                CacheCostComponent {
-                    id: 13,
-                    catalog_version_id: 11,
-                    meter_key: "llm.input_text_tokens".to_string(),
-                    charge_kind: "per_unit".to_string(),
-                    unit_price_nanos: Some(3),
-                    flat_fee_nanos: None,
-                    tier_config_json: None,
-                    match_attributes_json: None,
-                    priority: 0,
-                    description: None,
-                },
-            ],
         }
     }
 
@@ -697,7 +647,6 @@ mod tests {
                 model_name: "model".to_string(),
                 real_model_name: Some("upstream-model".to_string()),
                 model_kind: ModelKind::Chat,
-                cost_catalog_id: Some(10),
                 source_selection_mode: "ordered".to_string(),
                 source_bindings: vec![],
                 is_enabled: true,
@@ -734,7 +683,6 @@ mod tests {
             "https://example.com/v1/chat/completions",
             StatusCode::OK,
             Utc::now().timestamp_millis(),
-            Some(&cost_catalog_version()),
             RequestEvidenceStatus::Success,
             Some(UsageInfo {
                 input_tokens: 10,
@@ -774,12 +722,6 @@ mod tests {
             .expect("governance snapshot should load");
         assert_eq!(governance.daily_token_count, 10);
         assert_eq!(governance.monthly_token_count, 10);
-        assert_eq!(governance.daily_billed_amounts.len(), 1);
-        assert_eq!(governance.daily_billed_amounts[0].currency, "USD");
-        assert_eq!(governance.daily_billed_amounts[0].amount_nanos, 37);
-        assert_eq!(governance.monthly_billed_amounts.len(), 1);
-        assert_eq!(governance.monthly_billed_amounts[0].currency, "USD");
-        assert_eq!(governance.monthly_billed_amounts[0].amount_nanos, 37);
 
         let report = writer.close_and_drain().await;
         assert_eq!(

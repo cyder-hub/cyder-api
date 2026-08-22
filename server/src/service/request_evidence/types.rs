@@ -4,7 +4,6 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    cost::CostSnapshot,
     schema::enum_def::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
         RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
@@ -154,15 +153,6 @@ pub(crate) struct UsageSummary {
     pub(crate) cache_write_tokens: i64,
     pub(crate) reasoning_tokens: i64,
     pub(crate) total_tokens: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CostSummary {
-    pub(crate) estimated_cost_nanos: i64,
-    pub(crate) estimated_cost_currency: String,
-    pub(crate) cost_catalog_id: i64,
-    pub(crate) cost_catalog_version_id: i64,
-    pub(crate) snapshot: CostSnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,7 +395,6 @@ pub(crate) struct RequestRecordInput {
     pub(crate) outcome: TerminalOutcome,
     pub(crate) timing: RequestTiming,
     pub(crate) usage_summary: Option<UsageSummary>,
-    pub(crate) cost_summary: Option<CostSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,7 +418,6 @@ pub(crate) struct RequestRecord {
     pub(crate) outcome: TerminalOutcome,
     pub(crate) timing: RequestTiming,
     pub(crate) usage_summary: Option<UsageSummary>,
-    pub(crate) cost_summary: Option<CostSummary>,
     _sealed: (),
 }
 
@@ -486,18 +474,16 @@ impl RequestRecord {
         validate_upstream(input.target.as_ref(), input.upstream.as_mut())?;
         validate_actual_response(input.actual_response_mode, input.downstream_http_status)?;
         validate_usage(input.usage_summary.as_ref())?;
-        validate_cost(input.cost_summary.as_ref())?;
 
         if input.operation == RequestOperation::ModelsList {
             if input.target.is_some()
                 || input.upstream.is_some()
                 || has_upstream_timing(&input.timing)
                 || input.usage_summary.is_some()
-                || input.cost_summary.is_some()
             {
                 return Err(invalid(
                     "request.operation",
-                    "MODELS_LIST cannot contain target, upstream, usage, cost, or upstream timing facts",
+                    "MODELS_LIST cannot contain target, upstream, usage, or upstream timing facts",
                 ));
             }
         }
@@ -561,10 +547,10 @@ impl RequestRecord {
                         "ERROR and CANCELLED require structured error facts",
                     ));
                 }
-                if input.usage_summary.is_some() || input.cost_summary.is_some() {
+                if input.usage_summary.is_some() {
                     return Err(invalid(
                         "usage_summary",
-                        "ERROR and CANCELLED cannot synthesize usage or cost summaries",
+                        "ERROR and CANCELLED cannot synthesize usage summaries",
                     ));
                 }
             }
@@ -597,7 +583,6 @@ impl RequestRecord {
             outcome: input.outcome,
             timing: input.timing,
             usage_summary: input.usage_summary,
-            cost_summary: input.cost_summary,
             _sealed: (),
         })
     }
@@ -754,38 +739,6 @@ pub(crate) fn validate_actual_response(
     }
 }
 
-fn validate_cost(cost: Option<&CostSummary>) -> Result<(), RequestRecordValidationError> {
-    let Some(cost) = cost else {
-        return Ok(());
-    };
-    if cost.estimated_cost_nanos < 0 {
-        return Err(invalid(
-            "cost_summary.estimated_cost_nanos",
-            "must be non-negative",
-        ));
-    }
-    validate_non_empty(
-        "cost_summary.estimated_cost_currency",
-        &cost.estimated_cost_currency,
-    )?;
-    validate_positive("cost_summary.cost_catalog_id", cost.cost_catalog_id)?;
-    validate_positive(
-        "cost_summary.cost_catalog_version_id",
-        cost.cost_catalog_version_id,
-    )?;
-    if cost.snapshot.cost_catalog_id != cost.cost_catalog_id
-        || cost.snapshot.cost_catalog_version_id != cost.cost_catalog_version_id
-        || cost.snapshot.total_cost_nanos != cost.estimated_cost_nanos
-        || cost.snapshot.currency != cost.estimated_cost_currency
-    {
-        return Err(invalid(
-            "cost_summary.snapshot",
-            "must match the cost summary headline and catalog identity",
-        ));
-    }
-    Ok(())
-}
-
 fn normalize_method(
     field: &'static str,
     value: &str,
@@ -834,10 +787,7 @@ fn has_upstream_timing(timing: &RequestTiming) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        cost::COST_SNAPSHOT_SCHEMA_VERSION_V1,
-        service::request_evidence::normalization::normalize_url,
-    };
+    use crate::service::request_evidence::normalization::normalize_url;
 
     fn timing() -> RequestTiming {
         RequestTiming::try_new(RequestTimingInput {
@@ -922,22 +872,6 @@ mod tests {
                 cache_write_tokens: 0,
                 reasoning_tokens: 1,
                 total_tokens: 15,
-            }),
-            cost_summary: Some(CostSummary {
-                estimated_cost_nanos: 15,
-                estimated_cost_currency: "USD".to_string(),
-                cost_catalog_id: 7,
-                cost_catalog_version_id: 8,
-                snapshot: CostSnapshot {
-                    schema_version: COST_SNAPSHOT_SCHEMA_VERSION_V1,
-                    cost_catalog_id: 7,
-                    cost_catalog_version_id: 8,
-                    total_cost_nanos: 15,
-                    currency: "USD".to_string(),
-                    detail_lines: Vec::new(),
-                    unmatched_items: Vec::new(),
-                    warnings: Vec::new(),
-                },
             }),
         }
     }
@@ -1027,7 +961,6 @@ mod tests {
         )
         .expect("non-cancellation error should build");
         error.usage_summary = None;
-        error.cost_summary = None;
         assert_eq!(
             RequestRecord::try_new(error)
                 .expect("error should be valid")
@@ -1044,7 +977,6 @@ mod tests {
         )
         .expect("cancellation should build");
         cancelled.usage_summary = None;
-        cancelled.cost_summary = None;
         assert_eq!(
             RequestRecord::try_new(cancelled)
                 .expect("cancellation should be valid")
@@ -1081,7 +1013,6 @@ mod tests {
         input.target = None;
         input.upstream = None;
         input.usage_summary = None;
-        input.cost_summary = None;
         input.requested_model_name = None;
         input.base_requested_model_name = None;
         input.timing = RequestTiming::try_new(RequestTimingInput {
@@ -1138,7 +1069,6 @@ mod tests {
         )
         .unwrap();
         streaming_intent_finite_response.usage_summary = None;
-        streaming_intent_finite_response.cost_summary = None;
         let record = RequestRecord::try_new(streaming_intent_finite_response)
             .expect("request intent and failure visibility must not define actual response mode");
         assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
@@ -1214,7 +1144,7 @@ mod tests {
     }
 
     #[test]
-    fn failure_and_cancellation_reject_synthetic_usage_and_cost() {
+    fn failure_and_cancellation_reject_synthetic_usage() {
         let mut input = success_input();
         input.outcome = TerminalOutcome::error(
             ExecutionStage::Transform,

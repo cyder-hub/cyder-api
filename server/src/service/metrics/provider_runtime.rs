@@ -1,18 +1,16 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::controller::BaseError;
-use crate::database::metrics::{
-    MetricRequestWindowAggregate, list_cost_rollup_minutes, list_http_status_rollup_minutes,
-};
+use crate::database::metrics::{MetricRequestWindowAggregate, list_http_status_rollup_minutes};
 use crate::database::model::Model;
 use crate::database::provider::{Provider, ProviderApiKeyRepository};
 use crate::database::provider_runtime::{
-    ProviderRuntimeAggregate, ProviderRuntimeCostAggregate, ProviderRuntimeStatusCodeCount,
+    ProviderRuntimeAggregate, ProviderRuntimeStatusCodeCount,
     get_provider_runtime_aggregates_in_range,
 };
 use crate::schema::enum_def::UpstreamProfileType;
@@ -143,12 +141,6 @@ pub struct ProviderRuntimeStatusCodeStat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProviderRuntimeCostStat {
-    pub currency: String,
-    pub amount_nanos: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderRuntimeItem {
     pub provider_id: i64,
     pub provider_key: String,
@@ -180,7 +172,6 @@ pub struct ProviderRuntimeItem {
     pub last_error_at: Option<i64>,
     pub last_error_summary: Option<String>,
     pub status_code_breakdown: Vec<ProviderRuntimeStatusCodeStat>,
-    pub total_cost: Vec<ProviderRuntimeCostStat>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -313,30 +304,6 @@ impl MetricsService {
                 .entry(row.http_status)
                 .or_default() += row.count;
         }
-        let mut cost_by_scope = HashMap::<String, BTreeMap<String, i64>>::new();
-        for row in list_cost_rollup_minutes(
-            self.database(),
-            start_time_ms,
-            end_time_ms,
-            Some("source"),
-            None,
-        )
-        .await?
-        {
-            if row
-                .scope_id
-                .parse::<i64>()
-                .ok()
-                .is_none_or(|source_id| !source_to_provider.contains_key(&source_id))
-            {
-                continue;
-            }
-            *cost_by_scope
-                .entry(row.scope_id)
-                .or_default()
-                .entry(row.currency)
-                .or_default() += row.amount_nanos;
-        }
         let mut scope_ids = request_by_scope.keys().cloned().collect::<Vec<_>>();
         scope_ids.sort();
         let mut result = Vec::with_capacity(scope_ids.len());
@@ -371,16 +338,6 @@ impl MetricsService {
                     .then_with(|| left.status_code.cmp(&right.status_code))
             });
 
-            let total_cost = cost_by_scope
-                .remove(&scope_id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(currency, amount_nanos)| ProviderRuntimeCostAggregate {
-                    currency,
-                    amount_nanos,
-                })
-                .collect::<Vec<_>>();
-
             result.push(ProviderRuntimeAggregate {
                 provider_id,
                 source_id,
@@ -400,7 +357,6 @@ impl MetricsService {
                 last_success_at: request.and_then(|item| item.last_success_at),
                 last_error_at: request.and_then(|item| item.last_error_at),
                 status_code_breakdown,
-                total_cost,
             });
         }
 
@@ -515,7 +471,6 @@ impl MetricsService {
                             last_success_at: None,
                             last_error_at: None,
                             status_code_breakdown: Vec::new(),
-                            total_cost: Vec::new(),
                         });
 
                 let runtime_level = compute_runtime_level(
@@ -571,14 +526,6 @@ impl MetricsService {
                         .map(|item| ProviderRuntimeStatusCodeStat {
                             status_code: item.status_code,
                             count: item.count,
-                        })
-                        .collect(),
-                    total_cost: runtime_aggregate
-                        .total_cost
-                        .into_iter()
-                        .map(|item| ProviderRuntimeCostStat {
-                            currency: item.currency,
-                            amount_nanos: item.amount_nanos,
                         })
                         .collect(),
                 };

@@ -384,7 +384,6 @@ test("stage-aware and five-tab Drawer keys exist in every locale", async () => {
   for (const messages of locales) {
     assert.ok(messages.recordPage.cursor.continue);
     assert.ok(messages.recordPage.detail.sections.identity);
-    assert.ok(messages.recordPage.detail.sections.cost);
     assert.ok(messages.recordPage.detail.tabs.overview);
     assert.ok(messages.recordPage.detail.tabs.timeline);
     assert.ok(messages.recordPage.detail.tabs.patch);

@@ -49,7 +49,6 @@ use crate::{
             ArtifactPartialReasonV4, ArtifactStore, ArtifactStreamCaptureRequestV4,
             ArtifactStreamFinalOutcomeV4, ArtifactStreamSession,
         },
-        cache::types::CacheCostCatalogVersion,
         request_evidence::{
             RequestEvidenceHandle, RequestEvidenceStreamingResponseCommit, TransformSegmentV2,
         },
@@ -465,7 +464,6 @@ async fn finalize_streaming_error(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     proxy_error: &ProxyError,
 ) {
     let mut context = evidence_context.lock().await;
@@ -474,7 +472,6 @@ async fn finalize_streaming_error(
         url,
         status_code,
         Utc::now().timestamp_millis(),
-        cost_catalog_version,
         RequestEvidenceStatus::Error,
         Some(proxy_error),
     );
@@ -494,20 +491,11 @@ async fn finalize_streaming_error_and_release(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
     proxy_error: &ProxyError,
 ) {
     await_cleanup_with_total_watchdog(cancellation, coordinator, async {
-        finalize_streaming_error(
-            app_state,
-            evidence_context,
-            url,
-            status_code,
-            cost_catalog_version,
-            proxy_error,
-        )
-        .await;
+        finalize_streaming_error(app_state, evidence_context, url, status_code, proxy_error).await;
         api_key_request_lease.release().await;
     })
     .await;
@@ -554,7 +542,6 @@ async fn finalize_guarded_stream_failure(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     response_visibility: &ResponseVisibilityTracker,
     api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
     proxy_error: &ProxyError,
@@ -568,7 +555,6 @@ async fn finalize_guarded_stream_failure(
         evidence_context,
         url,
         status_code,
-        cost_catalog_version,
         response_visibility,
         api_key_request_lease,
         proxy_error,
@@ -587,7 +573,6 @@ async fn finalize_guarded_transform_failure(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     response_visibility: &ResponseVisibilityTracker,
     api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
@@ -619,7 +604,6 @@ async fn finalize_guarded_transform_failure(
         evidence_context,
         url,
         status_code,
-        cost_catalog_version,
         response_visibility,
         api_key_request_lease,
         proxy_error,
@@ -638,7 +622,6 @@ async fn finalize_guarded_stream_failure_delivery(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     response_visibility: &ResponseVisibilityTracker,
     api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
     proxy_error: &ProxyError,
@@ -677,7 +660,6 @@ async fn finalize_guarded_stream_failure_delivery(
                 evidence_context,
                 url,
                 status_code,
-                cost_catalog_version,
                 api_key_request_lease,
                 proxy_error,
             )
@@ -705,7 +687,6 @@ async fn finalize_guarded_stream_failure_delivery(
                 evidence_context,
                 url,
                 status_code,
-                cost_catalog_version,
                 api_key_request_lease,
                 &terminal_error,
             )
@@ -816,13 +797,11 @@ async fn finalize_guarded_stream_success(
     mut transformer: StreamTransformer,
     url: &str,
     status_code: StatusCode,
-    cost_catalog_version: Option<&CacheCostCatalogVersion>,
     model_str: &str,
     api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
 ) {
     await_cleanup_with_total_watchdog(cancellation, coordinator, async {
         let completed_at = Utc::now().timestamp_millis();
-        let usage_is_billable = transformer.usage_is_billable();
         let usage = transformer.parse_usage_info();
         let usage_normalization = transformer.parse_usage_normalization();
         let transform_summary = transformer.diagnostics_snapshot();
@@ -833,11 +812,6 @@ async fn finalize_guarded_stream_success(
                 url,
                 status_code,
                 completed_at,
-                if usage_is_billable {
-                    cost_catalog_version
-                } else {
-                    None
-                },
                 RequestEvidenceStatus::Success,
                 None,
             );
@@ -885,7 +859,6 @@ async fn run_guarded_stream_worker(
     response: reqwest::Response,
     url: String,
     status_code: StatusCode,
-    cost_catalog_version: Option<CacheCostCatalogVersion>,
     mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
@@ -1054,7 +1027,6 @@ async fn run_guarded_stream_worker(
                             &evidence_context,
                             &url,
                             status_code,
-                            cost_catalog_version.as_ref(),
                             &response_visibility,
                             &mut api_key_request_lease,
                             &proxy_error,
@@ -1082,7 +1054,6 @@ async fn run_guarded_stream_worker(
                     &evidence_context,
                     &url,
                     status_code,
-                    cost_catalog_version.as_ref(),
                     &response_visibility,
                     &mut api_key_request_lease,
                     &proxy_error,
@@ -1118,7 +1089,6 @@ async fn run_guarded_stream_worker(
                         &evidence_context,
                         &url,
                         status_code,
-                        cost_catalog_version.as_ref(),
                         &response_visibility,
                         &mut api_key_request_lease,
                         &proxy_error,
@@ -1173,7 +1143,6 @@ async fn run_guarded_stream_worker(
                             &evidence_context,
                             &url,
                             status_code,
-                            cost_catalog_version.as_ref(),
                             &response_visibility,
                             &mut api_key_request_lease,
                             downstream_protocol,
@@ -1234,7 +1203,6 @@ async fn run_guarded_stream_worker(
                             &evidence_context,
                             &url,
                             status_code,
-                            cost_catalog_version.as_ref(),
                             &response_visibility,
                             &mut api_key_request_lease,
                             &proxy_error,
@@ -1291,7 +1259,6 @@ async fn run_guarded_stream_worker(
                             &evidence_context,
                             &url,
                             status_code,
-                            cost_catalog_version.as_ref(),
                             &mut api_key_request_lease,
                             &proxy_error,
                         )
@@ -1321,7 +1288,6 @@ async fn run_guarded_stream_worker(
                             transformer,
                             &url,
                             status_code,
-                            cost_catalog_version.as_ref(),
                             &model_str,
                             &mut api_key_request_lease,
                         )
@@ -1346,7 +1312,6 @@ async fn run_guarded_stream_worker(
                                 transformer,
                                 &url,
                                 status_code,
-                                cost_catalog_version.as_ref(),
                                 &model_str,
                                 &mut api_key_request_lease,
                             )
@@ -1378,7 +1343,6 @@ async fn run_guarded_stream_worker(
                                 &evidence_context,
                                 &url,
                                 status_code,
-                                cost_catalog_version.as_ref(),
                                 &mut api_key_request_lease,
                                 &proxy_error,
                             )
@@ -1420,7 +1384,6 @@ async fn run_guarded_stream_worker(
                 &evidence_context,
                 &url,
                 status_code,
-                cost_catalog_version.as_ref(),
                 &response_visibility,
                 &mut api_key_request_lease,
                 &proxy_error,
@@ -1456,7 +1419,6 @@ async fn run_guarded_stream_worker(
             &evidence_context,
             &url,
             status_code,
-            cost_catalog_version.as_ref(),
             &response_visibility,
             &mut api_key_request_lease,
             downstream_protocol,
@@ -1486,7 +1448,6 @@ async fn run_guarded_stream_worker(
                 &evidence_context,
                 &url,
                 status_code,
-                cost_catalog_version.as_ref(),
                 &response_visibility,
                 &mut api_key_request_lease,
                 downstream_protocol,
@@ -1520,7 +1481,6 @@ async fn run_guarded_stream_worker(
                 &evidence_context,
                 &url,
                 status_code,
-                cost_catalog_version.as_ref(),
                 &response_visibility,
                 &mut api_key_request_lease,
                 &proxy_error,
@@ -1564,7 +1524,6 @@ async fn run_guarded_stream_worker(
                         &evidence_context,
                         &url,
                         status_code,
-                        cost_catalog_version.as_ref(),
                         &mut api_key_request_lease,
                         &proxy_error,
                     )
@@ -1603,7 +1562,6 @@ async fn run_guarded_stream_worker(
                 &evidence_context,
                 &url,
                 status_code,
-                cost_catalog_version.as_ref(),
                 &response_visibility,
                 &mut api_key_request_lease,
                 &proxy_error,
@@ -1643,7 +1601,6 @@ async fn run_guarded_stream_worker(
                         &evidence_context,
                         &url,
                         status_code,
-                        cost_catalog_version.as_ref(),
                         &mut api_key_request_lease,
                         &proxy_error,
                     )
@@ -1666,7 +1623,6 @@ async fn run_guarded_stream_worker(
         transformer,
         &url,
         status_code,
-        cost_catalog_version.as_ref(),
         &model_str,
         &mut api_key_request_lease,
     )
@@ -1681,7 +1637,6 @@ pub(super) async fn handle_streaming_response_guarded(
     model_str: String,
     response: reqwest::Response,
     url: &str,
-    cost_catalog_version: Option<CacheCostCatalogVersion>,
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
@@ -1710,7 +1665,6 @@ pub(super) async fn handle_streaming_response_guarded(
             url,
             status_code,
             Utc::now().timestamp_millis(),
-            cost_catalog_version.as_ref(),
             RequestEvidenceStatus::Error,
             None,
         );
@@ -1741,7 +1695,6 @@ pub(super) async fn handle_streaming_response_guarded(
             response,
             url.to_string(),
             status_code,
-            cost_catalog_version.clone(),
             api_key_request_lease.with_coordinator(coordinator.clone()),
             downstream_protocol,
             upstream_protocol,
@@ -1763,7 +1716,6 @@ pub(super) async fn handle_streaming_response_guarded(
         Arc::clone(&evidence_context),
         url.to_string(),
         status_code,
-        cost_catalog_version,
         response_visibility.clone(),
         format!("Client disconnected while receiving streaming response for log_id {log_id}."),
         worker_completed_receiver,

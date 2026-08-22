@@ -58,9 +58,6 @@ pub enum AdminCatalogInvalidation {
     RequestPatchModel {
         model_id: i64,
     },
-    CostCatalogVersions {
-        ids: Vec<i64>,
-    },
 }
 
 impl AdminCatalogInvalidation {
@@ -74,7 +71,6 @@ impl AdminCatalogInvalidation {
             Self::ApiKeyId { .. } => "api_key_id",
             Self::ApiKeyHash { .. } => "api_key_hash",
             Self::RequestPatchModel { .. } => "request_patch_model",
-            Self::CostCatalogVersions { .. } => "cost_catalog_versions",
         }
     }
 }
@@ -287,12 +283,6 @@ impl AdminMutationRunner {
             }
             AdminCatalogInvalidation::RequestPatchModel { model_id } => {
                 self.catalog.invalidate_request_patch_model(*model_id).await
-            }
-            AdminCatalogInvalidation::CostCatalogVersions { ids } => {
-                for id in ids {
-                    self.catalog.invalidate_cost_catalog_version(*id).await?;
-                }
-                Ok(())
             }
         }
     }

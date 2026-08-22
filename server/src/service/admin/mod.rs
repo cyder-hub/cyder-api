@@ -5,7 +5,6 @@ use crate::service::secret_encryption::SecretEncryptionService;
 
 use self::api_key::ApiKeyAdminService;
 use self::auth::ManagerAuthService;
-use self::cost::CostAdminService;
 use self::model::ModelAdminService;
 use self::mutation::AdminMutationRunner;
 use self::provider::ProviderAdminService;
@@ -14,7 +13,6 @@ use self::request_patch::RequestPatchAdminService;
 pub mod api_key;
 pub mod audit;
 pub mod auth;
-pub mod cost;
 pub mod model;
 pub mod mutation;
 pub mod provider;
@@ -37,7 +35,6 @@ pub struct AdminServices {
     pub api_key: Arc<ApiKeyAdminService>,
     pub model: Arc<ModelAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
-    pub cost: Arc<CostAdminService>,
     pub secret_encryption: Arc<SecretEncryptionService>,
 }
 
@@ -61,7 +58,6 @@ impl AdminServices {
             )),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
-            cost: Arc::new(CostAdminService::new(Arc::clone(&mutation_runner))),
             secret_encryption,
         }
     }
@@ -100,10 +96,6 @@ mod tests {
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
             services.request_patch.mutation_runner(),
-        ));
-        assert!(Arc::ptr_eq(
-            services.provider.mutation_runner(),
-            services.cost.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(&services.secret_encryption, &secret_encryption,));
         assert!(Arc::ptr_eq(

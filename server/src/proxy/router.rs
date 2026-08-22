@@ -460,10 +460,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             acl_rules: None,
         }
     }

@@ -74,15 +74,13 @@
       "successRate": "Success Rate",
       "totalTokens": "Total Tokens",
       "inputTokens": "Input",
-      "totalCost": "Total Cost",
       "avgLatency": "Average total latency",
       "firstResponseBody": "Average first response body",
       "ttft": "Average time to first token",
       "latencyTooltip": "Average over observed samples; the sample count is shown below.",
       "runtimeIssues": "Runtime Issues",
       "runtimeWindow": "Window",
-      "windowToday": "Window: today",
-      "multiCurrencyHint": "Multiple currencies shown side by side"
+      "windowToday": "Window: today"
     },
     "resources": {
       "providers": "Providers",
@@ -128,11 +126,8 @@
     },
     "operationsGroups": {
       "degraded": "Degraded Providers",
-      "topErrors": "Top Error Providers",
-      "costHotspots": "Cost Hotspots",
-      "costProviders": "Costliest Providers",
-      "costModels": "Costliest Models"
-    },
+      "topErrors": "Top Error Providers"
+   },
     "metrics": {
       "requests": "Requests",
       "successRate": "Success rate",
@@ -143,9 +138,6 @@
     "empty": {
       "noDegradedProviders": "No providers are currently showing observed degradation.",
       "noErrors": "No providers are currently surfacing error hotspots.",
-      "noCostHotspots": "No clear cost hotspots were found.",
-      "noCostProviders": "No provider cost hotspots were found.",
-      "noCostModels": "No model cost hotspots were found.",
       "noTopProviders": "No provider ranking data yet.",
       "noTopModels": "No model ranking data yet.",
       "noLatency": "N/A"
@@ -162,8 +154,7 @@
       "promptTokens": "Prompt Tokens Today",
       "completionTokens": "Completion Tokens Today",
       "reasoningTokens": "Reasoning Tokens Today",
-      "totalTokens": "Total Tokens Today",
-      "totalCost": "Total Cost Today"
+      "totalTokens": "Total Tokens Today"
     },
     "usageStats": {
       "title": "Usage Statistics",
@@ -214,7 +205,6 @@
         "total_reasoning_tokens": "Reasoning Tokens",
         "total_tokens": "Total Tokens",
         "request_count": "Request Count",
-        "total_cost": "Total Cost",
         "success_rate": "Success Rate",
         "avg_latency": "Average Total Latency",
         "avg_time_to_first_response_body": "Average First Response Body",
@@ -240,7 +230,6 @@
     "providerRuntime": "Provider Runtime",
     "apiKey": "API Key",
     "accessControlPolicy": "Access Control",
-    "cost": "Cost",
     "security": "Security",
     "sections": {
       "operations": "Operations",
@@ -307,7 +296,6 @@
       "errors": "Errors",
       "models": "Models",
       "keys": "Keys",
-      "cost": "Cost",
       "lastRequest": "Last request",
       "lastSuccess": "Last success",
       "lastError": "Last error",
@@ -325,7 +313,6 @@
     "detail": {
       "statusCode": "Status code",
       "noStatusCode": "No status code breakdown",
-      "noCost": "No cost data",
       "noError": "No error summary"
     },
     "backendStatus": {
@@ -385,8 +372,6 @@
       "durationMaxLabel": "Duration max",
       "tokensMinLabel": "Total tokens min",
       "tokensMaxLabel": "Total tokens max",
-      "costMinLabel": "Estimated cost min",
-      "costMaxLabel": "Estimated cost max",
       "helpText": "Filters are exact or typed. Applying them starts a new keyset cursor chain.",
       "applyButton": "Apply Filter",
       "resetButton": "Reset",
@@ -401,10 +386,9 @@
       "provider": "Provider",
       "operation": "Operation",
       "outcome": "Outcome",
-      "usage": "Usage / cost",
+      "usage": "Usage",
       "tokens": "Tokens",
       "duration": "Duration",
-      "cost": "Cost",
       "time": "Time",
       "details": "Details",
       "noRecordsMatch": "No records found matching your criteria.",
@@ -471,7 +455,6 @@
         "dimension": "Governance dimension",
         "limit": "Limit",
         "observed": "Observed",
-        "currency": "Currency",
         "retryAfterMs": "Retry after",
         "strategy": "Selection strategy",
         "providerKeyId": "Provider Key ID",
@@ -594,8 +577,6 @@
         "DAILY_REQUESTS": "Daily requests",
         "DAILY_TOKENS": "Daily tokens",
         "MONTHLY_TOKENS": "Monthly tokens",
-        "DAILY_BUDGET": "Daily budget",
-        "MONTHLY_BUDGET": "Monthly budget",
         "RUNTIME_STATE_UNAVAILABLE": "Runtime state unavailable",
         "QUEUE": "Queue",
         "RANDOM": "Random",
@@ -1080,8 +1061,7 @@
         "upstream": "Upstream",
         "outcome": "Outcome",
         "timing": "Timing",
-        "usage": "Usage summary",
-        "cost": "Cost summary"
+        "usage": "Usage summary"
       },
       "fields": {
         "requestId": "Gateway request ID",
@@ -1136,12 +1116,8 @@
         "cacheReadTokens": "Cache read tokens",
         "cacheWriteTokens": "Cache write tokens",
         "reasoningTokens": "Reasoning tokens",
-        "totalTokens": "Total tokens",
-        "estimatedCost": "Estimated cost",
-        "currency": "Currency",
-        "catalogId": "Cost catalog ID",
-        "catalogVersionId": "Cost catalog version ID"
-      }
+        "totalTokens": "Total tokens"
+     }
     }
   },
   "ui": {
@@ -1686,18 +1662,14 @@
       "currentConcurrency": "Current Concurrency",
       "quotaDailyRequests": "Daily Request Quota",
       "quotaDailyTokens": "Daily Token Quota",
-      "quotaMonthlyTokens": "Monthly Token Quota",
-      "budgetDaily": "Daily Budget",
-      "budgetMonthly": "Monthly Budget"
-    },
+      "quotaMonthlyTokens": "Monthly Token Quota"
+   },
     "runtime": {
       "currentConcurrency": "Current Concurrency",
       "currentMinuteRequests": "Current Minute Requests",
       "dailyRequests": "Daily Requests",
       "dailyTokens": "Daily Tokens",
       "monthlyTokens": "Monthly Tokens",
-      "dailyBudgetUsage": "Daily Budget Usage",
-      "monthlyBudgetUsage": "Monthly Budget Usage",
       "runtimeRejectionReason": "Runtime Rejection Reason"
     },
     "runtimeRejection": {
@@ -1708,14 +1680,8 @@
       "concurrency": "At concurrency limit",
       "dailyRequests": "At daily request quota",
       "dailyTokens": "At daily token quota",
-      "monthlyTokens": "At monthly token quota",
-      "dailyBudget": "At daily budget",
-      "monthlyBudget": "At monthly budget"
-    },
-    "currencyUnit": {
-      "cny": "yuan",
-      "usd": "USD"
-    },
+      "monthlyTokens": "At monthly token quota"
+   },
     "rule": {
       "enabled": "Enabled",
       "disabled": "Disabled",
@@ -1756,7 +1722,7 @@
       "identity": "Identity & Lifecycle",
       "identityDescription": "Define how this key is named, whether it is enabled, and when it expires.",
       "governance": "Governance Limits",
-      "governanceDescription": "Optional limits for rate, concurrency, quota, and budget. Leave blank for unlimited.",
+      "governanceDescription": "Optional limits for rate, concurrency, and quota. Leave blank for unlimited.",
       "acl": "ACL Rules",
       "aclDescription": "Rules are matched by priority. If no rule matches, the key falls back to its default action."
     },
@@ -1778,27 +1744,13 @@
     "labelQuotaDailyRequests": "Daily Request Quota",
     "labelQuotaDailyTokens": "Daily Token Quota",
     "labelQuotaMonthlyTokens": "Monthly Token Quota",
-    "labelBudgetDaily": "Daily Budget",
-    "labelBudgetMonthly": "Monthly Budget",
-    "labelBudgetAmount": "Amount",
-    "labelBudgetCurrency": "Currency",
-    "budgetMajorUnitHint": "Budget amounts are entered in major currency units. Use yuan for CNY and dollars for USD.",
-    "placeholderBudgetAmount": "e.g. 25.5",
-    "placeholderCurrency": "Select currency",
     "clearQuota": "Clear Quotas",
-    "clearBudget": "Clear Budgets",
     "groups": {
       "throughputTitle": "Throughput Limits",
       "throughputDescription": "Control the request rate per minute and the maximum in-flight concurrency.",
       "quotaTitle": "Request & Token Quotas",
-      "quotaDescription": "Cap daily requests, daily tokens, and monthly token consumption.",
-      "budgetTitle": "Budget Limits",
-      "budgetDescription": "Budgets are shown and edited in major currency units instead of raw nanos."
-    },
-    "currency": {
-      "CNY": "Chinese Yuan (CNY)",
-      "USD": "US Dollar (USD)"
-    },
+      "quotaDescription": "Cap daily requests, daily tokens, and monthly token consumption."
+   },
     "addRule": "Add Rule",
     "noRules": "No ACL rules configured yet.",
     "ruleTitle": "Rule {index}",
@@ -1817,8 +1769,6 @@
     "alert": {
       "nameRequired": "Name cannot be empty.",
       "invalidNumber": "One or more numeric governance fields are invalid.",
-      "invalidBudgetAmount": "{label} amount is invalid.",
-      "budgetCurrencyRequired": "{label} requires a currency selection.",
       "rulePriorityRequired": "Rule {index} requires a numeric priority.",
       "ruleProviderRequired": "Rule {index} requires a provider selection.",
       "ruleModelRequired": "Rule {index} requires a model selection.",
@@ -2120,7 +2070,7 @@
       "unknown": "Unknown Provider",
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "description": "This model belongs to the provider above. Basic fields, Source Config, cost, and Source-bound Request Patches are managed here."
+      "description": "This model belongs to the provider above. Basic fields, Source Config, and Source-bound Request Patches are managed here."
     },
     "labelModelName": "Model Name",
     "labelRealModelName": "Real Model Name",
@@ -2136,327 +2086,6 @@
       "saveFailed": "Failed to save model: {error}",
       "createSuccess": "Model created successfully.",
       "createFailed": "Failed to create model: {error}"
-    },
-    "priceSection": {
-      "title": "Cost Catalog",
-      "labelCatalog": "Cost Catalog",
-      "placeholderCatalog": "Select a cost catalog",
-      "noCatalog": "None (No catalog)",
-      "unboundHint": "This model is currently unbound. Requests can still be served, but no cost snapshot will be produced.",
-      "versionTitle": "Published Versions",
-      "version": "Version",
-      "enabled": "Enabled",
-      "effectiveFrom": "Effective from",
-      "effectiveUntil": "Effective until"
-    }
-  },
-  "costPage": {
-    "title": "Cost Management",
-    "confirmDeleteCatalog": "Delete cost catalog '{name}'?",
-    "confirmDeleteCatalogDescription": "Catalogs can only be removed after all versions are cleared on the backend.",
-    "confirmEnableVersion": "Enable catalog version '{version}'?",
-    "confirmEnableVersionDescription": "This is a dangerous operation. Enabling it will disable other enabled versions in the same catalog.",
-    "confirmDisableVersion": "Disable catalog version '{version}'?",
-    "confirmDisableVersionDescription": "This is a dangerous operation. New requests will no longer match this catalog version.",
-    "confirmArchiveVersion": "Archive catalog version '{version}'?",
-    "confirmArchiveVersionDescription": "Archived versions are hidden from the default list and cannot be enabled or edited directly.",
-    "confirmUnarchiveVersion": "Restore archived version '{version}'?",
-    "confirmUnarchiveVersionDescription": "This returns the version to the frozen state and shows it in the main list again.",
-    "confirmDeleteVersion": "Delete draft version '{version}'?",
-    "confirmDeleteVersionDescription": "Only unused disabled drafts can be deleted, and the action cannot be undone.",
-    "confirmDeleteComponent": "Delete component '{meter}'?",
-    "confirmDeleteComponentDescription": "This removes the component from the current catalog version immediately.",
-    "alert": {
-      "loadFailed": "Failed to load cost catalogs.",
-      "templateImportSuccess": "Cost template imported into '{name}'.",
-      "templateImportFailed": "Failed to import cost template.",
-      "catalogNameRequired": "Catalog name is required.",
-      "catalogCreateSuccess": "Cost catalog created successfully.",
-      "catalogUpdateSuccess": "Cost catalog updated successfully.",
-      "catalogDuplicateSuccess": "Catalog copy created successfully.",
-      "catalogSaveFailed": "Failed to save cost catalog.",
-      "catalogDuplicateFailed": "Failed to create the catalog copy.",
-      "catalogDeleteSuccess": "Cost catalog deleted successfully.",
-      "catalogDeleteFailed": "Failed to delete cost catalog.",
-      "selectCatalogFirst": "Select a cost catalog first.",
-      "selectVersionFirst": "Select a catalog version first.",
-      "versionNameRequired": "Version name is required.",
-      "versionCurrencyRequired": "Currency is required.",
-      "versionEffectiveFromRequired": "Effective from time is required.",
-      "invalidDateTime": "Please enter a valid date and time.",
-      "invalidEffectiveRange": "Effective until must be later than effective from.",
-      "versionCreateSuccess": "Catalog version created successfully.",
-      "versionDuplicateSuccess": "Catalog version '{version}' copied as a new draft.",
-      "versionEnableSuccess": "Catalog version enabled successfully.",
-      "versionDisableSuccess": "Catalog version disabled successfully.",
-      "versionArchiveSuccess": "Catalog version archived successfully.",
-      "versionUnarchiveSuccess": "Catalog version restored to the frozen state.",
-      "versionDeleteSuccess": "Draft version deleted successfully.",
-      "versionToggleFailed": "Failed to toggle catalog version status.",
-      "versionArchiveFailed": "Failed to archive catalog version.",
-      "versionUnarchiveFailed": "Failed to restore the archived catalog version.",
-      "versionDuplicateFailed": "Failed to copy catalog version.",
-      "versionDeleteFailed": "Failed to delete draft version.",
-      "versionSaveFailed": "Failed to create catalog version.",
-      "invalidMatchAttributes": "Match attributes must be a valid JSON object.",
-      "invalidComponentNumber": "Component fields must use valid non-negative numbers.",
-      "tier.multiple_unbounded": "Tiered pricing can only define one unbounded tier.",
-      "tier.unbounded_not_last": "The unbounded tier must be the final tier.",
-      "tier.not_increasing": "Tier upper bounds must increase strictly.",
-      "componentCreateSuccess": "Cost component created successfully.",
-      "componentUpdateSuccess": "Cost component updated successfully.",
-      "componentSaveFailed": "Failed to save cost component.",
-      "componentDeleteSuccess": "Cost component deleted successfully.",
-      "componentDeleteFailed": "Failed to delete cost component.",
-      "invalidPreviewNumber": "Preview fields must use non-negative integers.",
-      "previewFailed": "Failed to run cost preview."
-    },
-    "state": {
-      "draft": "Draft",
-      "active": "Active",
-      "enabled": "Enabled",
-      "disabled": "Disabled",
-      "frozen": "Frozen",
-      "archived": "Archived"
-    },
-    "actions": {
-      "viewDetail": "View detail",
-      "enableVersion": "Enable version",
-      "disableVersion": "Disable version",
-      "copyVersion": "Copy version",
-      "archiveVersion": "Archive version",
-      "unarchiveVersion": "Restore version",
-      "deleteDraftVersion": "Delete draft",
-      "showArchivedVersions": "Show archived ({count})",
-      "hideArchivedVersions": "Hide archived"
-    },
-    "templates": {
-      "title": "Built-in Templates",
-      "description": "Import maintained starter catalogs for common text models and token-image models.",
-      "loading": "Loading cost templates...",
-      "empty": "No built-in cost templates are available.",
-      "import": "Import",
-      "importing": "Importing...",
-      "catalogName": "Catalog name",
-      "version": "Version",
-      "effectiveFrom": "Effective from",
-      "source": "Source",
-      "supportedMeters": "Supported meters"
-    },
-    "catalogs": {
-      "title": "Cost Catalogs",
-      "description": "Catalogs define reusable cost policies for groups of models.",
-      "add": "New Catalog",
-      "duplicate": "Create Copy",
-      "editMeta": "Edit Catalog",
-      "openEditor": "Open Editor",
-      "openCurrent": "Continue Editing",
-      "copyName": "{name} Copy",
-      "loading": "Loading cost catalogs...",
-      "versionCount": "versions",
-      "latestVersion": "Latest version",
-      "latestPublishedAt": "Latest published",
-      "emptyDescription": "No description",
-      "table": {
-        "name": "Name",
-        "description": "Description",
-        "versions": "Versions",
-        "latestVersion": "Latest Version",
-        "latestPublishedAt": "Latest Published"
-      },
-      "modal": {
-        "titleAdd": "Create Cost Catalog",
-        "titleEdit": "Edit Cost Catalog",
-        "name": "Catalog Name",
-        "description": "Description"
-      }
-    },
-    "editor": {
-      "title": "Cost Catalog Editor",
-      "description": "Maintain catalog versions, cost components, and run previews from one workspace.",
-      "currentVersion": "Current version",
-      "emptyTitle": "No cost catalog selected",
-      "emptyDescription": "Open a catalog from the list first, or create/import one before editing."
-    },
-    "versions": {
-      "title": "Catalog Versions",
-      "add": "Publish Version",
-      "empty": "The selected cost catalog has no published versions yet.",
-      "hiddenArchivedOnly": "This catalog only has archived versions. Use the toggle above to inspect them.",
-      "publishedAt": "Published at",
-      "effectiveFrom": "Effective from",
-      "effectiveUntil": "Effective until",
-      "currency": "Currency",
-      "modal": {
-        "titleAdd": "Create Catalog Version",
-        "version": "Version",
-        "currency": "Currency",
-        "source": "Source",
-        "effectiveFrom": "Effective from",
-        "effectiveUntil": "Effective until",
-        "enabled": "Enabled",
-        "enabledDescription": "Disabled versions stay visible for audit but will not match new requests."
-      }
-    },
-    "versionDetail": {
-      "emptyTitle": "No version selected",
-      "emptyDescription": "Select a catalog version to inspect its component snapshot.",
-      "manualSource": "manual",
-      "loading": "Loading version details...",
-      "emptyComponents": "This version has no cost components yet.",
-      "componentsTitle": "Cost Components",
-      "componentsDescription": "Components are matched by meter key and rated by charge kind.",
-      "draftDescription": "Draft versions remain editable and can still be deleted.",
-      "activeDescription": "Active versions are used for request matching; if still unused, they remain editable.",
-      "frozenDescription": "Frozen versions are read-only because RequestRecords already reference them. Copy to a new draft to change pricing.",
-      "archivedDescription": "Archived versions are hidden by default and cannot be enabled or edited directly. Restore them to return to the frozen state.",
-      "addComponent": "Add Component",
-      "chargeKind": "Charge kind",
-      "unitPrice": "Unit price",
-      "flatFee": "Flat fee",
-      "matchAttributes": "Match attributes",
-      "hasMatchAttributes": "Configured",
-      "noDescription": "No description"
-    },
-    "componentEditor": {
-      "titleAdd": "Create Cost Component",
-      "titleEdit": "Edit Cost Component",
-      "meterKey": "Meter key",
-      "chargeKind": "Charge kind",
-      "priority": "Priority",
-      "description": "Description",
-      "unitPrice": "Unit price",
-      "flatFee": "Flat fee",
-      "unitPriceHintPerMillion": "Enter the price in {currency} per 1M tokens. Example: 3 means {currency} 3 / 1M tokens.",
-      "unitPriceHintPerUnit": "Enter the actual price per unit in {currency}. Decimals are allowed.",
-      "flatFeeHint": "Enter the actual fixed fee in {currency}. Decimals are allowed.",
-      "matchAttributes": "Match attributes JSON",
-      "matchAttributesPlaceholder": "Example: {\"spec_key\":\"1024x1024\"}",
-      "previewConfig": "Matching preview",
-      "previewConfigEmpty": "Leave match attributes empty to rate every ledger item for this meter.",
-      "meters": {
-        "inputText": "Text input tokens",
-        "outputText": "Text output tokens",
-        "inputImage": "Image input tokens",
-        "outputImage": "Image output tokens",
-        "cacheRead": "Cache read tokens",
-        "cacheWrite": "Cache write tokens",
-        "reasoning": "Reasoning tokens",
-        "requestCalls": "Request calls",
-        "custom": "Custom meter"
-      },
-      "chargeKinds": {
-        "perUnit": "Per unit",
-        "flat": "Flat fee",
-        "tieredPerUnit": "Tiered per unit",
-        "custom": "Custom charge kind"
-      },
-      "tiers": {
-        "title": "Tiered pricing",
-        "description": "Define ascending thresholds. Leave the last upper bound empty for the open-ended tier.",
-        "add": "Add tier",
-        "basis": "Tier basis",
-        "basisMeterQuantity": "Current meter quantity",
-        "basisTotalInputTokens": "Total input tokens",
-        "upTo": "Up to",
-        "upToValue": "Up to {value}",
-        "unitPrice": "Unit price",
-        "unitPriceHintPerMillion": "Tier prices are entered in {currency} per 1M tokens.",
-        "unitPriceHintPerUnit": "Tier prices are entered as actual per-unit prices in {currency}.",
-        "unbounded": "No upper bound",
-        "unboundedPlaceholder": "Leave empty for no upper bound",
-        "rowLabel": "Tier {index}"
-      }
-    },
-    "preview": {
-      "title": "Cost Preview",
-      "description": "Run the same normalization-to-ledger-to-rating pipeline used by the backend.",
-      "applySample": "Apply sample",
-      "run": "Run preview",
-      "running": "Running...",
-      "ledgerTitle": "Generated ledger",
-      "detailLinesTitle": "Rated detail lines",
-      "unmatchedTitle": "Unmatched ledger items",
-      "warningsTitle": "Warnings",
-      "fields": {
-        "totalInputTokens": "Total input tokens",
-        "totalOutputTokens": "Total output tokens",
-        "inputTextTokens": "Input text tokens",
-        "outputTextTokens": "Output text tokens",
-        "inputImageTokens": "Input image tokens",
-        "outputImageTokens": "Output image tokens",
-        "cacheReadTokens": "Cache read tokens",
-        "cacheWriteTokens": "Cache write tokens",
-        "reasoningTokens": "Reasoning tokens"
-      },
-      "result": {
-        "totalCost": "Total cost",
-        "currency": "Currency",
-        "detailLines": "Detail lines"
-      }
-    }
-  },
-  "pricePage": {
-    "title": "Price Management",
-    "description": "Configure billing plans and price rules for model access.",
-    "confirmDeletePlan": "Are you sure you want to delete billing plan '{name}'?",
-    "confirmDeleteRule": "Are you sure you want to delete this price rule?",
-    "alert": {
-      "planNameRequired": "Plan name is required.",
-      "planSaveSuccess": "Billing plan saved successfully.",
-      "planSaveFailed": "Failed to save billing plan: {error}",
-      "planDeleteSuccess": "Billing plan deleted successfully.",
-      "planDeleteFailed": "Failed to delete billing plan: {error}",
-      "selectPlanFirst": "Please select a billing plan first.",
-      "ruleSaveSuccess": "Price rule saved successfully.",
-      "ruleSaveFailed": "Failed to save price rule: {error}",
-      "ruleDeleteSuccess": "Price rule deleted successfully.",
-      "ruleDeleteFailed": "Failed to delete price rule: {error}"
-    },
-    "plans": {
-      "title": "Billing Plans",
-      "add": "Add Billing Plan",
-      "loading": "Loading billing plans...",
-      "table": {
-        "name": "Name",
-        "description": "Description",
-        "currency": "Currency",
-        "actions": "Actions"
-      },
-      "modal": {
-        "titleEdit": "Edit Billing Plan",
-        "titleAdd": "New Billing Plan",
-        "name": "Name",
-        "description": "Description",
-        "currency": "Currency"
-      }
-    },
-    "rules": {
-      "title": "Price Rules",
-      "add": "Add Price Rule",
-      "loading": "Loading price rules...",
-      "table": {
-        "description": "Description",
-        "enabled": "Enabled",
-        "usageType": "Usage Type",
-        "mediaType": "Media Type",
-        "price": "Price",
-        "effectiveFrom": "Effective From",
-        "actions": "Actions"
-      },
-      "modal": {
-        "titleEdit": "Edit Price Rule",
-        "titleAdd": "New Price Rule",
-        "description": "Description",
-        "enabled": "Enabled",
-        "usageType": "Usage Type",
-        "mediaType": "Media Type",
-        "mediaTypeDefault": "Default (Any)",
-        "price": "Price ($ / 1M tokens)",
-        "currency": "Currency",
-        "effectiveFrom": "Effective From",
-        "effectiveUntil": "Effective Until"
-      }
     }
   }
 }

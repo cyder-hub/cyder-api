@@ -102,7 +102,6 @@ pub struct UpdateModelRequest {
     pub real_model_name: Option<String>,
     pub model_kind: Option<ModelKind>,
     pub is_enabled: bool,
-    pub cost_catalog_id: Option<i64>,
 }
 
 async fn update_model(
@@ -124,7 +123,6 @@ async fn update_model(
                 model_name: request.model_name,
                 real_model_name: request.real_model_name,
                 is_enabled: request.is_enabled,
-                cost_catalog_id: request.cost_catalog_id,
             },
         )
         .await?;
@@ -502,7 +500,6 @@ mod tests {
                         "real_model_name": null,
                         "model_kind": "EMBEDDING",
                         "is_enabled": true,
-                        "cost_catalog_id": null
                     }),
                 ),
             )
@@ -621,7 +618,6 @@ mod tests {
                         "model_name": "configured-model-renamed",
                         "real_model_name": null,
                         "is_enabled": true,
-                        "cost_catalog_id": null
                     }),
                 ),
             )
@@ -675,7 +671,6 @@ mod tests {
                     model_name: None,
                     real_model_name: Some(None),
                     is_enabled: Some(false),
-                    cost_catalog_id: Some(None),
                 },
             )
             .await

@@ -21,7 +21,7 @@ use crate::{
         ResponseVisibility, ResponseVisibilityTracker, cancellation::ProxyCancellationContext,
         logging::RequestEvidenceContext, runtime::log_writer::finalize_cancelled_evidence_context,
     },
-    service::{app_state::AppState, cache::types::CacheCostCatalogVersion},
+    service::app_state::AppState,
 };
 
 pub(crate) const BODY_FRAME_CHANNEL_CAPACITY: usize = 1;
@@ -154,7 +154,6 @@ impl BodyCancellationFinalizer {
         context: Arc<TokioMutex<RequestEvidenceContext>>,
         url: String,
         status_code: StatusCode,
-        cost_catalog_version: Option<CacheCostCatalogVersion>,
         response_visibility: ResponseVisibilityTracker,
         worker_completed: oneshot::Receiver<()>,
     ) -> Self {
@@ -177,7 +176,6 @@ impl BodyCancellationFinalizer {
                         &context,
                         &url,
                         Some(status_code),
-                        cost_catalog_version.as_ref(),
                         &proxy_error,
                     )
                     .await;
@@ -234,7 +232,6 @@ impl GuardedBodyStream {
         evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
         url: String,
         status_code: axum::http::StatusCode,
-        cost_catalog_version: Option<CacheCostCatalogVersion>,
         response_visibility: ResponseVisibilityTracker,
         drop_reason: String,
         worker_completed: oneshot::Receiver<()>,
@@ -246,7 +243,6 @@ impl GuardedBodyStream {
             evidence_context.clone(),
             url,
             status_code,
-            cost_catalog_version,
             response_visibility.clone(),
             worker_completed,
         );

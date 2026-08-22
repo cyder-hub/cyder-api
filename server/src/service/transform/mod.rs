@@ -30,7 +30,7 @@ use diagnostics::{TransformDiagnosticFact as DiagnosticFact, record_captured_tra
 pub(crate) use diagnostics::{merge_transform_summaries, transform_failure};
 pub use facade::{
     ResponseApplicationOutcome, ResponseTransformValue, finalize_request_data,
-    transform_request_data, transform_result, transform_result_with_cost,
+    transform_request_data, transform_result, transform_result_with_usage,
 };
 pub(crate) use facade::{
     validate_final_generation_request, validate_final_generation_request_for_downstream,

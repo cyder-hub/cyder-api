@@ -5,7 +5,6 @@ use serde_json::Value;
 
 use super::session::{SessionContext, StreamTransformContext};
 use super::usage::UsageMergeStrategy;
-use crate::cost::UsageNormalization;
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::service::transform::adapter::{
     DecodedSourceStreamFrame, DownstreamAdapter, UpstreamAdapter, downstream_adapter_for,
@@ -22,6 +21,7 @@ use crate::service::transform::{
     TransformSemanticUnit, TransformSuccess,
 };
 use crate::utils::sse::SseEvent;
+use crate::utils::usage::UsageNormalization;
 use crate::utils::usage::{self, UsageInfo};
 
 pub struct StreamTransformer {
@@ -359,13 +359,6 @@ impl StreamTransformer {
 
     pub fn cached_usage_normalization(&self) -> Option<UsageNormalization> {
         self.session.usage_normalization_cache_clone()
-    }
-
-    pub fn usage_is_billable(&self) -> bool {
-        self.upstream_protocol != UpstreamProtocol::Gemini
-            || (!self.session.gemini_usage_observation_degraded()
-                && !self.session.gemini_source_observation_degraded()
-                && !self.session.gemini_source_failed())
     }
 
     pub fn parse_usage_normalization(&mut self) -> Option<UsageNormalization> {

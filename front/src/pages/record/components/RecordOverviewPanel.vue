@@ -59,12 +59,6 @@
       :empty-reason="usageFields ? undefined : t('recordPage.value.unavailable')"
       @copy="copyValue"
     />
-    <OverviewSection
-      :title="t('recordPage.detail.sections.cost')"
-      :fields="costFields"
-      :empty-reason="costFields ? undefined : t('recordPage.value.unavailable')"
-      @copy="copyValue"
-    />
   </div>
 
   <div v-else class="px-6 py-16 text-center text-sm text-gray-500">
@@ -87,7 +81,6 @@ import { copyText } from "@/utils/clipboard";
 import {
   formatDate,
   formatMilliseconds,
-  formatPrice,
 } from "../composables/recordFormat";
 
 interface DetailField {
@@ -489,36 +482,6 @@ const usageFields = computed<DetailField[] | null>(() => {
     {
       label: t("recordPage.detail.fields.totalTokens"),
       value: usage.total_tokens,
-      mono: true,
-    },
-  ];
-});
-
-const costFields = computed<DetailField[] | null>(() => {
-  const cost = props.record?.cost_summary;
-  if (!cost) return null;
-  return [
-    {
-      label: t("recordPage.detail.fields.estimatedCost"),
-      value: formatPrice(
-        cost.estimated_cost_nanos,
-        cost.estimated_cost_currency,
-      ),
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.currency"),
-      value: cost.estimated_cost_currency,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.catalogId"),
-      value: `#${cost.cost_catalog_id}`,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.catalogVersionId"),
-      value: `#${cost.cost_catalog_version_id}`,
       mono: true,
     },
   ];

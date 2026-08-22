@@ -15,9 +15,7 @@ export type ApiKeyRuntimeRejectionReason =
   | "concurrency"
   | "dailyRequests"
   | "dailyTokens"
-  | "monthlyTokens"
-  | "dailyBudget"
-  | "monthlyBudget";
+  | "monthlyTokens";
 
 export type ApiKeyRuntimeRejectionTone = "muted" | "warning" | "danger";
 

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::usage::UsageMergeStrategy;
-use crate::cost::UsageNormalization;
 use crate::schema::enum_def::UpstreamProtocol;
 use crate::service::transform::providers::{gemini, responses};
 use crate::service::transform::unified::{
@@ -16,6 +15,7 @@ use crate::service::transform::{
 };
 use crate::utils::sse::SseEvent;
 use crate::utils::usage::UsageInfo;
+use crate::utils::usage::UsageNormalization;
 
 const STREAM_DIAGNOSTIC_WINDOW: usize = 32;
 pub(in crate::service::transform) const MAX_STREAM_TOOL_ARGUMENT_BYTES: usize = 1024 * 1024;

@@ -19,10 +19,6 @@ diesel::table! {
         quota_daily_requests -> Nullable<BigInt>,
         quota_daily_tokens -> Nullable<BigInt>,
         quota_monthly_tokens -> Nullable<BigInt>,
-        budget_daily_nanos -> Nullable<BigInt>,
-        budget_daily_currency -> Nullable<Text>,
-        budget_monthly_nanos -> Nullable<BigInt>,
-        budget_monthly_currency -> Nullable<Text>,
         secret_ciphertext -> Nullable<Binary>,
         secret_nonce -> Nullable<Binary>,
         secret_format_version -> Nullable<Integer>,
@@ -55,18 +51,16 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{BigInt, Text, Nullable};
+    use diesel::sql_types::{BigInt, Nullable};
 
-    api_key_rollup_daily (api_key_id, day_bucket, currency) {
+    api_key_rollup_daily (api_key_id, day_bucket) {
         api_key_id -> BigInt,
         day_bucket -> BigInt,
-        currency -> Text,
         request_count -> BigInt,
         total_input_tokens -> BigInt,
         total_output_tokens -> BigInt,
         total_reasoning_tokens -> BigInt,
         total_tokens -> BigInt,
-        billed_amount_nanos -> BigInt,
         last_request_at -> Nullable<BigInt>,
         created_at -> BigInt,
         updated_at -> BigInt,
@@ -74,68 +68,17 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{BigInt, Text, Nullable};
+    use diesel::sql_types::{BigInt, Nullable};
 
-    api_key_rollup_monthly (api_key_id, month_bucket, currency) {
+    api_key_rollup_monthly (api_key_id, month_bucket) {
         api_key_id -> BigInt,
         month_bucket -> BigInt,
-        currency -> Text,
         request_count -> BigInt,
         total_input_tokens -> BigInt,
         total_output_tokens -> BigInt,
         total_reasoning_tokens -> BigInt,
         total_tokens -> BigInt,
-        billed_amount_nanos -> BigInt,
         last_request_at -> Nullable<BigInt>,
-        created_at -> BigInt,
-        updated_at -> BigInt,
-    }
-}
-
-diesel::table! {
-    cost_catalogs (id) {
-        id -> BigInt,
-        name -> Text,
-        description -> Nullable<Text>,
-        created_at -> BigInt,
-        updated_at -> BigInt,
-        deleted_at -> Nullable<BigInt>,
-    }
-}
-
-diesel::table! {
-    use diesel::sql_types::{BigInt, Bool, Text, Nullable};
-
-    cost_catalog_versions (id) {
-        id -> BigInt,
-        catalog_id -> BigInt,
-        version -> Text,
-        currency -> Text,
-        source -> Nullable<Text>,
-        effective_from -> BigInt,
-        effective_until -> Nullable<BigInt>,
-        first_used_at -> Nullable<BigInt>,
-        is_archived -> Bool,
-        is_enabled -> Bool,
-        created_at -> BigInt,
-        updated_at -> BigInt,
-    }
-}
-
-diesel::table! {
-    use diesel::sql_types::{Integer, BigInt, Text, Nullable};
-
-    cost_components (id) {
-        id -> BigInt,
-        catalog_version_id -> BigInt,
-        meter_key -> Text,
-        charge_kind -> Text,
-        unit_price_nanos -> Nullable<BigInt>,
-        flat_fee_nanos -> Nullable<BigInt>,
-        tier_config_json -> Nullable<Text>,
-        match_attributes_json -> Nullable<Text>,
-        priority -> Integer,
-        description -> Nullable<Text>,
         created_at -> BigInt,
         updated_at -> BigInt,
     }
@@ -213,7 +156,6 @@ diesel::table! {
     model (id) {
         id -> BigInt,
         provider_id -> BigInt,
-        cost_catalog_id -> Nullable<BigInt>,
         model_name -> Text,
         real_model_name -> Nullable<Text>,
         model_kind -> ModelKindMapping,
@@ -409,7 +351,6 @@ diesel::table! {
         dimension -> Nullable<Text>,
         limit_value -> Nullable<BigInt>,
         observed_value -> Nullable<BigInt>,
-        currency -> Nullable<Text>,
         retry_after_ms -> Nullable<BigInt>,
         failure_kind -> Nullable<Text>,
     }
@@ -650,11 +591,6 @@ diesel::table! {
         cache_write_tokens -> Nullable<BigInt>,
         reasoning_tokens -> Nullable<BigInt>,
         total_tokens -> Nullable<BigInt>,
-        estimated_cost_nanos -> Nullable<BigInt>,
-        estimated_cost_currency -> Nullable<Text>,
-        cost_catalog_id -> Nullable<BigInt>,
-        cost_catalog_version_id -> Nullable<BigInt>,
-        cost_snapshot_json -> Nullable<Text>,
     }
 }
 
@@ -700,20 +636,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{BigInt, Text};
-
-    metric_cost_rollup_minute (bucket_start_ms, scope_type, scope_id, currency) {
-        bucket_start_ms -> BigInt,
-        scope_type -> Text,
-        scope_id -> Text,
-        currency -> Text,
-        amount_nanos -> BigInt,
-        created_at -> BigInt,
-        updated_at -> BigInt,
-    }
-}
-
-diesel::table! {
     use crate::schema::enum_def::RequestPatchOperationMapping;
     use crate::schema::enum_def::RequestPatchPlacementMapping;
     use diesel::sql_types::{BigInt, Bool, Nullable, Text};
@@ -737,9 +659,6 @@ diesel::joinable!(api_key_acl_rule -> model (model_id));
 diesel::joinable!(api_key_acl_rule -> provider (provider_id));
 diesel::joinable!(api_key_rollup_daily -> api_key (api_key_id));
 diesel::joinable!(api_key_rollup_monthly -> api_key (api_key_id));
-diesel::joinable!(cost_catalog_versions -> cost_catalogs (catalog_id));
-diesel::joinable!(cost_components -> cost_catalog_versions (catalog_version_id));
-diesel::joinable!(model -> cost_catalogs (cost_catalog_id));
 diesel::joinable!(model -> provider (provider_id));
 diesel::joinable!(model_source_binding -> model (model_id));
 diesel::joinable!(model_source_binding -> upstream_source (source_id));
@@ -769,13 +688,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     api_key_acl_rule,
     api_key_rollup_daily,
     api_key_rollup_monthly,
-    cost_catalogs,
-    cost_catalog_versions,
-    cost_components,
     manager_auth_instance,
     manager_credential,
     manager_totp_recovery_code,
-    metric_cost_rollup_minute,
     metric_http_status_rollup_minute,
     metric_ingested_request_record,
     metric_request_rollup_minute,

@@ -9,7 +9,6 @@ import StatsStrip from "@/components/StatsStrip.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatTimestamp } from "@/utils/datetime";
-import { formatPriceFromNanos } from "@/utils/money";
 import { formatNumberValue } from "@/utils/number";
 import { buildRuntimeStateBackendRows } from "@/utils/runtimeBackend";
 import type {
@@ -277,10 +276,6 @@ function formatCount(value: number | null | undefined) {
 
 function formatDateTime(value: number | null | undefined) {
   return formatTimestamp(value, locale.value) || "-";
-}
-
-function formatCost(nanos: number, currency: string) {
-  return formatPriceFromNanos(nanos, currency, "-", locale.value);
 }
 
 function runtimeLevelLabel(level: ProviderRuntimeLevel) {
@@ -556,7 +551,6 @@ onMounted(() => {
         <ProviderRuntimeTable
           :items="items"
           :format-count="formatCount"
-          :format-cost="formatCost"
           :format-date-time="formatDateTime"
           :format-latency-coverage="formatLatencyCoverage"
           :format-percentage="formatPercentage"
@@ -568,7 +562,6 @@ onMounted(() => {
         <ProviderRuntimeCards
           :items="items"
           :build-primary-metrics="buildPrimaryMetrics"
-          :format-cost="formatCost"
           :format-date-time="formatDateTime"
           :runtime-badge-class="runtimeBadgeClass"
           :runtime-level-label="runtimeLevelLabel"

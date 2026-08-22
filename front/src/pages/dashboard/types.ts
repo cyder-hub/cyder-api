@@ -62,6 +62,5 @@ export type DashboardFormatLatencyCoverage = (
   sampleCount: number | null | undefined,
 ) => string;
 export type DashboardFormatDateTime = (value: number | null | undefined) => string;
-export type DashboardFormatCostEntries = (costMap: Record<string, number>) => string[];
 export type DashboardRuntimeLevelClass = (level: ProviderRuntimeLevel) => string;
 export type DashboardRuntimeLevelLabel = (level: ProviderRuntimeLevel) => string;

@@ -8,7 +8,6 @@ pub(super) enum CacheKey<'a> {
     ModelById(i64),
     ModelByName(&'a str, &'a str),
     ProviderApiKeys(i64),
-    CostCatalogVersion(i64),
 }
 
 impl<'a> CacheKey<'a> {
@@ -25,7 +24,6 @@ impl<'a> CacheKey<'a> {
             CacheKey::ProviderApiKeys(provider_id) => {
                 format_compact!("provider_keys:{}", provider_id)
             }
-            CacheKey::CostCatalogVersion(id) => format_compact!("cost_catalog_version:id:{}", id),
         }
     }
 }

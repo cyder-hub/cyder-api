@@ -95,7 +95,6 @@ export interface ModelDetailModel {
   model_name: string;
   real_model_name: string | null;
   model_kind: ModelKind;
-  cost_catalog_id: number | null;
   source_selection_mode: ModelSourceSelectionMode | string;
   deleted_at: number | null;
   is_enabled: boolean;
@@ -117,6 +116,5 @@ export interface ModelPayload {
   real_model_name?: string | null;
   model_kind?: ModelKind;
   is_enabled: boolean;
-  cost_catalog_id?: number | null;
   source_config?: ModelSourceConfigPayload;
 }

@@ -84,7 +84,6 @@ db_object_no_default! {
         pub(crate) dimension: Option<String>,
         pub(crate) limit_value: Option<i64>,
         pub(crate) observed_value: Option<i64>,
-        pub(crate) currency: Option<String>,
         pub(crate) retry_after_ms: Option<i64>,
         pub(crate) failure_kind: Option<String>,
     }
@@ -280,7 +279,6 @@ db_object_no_default! {
         pub(crate) dimension: Option<String>,
         pub(crate) limit_value: Option<i64>,
         pub(crate) observed_value: Option<i64>,
-        pub(crate) currency: Option<String>,
         pub(crate) retry_after_ms: Option<i64>,
         pub(crate) failure_kind: Option<String>,
     }
@@ -538,7 +536,6 @@ fn map_detail(
                 dimension: None,
                 limit_value: None,
                 observed_value: None,
-                currency: None,
                 retry_after_ms: None,
                 failure_kind: None,
             })
@@ -550,7 +547,6 @@ fn map_detail(
                 dimension: Some(detail.dimension.as_str().to_string()),
                 limit_value: Some(detail.limit),
                 observed_value: Some(detail.observed),
-                currency: detail.currency.clone(),
                 retry_after_ms: detail.retry_after_ms,
                 failure_kind: None,
             })
@@ -562,7 +558,6 @@ fn map_detail(
                 dimension: None,
                 limit_value: None,
                 observed_value: None,
-                currency: None,
                 retry_after_ms: None,
                 failure_kind: Some(detail.failure.as_str().to_string()),
             })
@@ -1094,7 +1089,6 @@ fn reconstruct_governance(
             if row.dimension.is_none()
                 && row.limit_value.is_none()
                 && row.observed_value.is_none()
-                && row.currency.is_none()
                 && row.retry_after_ms.is_none()
                 && row.failure_kind.is_none() =>
         {
@@ -1105,7 +1099,6 @@ fn reconstruct_governance(
                 dimension: parse_governance_dimension(&required(row.dimension)?)?,
                 limit: required(row.limit_value)?,
                 observed: required(row.observed_value)?,
-                currency: row.currency,
                 retry_after_ms: row.retry_after_ms,
             },
         )),
@@ -1113,7 +1106,6 @@ fn reconstruct_governance(
             if row.dimension.is_none()
                 && row.limit_value.is_none()
                 && row.observed_value.is_none()
-                && row.currency.is_none()
                 && row.retry_after_ms.is_none() =>
         {
             Ok(DiagnosticDetailV2::GovernanceFailed(
@@ -1435,8 +1427,6 @@ parse_enum!(parse_governance_dimension, GovernanceDimensionV1, {
     "DAILY_REQUESTS" => GovernanceDimensionV1::DailyRequests,
     "DAILY_TOKENS" => GovernanceDimensionV1::DailyTokens,
     "MONTHLY_TOKENS" => GovernanceDimensionV1::MonthlyTokens,
-    "DAILY_BUDGET" => GovernanceDimensionV1::DailyBudget,
-    "MONTHLY_BUDGET" => GovernanceDimensionV1::MonthlyBudget,
 });
 parse_enum!(parse_governance_failure, GovernanceFailureKindV1, {
     "RUNTIME_STATE_UNAVAILABLE" => GovernanceFailureKindV1::RuntimeStateUnavailable,

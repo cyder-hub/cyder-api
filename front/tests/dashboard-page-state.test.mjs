@@ -45,42 +45,29 @@ function buildOperationsSection(overrides = {}) {
           last_error_summary: "recently degraded",
         },
       ],
-      top_cost_providers: [
-        {
-          provider_id: 9,
-          provider_key: "costly",
-          provider_name: "Costly",
-          request_count: 10,
-          success_rate: 0.8,
-          avg_total_latency_ms: 1200,
-          total_cost: { USD: 4560000000 },
-        },
-      ],
       ...overrides.operational_signals,
     },
     top_providers: overrides.top_providers || [
       {
         provider_id: 9,
-        provider_key: "costly",
-        provider_name: "Costly",
+        provider_key: "primary",
+        provider_name: "Primary",
         request_count: 10,
         success_count: 8,
         error_count: 2,
         success_rate: 0.8,
-        total_cost: { USD: 4560000000 },
         avg_total_latency_ms: 1200,
       },
     ],
     top_models: overrides.top_models || [
       {
         provider_id: 9,
-        provider_key: "costly",
+        provider_key: "primary",
         model_id: 7,
         model_name: "gpt-test",
         real_model_name: null,
         request_count: 10,
         total_tokens: 3000,
-        total_cost: { USD: 2000000000 },
       },
     ],
   };
@@ -102,7 +89,6 @@ function buildDashboardResponse(overrides = {}) {
       request_count: 42,
       success_count: 40,
       error_count: 2,
-      total_cost: { USD: 1230000000 },
       active_provider_count: 3,
       active_model_count: 7,
       active_api_key_count: 2,
@@ -145,7 +131,6 @@ test("dashboard page state loads all sections and derives operational state", as
     "memory",
   );
   assert.equal(state.operationsSection.value.top_providers.length, 1);
-  assert.equal(operations.showCostHotspots.value, true);
   assert.deepEqual(
     operations.degradedProviders.value.map((item) => [item.provider_id, item.runtime_level]),
     [
@@ -218,7 +203,6 @@ test("dashboard page state preserves stable empty sections without errors", asyn
     state.operationsSection.value.operational_signals.top_error_providers,
     [],
   );
-  assert.equal(operations.showCostHotspots.value, false);
   assert.deepEqual(operations.degradedProviders.value, []);
 });
 
@@ -233,15 +217,12 @@ test("dashboard page state degrades the failed snapshot as a unit", async () => 
   });
 
   await state.fetchDashboard();
-  const operations = useDashboardOperations(state.operationsSection);
-
   assert.equal(state.kpiError.value, "dashboard failed");
   assert.equal(state.operationsError.value, "dashboard failed");
   assert.equal(state.resourcesError.value, "dashboard failed");
   assert.equal(state.kpiSection.value.today.request_count, 0);
   assert.equal(state.resourcesSection.value.overview.provider_count, 0);
   assert.equal(state.operationsSection.value.top_models.length, 0);
-  assert.equal(operations.showCostHotspots.value, false);
 });
 
 test("dashboard page state clears stale snapshot errors after a successful refresh", async () => {
@@ -256,8 +237,6 @@ test("dashboard page state clears stale snapshot errors after a successful refre
         return buildDashboardResponse({
           operational_signals: {
             degraded_providers: [],
-            top_cost_providers: [],
-            top_cost_models: [],
           },
           top_providers: [],
           top_models: [],
@@ -275,6 +254,5 @@ test("dashboard page state clears stale snapshot errors after a successful refre
 
   assert.equal(state.operationsError.value, null);
   assert.equal(state.operationsSection.value.top_providers.length, 0);
-  assert.equal(operations.showCostHotspots.value, false);
   assert.deepEqual(operations.degradedProviders.value, []);
 });

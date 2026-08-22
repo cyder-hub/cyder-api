@@ -1,5 +1,4 @@
 import { formatTimestamp } from "../../../utils/datetime.ts";
-import { formatPriceFromNanos } from "../../../utils/money.ts";
 
 export const emptyValue = "/";
 export const invalidValue = "—";
@@ -35,11 +34,6 @@ export const formatMilliseconds = (value: number | null | undefined) => {
   if (value == null) return emptyValue;
   return Number.isFinite(value) && value >= 0 ? `${value} ms` : invalidValue;
 };
-
-export const formatPrice = (
-  nanos: number | null | undefined,
-  currency: string | null | undefined,
-) => formatPriceFromNanos(nanos ?? null, currency ?? null, emptyValue);
 
 export const getStatusBadgeVariant = (status: string | null | undefined) => {
   switch (status) {

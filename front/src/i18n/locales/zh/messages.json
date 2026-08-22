@@ -74,15 +74,13 @@
       "successRate": "今日成功率",
       "totalTokens": "今日总 Tokens",
       "inputTokens": "输入",
-      "totalCost": "今日总成本",
       "avgLatency": "平均总耗时",
       "firstResponseBody": "平均首个响应 Body",
       "ttft": "平均首 Token 耗时",
       "latencyTooltip": "平均值基于已观测样本；下方显示样本数。",
       "runtimeIssues": "运行异常渠道",
       "runtimeWindow": "统计窗口",
-      "windowToday": "统计口径：今日",
-      "multiCurrencyHint": "支持多币种并列展示"
+      "windowToday": "统计口径：今日"
     },
     "resources": {
       "providers": "渠道",
@@ -128,11 +126,8 @@
     },
     "operationsGroups": {
       "degraded": "观测到劣化的渠道",
-      "topErrors": "最近错误最多",
-      "costHotspots": "成本热点",
-      "costProviders": "高成本渠道",
-      "costModels": "高成本模型"
-    },
+      "topErrors": "最近错误最多"
+   },
     "metrics": {
       "requests": "请求",
       "successRate": "成功率",
@@ -143,9 +138,6 @@
     "empty": {
       "noDegradedProviders": "当前没有观测到劣化的渠道。",
       "noErrors": "当前没有错误热点渠道。",
-      "noCostHotspots": "当前没有明显的成本热点。",
-      "noCostProviders": "当前没有高成本渠道。",
-      "noCostModels": "当前没有高成本模型。",
       "noTopProviders": "暂无渠道排行数据。",
       "noTopModels": "暂无模型排行数据。",
       "noLatency": "暂无"
@@ -162,8 +154,7 @@
       "promptTokens": "今日Prompt Tokens",
       "completionTokens": "今日Completion Tokens",
       "reasoningTokens": "今日Reasoning Tokens",
-      "totalTokens": "今日Total Tokens",
-      "totalCost": "今日总费用"
+      "totalTokens": "今日Total Tokens"
     },
     "usageStats": {
       "title": "使用情况统计",
@@ -214,7 +205,6 @@
         "total_reasoning_tokens": "推理 Tokens",
         "total_tokens": "总 Tokens",
         "request_count": "请求数",
-        "total_cost": "总费用",
         "success_rate": "成功率",
         "avg_latency": "平均总耗时",
         "avg_time_to_first_response_body": "平均首个响应 Body 耗时",
@@ -240,7 +230,6 @@
     "providerRuntime": "渠道 Runtime",
     "apiKey": "API密钥",
     "accessControlPolicy": "访问控制",
-    "cost": "成本",
     "security": "安全",
     "sections": {
       "operations": "运行",
@@ -307,7 +296,6 @@
       "errors": "错误",
       "models": "模型",
       "keys": "Key",
-      "cost": "成本",
       "lastRequest": "最近请求",
       "lastSuccess": "最近成功",
       "lastError": "最近错误",
@@ -325,7 +313,6 @@
     "detail": {
       "statusCode": "状态码",
       "noStatusCode": "暂无状态码分布",
-      "noCost": "暂无成本记录",
       "noError": "暂无错误摘要"
     },
     "backendStatus": {
@@ -385,8 +372,6 @@
       "durationMaxLabel": "最大总耗时",
       "tokensMinLabel": "最小总 Tokens",
       "tokensMaxLabel": "最大总 Tokens",
-      "costMinLabel": "最小预估成本",
-      "costMaxLabel": "最大预估成本",
       "helpText": "筛选条件采用精确值或固定类型；应用后会开启新的 keyset 游标链。",
       "applyButton": "应用筛选",
       "resetButton": "重置",
@@ -401,10 +386,9 @@
       "provider": "渠道",
       "operation": "操作类型",
       "outcome": "结果",
-      "usage": "用量 / 成本",
+      "usage": "用量",
       "tokens": "Tokens",
       "duration": "总耗时",
-      "cost": "费用",
       "time": "时间",
       "details": "操作",
       "noRecordsMatch": "未找到符合条件的记录。",
@@ -471,7 +455,6 @@
         "dimension": "治理维度",
         "limit": "限制",
         "observed": "观测值",
-        "currency": "币种",
         "retryAfterMs": "建议重试时间",
         "strategy": "选择策略",
         "providerKeyId": "Provider Key ID",
@@ -594,8 +577,6 @@
         "DAILY_REQUESTS": "每日请求数",
         "DAILY_TOKENS": "每日 Tokens",
         "MONTHLY_TOKENS": "每月 Tokens",
-        "DAILY_BUDGET": "每日预算",
-        "MONTHLY_BUDGET": "每月预算",
         "RUNTIME_STATE_UNAVAILABLE": "运行时状态不可用",
         "QUEUE": "队列",
         "RANDOM": "随机",
@@ -1075,8 +1056,7 @@
         "upstream": "上游",
         "outcome": "结果",
         "timing": "耗时",
-        "usage": "用量摘要",
-        "cost": "成本摘要"
+        "usage": "用量摘要"
       },
       "fields": {
         "requestId": "网关请求 ID",
@@ -1131,12 +1111,8 @@
         "cacheReadTokens": "缓存读取 Tokens",
         "cacheWriteTokens": "缓存写入 Tokens",
         "reasoningTokens": "推理 Tokens",
-        "totalTokens": "Tokens 总数",
-        "estimatedCost": "预估成本",
-        "currency": "币种",
-        "catalogId": "成本目录 ID",
-        "catalogVersionId": "成本目录版本 ID"
-      }
+        "totalTokens": "Tokens 总数"
+     }
     }
   },
   "ui": {
@@ -1681,18 +1657,14 @@
       "currentConcurrency": "当前并发",
       "quotaDailyRequests": "每日请求配额",
       "quotaDailyTokens": "每日 Token 配额",
-      "quotaMonthlyTokens": "每月 Token 配额",
-      "budgetDaily": "每日预算",
-      "budgetMonthly": "每月预算"
-    },
+      "quotaMonthlyTokens": "每月 Token 配额"
+   },
     "runtime": {
       "currentConcurrency": "当前并发",
       "currentMinuteRequests": "当前分钟请求数",
       "dailyRequests": "当日请求数",
       "dailyTokens": "当日 Token 数",
       "monthlyTokens": "当月 Token 数",
-      "dailyBudgetUsage": "当日预算消耗",
-      "monthlyBudgetUsage": "当月预算消耗",
       "runtimeRejectionReason": "运行时拒绝原因"
     },
     "runtimeRejection": {
@@ -1703,14 +1675,8 @@
       "concurrency": "已达到并发上限",
       "dailyRequests": "已达到每日请求配额",
       "dailyTokens": "已达到每日 Token 配额",
-      "monthlyTokens": "已达到每月 Token 配额",
-      "dailyBudget": "已达到每日预算",
-      "monthlyBudget": "已达到每月预算"
-    },
-    "currencyUnit": {
-      "cny": "元",
-      "usd": "美元"
-    },
+      "monthlyTokens": "已达到每月 Token 配额"
+   },
     "rule": {
       "enabled": "已启用",
       "disabled": "已停用",
@@ -1751,7 +1717,7 @@
       "identity": "身份与生命周期",
       "identityDescription": "定义这个 Key 的名称、启停状态和过期时间。",
       "governance": "治理限制",
-      "governanceDescription": "可选配置限速、并发、配额和预算；留空代表不限。",
+      "governanceDescription": "可选配置限速、并发与配额；留空表示不限制。",
       "acl": "ACL 规则",
       "aclDescription": "规则按优先级匹配；未命中任何规则时，回退到默认动作。"
     },
@@ -1773,27 +1739,13 @@
     "labelQuotaDailyRequests": "每日请求配额",
     "labelQuotaDailyTokens": "每日 Token 配额",
     "labelQuotaMonthlyTokens": "每月 Token 配额",
-    "labelBudgetDaily": "每日预算",
-    "labelBudgetMonthly": "每月预算",
-    "labelBudgetAmount": "金额",
-    "labelBudgetCurrency": "币种",
-    "budgetMajorUnitHint": "预算金额按主货币单位填写。CNY 按元填写，USD 按美元填写。",
-    "placeholderBudgetAmount": "例如 25.5",
-    "placeholderCurrency": "选择币种",
     "clearQuota": "清空配额",
-    "clearBudget": "清空预算",
     "groups": {
       "throughputTitle": "吞吐限制",
       "throughputDescription": "控制每分钟请求速率和同时处理的并发数。",
       "quotaTitle": "请求与 Token 配额",
-      "quotaDescription": "用于限制每日请求量、每日 Token 和每月 Token 消耗。",
-      "budgetTitle": "预算限制",
-      "budgetDescription": "预算会按元或美元展示与录入，避免直接编辑 nanos 原值。"
-    },
-    "currency": {
-      "CNY": "人民币（元）",
-      "USD": "美元"
-    },
+      "quotaDescription": "用于限制每日请求量、每日 Token 和每月 Token 消耗。"
+   },
     "addRule": "添加规则",
     "noRules": "当前还没有 ACL 规则。",
     "ruleTitle": "规则 {index}",
@@ -1812,8 +1764,6 @@
     "alert": {
       "nameRequired": "名称 不能为空。",
       "invalidNumber": "一个或多个数值治理字段格式无效。",
-      "invalidBudgetAmount": "{label} 金额格式无效。",
-      "budgetCurrencyRequired": "{label} 需要先选择币种。",
       "rulePriorityRequired": "规则 {index} 需要填写数字优先级。",
       "ruleProviderRequired": "规则 {index} 需要选择渠道。",
       "ruleModelRequired": "规则 {index} 需要选择模型。",
@@ -2115,7 +2065,7 @@
       "unknown": "未知渠道",
       "enabled": "启用",
       "disabled": "停用",
-      "description": "这个模型属于上方渠道。这里统一管理模型基础字段、Source 配置、成本和 Source 绑定的请求改写。"
+      "description": "此模型属于上方渠道，可在此管理基础字段、Source Config 与绑定 Source 的请求改写。"
     },
     "labelModelName": "模型名称",
     "labelRealModelName": "真实模型名称",
@@ -2131,327 +2081,6 @@
       "saveFailed": "保存模型失败: {error}",
       "createSuccess": "模型创建成功。",
       "createFailed": "创建模型失败：{error}"
-    },
-    "priceSection": {
-      "title": "成本目录",
-      "labelCatalog": "成本目录",
-      "placeholderCatalog": "选择一个成本目录",
-      "noCatalog": "无 (未绑定目录)",
-      "unboundHint": "当前模型未绑定成本目录。请求仍可正常处理，但不会生成成本快照。",
-      "versionTitle": "已发布版本",
-      "version": "版本号",
-      "enabled": "启用",
-      "effectiveFrom": "生效开始",
-      "effectiveUntil": "生效结束"
-    }
-  },
-  "costPage": {
-    "title": "成本管理",
-    "confirmDeleteCatalog": "确定删除成本目录“{name}”吗？",
-    "confirmDeleteCatalogDescription": "后端只有在该目录不再包含任何版本时才允许删除。",
-    "confirmEnableVersion": "确定启用目录版本“{version}”吗？",
-    "confirmEnableVersionDescription": "这是危险操作。启用后，同一目录下其他已启用版本会被同时停用。",
-    "confirmDisableVersion": "确定停用目录版本“{version}”吗？",
-    "confirmDisableVersionDescription": "这是危险操作。停用后，新请求将不再匹配该目录版本。",
-    "confirmArchiveVersion": "确定归档目录版本“{version}”吗？",
-    "confirmArchiveVersionDescription": "归档后该版本将默认从主列表隐藏，且不能直接启用或编辑。",
-    "confirmUnarchiveVersion": "确定取消归档目录版本“{version}”吗？",
-    "confirmUnarchiveVersionDescription": "取消归档后，该版本会恢复为冻结状态并重新显示在主列表中。",
-    "confirmDeleteVersion": "确定删除草稿版本“{version}”吗？",
-    "confirmDeleteVersionDescription": "只有未启用且未冻结的草稿版本允许删除，删除后不能恢复。",
-    "confirmDeleteComponent": "确定删除组件“{meter}”吗？",
-    "confirmDeleteComponentDescription": "删除后会立即从当前目录版本中移除该计费组件。",
-    "alert": {
-      "loadFailed": "加载成本目录失败。",
-      "templateImportSuccess": "成本模板已导入到“{name}”。",
-      "templateImportFailed": "导入成本模板失败。",
-      "catalogNameRequired": "成本目录名称不能为空。",
-      "catalogCreateSuccess": "成本目录创建成功。",
-      "catalogUpdateSuccess": "成本目录更新成功。",
-      "catalogDuplicateSuccess": "副本方案创建成功。",
-      "catalogSaveFailed": "保存成本目录失败。",
-      "catalogDuplicateFailed": "创建副本方案失败。",
-      "catalogDeleteSuccess": "成本目录删除成功。",
-      "catalogDeleteFailed": "删除成本目录失败。",
-      "selectCatalogFirst": "请先选择一个成本目录。",
-      "selectVersionFirst": "请先选择一个目录版本。",
-      "versionNameRequired": "版本号不能为空。",
-      "versionCurrencyRequired": "币种不能为空。",
-      "versionEffectiveFromRequired": "生效开始时间不能为空。",
-      "invalidDateTime": "请输入有效的日期时间。",
-      "invalidEffectiveRange": "失效时间必须晚于生效开始时间。",
-      "versionCreateSuccess": "目录版本创建成功。",
-      "versionDuplicateSuccess": "已将目录版本“{version}”复制为新的草稿。",
-      "versionEnableSuccess": "目录版本已启用。",
-      "versionDisableSuccess": "目录版本已停用。",
-      "versionArchiveSuccess": "目录版本已归档。",
-      "versionUnarchiveSuccess": "目录版本已恢复为冻结状态。",
-      "versionDeleteSuccess": "草稿版本已删除。",
-      "versionToggleFailed": "切换目录版本启用状态失败。",
-      "versionArchiveFailed": "归档目录版本失败。",
-      "versionUnarchiveFailed": "取消归档目录版本失败。",
-      "versionDuplicateFailed": "复制目录版本失败。",
-      "versionDeleteFailed": "删除草稿版本失败。",
-      "versionSaveFailed": "创建目录版本失败。",
-      "invalidMatchAttributes": "匹配属性必须是合法的 JSON 对象。",
-      "invalidComponentNumber": "组件字段必须使用合法的非负数字。",
-      "tier.multiple_unbounded": "阶梯价格只能包含一个无限上界阶梯。",
-      "tier.unbounded_not_last": "无限上界阶梯必须放在最后一行。",
-      "tier.not_increasing": "阶梯上界必须严格递增。",
-      "componentCreateSuccess": "计费组件创建成功。",
-      "componentUpdateSuccess": "计费组件更新成功。",
-      "componentSaveFailed": "保存计费组件失败。",
-      "componentDeleteSuccess": "计费组件删除成功。",
-      "componentDeleteFailed": "删除计费组件失败。",
-      "invalidPreviewNumber": "试算字段必须使用非负整数。",
-      "previewFailed": "成本试算失败。"
-    },
-    "state": {
-      "draft": "草稿",
-      "active": "生效中",
-      "enabled": "已启用",
-      "disabled": "未启用",
-      "frozen": "已冻结",
-      "archived": "已归档"
-    },
-    "actions": {
-      "viewDetail": "查看详情",
-      "enableVersion": "启用版本",
-      "disableVersion": "停用版本",
-      "copyVersion": "复制版本",
-      "archiveVersion": "归档版本",
-      "unarchiveVersion": "取消归档",
-      "deleteDraftVersion": "删除草稿",
-      "showArchivedVersions": "查看归档版本 ({count})",
-      "hideArchivedVersions": "隐藏归档版本"
-    },
-    "templates": {
-      "title": "内置模板",
-      "description": "直接导入常见文本模型和 token 型生图模型的成本目录初始配置。",
-      "loading": "正在加载成本模板...",
-      "empty": "当前没有可用的内置成本模板。",
-      "import": "一键导入",
-      "importing": "导入中...",
-      "catalogName": "目录名称",
-      "version": "版本号",
-      "effectiveFrom": "生效开始",
-      "source": "来源",
-      "supportedMeters": "已覆盖 Meter"
-    },
-    "catalogs": {
-      "title": "成本目录",
-      "description": "目录用于承载一组可复用的成本策略，供模型绑定与请求计费复用。",
-      "add": "新建目录",
-      "duplicate": "创建副本",
-      "editMeta": "编辑目录",
-      "openEditor": "进入编辑",
-      "openCurrent": "继续编辑",
-      "copyName": "{name} 副本",
-      "loading": "正在加载成本目录...",
-      "versionCount": "个版本",
-      "latestVersion": "最新版本",
-      "latestPublishedAt": "最近发布时间",
-      "emptyDescription": "暂无描述",
-      "table": {
-        "name": "名称",
-        "description": "描述",
-        "versions": "版本数",
-        "latestVersion": "最新版本",
-        "latestPublishedAt": "最近发布时间"
-      },
-      "modal": {
-        "titleAdd": "新建成本目录",
-        "titleEdit": "编辑成本目录",
-        "name": "目录名称",
-        "description": "描述"
-      }
-    },
-    "editor": {
-      "title": "成本方案编辑",
-      "description": "在这里维护目录版本、计费组件，并直接进行成本试算。",
-      "currentVersion": "当前版本",
-      "emptyTitle": "尚未选择成本目录",
-      "emptyDescription": "请先从列表中打开一个目录，或新建/导入一个方案后再进入编辑。"
-    },
-    "versions": {
-      "title": "目录版本",
-      "add": "发布版本",
-      "empty": "当前选中的成本目录还没有已发布版本。",
-      "hiddenArchivedOnly": "当前目录只有已归档版本，点击上方按钮可查看。",
-      "publishedAt": "发布时间",
-      "effectiveFrom": "生效开始",
-      "effectiveUntil": "生效结束",
-      "currency": "币种",
-      "modal": {
-        "titleAdd": "新建目录版本",
-        "version": "版本号",
-        "currency": "币种",
-        "source": "来源",
-        "effectiveFrom": "生效开始",
-        "effectiveUntil": "生效结束",
-        "enabled": "启用版本",
-        "enabledDescription": "关闭后版本仍保留用于审计，但不会匹配新的请求。"
-      }
-    },
-    "versionDetail": {
-      "emptyTitle": "尚未选择版本",
-      "emptyDescription": "选择一个目录版本以查看该快照下的计费组件。",
-      "manualSource": "手动录入",
-      "loading": "正在加载版本详情...",
-      "emptyComponents": "该版本还没有计费组件。",
-      "componentsTitle": "计费组件",
-      "componentsDescription": "组件围绕 meter key 与 charge kind 建模，并按优先级进行匹配。",
-      "draftDescription": "草稿版本可以继续编辑组件，也可以直接删除。",
-      "activeDescription": "生效中的版本会参与请求匹配；若尚未被请求使用，仍可继续编辑。",
-      "frozenDescription": "冻结版本已被历史请求引用，当前只读；如需改价，请复制为新草稿。",
-      "archivedDescription": "归档版本默认隐藏，不可直接启用或编辑；只能取消归档恢复为冻结版本。",
-      "addComponent": "新增组件",
-      "chargeKind": "计费方式",
-      "unitPrice": "单价",
-      "flatFee": "固定费用",
-      "matchAttributes": "匹配属性",
-      "hasMatchAttributes": "已配置",
-      "noDescription": "暂无描述"
-    },
-    "componentEditor": {
-      "titleAdd": "新建计费组件",
-      "titleEdit": "编辑计费组件",
-      "meterKey": "Meter Key",
-      "chargeKind": "计费方式",
-      "priority": "优先级",
-      "description": "描述",
-      "unitPrice": "单价",
-      "flatFee": "固定费用",
-      "unitPriceHintPerMillion": "按每百万 tokens 的 {currency} 价格输入，例如 3 表示 {currency} 3 / 1M tokens。",
-      "unitPriceHintPerUnit": "按每个计量单位的实际 {currency} 价格输入，支持小数。",
-      "flatFeeHint": "输入实际固定费用，单位为 {currency}，支持小数。",
-      "matchAttributes": "匹配属性 JSON",
-      "matchAttributesPlaceholder": "示例：{\"spec_key\":\"1024x1024\"}",
-      "previewConfig": "匹配预览",
-      "previewConfigEmpty": "若不填写匹配属性，则该组件会匹配此 meter 下的所有账本项。",
-      "meters": {
-        "inputText": "文本输入 Token",
-        "outputText": "文本输出 Token",
-        "inputImage": "图片输入 Token",
-        "outputImage": "图片输出 Token",
-        "cacheRead": "缓存读取 Token",
-        "cacheWrite": "缓存写入 Token",
-        "reasoning": "推理 Token",
-        "requestCalls": "请求调用次数",
-        "custom": "自定义 Meter"
-      },
-      "chargeKinds": {
-        "perUnit": "按量计费",
-        "flat": "固定费用",
-        "tieredPerUnit": "阶梯按量计费",
-        "custom": "自定义计费方式"
-      },
-      "tiers": {
-        "title": "阶梯价格",
-        "description": "按递增阈值配置价格。最后一行若留空上界，则表示无限上界阶梯。",
-        "add": "新增阶梯",
-        "basis": "阶梯依据",
-        "basisMeterQuantity": "当前 meter 数量",
-        "basisTotalInputTokens": "总输入 Token",
-        "upTo": "到达上界",
-        "upToValue": "到 {value}",
-        "unitPrice": "单价",
-        "unitPriceHintPerMillion": "阶梯单价按每百万 tokens 的 {currency} 价格输入。",
-        "unitPriceHintPerUnit": "阶梯单价按每个计量单位的实际 {currency} 价格输入。",
-        "unbounded": "无上界",
-        "unboundedPlaceholder": "留空表示无上界",
-        "rowLabel": "阶梯 {index}"
-      }
-    },
-    "preview": {
-      "title": "成本试算",
-      "description": "直接复用后端的 normalization -> ledger -> rating 主链路验证样例请求成本。",
-      "applySample": "填充示例",
-      "run": "开始试算",
-      "running": "试算中...",
-      "ledgerTitle": "生成的 ledger",
-      "detailLinesTitle": "命中的计费明细",
-      "unmatchedTitle": "未命中的 ledger 项",
-      "warningsTitle": "Warning",
-      "fields": {
-        "totalInputTokens": "总输入 Token",
-        "totalOutputTokens": "总输出 Token",
-        "inputTextTokens": "文本输入 Token",
-        "outputTextTokens": "文本输出 Token",
-        "inputImageTokens": "图片输入 Token",
-        "outputImageTokens": "图片输出 Token",
-        "cacheReadTokens": "缓存读取 Token",
-        "cacheWriteTokens": "缓存写入 Token",
-        "reasoningTokens": "推理 Token"
-      },
-      "result": {
-        "totalCost": "总成本",
-        "currency": "币种",
-        "detailLines": "明细行数"
-      }
-    }
-  },
-  "pricePage": {
-    "title": "价格管理",
-    "description": "配置计费计划和模型访问的价格规则。",
-    "confirmDeletePlan": "您确定要删除计费计划\"{name}\"吗？",
-    "confirmDeleteRule": "您确定要删除此价格规则吗？",
-    "alert": {
-      "planNameRequired": "计划名称是必填项。",
-      "planSaveSuccess": "计费计划保存成功。",
-      "planSaveFailed": "保存计费计划失败: {error}",
-      "planDeleteSuccess": "计费计划删除成功。",
-      "planDeleteFailed": "删除计费计划失败: {error}",
-      "selectPlanFirst": "请先选择一个计费计划。",
-      "ruleSaveSuccess": "价格规则保存成功。",
-      "ruleSaveFailed": "保存价格规则失败: {error}",
-      "ruleDeleteSuccess": "价格规则删除成功。",
-      "ruleDeleteFailed": "删除价格规则失败: {error}"
-    },
-    "plans": {
-      "title": "计费计划",
-      "add": "添加计费计划",
-      "loading": "正在加载计费计划...",
-      "table": {
-        "name": "名称",
-        "description": "描述",
-        "currency": "货币",
-        "actions": "操作"
-      },
-      "modal": {
-        "titleEdit": "编辑计费计划",
-        "titleAdd": "新建计费计划",
-        "name": "名称",
-        "description": "描述",
-        "currency": "货币"
-      }
-    },
-    "rules": {
-      "title": "价格规则",
-      "add": "添加价格规则",
-      "loading": "正在加载价格规则...",
-      "table": {
-        "description": "描述",
-        "enabled": "已启用",
-        "usageType": "使用类型",
-        "mediaType": "媒体类型",
-        "price": "价格",
-        "effectiveFrom": "生效时间",
-        "actions": "操作"
-      },
-      "modal": {
-        "titleEdit": "编辑价格规则",
-        "titleAdd": "新建价格规则",
-        "description": "描述",
-        "enabled": "已启用",
-        "usageType": "使用类型",
-        "mediaType": "媒体类型",
-        "mediaTypeDefault": "默认 (任何)",
-        "price": "价格 ($ / 百万 tokens)",
-        "currency": "货币",
-        "effectiveFrom": "生效时间",
-        "effectiveUntil": "失效时间"
-      }
     }
   }
 }

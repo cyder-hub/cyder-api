@@ -16,13 +16,11 @@ db_object! {
     pub struct ApiKeyRollupDaily {
         pub api_key_id: i64,
         pub day_bucket: i64,
-        pub currency: String,
         pub request_count: i64,
         pub total_input_tokens: i64,
         pub total_output_tokens: i64,
         pub total_reasoning_tokens: i64,
         pub total_tokens: i64,
-        pub billed_amount_nanos: i64,
         pub last_request_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -33,13 +31,11 @@ db_object! {
     pub struct NewApiKeyRollupDaily {
         pub api_key_id: i64,
         pub day_bucket: i64,
-        pub currency: String,
         pub request_count: i64,
         pub total_input_tokens: i64,
         pub total_output_tokens: i64,
         pub total_reasoning_tokens: i64,
         pub total_tokens: i64,
-        pub billed_amount_nanos: i64,
         pub last_request_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -50,13 +46,11 @@ db_object! {
     pub struct ApiKeyRollupMonthly {
         pub api_key_id: i64,
         pub month_bucket: i64,
-        pub currency: String,
         pub request_count: i64,
         pub total_input_tokens: i64,
         pub total_output_tokens: i64,
         pub total_reasoning_tokens: i64,
         pub total_tokens: i64,
-        pub billed_amount_nanos: i64,
         pub last_request_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -67,13 +61,11 @@ db_object! {
     pub struct NewApiKeyRollupMonthly {
         pub api_key_id: i64,
         pub month_bucket: i64,
-        pub currency: String,
         pub request_count: i64,
         pub total_input_tokens: i64,
         pub total_output_tokens: i64,
         pub total_reasoning_tokens: i64,
         pub total_tokens: i64,
-        pub billed_amount_nanos: i64,
         pub last_request_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -127,7 +119,6 @@ impl ApiKeyRollupDaily {
                             .on_conflict((
                                 api_key_rollup_daily::dsl::api_key_id,
                                 api_key_rollup_daily::dsl::day_bucket,
-                                api_key_rollup_daily::dsl::currency,
                             ))
                             .do_update()
                             .set((
@@ -142,8 +133,6 @@ impl ApiKeyRollupDaily {
                                 )),
                                 api_key_rollup_daily::dsl::total_tokens
                                     .eq(excluded(api_key_rollup_daily::dsl::total_tokens)),
-                                api_key_rollup_daily::dsl::billed_amount_nanos
-                                    .eq(excluded(api_key_rollup_daily::dsl::billed_amount_nanos)),
                                 api_key_rollup_daily::dsl::last_request_at
                                     .eq(excluded(api_key_rollup_daily::dsl::last_request_at)),
                                 api_key_rollup_daily::dsl::updated_at
@@ -158,8 +147,8 @@ impl ApiKeyRollupDaily {
                         .map(ApiKeyRollupDailyDb::from_db)
                         .map_err(|error| {
                             BaseError::DatabaseFatal(Some(format!(
-                                "Failed to upsert api key daily rollup for key {} bucket {} {}: {}",
-                                entry.api_key_id, entry.day_bucket, entry.currency, error
+                                "Failed to upsert api key daily rollup for key {} bucket {}: {}",
+                                entry.api_key_id, entry.day_bucket, error
                             )))
                         })
                     })
@@ -218,7 +207,6 @@ impl ApiKeyRollupMonthly {
                             .on_conflict((
                                 api_key_rollup_monthly::dsl::api_key_id,
                                 api_key_rollup_monthly::dsl::month_bucket,
-                                api_key_rollup_monthly::dsl::currency,
                             ))
                             .do_update()
                             .set((
@@ -233,8 +221,6 @@ impl ApiKeyRollupMonthly {
                                 )),
                                 api_key_rollup_monthly::dsl::total_tokens
                                     .eq(excluded(api_key_rollup_monthly::dsl::total_tokens)),
-                                api_key_rollup_monthly::dsl::billed_amount_nanos
-                                    .eq(excluded(api_key_rollup_monthly::dsl::billed_amount_nanos)),
                                 api_key_rollup_monthly::dsl::last_request_at
                                     .eq(excluded(api_key_rollup_monthly::dsl::last_request_at)),
                                 api_key_rollup_monthly::dsl::updated_at
@@ -249,8 +235,8 @@ impl ApiKeyRollupMonthly {
                         .map(ApiKeyRollupMonthlyDb::from_db)
                         .map_err(|error| {
                             BaseError::DatabaseFatal(Some(format!(
-                                "Failed to upsert api key monthly rollup for key {} bucket {} {}: {}",
-                                entry.api_key_id, entry.month_bucket, entry.currency, error
+                                "Failed to upsert api key monthly rollup for key {} bucket {}: {}",
+                                entry.api_key_id, entry.month_bucket, error
                             )))
                         })
                     })

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::env;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,10 +36,6 @@ fn cache_api_key(id: i64) -> CacheApiKey {
         quota_daily_requests: None,
         quota_daily_tokens: None,
         quota_monthly_tokens: None,
-        budget_daily_nanos: None,
-        budget_daily_currency: None,
-        budget_monthly_nanos: None,
-        budget_monthly_currency: None,
         acl_rules: vec![],
     }
 }
@@ -211,7 +206,7 @@ async fn assert_rpm_and_daily_request_contract(store: Arc<dyn ApiKeyRuntimeStore
     );
 }
 
-async fn assert_token_budget_and_completion_contract(store: Arc<dyn ApiKeyRuntimeStore>) {
+async fn assert_token_quota_and_completion_contract(store: Arc<dyn ApiKeyRuntimeStore>) {
     let now_ms = 1_744_000_000_000;
     let baseline = empty_baseline(now_ms);
     let completion_key = cache_api_key(200);
@@ -226,8 +221,6 @@ async fn assert_token_budget_and_completion_contract(store: Arc<dyn ApiKeyRuntim
                 api_key_id: completion_key.id,
                 occurred_at: now_ms,
                 total_tokens: 7,
-                billed_amount_nanos: 11,
-                billed_currency: Some("usd".to_string()),
             },
             &baseline,
         )
@@ -241,22 +234,6 @@ async fn assert_token_budget_and_completion_contract(store: Arc<dyn ApiKeyRuntim
     assert_eq!(snapshot.daily_request_count, 1);
     assert_eq!(snapshot.daily_token_count, 7);
     assert_eq!(snapshot.monthly_token_count, 7);
-    assert_eq!(
-        snapshot
-            .daily_billed_amounts
-            .iter()
-            .find(|amount| amount.currency == "USD")
-            .map(|amount| amount.amount_nanos),
-        Some(11)
-    );
-    assert_eq!(
-        snapshot
-            .monthly_billed_amounts
-            .iter()
-            .find(|amount| amount.currency == "USD")
-            .map(|amount| amount.amount_nanos),
-        Some(11)
-    );
 
     let daily_token_key = CacheApiKey {
         quota_daily_tokens: Some(10),
@@ -315,70 +292,6 @@ async fn assert_token_budget_and_completion_contract(store: Arc<dyn ApiKeyRuntim
             retry_after: retry_after_to_next_month(now_ms),
         }
     );
-
-    let daily_budget_key = CacheApiKey {
-        budget_daily_nanos: Some(25),
-        budget_daily_currency: Some("usd".to_string()),
-        ..cache_api_key(203)
-    };
-    store
-        .apply_completion(
-            &ApiKeyCompletionDelta {
-                api_key_id: daily_budget_key.id,
-                occurred_at: now_ms,
-                billed_amount_nanos: 25,
-                billed_currency: Some("usd".to_string()),
-                ..ApiKeyCompletionDelta::default()
-            },
-            &baseline,
-        )
-        .await
-        .expect("daily budget usage should apply");
-    let err = store
-        .try_begin_request(&daily_budget_key, now_ms, &baseline)
-        .await
-        .expect_err("daily budget should block admission");
-    assert_eq!(
-        err,
-        ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
-            currency: "USD".to_string(),
-            limit_nanos: 25,
-            current_nanos: 25,
-            retry_after: retry_after_to_next_day(now_ms),
-        }
-    );
-
-    let monthly_budget_key = CacheApiKey {
-        budget_monthly_nanos: Some(30),
-        budget_monthly_currency: Some("usd".to_string()),
-        ..cache_api_key(204)
-    };
-    store
-        .apply_completion(
-            &ApiKeyCompletionDelta {
-                api_key_id: monthly_budget_key.id,
-                occurred_at: now_ms,
-                billed_amount_nanos: 30,
-                billed_currency: Some("usd".to_string()),
-                ..ApiKeyCompletionDelta::default()
-            },
-            &baseline,
-        )
-        .await
-        .expect("monthly budget usage should apply");
-    let err = store
-        .try_begin_request(&monthly_budget_key, now_ms, &baseline)
-        .await
-        .expect_err("monthly budget should block admission");
-    assert_eq!(
-        err,
-        ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
-            currency: "USD".to_string(),
-            limit_nanos: 30,
-            current_nanos: 30,
-            retry_after: retry_after_to_next_month(now_ms),
-        }
-    );
 }
 
 async fn assert_same_bucket_baseline_contract(store: Arc<dyn ApiKeyRuntimeStore>) {
@@ -388,10 +301,8 @@ async fn assert_same_bucket_baseline_contract(store: Arc<dyn ApiKeyRuntimeStore>
         day_bucket: day_bucket_start(now_ms),
         daily_request_count: 10,
         daily_token_count: 20,
-        daily_billed_amounts: HashMap::from([(String::from("USD"), 30)]),
         month_bucket: month_bucket_start(now_ms),
         monthly_token_count: 40,
-        monthly_billed_amounts: HashMap::from([(String::from("USD"), 50)]),
     };
 
     store
@@ -404,8 +315,6 @@ async fn assert_same_bucket_baseline_contract(store: Arc<dyn ApiKeyRuntimeStore>
                 api_key_id: api_key.id,
                 occurred_at: now_ms,
                 total_tokens: 5,
-                billed_amount_nanos: 7,
-                billed_currency: Some("usd".to_string()),
             },
             &baseline,
         )
@@ -423,22 +332,6 @@ async fn assert_same_bucket_baseline_contract(store: Arc<dyn ApiKeyRuntimeStore>
     assert_eq!(snapshot.daily_request_count, 12);
     assert_eq!(snapshot.daily_token_count, 25);
     assert_eq!(snapshot.monthly_token_count, 45);
-    assert_eq!(
-        snapshot
-            .daily_billed_amounts
-            .iter()
-            .find(|amount| amount.currency == "USD")
-            .map(|amount| amount.amount_nanos),
-        Some(37)
-    );
-    assert_eq!(
-        snapshot
-            .monthly_billed_amounts
-            .iter()
-            .find(|amount| amount.currency == "USD")
-            .map(|amount| amount.amount_nanos),
-        Some(57)
-    );
 }
 
 #[tokio::test]
@@ -463,9 +356,8 @@ async fn memory_store_enforces_rpm_and_daily_request_quota() {
 }
 
 #[tokio::test]
-async fn memory_store_enforces_token_budget_and_completion_contract() {
-    assert_token_budget_and_completion_contract(Arc::new(MemoryApiKeyRuntimeStore::default()))
-        .await;
+async fn memory_store_enforces_token_quota_and_completion_contract() {
+    assert_token_quota_and_completion_contract(Arc::new(MemoryApiKeyRuntimeStore::default())).await;
 }
 
 #[tokio::test]
@@ -503,11 +395,11 @@ async fn redis_store_enforces_rpm_and_daily_request_quota() {
 }
 
 #[tokio::test]
-async fn redis_store_enforces_token_budget_and_completion_contract() {
+async fn redis_store_enforces_token_quota_and_completion_contract() {
     let Some(pool) = redis_pool_or_skip().await else {
         return;
     };
-    assert_token_budget_and_completion_contract(Arc::new(redis_store(
+    assert_token_quota_and_completion_contract(Arc::new(redis_store(
         pool,
         Duration::from_secs(60),
     )))

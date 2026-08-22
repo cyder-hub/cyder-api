@@ -3,7 +3,6 @@ use std::sync::Arc;
 use reqwest::StatusCode;
 
 use crate::{
-    cost::{CostLedger, CostRatingContext, CostSnapshot, UsageNormalization, rate_cost},
     proxy::{
         ExecutionStage, ResponseVisibility,
         request_context::{ProxyRequestContext, RequestId},
@@ -12,13 +11,16 @@ use crate::{
     schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol},
     service::{
         app_state::AppState,
-        cache::types::{CacheApiKey, CacheCostCatalogVersion, CacheModel, CacheUpstreamSource},
+        cache::types::{CacheApiKey, CacheModel, CacheUpstreamSource},
         provider_http::normalize_provider_base_url,
-        request_evidence::{CostSummary, RequestEvidenceHandle, TransformSegmentV2, UsageSummary},
+        request_evidence::{RequestEvidenceHandle, TransformSegmentV2, UsageSummary},
         runtime::ApiKeyCompletionDelta,
         transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
     },
-    utils::{ID_GENERATOR, usage::UsageInfo},
+    utils::{
+        ID_GENERATOR,
+        usage::{UsageInfo, UsageNormalization},
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -53,8 +55,6 @@ pub(crate) struct RequestEvidenceContext {
     pub(crate) transport_timing: Option<TransportTimingState>,
     pub usage: Option<UsageInfo>,
     pub usage_normalization: Option<UsageNormalization>,
-    pub cost_catalog_id: Option<i64>,
-    pub cost_catalog_version: Option<CacheCostCatalogVersion>,
     pub overall_status: RequestEvidenceStatus,
     pub final_error_code: Option<String>,
     pub final_error_message: Option<String>,
@@ -99,8 +99,6 @@ impl RequestEvidenceContext {
             transport_timing: None,
             usage: None,
             usage_normalization: None,
-            cost_catalog_id: model.cost_catalog_id,
-            cost_catalog_version: None,
             overall_status: RequestEvidenceStatus::Pending,
             final_error_code: None,
             final_error_message: None,
@@ -433,13 +431,10 @@ fn total_tokens_for_context(context: &RequestEvidenceContext) -> i64 {
 pub(super) fn completion_delta_from_evidence_context(
     context: &RequestEvidenceContext,
 ) -> ApiKeyCompletionDelta {
-    let cost = build_cost_outcome(context);
     ApiKeyCompletionDelta {
         api_key_id: context.api_key_id,
         occurred_at: context.completed_at.unwrap_or(context.request_received_at),
         total_tokens: total_tokens_for_context(context),
-        billed_amount_nanos: cost.estimated_cost_nanos.unwrap_or_default(),
-        billed_currency: cost.estimated_cost_currency,
     }
 }
 
@@ -462,34 +457,17 @@ pub(super) async fn record_request_completion(
     }
 }
 
-#[derive(Default)]
-struct CostOutcome {
-    estimated_cost_nanos: Option<i64>,
-    estimated_cost_currency: Option<String>,
-    snapshot: Option<CostSnapshot>,
-}
-
-pub(super) fn request_evidence_summaries(
+pub(super) fn request_evidence_usage_summary(
     context: &RequestEvidenceContext,
-) -> (Option<UsageSummary>, Option<CostSummary>) {
+) -> Option<UsageSummary> {
     if context.overall_status != RequestEvidenceStatus::Success {
-        return (None, None);
+        return None;
     }
 
-    let usage_summary = context
+    context
         .usage_normalization
         .as_ref()
-        .and_then(usage_summary_from_normalization);
-    let cost_summary = build_cost_outcome(context)
-        .snapshot
-        .map(|snapshot| CostSummary {
-            estimated_cost_nanos: snapshot.total_cost_nanos,
-            estimated_cost_currency: snapshot.currency.clone(),
-            cost_catalog_id: snapshot.cost_catalog_id,
-            cost_catalog_version_id: snapshot.cost_catalog_version_id,
-            snapshot,
-        });
-    (usage_summary, cost_summary)
+        .and_then(usage_summary_from_normalization)
 }
 
 fn usage_summary_from_normalization(normalization: &UsageNormalization) -> Option<UsageSummary> {
@@ -520,58 +498,6 @@ fn usage_summary_from_normalization(normalization: &UsageNormalization) -> Optio
     .into_iter()
     .all(|value| value >= 0)
     .then_some(summary)
-}
-
-fn build_cost_outcome(context: &RequestEvidenceContext) -> CostOutcome {
-    let Some(version) = context.cost_catalog_version.as_ref() else {
-        return CostOutcome::default();
-    };
-    if context.overall_status != RequestEvidenceStatus::Success {
-        return CostOutcome::default();
-    }
-    let normalization = context.usage_normalization.as_ref();
-    let ledger = CostLedger::for_successful_invocation(normalization);
-    let snapshot = match rate_cost(
-        &ledger,
-        &CostRatingContext {
-            total_input_tokens: normalization
-                .map(|usage| usage.total_input_tokens)
-                .unwrap_or_default(),
-        },
-        version,
-    ) {
-        Ok(rating) => {
-            let mut warnings = normalization
-                .map(|usage| usage.warnings.clone())
-                .unwrap_or_default();
-            warnings.extend(rating.warnings);
-            CostSnapshot {
-                schema_version: crate::cost::COST_SNAPSHOT_SCHEMA_VERSION_V1,
-                cost_catalog_id: version.catalog_id,
-                cost_catalog_version_id: version.id,
-                total_cost_nanos: rating.total_cost_nanos,
-                currency: rating.currency,
-                detail_lines: rating.detail_lines,
-                unmatched_items: rating.unmatched_items,
-                warnings,
-            }
-        }
-        Err(err) => CostSnapshot {
-            schema_version: crate::cost::COST_SNAPSHOT_SCHEMA_VERSION_V1,
-            cost_catalog_id: version.catalog_id,
-            cost_catalog_version_id: version.id,
-            total_cost_nanos: 0,
-            currency: version.currency.clone(),
-            detail_lines: vec![],
-            unmatched_items: vec![],
-            warnings: vec![format!("cost rating failed: {err:?}")],
-        },
-    };
-    CostOutcome {
-        estimated_cost_nanos: Some(snapshot.total_cost_nanos),
-        estimated_cost_currency: Some(snapshot.currency.clone()),
-        snapshot: Some(snapshot),
-    }
 }
 
 #[cfg(test)]

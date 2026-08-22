@@ -791,12 +791,12 @@ const REQUIRED_R317_EXECUTABLE_EVIDENCE: [(&str, &str); 36] = [
         "proxy::direct_execution_regression::responses_target_precommit_client_cancellation_returns_499_and_releases_once",
     ),
     (
-        "r3-17-terminal-cost",
-        "proxy::direct_execution_regression::responses_non_stream_incomplete_is_billed_but_failed_and_illegal_finals_are_not",
+        "r3-17-terminal-usage",
+        "proxy::direct_execution_regression::responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_not",
     ),
     (
         "r3-17-stream-terminal-error",
-        "proxy::direct_execution_regression::responses_stream_failed_and_error_events_emit_one_terminal_without_cost_for_all_downstreams",
+        "proxy::direct_execution_regression::responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstreams",
     ),
     (
         "r3-17-stream-eof",
@@ -804,7 +804,7 @@ const REQUIRED_R317_EXECUTABLE_EVIDENCE: [(&str, &str); 36] = [
     ),
     (
         "r3-17-body-limit",
-        "proxy::direct_execution_regression::responses_target_success_body_limits_fail_without_cost_for_all_downstreams",
+        "proxy::direct_execution_regression::responses_target_success_body_limits_fail_for_all_downstreams",
     ),
     (
         "r3-17-route-boundary",
@@ -977,7 +977,7 @@ const REQUIRED_R318_EXECUTABLE_EVIDENCE: [(&str, &str); 38] = [
     ),
     (
         "r3-18-non-stream-fail-closed",
-        "proxy::direct_execution_regression::anthropic_unknown_non_stream_terminal_fails_closed_cross_wire_without_cost",
+        "proxy::direct_execution_regression::anthropic_unknown_non_stream_terminal_fails_closed_cross_wire",
     ),
     (
         "r3-18-route-boundary",
@@ -1202,7 +1202,7 @@ const REQUIRED_R319_EXECUTABLE_EVIDENCE: [(&str, &str); 32] = [
     ),
     (
         "r3-19-count-tokens",
-        "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage_or_cost",
+        "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage",
     ),
     (
         "r3-19-count-tokens-reject",
@@ -2551,7 +2551,7 @@ fn expected_responses_base_evidence(
     };
     match dimension {
         "non_stream_text" | "stream_text" => vec![success, "r3-17-materializer"],
-        "usage" | "normal_termination" => vec![success, "r3-17-terminal-cost"],
+        "usage" | "normal_termination" => vec![success, "r3-17-terminal-usage"],
         "upstream_error" => vec![
             "r3-17-http-error",
             "r3-17-stream-terminal-error",

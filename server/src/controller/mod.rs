@@ -7,7 +7,6 @@ use crate::utils::auth::authorization_access_middleware;
 use api_key::create_api_key_management_router;
 use auth::create_auth_router;
 use axum::{http, middleware, response::IntoResponse};
-use cost::create_cost_router;
 use metrics::create_metrics_router;
 use model::create_model_controller_router;
 use provider::create_provider_router;
@@ -22,7 +21,6 @@ use std::{
 use tower_http::services::{ServeDir, ServeFile};
 
 mod auth;
-mod cost;
 mod error;
 mod metrics;
 
@@ -69,7 +67,6 @@ fn create_manager_router_with_public_dir(
             .merge(create_api_key_management_router())
             .merge(create_model_controller_router())
             .merge(create_request_patch_router())
-            .merge(create_cost_router())
             .merge(create_metrics_router())
             .merge(create_stat_router())
             .layer(middleware::from_fn_with_state(
@@ -638,7 +635,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manager_router_does_not_register_portable_config_routes() {
+    async fn manager_router_does_not_register_retired_control_plane_routes() {
         let database =
             TestDatabase::new_sqlite_default("manager-portable-routes-removed.sqlite").await;
         (async {
@@ -655,6 +652,12 @@ mod tests {
                 (Method::POST, "/manager/api/system/portable/export"),
                 (Method::POST, "/manager/api/system/portable/import/preview"),
                 (Method::POST, "/manager/api/system/portable/import/apply"),
+                (Method::GET, "/manager/api/cost/template/list"),
+                (Method::POST, "/manager/api/cost/template/import"),
+                (Method::POST, "/manager/api/cost/catalog"),
+                (Method::GET, "/manager/api/cost/catalog/list"),
+                (Method::GET, "/manager/api/cost/version/1"),
+                (Method::POST, "/manager/api/cost/preview"),
             ] {
                 let response = send(
                     &app_state,

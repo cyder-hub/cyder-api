@@ -6,7 +6,6 @@ export type UsageMetric =
   | "total_reasoning_tokens"
   | "total_tokens"
   | "request_count"
-  | "total_cost"
   | "success_rate"
   | "avg_latency"
   | "avg_time_to_first_response_body"
@@ -62,8 +61,6 @@ export function usageMetricValue(
       return item.total_tokens;
     case "request_count":
       return item.request_count;
-    case "total_cost":
-      return Object.values(item.total_cost).reduce((sum, value) => sum + value, 0);
     case "success_rate":
       return item.success_rate ?? 0;
     case "avg_latency":
@@ -99,4 +96,3 @@ export function weightedUsageAverage(
     sampleCount,
   };
 }
-

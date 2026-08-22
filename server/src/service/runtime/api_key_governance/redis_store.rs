@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use bb8_redis::redis::{Cmd, cmd};
 use chrono::Utc;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
 use std::time::Duration;
 use uuid::Uuid;
@@ -11,13 +11,71 @@ use crate::service::cache::types::CacheApiKey;
 use crate::service::redis::RedisPool;
 
 use super::types::{
-    ApiKeyBilledAmountSnapshot, ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError,
-    ApiKeyGovernanceSnapshot, ApiKeyRequestLease, ApiKeyRollupBaseline, ApiKeyRuntimeStore,
-    minute_bucket_start, normalize_currency_code, retry_after_to_next_day,
-    retry_after_to_next_minute, retry_after_to_next_month,
+    ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
+    ApiKeyRequestLease, ApiKeyRollupBaseline, ApiKeyRuntimeStore, minute_bucket_start,
+    retry_after_to_next_day, retry_after_to_next_minute, retry_after_to_next_month,
 };
 
-const API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v2";
+const API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v3";
+const RETIRED_API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v2";
+const V2_CUTOVER_COMPLETED_MARKER: &str = "api_key:v3:cutover:v2-completed";
+
+const V2_CUTOVER_SCRIPT: &str = r#"
+local old_state_key = KEYS[1]
+local old_leases_key = KEYS[2]
+local new_state_key = KEYS[3]
+local new_leases_key = KEYS[4]
+local new_active_key = KEYS[5]
+
+local api_key_id = ARGV[1]
+local now_ms = tonumber(ARGV[2])
+local state_ttl_seconds = tonumber(ARGV[3])
+local fields = {
+    'minute_bucket',
+    'minute_request_count',
+    'day_bucket',
+    'daily_request_count',
+    'daily_token_count',
+    'month_bucket',
+    'monthly_token_count',
+    'updated_at_ms'
+}
+
+if redis.call('EXISTS', new_state_key) == 0 then
+    for _, field in ipairs(fields) do
+        local value = redis.call('HGET', old_state_key, field)
+        if value then
+            redis.call('HSET', new_state_key, field, value)
+        end
+    end
+end
+
+redis.call('ZREMRANGEBYSCORE', old_leases_key, '-inf', now_ms)
+local leases = redis.call('ZRANGE', old_leases_key, 0, -1, 'WITHSCORES')
+for idx = 1, #leases, 2 do
+    redis.call('ZADD', new_leases_key, leases[idx + 1], leases[idx])
+end
+
+local active = tonumber(redis.call('ZCARD', new_leases_key)) or 0
+for _, field in ipairs({'minute_request_count', 'daily_request_count', 'daily_token_count', 'monthly_token_count'}) do
+    local value = tonumber(redis.call('HGET', new_state_key, field)) or 0
+    if value > 0 then
+        active = 1
+    end
+end
+if active > 0 then
+    redis.call('SADD', new_active_key, api_key_id)
+end
+
+if redis.call('EXISTS', new_state_key) == 1 then
+    redis.call('EXPIRE', new_state_key, state_ttl_seconds)
+end
+if redis.call('EXISTS', new_leases_key) == 1 then
+    redis.call('EXPIRE', new_leases_key, state_ttl_seconds)
+end
+redis.call('DEL', old_state_key, old_leases_key)
+return 1
+"#;
 
 const ADMISSION_SCRIPT: &str = r#"
 local state_key = KEYS[1]
@@ -40,11 +98,7 @@ local max_concurrent_requests = ARGV[13]
 local quota_daily_requests = ARGV[14]
 local quota_daily_tokens = ARGV[15]
 local quota_monthly_tokens = ARGV[16]
-local daily_budget_currency = ARGV[17]
-local daily_budget_limit = ARGV[18]
-local monthly_budget_currency = ARGV[19]
-local monthly_budget_limit = ARGV[20]
-local lease_id = ARGV[21]
+local lease_id = ARGV[17]
 
 local function hnum(field)
     local value = redis.call('HGET', state_key, field)
@@ -54,25 +108,6 @@ local function hnum(field)
     return tonumber(value) or 0
 end
 
-local function clear_prefixed_fields(prefix)
-    local fields = redis.call('HKEYS', state_key)
-    for _, field in ipairs(fields) do
-        if string.sub(field, 1, string.len(prefix)) == prefix then
-            redis.call('HDEL', state_key, field)
-        end
-    end
-end
-
-local function apply_budget_baseline(prefix, count, idx)
-    for _ = 1, count do
-        local currency = ARGV[idx]
-        local amount = ARGV[idx + 1]
-        redis.call('HSET', state_key, prefix .. currency, amount)
-        idx = idx + 2
-    end
-    return idx
-end
-
 redis.call('ZREMRANGEBYSCORE', leases_key, '-inf', lease_now_ms)
 local current_concurrency = tonumber(redis.call('ZCARD', leases_key)) or 0
 
@@ -80,11 +115,7 @@ if redis.call('HGET', state_key, 'minute_bucket') ~= minute_bucket then
     redis.call('HSET', state_key, 'minute_bucket', minute_bucket, 'minute_request_count', 0)
 end
 
-local idx = 22
-local daily_budget_baseline_count = tonumber(ARGV[idx])
-idx = idx + 1
 if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
-    clear_prefixed_fields('daily_budget:')
     redis.call(
         'HSET',
         state_key,
@@ -95,15 +126,9 @@ if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
         'daily_token_count',
         baseline_daily_token_count
     )
-    idx = apply_budget_baseline('daily_budget:', daily_budget_baseline_count, idx)
-else
-    idx = idx + (daily_budget_baseline_count * 2)
 end
 
-local monthly_budget_baseline_count = tonumber(ARGV[idx])
-idx = idx + 1
 if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
-    clear_prefixed_fields('monthly_budget:')
     redis.call(
         'HSET',
         state_key,
@@ -112,7 +137,6 @@ if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
         'monthly_token_count',
         baseline_monthly_token_count
     )
-    idx = apply_budget_baseline('monthly_budget:', monthly_budget_baseline_count, idx)
 end
 
 local current_minute_request_count = hnum('minute_request_count')
@@ -131,18 +155,6 @@ if quota_daily_tokens ~= '' and current_daily_token_count >= tonumber(quota_dail
 end
 if quota_monthly_tokens ~= '' and current_monthly_token_count >= tonumber(quota_monthly_tokens) then
     return {0, 'monthly_token', tonumber(quota_monthly_tokens), current_monthly_token_count, ''}
-end
-if daily_budget_currency ~= '' and daily_budget_limit ~= '' then
-    local current_daily_budget = hnum('daily_budget:' .. daily_budget_currency)
-    if current_daily_budget >= tonumber(daily_budget_limit) then
-        return {0, 'daily_budget', tonumber(daily_budget_limit), current_daily_budget, daily_budget_currency}
-    end
-end
-if monthly_budget_currency ~= '' and monthly_budget_limit ~= '' then
-    local current_monthly_budget = hnum('monthly_budget:' .. monthly_budget_currency)
-    if current_monthly_budget >= tonumber(monthly_budget_limit) then
-        return {0, 'monthly_budget', tonumber(monthly_budget_limit), current_monthly_budget, monthly_budget_currency}
-    end
 end
 if max_concurrent_requests ~= '' and current_concurrency >= tonumber(max_concurrent_requests) then
     return {0, 'concurrency', tonumber(max_concurrent_requests), current_concurrency, ''}
@@ -178,33 +190,8 @@ local baseline_daily_token_count = tonumber(ARGV[6])
 local month_bucket = ARGV[7]
 local baseline_monthly_token_count = tonumber(ARGV[8])
 local total_tokens = tonumber(ARGV[9])
-local billed_currency = ARGV[10]
-local billed_amount_nanos = tonumber(ARGV[11])
 
-local function clear_prefixed_fields(prefix)
-    local fields = redis.call('HKEYS', state_key)
-    for _, field in ipairs(fields) do
-        if string.sub(field, 1, string.len(prefix)) == prefix then
-            redis.call('HDEL', state_key, field)
-        end
-    end
-end
-
-local function apply_budget_baseline(prefix, count, idx)
-    for _ = 1, count do
-        local currency = ARGV[idx]
-        local amount = ARGV[idx + 1]
-        redis.call('HSET', state_key, prefix .. currency, amount)
-        idx = idx + 2
-    end
-    return idx
-end
-
-local idx = 12
-local daily_budget_baseline_count = tonumber(ARGV[idx])
-idx = idx + 1
 if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
-    clear_prefixed_fields('daily_budget:')
     redis.call(
         'HSET',
         state_key,
@@ -215,15 +202,9 @@ if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
         'daily_token_count',
         baseline_daily_token_count
     )
-    idx = apply_budget_baseline('daily_budget:', daily_budget_baseline_count, idx)
-else
-    idx = idx + (daily_budget_baseline_count * 2)
 end
 
-local monthly_budget_baseline_count = tonumber(ARGV[idx])
-idx = idx + 1
 if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
-    clear_prefixed_fields('monthly_budget:')
     redis.call(
         'HSET',
         state_key,
@@ -232,15 +213,10 @@ if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
         'monthly_token_count',
         baseline_monthly_token_count
     )
-    idx = apply_budget_baseline('monthly_budget:', monthly_budget_baseline_count, idx)
 end
 
 redis.call('HINCRBY', state_key, 'daily_token_count', total_tokens)
 redis.call('HINCRBY', state_key, 'monthly_token_count', total_tokens)
-if billed_currency ~= '' then
-    redis.call('HINCRBY', state_key, 'daily_budget:' .. billed_currency, billed_amount_nanos)
-    redis.call('HINCRBY', state_key, 'monthly_budget:' .. billed_currency, billed_amount_nanos)
-end
 redis.call('HSET', state_key, 'updated_at_ms', occurred_at)
 redis.call('SADD', active_key, api_key_id)
 redis.call('EXPIRE', state_key, state_ttl_seconds)
@@ -290,6 +266,35 @@ impl RedisApiKeyRuntimeStore {
         format!("{}{API_KEY_RUNTIME_NAMESPACE}:active", self.key_prefix)
     }
 
+    fn retired_namespace_prefix(&self) -> String {
+        format!("{}{RETIRED_API_KEY_RUNTIME_NAMESPACE}:", self.key_prefix)
+    }
+
+    fn retired_cutover_completed_key(&self) -> String {
+        format!("{}{V2_CUTOVER_COMPLETED_MARKER}", self.key_prefix)
+    }
+
+    fn retired_state_key(&self, api_key_id: i64) -> String {
+        format!(
+            "{}{RETIRED_API_KEY_RUNTIME_NAMESPACE}:{}:state",
+            self.key_prefix, api_key_id
+        )
+    }
+
+    fn retired_leases_key(&self, api_key_id: i64) -> String {
+        format!(
+            "{}{RETIRED_API_KEY_RUNTIME_NAMESPACE}:{}:leases",
+            self.key_prefix, api_key_id
+        )
+    }
+
+    fn retired_active_key(&self) -> String {
+        format!(
+            "{}{RETIRED_API_KEY_RUNTIME_NAMESPACE}:active",
+            self.key_prefix
+        )
+    }
+
     fn state_ttl_seconds(&self) -> u64 {
         self.state_ttl.as_secs().max(1)
     }
@@ -306,24 +311,112 @@ impl RedisApiKeyRuntimeStore {
         ApiKeyGovernanceAdmissionError::Internal(format!("{context}: {err}"))
     }
 
-    fn normalize_amounts(amounts: &HashMap<String, i64>) -> Vec<(String, i64)> {
-        let mut normalized: HashMap<String, i64> = HashMap::new();
-        for (currency, amount) in amounts {
-            let currency = normalize_currency_code(currency);
-            let total = normalized.entry(currency).or_default();
-            *total = total.saturating_add(*amount);
+    pub async fn cutover_retired_v2_namespace(&self) -> Result<(), AppStoreError> {
+        let retired_prefix = self.retired_namespace_prefix();
+        let retired_active_key = self.retired_active_key();
+        let cutover_completed_key = self.retired_cutover_completed_key();
+        let mut conn = self
+            .pool
+            .get()
+            .await
+            .map_err(|err| Self::redis_cache_error("failed to get redis connection", err))?;
+        let cutover_completed: bool = cmd("EXISTS")
+            .arg(&cutover_completed_key)
+            .query_async(&mut *conn)
+            .await
+            .map_err(|err| {
+                Self::redis_cache_error("failed to check retired api key cutover state", err)
+            })?;
+        if cutover_completed {
+            return Ok(());
         }
-        let mut entries = normalized.into_iter().collect::<Vec<_>>();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        entries
-    }
 
-    fn append_budget_baseline(command: &mut Cmd, amounts: &HashMap<String, i64>) {
-        let entries = Self::normalize_amounts(amounts);
-        command.arg(entries.len());
-        for (currency, amount) in entries {
-            command.arg(currency).arg(amount);
+        let active_ids: Vec<String> = cmd("SMEMBERS")
+            .arg(&retired_active_key)
+            .query_async(&mut *conn)
+            .await
+            .map_err(|err| Self::redis_cache_error("failed to list retired api key state", err))?;
+
+        let mut retired_keys = BTreeSet::from([retired_active_key.clone()]);
+        let mut cursor = 0_u64;
+        loop {
+            let (next_cursor, keys): (u64, Vec<String>) = cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(format!("{retired_prefix}*"))
+                .arg("COUNT")
+                .arg(200)
+                .query_async(&mut *conn)
+                .await
+                .map_err(|err| {
+                    Self::redis_cache_error("failed to scan retired api key state", err)
+                })?;
+            retired_keys.extend(
+                keys.into_iter()
+                    .filter(|key| key.starts_with(&retired_prefix)),
+            );
+            cursor = next_cursor;
+            if cursor == 0 {
+                break;
+            }
         }
+
+        let mut api_key_ids = active_ids
+            .into_iter()
+            .filter_map(|raw_id| raw_id.parse::<i64>().ok())
+            .collect::<BTreeSet<_>>();
+        for key in &retired_keys {
+            let Some(suffix) = key.strip_prefix(&retired_prefix) else {
+                continue;
+            };
+            let Some((raw_id, kind)) = suffix.rsplit_once(':') else {
+                continue;
+            };
+            if matches!(kind, "state" | "leases") {
+                if let Ok(api_key_id) = raw_id.parse::<i64>() {
+                    api_key_ids.insert(api_key_id);
+                }
+            }
+        }
+
+        let now_ms = Utc::now().timestamp_millis();
+        for api_key_id in api_key_ids {
+            let _: i64 = cmd("EVAL")
+                .arg(V2_CUTOVER_SCRIPT)
+                .arg(5)
+                .arg(self.retired_state_key(api_key_id))
+                .arg(self.retired_leases_key(api_key_id))
+                .arg(self.state_key(api_key_id))
+                .arg(self.leases_key(api_key_id))
+                .arg(self.active_key())
+                .arg(api_key_id)
+                .arg(now_ms)
+                .arg(self.state_ttl_seconds())
+                .query_async(&mut *conn)
+                .await
+                .map_err(|err| {
+                    Self::redis_cache_error("failed to cut over retired api key state", err)
+                })?;
+        }
+
+        if !retired_keys.is_empty() {
+            let mut command = cmd("DEL");
+            for key in retired_keys {
+                command.arg(key);
+            }
+            let _: i64 = command.query_async(&mut *conn).await.map_err(|err| {
+                Self::redis_cache_error("failed to delete retired api key state", err)
+            })?;
+        }
+        cmd("SET")
+            .arg(&cutover_completed_key)
+            .arg("1")
+            .query_async::<()>(&mut *conn)
+            .await
+            .map_err(|err| {
+                Self::redis_cache_error("failed to persist retired api key cutover state", err)
+            })?;
+        Ok(())
     }
 
     fn append_admission_args(
@@ -336,17 +429,6 @@ impl RedisApiKeyRuntimeStore {
         lease_id: &str,
     ) {
         let minute_bucket = minute_bucket_start(now_ms);
-        let daily_budget_currency = api_key
-            .budget_daily_currency
-            .as_deref()
-            .map(normalize_currency_code)
-            .unwrap_or_default();
-        let monthly_budget_currency = api_key
-            .budget_monthly_currency
-            .as_deref()
-            .map(normalize_currency_code)
-            .unwrap_or_default();
-
         command
             .arg(api_key.id)
             .arg(now_ms)
@@ -364,13 +446,7 @@ impl RedisApiKeyRuntimeStore {
             .arg(optional_i64(api_key.quota_daily_requests))
             .arg(optional_i64(api_key.quota_daily_tokens))
             .arg(optional_i64(api_key.quota_monthly_tokens))
-            .arg(daily_budget_currency)
-            .arg(optional_i64(api_key.budget_daily_nanos))
-            .arg(monthly_budget_currency)
-            .arg(optional_i64(api_key.budget_monthly_nanos))
             .arg(lease_id);
-        Self::append_budget_baseline(command, &baseline.daily_billed_amounts);
-        Self::append_budget_baseline(command, &baseline.monthly_billed_amounts);
     }
 
     fn append_completion_args(
@@ -388,17 +464,7 @@ impl RedisApiKeyRuntimeStore {
             .arg(baseline.daily_token_count)
             .arg(baseline.month_bucket)
             .arg(baseline.monthly_token_count)
-            .arg(delta.total_tokens)
-            .arg(
-                delta
-                    .billed_currency
-                    .as_deref()
-                    .map(normalize_currency_code)
-                    .unwrap_or_default(),
-            )
-            .arg(delta.billed_amount_nanos);
-        Self::append_budget_baseline(command, &baseline.daily_billed_amounts);
-        Self::append_budget_baseline(command, &baseline.monthly_billed_amounts);
+            .arg(delta.total_tokens);
     }
 
     async fn prune_expired_leases(&self, api_key_id: i64) -> Result<u32, AppStoreError> {
@@ -603,25 +669,6 @@ fn parse_optional_i64_field(state: &HashMap<String, String>, field: &str) -> Opt
     state.get(field).and_then(|value| value.parse::<i64>().ok())
 }
 
-fn parse_budget_snapshots(
-    state: &HashMap<String, String>,
-    prefix: &str,
-) -> Vec<ApiKeyBilledAmountSnapshot> {
-    let mut snapshots = state
-        .iter()
-        .filter_map(|(field, value)| {
-            field
-                .strip_prefix(prefix)
-                .map(|currency| ApiKeyBilledAmountSnapshot {
-                    currency: currency.to_string(),
-                    amount_nanos: value.parse::<i64>().unwrap_or_default(),
-                })
-        })
-        .collect::<Vec<_>>();
-    snapshots.sort_by(|a, b| a.currency.cmp(&b.currency));
-    snapshots
-}
-
 fn snapshot_from_hash(
     api_key_id: i64,
     current_concurrency: u32,
@@ -637,8 +684,6 @@ fn snapshot_from_hash(
         daily_token_count: parse_i64_field(state, "daily_token_count"),
         month_bucket: parse_optional_i64_field(state, "month_bucket"),
         monthly_token_count: parse_i64_field(state, "monthly_token_count"),
-        daily_billed_amounts: parse_budget_snapshots(state, "daily_budget:"),
-        monthly_billed_amounts: parse_budget_snapshots(state, "monthly_budget:"),
     }
 }
 
@@ -648,14 +693,6 @@ fn snapshot_is_active(snapshot: &ApiKeyGovernanceSnapshot) -> bool {
         || snapshot.daily_request_count > 0
         || snapshot.daily_token_count > 0
         || snapshot.monthly_token_count > 0
-        || snapshot
-            .daily_billed_amounts
-            .iter()
-            .any(|amount| amount.amount_nanos > 0)
-        || snapshot
-            .monthly_billed_amounts
-            .iter()
-            .any(|amount| amount.amount_nanos > 0)
 }
 
 fn admission_result_to_domain(
@@ -663,7 +700,7 @@ fn admission_result_to_domain(
     now_ms: i64,
     result: (i64, String, i64, i64, String),
 ) -> Result<Option<ApiKeyRequestLease>, ApiKeyGovernanceAdmissionError> {
-    let (allowed, marker, limit, current, currency) = result;
+    let (allowed, marker, limit, current, _) = result;
     if allowed == 1 {
         return if marker.is_empty() {
             Ok(None)
@@ -698,18 +735,6 @@ fn admission_result_to_domain(
             current,
             retry_after: retry_after_to_next_month(now_ms),
         }),
-        "daily_budget" => Err(ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
-            currency,
-            limit_nanos: limit,
-            current_nanos: current,
-            retry_after: retry_after_to_next_day(now_ms),
-        }),
-        "monthly_budget" => Err(ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
-            currency,
-            limit_nanos: limit,
-            current_nanos: current,
-            retry_after: retry_after_to_next_month(now_ms),
-        }),
         _ => Err(ApiKeyGovernanceAdmissionError::Internal(format!(
             "api key admission script returned unknown result marker: {marker}"
         ))),
@@ -731,6 +756,24 @@ mod tests {
         ApiKeyGovernanceService, FixedApiKeyGovernanceClock,
         provider_key_selection::{ProviderKeyCursorStore, RedisProviderKeyCursorStore},
     };
+
+    #[test]
+    fn redis_v3_runtime_contract_has_no_monetary_arguments_or_hash_fields() {
+        assert_eq!(API_KEY_RUNTIME_NAMESPACE, "api_key:v3");
+        assert_eq!(RETIRED_API_KEY_RUNTIME_NAMESPACE, "api_key:v2");
+        for script in [ADMISSION_SCRIPT, COMPLETION_SCRIPT] {
+            for retired_term in ["budget", "currency", "billed", "amount_nanos"] {
+                assert!(
+                    !script
+                        .split(|character: char| {
+                            !character.is_ascii_alphanumeric() && character != '_'
+                        })
+                        .any(|token| token == retired_term),
+                    "active Redis script retained {retired_term}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn redis_admission_result_mapping_preserves_exact_reset_facts_offline() {
@@ -780,35 +823,6 @@ mod tests {
             assert_eq!(actual, expected, "marker={marker}");
         }
 
-        for (marker, expected) in [
-            (
-                "daily_budget",
-                ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
-                    currency: "USD".to_string(),
-                    limit_nanos: 7,
-                    current_nanos: 8,
-                    retry_after: Duration::from_millis(1),
-                },
-            ),
-            (
-                "monthly_budget",
-                ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
-                    currency: "USD".to_string(),
-                    limit_nanos: 7,
-                    current_nanos: 8,
-                    retry_after: Duration::from_millis(1),
-                },
-            ),
-        ] {
-            let actual = admission_result_to_domain(
-                42,
-                NOW_MS,
-                (0, marker.to_string(), 7, 8, "USD".to_string()),
-            )
-            .expect_err("budget marker should map to a domain error");
-            assert_eq!(actual, expected, "marker={marker}");
-        }
-
         assert_eq!(
             admission_result_to_domain(
                 42,
@@ -837,10 +851,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             acl_rules: vec![],
         }
     }
@@ -871,7 +881,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redis_v2_api_key_namespace_ignores_v1_state_and_preserves_provider_cursor() {
+    async fn redis_v3_cutover_whitelists_non_monetary_v2_state_and_preserves_provider_cursor() {
         let Some(pool) = redis_pool_or_skip().await else {
             return;
         };
@@ -892,44 +902,101 @@ mod tests {
         assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 1);
 
         let mut connection = pool.get().await.expect("Redis test connection");
-        let old_state_key = format!("{}api_key:{}:state", prefix, api_key.id);
-        let old_active_key = format!("{}api_key:active", prefix);
+        let old_state_key = format!("{}api_key:v2:{}:state", prefix, api_key.id);
+        let old_leases_key = format!("{}api_key:v2:{}:leases", prefix, api_key.id);
+        let old_active_key = format!("{}api_key:v2:active", prefix);
         let _: i64 = cmd("HSET")
             .arg(&old_state_key)
-            .arg("current_minute_request_count")
-            .arg(99)
+            .arg("minute_bucket")
+            .arg(minute_bucket_start(now_ms))
+            .arg("minute_request_count")
+            .arg(4)
+            .arg("day_bucket")
+            .arg(day_bucket_start(now_ms))
             .arg("daily_request_count")
-            .arg(99)
+            .arg(5)
+            .arg("daily_token_count")
+            .arg(6)
+            .arg("month_bucket")
+            .arg(month_bucket_start(now_ms))
+            .arg("monthly_token_count")
+            .arg(7)
+            .arg("updated_at_ms")
+            .arg(now_ms)
+            .arg("daily_budget:USD")
+            .arg(999)
+            .arg("monthly_budget:USD")
+            .arg(999)
             .query_async(&mut *connection)
             .await
-            .expect("old API key namespace state should seed");
+            .expect("v2 API key namespace state should seed");
+        let _: i64 = cmd("ZADD")
+            .arg(&old_leases_key)
+            .arg(now_ms.saturating_sub(1))
+            .arg("expired")
+            .arg(now_ms.saturating_add(60_000))
+            .arg("active")
+            .query_async(&mut *connection)
+            .await
+            .expect("v2 request leases should seed");
         let _: i64 = cmd("SADD")
             .arg(&old_active_key)
             .arg(api_key.id)
             .query_async(&mut *connection)
             .await
-            .expect("old API key namespace active set should seed");
+            .expect("v2 API key namespace active set should seed");
         drop(connection);
 
-        let store = redis_store(pool, &prefix);
-        let initial = store
+        let store = redis_store(pool.clone(), &prefix);
+        store
+            .cutover_retired_v2_namespace()
+            .await
+            .expect("v2 API key runtime state should cut over");
+        let snapshot = store
             .snapshot(api_key.id)
             .await
-            .expect("v2 snapshot should load");
-        assert_eq!(initial.current_minute_request_count, 0);
-        assert_eq!(initial.daily_request_count, 0);
+            .expect("v3 snapshot should load");
+        assert_eq!(snapshot.current_minute_request_count, 4);
+        assert_eq!(snapshot.daily_request_count, 5);
+        assert_eq!(snapshot.daily_token_count, 6);
+        assert_eq!(snapshot.monthly_token_count, 7);
+        assert_eq!(snapshot.current_concurrency, 1);
+
+        let mut connection = pool.get().await.expect("Redis test connection");
+        let old_keys: Vec<String> = cmd("KEYS")
+            .arg(format!("{}api_key:v2:*", prefix))
+            .query_async(&mut *connection)
+            .await
+            .expect("retired namespace should be queryable");
+        assert!(old_keys.is_empty());
+        let fields: Vec<String> = cmd("HKEYS")
+            .arg(store.state_key(api_key.id))
+            .query_async(&mut *connection)
+            .await
+            .expect("v3 state fields should load");
+        assert!(fields.iter().all(|field| {
+            !field.contains("budget") && !field.contains("currency") && !field.contains("billed")
+        }));
+        assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 2);
+
+        let cutover_completed: bool = cmd("EXISTS")
+            .arg(store.retired_cutover_completed_key())
+            .query_async(&mut *connection)
+            .await
+            .expect("v2 cutover completion marker should be queryable");
+        assert!(cutover_completed);
+        cmd("SET")
+            .arg(&old_active_key)
+            .arg("wrong-type-after-cutover")
+            .query_async::<()>(&mut *connection)
+            .await
+            .expect("retired active key should be made invalid for the fast-path check");
+        drop(connection);
 
         store
-            .try_begin_request(&api_key, now_ms, &baseline)
+            .cutover_retired_v2_namespace()
             .await
-            .expect("v2 request should be admitted");
-        let current = store
-            .snapshot(api_key.id)
-            .await
-            .expect("v2 snapshot should load after admission");
-        assert_eq!(current.current_minute_request_count, 1);
-        assert_eq!(current.daily_request_count, 1);
-        assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 2);
+            .expect("completed v2 cutover should not inspect the retired namespace again");
     }
 
     #[tokio::test]
@@ -1055,8 +1122,6 @@ mod tests {
                     api_key_id: api_key.id,
                     occurred_at: Utc::now().timestamp_millis(),
                     total_tokens: 17,
-                    billed_amount_nanos: 23,
-                    billed_currency: Some("usd".to_string()),
                 })
                 .await
                 .expect("completion should be recorded");
@@ -1068,14 +1133,6 @@ mod tests {
             assert_eq!(snapshot.daily_request_count, 1);
             assert_eq!(snapshot.daily_token_count, 17);
             assert_eq!(snapshot.monthly_token_count, 17);
-            assert_eq!(
-                snapshot
-                    .daily_billed_amounts
-                    .iter()
-                    .find(|amount| amount.currency == "USD")
-                    .map(|amount| amount.amount_nanos),
-                Some(23)
-            );
             assert_eq!(
                 service_b
                     .list_api_key_governance_snapshots()
@@ -1102,10 +1159,8 @@ mod tests {
             day_bucket: day_bucket_start(now_ms),
             daily_request_count: 10,
             daily_token_count: 20,
-            daily_billed_amounts: HashMap::from([(String::from("usd"), 30)]),
             month_bucket: month_bucket_start(now_ms),
             monthly_token_count: 40,
-            monthly_billed_amounts: HashMap::from([(String::from("usd"), 50)]),
         };
 
         store_a
@@ -1118,8 +1173,6 @@ mod tests {
                     api_key_id: api_key.id,
                     occurred_at: now_ms,
                     total_tokens: 5,
-                    billed_amount_nanos: 7,
-                    billed_currency: Some("usd".to_string()),
                 },
                 &baseline,
             )
@@ -1130,8 +1183,6 @@ mod tests {
             daily_request_count: 999,
             daily_token_count: 999,
             monthly_token_count: 999,
-            daily_billed_amounts: HashMap::from([(String::from("USD"), 999)]),
-            monthly_billed_amounts: HashMap::from([(String::from("USD"), 999)]),
             ..baseline.clone()
         };
         store_b
@@ -1146,21 +1197,5 @@ mod tests {
         assert_eq!(snapshot.daily_request_count, 12);
         assert_eq!(snapshot.daily_token_count, 25);
         assert_eq!(snapshot.monthly_token_count, 45);
-        assert_eq!(
-            snapshot
-                .daily_billed_amounts
-                .iter()
-                .find(|amount| amount.currency == "USD")
-                .map(|amount| amount.amount_nanos),
-            Some(37)
-        );
-        assert_eq!(
-            snapshot
-                .monthly_billed_amounts
-                .iter()
-                .find(|amount| amount.currency == "USD")
-                .map(|amount| amount.amount_nanos),
-            Some(57)
-        );
     }
 }

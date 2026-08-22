@@ -13,7 +13,7 @@ use super::types::{
 };
 
 pub const DEFAULT_API_KEY_REQUEST_LEASE_TTL: Duration = Duration::from_secs(900);
-const API_KEY_RUNTIME_NAMESPACE_VERSION: u8 = 2;
+const API_KEY_RUNTIME_NAMESPACE_VERSION: u8 = 3;
 
 type MemoryApiKeyRuntimeKey = (u8, i64);
 
@@ -81,8 +81,6 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
                 daily_token_count: 0,
                 month_bucket: None,
                 monthly_token_count: 0,
-                daily_billed_amounts: vec![],
-                monthly_billed_amounts: vec![],
             },
         })
     }
@@ -171,14 +169,13 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
 #[cfg(test)]
 mod tests {
     use super::super::types::{
-        ApiKeyBilledAmountSnapshot, ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError,
-        ApiKeyRollupBaseline, ApiKeyRuntimeState, ApiKeyRuntimeStore, day_bucket_start,
-        minute_bucket_start, month_bucket_start,
+        ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline,
+        ApiKeyRuntimeState, ApiKeyRuntimeStore, day_bucket_start, minute_bucket_start,
+        month_bucket_start,
     };
     use super::MemoryApiKeyRuntimeStore;
     use crate::schema::enum_def::Action;
     use crate::service::cache::types::CacheApiKey;
-    use std::collections::HashMap;
     use std::time::Duration;
 
     fn cache_api_key() -> CacheApiKey {
@@ -197,10 +194,6 @@ mod tests {
             quota_daily_requests: Some(3),
             quota_daily_tokens: Some(100),
             quota_monthly_tokens: Some(200),
-            budget_daily_nanos: Some(50),
-            budget_daily_currency: Some("usd".to_string()),
-            budget_monthly_nanos: Some(80),
-            budget_monthly_currency: Some("usd".to_string()),
             acl_rules: vec![],
         }
     }
@@ -249,10 +242,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             ..cache_api_key()
         };
         let now_ms = 1_744_000_000_000;
@@ -331,10 +320,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             ..cache_api_key()
         };
         let api_key_a = CacheApiKey {
@@ -344,10 +329,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             ..cache_api_key()
         };
         let _lease_b = store
@@ -430,10 +411,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             ..cache_api_key()
         };
         let now_ms = 1_744_000_000_000;
@@ -465,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn api_key_runtime_state_blocks_rate_quota_and_budget_limits() {
+    fn api_key_runtime_state_blocks_rate_and_quota_limits() {
         let api_key = cache_api_key();
         let now_ms = 1_744_000_000_000;
         let minute_bucket = minute_bucket_start(now_ms);
@@ -480,8 +457,6 @@ mod tests {
             daily_token_count: 100,
             month_bucket: Some(month_bucket),
             monthly_token_count: 200,
-            daily_billed_amounts: HashMap::from([(String::from("USD"), 50)]),
-            monthly_billed_amounts: HashMap::from([(String::from("USD"), 80)]),
             ..ApiKeyRuntimeState::default()
         };
         let baseline = ApiKeyRollupBaseline {
@@ -542,133 +517,6 @@ mod tests {
         ));
 
         state.monthly_token_count = 0;
-        let result = state.try_begin_request(
-            &api_key,
-            now_ms,
-            &baseline,
-            now_ms,
-            Duration::from_secs(900),
-        );
-        assert!(matches!(
-            result,
-            Err(ApiKeyGovernanceAdmissionError::DailyBudgetExceeded { .. })
-        ));
-
-        state.daily_billed_amounts.clear();
-        let result = state.try_begin_request(
-            &api_key,
-            now_ms,
-            &baseline,
-            now_ms,
-            Duration::from_secs(900),
-        );
-        assert!(matches!(
-            result,
-            Err(ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded { .. })
-        ));
-    }
-
-    #[test]
-    fn api_key_runtime_state_records_completion_usage_and_normalizes_currency() {
-        let mut state = ApiKeyRuntimeState::default();
-        state.apply_completion(&ApiKeyCompletionDelta {
-            api_key_id: 42,
-            occurred_at: 1_744_000_000_000,
-            total_tokens: 33,
-            billed_amount_nanos: 21,
-            billed_currency: Some("usd".to_string()),
-        });
-
-        assert_eq!(state.daily_token_count, 33);
-        assert_eq!(state.monthly_token_count, 33);
-        assert_eq!(state.daily_billed_amounts.get("USD"), Some(&21));
-        assert_eq!(state.monthly_billed_amounts.get("USD"), Some(&21));
-    }
-
-    #[test]
-    fn api_key_runtime_state_restores_rollup_baseline_with_multi_currency_amounts() {
-        let mut state = ApiKeyRuntimeState::default();
-        let baseline = ApiKeyRollupBaseline {
-            day_bucket: 1_744_000_000_000,
-            daily_request_count: 5,
-            daily_token_count: 144,
-            daily_billed_amounts: HashMap::from([
-                (String::from("USD"), 21),
-                (String::from("EUR"), 34),
-            ]),
-            month_bucket: 1_743_984_000_000,
-            monthly_token_count: 233,
-            monthly_billed_amounts: HashMap::from([
-                (String::from("USD"), 55),
-                (String::from("JPY"), 89),
-            ]),
-        };
-
-        state.apply_rollup_baseline(&baseline);
-
-        let snapshot = state.snapshot(42);
-        assert_eq!(snapshot.day_bucket, Some(baseline.day_bucket));
-        assert_eq!(snapshot.daily_request_count, 5);
-        assert_eq!(snapshot.daily_token_count, 144);
-        assert_eq!(
-            snapshot.daily_billed_amounts,
-            vec![
-                ApiKeyBilledAmountSnapshot {
-                    currency: "EUR".to_string(),
-                    amount_nanos: 34,
-                },
-                ApiKeyBilledAmountSnapshot {
-                    currency: "USD".to_string(),
-                    amount_nanos: 21,
-                },
-            ]
-        );
-        assert_eq!(snapshot.month_bucket, Some(baseline.month_bucket));
-        assert_eq!(snapshot.monthly_token_count, 233);
-        assert_eq!(
-            snapshot.monthly_billed_amounts,
-            vec![
-                ApiKeyBilledAmountSnapshot {
-                    currency: "JPY".to_string(),
-                    amount_nanos: 89,
-                },
-                ApiKeyBilledAmountSnapshot {
-                    currency: "USD".to_string(),
-                    amount_nanos: 55,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn api_key_runtime_state_budget_checks_are_currency_specific() {
-        let api_key = CacheApiKey {
-            budget_daily_nanos: Some(10),
-            budget_daily_currency: Some("usd".to_string()),
-            budget_monthly_nanos: Some(20),
-            budget_monthly_currency: Some("usd".to_string()),
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-            quota_daily_requests: None,
-            quota_daily_tokens: None,
-            quota_monthly_tokens: None,
-            ..cache_api_key()
-        };
-        let now_ms = 1_744_000_000_000;
-        let mut state = ApiKeyRuntimeState {
-            current_minute_bucket: Some(minute_bucket_start(now_ms)),
-            day_bucket: Some(day_bucket_start(now_ms)),
-            month_bucket: Some(month_bucket_start(now_ms)),
-            daily_billed_amounts: HashMap::from([(String::from("EUR"), 999)]),
-            monthly_billed_amounts: HashMap::from([(String::from("JPY"), 999)]),
-            ..ApiKeyRuntimeState::default()
-        };
-        let baseline = ApiKeyRollupBaseline {
-            day_bucket: day_bucket_start(now_ms),
-            month_bucket: month_bucket_start(now_ms),
-            ..ApiKeyRollupBaseline::default()
-        };
-
         state
             .try_begin_request(
                 &api_key,
@@ -677,9 +525,40 @@ mod tests {
                 now_ms,
                 Duration::from_secs(900),
             )
-            .expect("non-matching currencies should not exhaust USD budgets");
+            .expect("request should be admitted after all non-monetary counters are below limits");
+    }
 
-        assert_eq!(state.daily_request_count, 1);
-        assert_eq!(state.current_minute_request_count, 1);
+    #[test]
+    fn api_key_runtime_state_records_completion_tokens() {
+        let mut state = ApiKeyRuntimeState::default();
+        state.apply_completion(&ApiKeyCompletionDelta {
+            api_key_id: 42,
+            occurred_at: 1_744_000_000_000,
+            total_tokens: 33,
+        });
+
+        assert_eq!(state.daily_token_count, 33);
+        assert_eq!(state.monthly_token_count, 33);
+    }
+
+    #[test]
+    fn api_key_runtime_state_restores_non_monetary_rollup_baseline() {
+        let mut state = ApiKeyRuntimeState::default();
+        let baseline = ApiKeyRollupBaseline {
+            day_bucket: 1_744_000_000_000,
+            daily_request_count: 5,
+            daily_token_count: 144,
+            month_bucket: 1_743_984_000_000,
+            monthly_token_count: 233,
+        };
+
+        state.apply_rollup_baseline(&baseline);
+
+        let snapshot = state.snapshot(42);
+        assert_eq!(snapshot.day_bucket, Some(baseline.day_bucket));
+        assert_eq!(snapshot.daily_request_count, 5);
+        assert_eq!(snapshot.daily_token_count, 144);
+        assert_eq!(snapshot.month_bucket, Some(baseline.month_bucket));
+        assert_eq!(snapshot.monthly_token_count, 233);
     }
 }

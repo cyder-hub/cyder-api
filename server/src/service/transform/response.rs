@@ -11,9 +11,8 @@ use super::{
     TransformReasonCode, TransformResult, TransformSafeSummary, TransformSemanticUnit,
     TransformSuccess,
 };
-use crate::cost::UsageNormalization;
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
-use crate::utils::usage::UsageInfo;
+use crate::utils::usage::{UsageInfo, UsageNormalization};
 
 #[derive(Debug, Clone)]
 pub struct ResponseTransformValue {
@@ -27,7 +26,6 @@ pub struct ResponseTransformValue {
 pub enum ResponseApplicationOutcome {
     #[default]
     Success,
-    SuccessUnbillable,
     Failed,
     Indeterminate,
 }
@@ -37,7 +35,7 @@ pub(in crate::service::transform) fn transform_result(
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,
 ) -> TransformResult<(Value, Option<UsageInfo>)> {
-    transform_result_with_cost(data, upstream_protocol, downstream_protocol).map(|success| {
+    transform_result_with_usage(data, upstream_protocol, downstream_protocol).map(|success| {
         TransformSuccess {
             value: (success.value.value, success.value.usage_info),
             summary: success.summary,
@@ -45,7 +43,7 @@ pub(in crate::service::transform) fn transform_result(
     })
 }
 
-pub(in crate::service::transform) fn transform_result_with_cost(
+pub(in crate::service::transform) fn transform_result_with_usage(
     data: Value,
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,
@@ -80,7 +78,7 @@ pub(in crate::service::transform) fn transform_result_with_cost(
                         ),
                         Err(_) => {
                             if upstream_protocol == UpstreamProtocol::Gemini {
-                                application_outcome = ResponseApplicationOutcome::SuccessUnbillable;
+                                application_outcome = ResponseApplicationOutcome::Success;
                             }
                             let mut collector = TransformDiagnosticCollector::default();
                             collector.record(TransformDiagnosticFact {
@@ -107,7 +105,7 @@ pub(in crate::service::transform) fn transform_result_with_cost(
                     && application_outcome == ResponseApplicationOutcome::Success
                 {
                     application_outcome = if failure.semantic_unit == TransformSemanticUnit::Usage {
-                        ResponseApplicationOutcome::SuccessUnbillable
+                        ResponseApplicationOutcome::Success
                     } else {
                         ResponseApplicationOutcome::Indeterminate
                     };
@@ -174,7 +172,7 @@ pub(in crate::service::transform) fn transform_result_with_cost(
     }
 
     let (result, policy_summary) = capture_transform_diagnostics(|| {
-        transform_result_with_cost_inner(
+        transform_result_with_usage_inner(
             data,
             upstream_protocol,
             downstream_protocol,
@@ -215,7 +213,7 @@ fn explicit_rejection(summary: &TransformOutcomeSummary) -> Option<TransformDiag
         .cloned()
 }
 
-fn transform_result_with_cost_inner(
+fn transform_result_with_usage_inner(
     data: Value,
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,

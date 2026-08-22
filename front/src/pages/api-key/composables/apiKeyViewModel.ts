@@ -1,5 +1,4 @@
 import type { ApiKeyItem, ApiKeyRuntimeSnapshot } from "../../../services/types";
-import { majorUnitToNanos } from "../../../utils/money.ts";
 import type {
   ApiKeyLifecycle,
   ApiKeyRuntimeRejectionReason,
@@ -44,8 +43,6 @@ export function hasApiKeyGovernanceLimits(
     | "quota_daily_requests"
     | "quota_daily_tokens"
     | "quota_monthly_tokens"
-    | "budget_daily_nanos"
-    | "budget_monthly_nanos"
   >,
 ): boolean {
   return [
@@ -54,8 +51,6 @@ export function hasApiKeyGovernanceLimits(
     key.quota_daily_requests,
     key.quota_daily_tokens,
     key.quota_monthly_tokens,
-    key.budget_daily_nanos,
-    key.budget_monthly_nanos,
   ].some((value) => value !== null);
 }
 
@@ -104,33 +99,11 @@ export function emptyRuntimeSnapshot(apiKeyId: number): ApiKeyRuntimeSnapshot {
     daily_token_count: 0,
     month_bucket: null,
     monthly_token_count: 0,
-    daily_billed_amounts: [],
-    monthly_billed_amounts: [],
   };
 }
 
 export function maskedApiKey(key: Pick<ApiKeyItem, "key_prefix" | "key_last4">) {
   return `${key.key_prefix}...${key.key_last4}`;
-}
-
-function billedAmountMap(items: Array<{ currency: string; amount_nanos: number }>) {
-  const map = new Map<string, number>();
-  for (const item of items) {
-    map.set(item.currency.toUpperCase(), item.amount_nanos);
-  }
-  return map;
-}
-
-function isBudgetExceeded(
-  limitNanos: number | null,
-  currency: string | null,
-  usage: Array<{ currency: string; amount_nanos: number }>,
-) {
-  if (limitNanos == null || !currency) {
-    return false;
-  }
-  const current = billedAmountMap(usage).get(currency.toUpperCase()) ?? 0;
-  return current >= limitNanos;
 }
 
 export function getRuntimeRejectionReason(
@@ -174,24 +147,6 @@ export function getRuntimeRejectionReason(
   ) {
     return "monthlyTokens";
   }
-  if (
-    isBudgetExceeded(
-      detail.budget_daily_nanos,
-      detail.budget_daily_currency,
-      runtime.daily_billed_amounts,
-    )
-  ) {
-    return "dailyBudget";
-  }
-  if (
-    isBudgetExceeded(
-      detail.budget_monthly_nanos,
-      detail.budget_monthly_currency,
-      runtime.monthly_billed_amounts,
-    )
-  ) {
-    return "monthlyBudget";
-  }
   return "none";
 }
 
@@ -219,41 +174,4 @@ export function buildRuntimeRejectionView(
     label: t(`apiKeyPage.runtimeRejection.${reason}`),
     tone: runtimeRejectionTone(reason),
   };
-}
-
-export function buildBudgetPayload(
-  amountInput: string | number | null | undefined,
-  currencyInput: string,
-  label: string,
-  t: TranslateFn,
-) {
-  const normalizedAmount = amountInput == null ? "" : String(amountInput).trim();
-  if (!normalizedAmount) {
-    return {
-      nanos: null,
-      currency: null,
-    };
-  }
-
-  const currency = currencyInput.trim().toUpperCase() || null;
-  if (!currency) {
-    throw new Error(t("apiKeyEditModal.alert.budgetCurrencyRequired", { label }));
-  }
-
-  try {
-    const nanos = majorUnitToNanos(normalizedAmount, currency);
-    if (nanos === null) {
-      return {
-        nanos: null,
-        currency: null,
-      };
-    }
-
-    return {
-      nanos,
-      currency,
-    };
-  } catch {
-    throw new Error(t("apiKeyEditModal.alert.invalidBudgetAmount", { label }));
-  }
 }

@@ -1,10 +1,7 @@
 use crate::controller::BaseError;
 #[cfg(test)]
-use diesel::Connection;
-use diesel::{
-    PgConnection, QueryableByName, RunQueryDsl, SqliteConnection, connection::SimpleConnection,
-    sql_types::Text,
-};
+use diesel::{Connection, connection::SimpleConnection};
+use diesel::{PgConnection, QueryableByName, RunQueryDsl, SqliteConnection, sql_types::Text};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use serde::Serialize;
 use std::error::Error as StdError;
@@ -19,7 +16,6 @@ use tempfile::TempDir;
 pub mod api_key;
 pub mod api_key_acl_rule;
 pub mod api_key_rollup;
-pub mod cost;
 pub mod error;
 pub mod manager_auth_instance;
 pub mod manager_credential;
@@ -60,6 +56,8 @@ mod r4_6_migration_tests;
 mod r4_7_migration_tests;
 #[cfg(test)]
 mod r4_8_migration_tests;
+#[cfg(test)]
+mod r7_1_migration_tests;
 
 pub enum DbType {
     Postgres,
@@ -255,6 +253,7 @@ macro_rules! db_object_no_default {
     };
 }
 
+// SQLite table-rebuild migrations may opt out of the harness transaction via metadata.toml.
 const SQLITE_UPGRADE_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations/sqlite");
 const POSTGRES_UPGRADE_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations/postgres");
 // Clean baselines and ordered upgrades remain separate embedded migration sources.
@@ -305,40 +304,9 @@ const POSTGRES_ARCHIVED_UPGRADE_VERSIONS: &[&str] = &[
 type MigrationBootstrapResult = Result<(), Box<dyn StdError + Send + Sync>>;
 
 #[derive(QueryableByName)]
-struct SqliteTableInfoRow {
-    #[diesel(sql_type = Text)]
-    name: String,
-}
-
-#[derive(QueryableByName)]
 struct DbCountRow {
     #[diesel(sql_type = diesel::sql_types::BigInt)]
     count: i64,
-}
-
-fn sqlite_table_has_column(
-    connection: &mut SqliteConnection,
-    table_name: &str,
-    column_name: &str,
-) -> Result<Option<bool>, diesel::result::Error> {
-    let pragma = format!("SELECT name FROM pragma_table_info('{table_name}')");
-    let rows = diesel::sql_query(pragma).load::<SqliteTableInfoRow>(connection)?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some(rows.iter().any(|row| row.name == column_name)))
-}
-
-fn repair_legacy_sqlite_schema(
-    connection: &mut SqliteConnection,
-) -> Result<(), diesel::result::Error> {
-    match sqlite_table_has_column(connection, "model", "cost_catalog_id")? {
-        Some(true) | None => Ok(()),
-        Some(false) => {
-            connection.batch_execute("ALTER TABLE model ADD COLUMN cost_catalog_id BIGINT;")
-        }
-    }
 }
 
 fn sqlite_user_table_count(
@@ -398,8 +366,6 @@ fn record_postgres_migration_versions(
 }
 
 pub(super) fn run_sqlite_migrations(connection: &mut SqliteConnection) -> MigrationBootstrapResult {
-    repair_legacy_sqlite_schema(connection)?;
-
     if sqlite_user_table_count(connection)? == 0 {
         connection.run_pending_migrations(SQLITE_CLEAN_BASELINE_MIGRATIONS)?;
         record_sqlite_migration_versions(connection, SQLITE_ARCHIVED_UPGRADE_VERSIONS)?;

@@ -744,7 +744,6 @@ fn retry_after_uses_exact_producer_facts() {
             assert!(admitted_diagnostics.governance[0].dimension.is_none());
             assert!(admitted_diagnostics.governance[0].limit_value.is_none());
             assert!(admitted_diagnostics.governance[0].observed_value.is_none());
-            assert!(admitted_diagnostics.governance[0].currency.is_none());
             assert!(admitted_diagnostics.governance[0].retry_after_ms.is_none());
 
             let rejected_record = records
@@ -763,7 +762,6 @@ fn retry_after_uses_exact_producer_facts() {
             assert_eq!(governance.dimension.as_deref(), Some("RPM"));
             assert_eq!(governance.limit_value, Some(1));
             assert_eq!(governance.observed_value, Some(1));
-            assert!(governance.currency.is_none());
             assert!(governance.retry_after_ms.is_some_and(|value| value > 0));
             assert!(governance.failure_kind.is_none());
             upstream.shutdown().await;

@@ -11,7 +11,7 @@ use super::memory_store::MemoryApiKeyRuntimeStore;
 use super::types::{
     ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
     ApiKeyRequestLease, ApiKeyRollupBaseline, ApiKeyRuntimeStore, day_bucket_start,
-    month_bucket_start, normalize_currency_code,
+    month_bucket_start,
 };
 
 pub(crate) trait ApiKeyGovernanceClock: Send + Sync {
@@ -116,18 +116,12 @@ impl ApiKeyGovernanceService {
                 .saturating_add(row.request_count);
             baseline.daily_token_count =
                 baseline.daily_token_count.saturating_add(row.total_tokens);
-            let currency = normalize_currency_code(&row.currency);
-            let amount = baseline.daily_billed_amounts.entry(currency).or_default();
-            *amount = amount.saturating_add(row.billed_amount_nanos);
         }
 
         for row in monthly_rows {
             baseline.monthly_token_count = baseline
                 .monthly_token_count
                 .saturating_add(row.total_tokens);
-            let currency = normalize_currency_code(&row.currency);
-            let amount = baseline.monthly_billed_amounts.entry(currency).or_default();
-            *amount = amount.saturating_add(row.billed_amount_nanos);
         }
 
         Ok(baseline)
@@ -252,10 +246,6 @@ mod tests {
             quota_daily_requests: Some(20),
             quota_daily_tokens: Some(200),
             quota_monthly_tokens: Some(500),
-            budget_daily_nanos: Some(100),
-            budget_daily_currency: Some("usd".to_string()),
-            budget_monthly_nanos: Some(200),
-            budget_monthly_currency: Some("usd".to_string()),
             acl_rules: vec![],
         }
     }
@@ -303,10 +293,6 @@ mod tests {
                 quota_daily_requests: None,
                 quota_daily_tokens: None,
                 quota_monthly_tokens: None,
-                budget_daily_nanos: None,
-                budget_daily_currency: None,
-                budget_monthly_nanos: None,
-                budget_monthly_currency: None,
                 ..cache_api_key(43)
             };
 
@@ -350,10 +336,6 @@ mod tests {
                     quota_daily_requests: None,
                     quota_daily_tokens: None,
                     quota_monthly_tokens: None,
-                    budget_daily_nanos: None,
-                    budget_daily_currency: None,
-                    budget_monthly_nanos: None,
-                    budget_monthly_currency: None,
                     acl_rules: None,
                 },
             )
@@ -369,13 +351,11 @@ mod tests {
                 &NewApiKeyRollupDaily {
                     api_key_id: api_key.id,
                     day_bucket,
-                    currency: "usd".to_string(),
                     request_count: 5,
                     total_input_tokens: 0,
                     total_output_tokens: 0,
                     total_reasoning_tokens: 0,
                     total_tokens: 50,
-                    billed_amount_nanos: 7,
                     last_request_at: Some(now_ms),
                     created_at: now_ms,
                     updated_at: now_ms,
@@ -388,13 +368,11 @@ mod tests {
                 &NewApiKeyRollupMonthly {
                     api_key_id: api_key.id,
                     month_bucket,
-                    currency: "usd".to_string(),
                     request_count: 5,
                     total_input_tokens: 0,
                     total_output_tokens: 0,
                     total_reasoning_tokens: 0,
                     total_tokens: 80,
-                    billed_amount_nanos: 11,
                     last_request_at: Some(now_ms),
                     created_at: now_ms,
                     updated_at: now_ms,
@@ -408,8 +386,6 @@ mod tests {
                     api_key_id: api_key.id,
                     occurred_at: now_ms,
                     total_tokens: 3,
-                    billed_amount_nanos: 2,
-                    billed_currency: Some("usd".to_string()),
                 })
                 .await
                 .expect("completion should load baseline and record usage");
@@ -423,20 +399,6 @@ mod tests {
             assert_eq!(snapshot.daily_token_count, 53);
             assert_eq!(snapshot.month_bucket, Some(month_bucket));
             assert_eq!(snapshot.monthly_token_count, 83);
-            assert_eq!(
-                snapshot
-                    .daily_billed_amounts
-                    .first()
-                    .map(|item| item.amount_nanos),
-                Some(9)
-            );
-            assert_eq!(
-                snapshot
-                    .monthly_billed_amounts
-                    .first()
-                    .map(|item| item.amount_nanos),
-                Some(13)
-            );
         })
         .await;
     }
@@ -454,8 +416,6 @@ mod tests {
                 api_key_id: 51,
                 occurred_at: FIRST_BUCKET_MS,
                 total_tokens: 1,
-                billed_amount_nanos: 0,
-                billed_currency: None,
             };
             service
                 .record_api_key_completion(&first)

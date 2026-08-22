@@ -26,7 +26,6 @@ db_object_no_default! {
         pub model_name: String,
         pub real_model_name: Option<String>,
         pub model_kind: ModelKind,
-        pub cost_catalog_id: Option<i64>,
         pub source_selection_mode: String,
         pub deleted_at: Option<i64>,
         pub is_enabled: bool,
@@ -54,7 +53,6 @@ pub struct UpdateModelData {
     pub model_name: Option<String>,
         pub real_model_name: Option<Option<String>>, // Allow setting to NULL
         pub is_enabled: Option<bool>,
-        pub cost_catalog_id: Option<Option<i64>>,
 }
 
 }
@@ -595,7 +593,6 @@ mod tests {
                 model_name: "alpha-model".to_string(),
                 real_model_name: None,
                 model_kind: ModelKind::Chat,
-                cost_catalog_id: None,
                 source_selection_mode: "INHERIT_ALL".to_string(),
                 deleted_at: None,
                 is_enabled: true,

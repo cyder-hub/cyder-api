@@ -125,7 +125,6 @@ mod tests {
             })
             .expect("timing should be valid"),
             usage_summary,
-            cost_summary: None,
         })
         .expect("RequestRecord should be valid")
     }
@@ -166,7 +165,6 @@ mod tests {
             })
             .expect("Models List timing should be valid"),
             usage_summary: None,
-            cost_summary: None,
         })
         .expect("Models List RequestRecord should be valid")
     }
@@ -239,7 +237,6 @@ mod tests {
             })
             .expect("pre-send timing should be valid"),
             usage_summary: None,
-            cost_summary: None,
         })
         .expect("pre-send RequestRecord should be valid")
     }

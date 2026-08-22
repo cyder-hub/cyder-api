@@ -54,12 +54,12 @@ pub fn transform_result(
     response::transform_result(data, upstream_protocol, downstream_protocol)
 }
 
-pub fn transform_result_with_cost(
+pub fn transform_result_with_usage(
     data: Value,
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,
 ) -> TransformResult<ResponseTransformValue> {
-    response::transform_result_with_cost(data, upstream_protocol, downstream_protocol)
+    response::transform_result_with_usage(data, upstream_protocol, downstream_protocol)
 }
 
 #[cfg(test)]

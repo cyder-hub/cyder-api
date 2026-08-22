@@ -65,8 +65,6 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   total_duration_ms_max: "",
   total_tokens_min: "",
   total_tokens_max: "",
-  estimated_cost_nanos_min: "",
-  estimated_cost_nanos_max: "",
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
@@ -85,8 +83,6 @@ export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
   "total_duration_ms_max",
   "total_tokens_min",
   "total_tokens_max",
-  "estimated_cost_nanos_min",
-  "estimated_cost_nanos_max",
 ];
 
 const OPERATIONS = new Set<RequestOperation>([
@@ -139,7 +135,6 @@ const ERROR_CODES = new Set([
   "rate_limit_error",
   "concurrency_limit_error",
   "quota_exhausted_error",
-  "budget_exhausted_error",
   "client_cancelled_error",
   "server_error",
   "protocol_transform_error",
@@ -179,8 +174,6 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   total_duration_ms_max: "total_duration_ms_max",
   total_tokens_min: "total_tokens_min",
   total_tokens_max: "total_tokens_max",
-  estimated_cost_nanos_min: "estimated_cost_nanos_min",
-  estimated_cost_nanos_max: "estimated_cost_nanos_max",
 };
 
 export const RECORD_LIST_ROUTE_KEYS = [
@@ -263,12 +256,6 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       total_duration_ms_max: nonNegativeNumberString(text("total_duration_ms_max")),
       total_tokens_min: nonNegativeNumberString(text("total_tokens_min")),
       total_tokens_max: nonNegativeNumberString(text("total_tokens_max")),
-      estimated_cost_nanos_min: nonNegativeNumberString(
-        text("estimated_cost_nanos_min"),
-      ),
-      estimated_cost_nanos_max: nonNegativeNumberString(
-        text("estimated_cost_nanos_max"),
-      ),
     },
     cursor: getSingleRecordQueryValue(query.cursor),
     limit:
@@ -341,8 +328,6 @@ export const buildRecordListParams = (
   total_duration_ms_max: numericParam(filters.total_duration_ms_max),
   total_tokens_min: numericParam(filters.total_tokens_min),
   total_tokens_max: numericParam(filters.total_tokens_max),
-  estimated_cost_nanos_min: numericParam(filters.estimated_cost_nanos_min),
-  estimated_cost_nanos_max: numericParam(filters.estimated_cost_nanos_max),
   cursor: cursor || undefined,
   limit,
 });

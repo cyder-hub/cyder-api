@@ -395,8 +395,6 @@ pub(crate) enum GovernanceDimensionV1 {
     DailyRequests,
     DailyTokens,
     MonthlyTokens,
-    DailyBudget,
-    MonthlyBudget,
 }
 
 impl GovernanceDimensionV1 {
@@ -407,13 +405,7 @@ impl GovernanceDimensionV1 {
             Self::DailyRequests => "DAILY_REQUESTS",
             Self::DailyTokens => "DAILY_TOKENS",
             Self::MonthlyTokens => "MONTHLY_TOKENS",
-            Self::DailyBudget => "DAILY_BUDGET",
-            Self::MonthlyBudget => "MONTHLY_BUDGET",
         }
-    }
-
-    const fn is_budget(self) -> bool {
-        matches!(self, Self::DailyBudget | Self::MonthlyBudget)
     }
 }
 
@@ -436,7 +428,6 @@ pub(crate) struct GovernanceRejectedDetailV1 {
     pub(crate) dimension: GovernanceDimensionV1,
     pub(crate) limit: i64,
     pub(crate) observed: i64,
-    pub(crate) currency: Option<String>,
     pub(crate) retry_after_ms: Option<i64>,
 }
 
@@ -1172,25 +1163,6 @@ fn validate_governance_rejection(
     }
     if detail.retry_after_ms.is_some_and(|value| value < 0) {
         return Err(invalid("governance.retry_after_ms", "must be non-negative"));
-    }
-    if detail.dimension.is_budget() {
-        let Some(currency) = detail.currency.as_deref() else {
-            return Err(invalid(
-                "governance.currency",
-                "is required for budget rejection",
-            ));
-        };
-        if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
-            return Err(invalid(
-                "governance.currency",
-                "must be three uppercase ASCII letters",
-            ));
-        }
-    } else if detail.currency.is_some() {
-        return Err(invalid(
-            "governance.currency",
-            "must be absent outside budget rejection",
-        ));
     }
     Ok(())
 }
@@ -2036,22 +2008,6 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.field, "acl.effect");
-
-        let mut invalid_governance = collector();
-        let error = invalid_governance
-            .try_record(
-                ExecutionStage::Governance,
-                0,
-                DiagnosticDetailV2::GovernanceRejected(GovernanceRejectedDetailV1 {
-                    dimension: GovernanceDimensionV1::DailyBudget,
-                    limit: 1,
-                    observed: 1,
-                    currency: Some("usd".to_string()),
-                    retry_after_ms: Some(1),
-                }),
-            )
-            .unwrap_err();
-        assert_eq!(error.field, "governance.currency");
 
         let mut invalid_layer = collector();
         let error = invalid_layer

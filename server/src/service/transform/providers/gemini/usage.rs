@@ -198,7 +198,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::cost::{CostLedger, MeterKey, UsageNormalization};
+    use crate::utils::usage::UsageNormalization;
 
     #[test]
     fn normalizes_inclusive_gemini_components_without_cache_or_reasoning_double_counting() {
@@ -240,23 +240,6 @@ mod tests {
         assert_eq!(normalization.output_image_tokens, 2);
         assert_eq!(normalization.reasoning_tokens, 2);
         assert!(normalization.warnings.is_empty());
-
-        let ledger = CostLedger::from(&normalization);
-        let meters = ledger
-            .items
-            .iter()
-            .map(|item| (item.meter_key, item.quantity))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            meters,
-            vec![
-                (MeterKey::LlmInputTextTokens, 9),
-                (MeterKey::LlmOutputTextTokens, 5),
-                (MeterKey::LlmOutputImageTokens, 2),
-                (MeterKey::LlmCacheReadTokens, 3),
-                (MeterKey::LlmReasoningTokens, 2),
-            ]
-        );
     }
 
     #[test]

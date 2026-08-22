@@ -259,7 +259,6 @@ fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> Diagn
             dimension: GovernanceDimensionV1::Rpm,
             limit: i64::from(*limit),
             observed: i64::from(*current),
-            currency: None,
             retry_after_ms: Some(duration_millis_saturated(*retry_after)),
         },
         ApiKeyGovernanceAdmissionError::ConcurrencyLimited { limit, current } => {
@@ -267,7 +266,6 @@ fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> Diagn
                 dimension: GovernanceDimensionV1::Concurrency,
                 limit: i64::from(*limit),
                 observed: i64::from(*current),
-                currency: None,
                 retry_after_ms: None,
             }
         }
@@ -279,7 +277,6 @@ fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> Diagn
             dimension: GovernanceDimensionV1::DailyRequests,
             limit: *limit,
             observed: *current,
-            currency: None,
             retry_after_ms: Some(duration_millis_saturated(*retry_after)),
         },
         ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
@@ -290,7 +287,6 @@ fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> Diagn
             dimension: GovernanceDimensionV1::DailyTokens,
             limit: *limit,
             observed: *current,
-            currency: None,
             retry_after_ms: Some(duration_millis_saturated(*retry_after)),
         },
         ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
@@ -301,31 +297,6 @@ fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> Diagn
             dimension: GovernanceDimensionV1::MonthlyTokens,
             limit: *limit,
             observed: *current,
-            currency: None,
-            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
-        },
-        ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
-            currency,
-            limit_nanos,
-            current_nanos,
-            retry_after,
-        } => GovernanceRejectedDetailV1 {
-            dimension: GovernanceDimensionV1::DailyBudget,
-            limit: *limit_nanos,
-            observed: *current_nanos,
-            currency: Some(currency.trim().to_ascii_uppercase()),
-            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
-        },
-        ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
-            currency,
-            limit_nanos,
-            current_nanos,
-            retry_after,
-        } => GovernanceRejectedDetailV1 {
-            dimension: GovernanceDimensionV1::MonthlyBudget,
-            limit: *limit_nanos,
-            observed: *current_nanos,
-            currency: Some(currency.trim().to_ascii_uppercase()),
             retry_after_ms: Some(duration_millis_saturated(*retry_after)),
         },
     };
@@ -417,32 +388,6 @@ fn api_key_governance_error_to_proxy_error(
             format!(
                 "API key '{}' exhausted monthly token quota {} (current={})",
                 api_key.name, limit, current
-            ),
-            retry_after,
-        ),
-        ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
-            currency,
-            limit_nanos,
-            current_nanos,
-            retry_after,
-        } => governance_error_with_retry_after(
-            ProxyErrorCode::BudgetExhaustedError,
-            format!(
-                "API key '{}' exhausted daily budget {} {} (current={})",
-                api_key.name, currency, limit_nanos, current_nanos
-            ),
-            retry_after,
-        ),
-        ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
-            currency,
-            limit_nanos,
-            current_nanos,
-            retry_after,
-        } => governance_error_with_retry_after(
-            ProxyErrorCode::BudgetExhaustedError,
-            format!(
-                "API key '{}' exhausted monthly budget {} {} (current={})",
-                api_key.name, currency, limit_nanos, current_nanos
             ),
             retry_after,
         ),
@@ -640,10 +585,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             acl_rules: vec![],
         }
     }
@@ -664,10 +605,6 @@ mod tests {
             quota_daily_requests: None,
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
-            budget_daily_nanos: None,
-            budget_daily_currency: None,
-            budget_monthly_nanos: None,
-            budget_monthly_currency: None,
             acl_rules: None,
         }
     }
@@ -726,7 +663,6 @@ mod tests {
                 GovernanceDimensionV1::Rpm,
                 10,
                 11,
-                None,
                 Some(1_500),
             ),
             (
@@ -738,7 +674,6 @@ mod tests {
                 2,
                 2,
                 None,
-                None,
             ),
             (
                 ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded {
@@ -749,7 +684,6 @@ mod tests {
                 GovernanceDimensionV1::DailyRequests,
                 100,
                 100,
-                None,
                 Some(1_500),
             ),
             (
@@ -761,7 +695,6 @@ mod tests {
                 GovernanceDimensionV1::DailyTokens,
                 200,
                 201,
-                None,
                 Some(1_500),
             ),
             (
@@ -773,38 +706,11 @@ mod tests {
                 GovernanceDimensionV1::MonthlyTokens,
                 300,
                 301,
-                None,
-                Some(1_500),
-            ),
-            (
-                ApiKeyGovernanceAdmissionError::DailyBudgetExceeded {
-                    currency: " usd ".to_string(),
-                    limit_nanos: 400,
-                    current_nanos: 401,
-                    retry_after: retry,
-                },
-                GovernanceDimensionV1::DailyBudget,
-                400,
-                401,
-                Some("USD"),
-                Some(1_500),
-            ),
-            (
-                ApiKeyGovernanceAdmissionError::MonthlyBudgetExceeded {
-                    currency: "eur".to_string(),
-                    limit_nanos: 500,
-                    current_nanos: 501,
-                    retry_after: retry,
-                },
-                GovernanceDimensionV1::MonthlyBudget,
-                500,
-                501,
-                Some("EUR"),
                 Some(1_500),
             ),
         ];
 
-        for (error, dimension, limit, observed, currency, retry_after_ms) in cases {
+        for (error, dimension, limit, observed, retry_after_ms) in cases {
             let mapped = governance_diagnostic_detail(&error);
             let mut collector = DiagnosticCollectorV2::new(
                 RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
@@ -821,7 +727,6 @@ mod tests {
             assert_eq!(detail.dimension, dimension);
             assert_eq!(detail.limit, limit);
             assert_eq!(detail.observed, observed);
-            assert_eq!(detail.currency.as_deref(), currency);
             assert_eq!(detail.retry_after_ms, retry_after_ms);
         }
     }
@@ -1077,10 +982,6 @@ mod tests {
                         quota_daily_requests: None,
                         quota_daily_tokens: None,
                         quota_monthly_tokens: None,
-                        budget_daily_nanos: None,
-                        budget_daily_currency: None,
-                        budget_monthly_nanos: None,
-                        budget_monthly_currency: None,
                         acl_rules: None,
                     })
                     .await

@@ -25,6 +25,8 @@ pub mod model;
 pub mod model_source_binding;
 pub mod provider;
 pub mod provider_runtime;
+pub mod rate_card;
+pub mod rate_card_lifecycle;
 pub mod request_artifact;
 pub mod request_diagnostic;
 pub mod request_patch;

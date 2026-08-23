@@ -334,6 +334,19 @@ pub struct ProviderSummaryItem {
     pub default_source_profile_type: Option<UpstreamProfileType>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedProviderModel {
+    pub id: i64,
+    pub model_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderDeleteResult {
+    pub updated: usize,
+    pub affected_models: Vec<DeletedProviderModel>,
+    pub affected_rate_card_ids: Vec<i64>,
+}
+
 macro_rules! provider_async_transaction {
     ($connection:ident as $conn:ident, $block:block) => {{
         match $connection {
@@ -843,7 +856,7 @@ impl Provider {
     pub async fn delete_with_dependents(
         database: &DatabaseRuntime,
         target_id_value: i64,
-    ) -> DbResult<usize> {
+    ) -> DbResult<ProviderDeleteResult> {
         let current_time = Utc::now().timestamp_millis();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
@@ -862,6 +875,84 @@ impl Provider {
                                     target_id_value, error
                                 )))
                             })?;
+                        if updated == 0 {
+                            return Ok(ProviderDeleteResult {
+                                updated,
+                                affected_models: Vec::new(),
+                                affected_rate_card_ids: Vec::new(),
+                            });
+                        }
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::update(
+                                model::table
+                                    .filter(model::dsl::provider_id.eq(target_id_value)),
+                            )
+                            .set(model::dsl::id.eq(model::dsl::id)),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to lock Models for deleted provider {}: {}",
+                                target_id_value, error
+                            )))
+                        })?;
+                        let affected_models = diesel_async::RunQueryDsl::load::<(i64, String)>(
+                            model::table
+                                .filter(model::dsl::provider_id.eq(target_id_value))
+                                .select((model::dsl::id, model::dsl::model_name))
+                                .order(model::dsl::id.asc()),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to load Models for deleted provider {}: {}",
+                                target_id_value, error
+                            )))
+                        })?;
+                        let affected_model_ids = affected_models
+                            .iter()
+                            .map(|(id, _)| *id)
+                            .collect::<Vec<_>>();
+                        let mut affected_rate_card_ids = if affected_model_ids.is_empty() {
+                            Vec::new()
+                        } else {
+                            diesel_async::RunQueryDsl::load::<i64>(
+                                model_rate_card_binding::table
+                                    .filter(
+                                        model_rate_card_binding::dsl::model_id
+                                            .eq_any(&affected_model_ids),
+                                    )
+                                    .select(model_rate_card_binding::dsl::rate_card_id)
+                                    .order(model_rate_card_binding::dsl::rate_card_id.asc()),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to load Rate Card bindings for deleted provider {}: {}",
+                                    target_id_value, error
+                                )))
+                            })?
+                        };
+                        affected_rate_card_ids.dedup();
+                        if !affected_model_ids.is_empty() {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::delete(model_rate_card_binding::table.filter(
+                                    model_rate_card_binding::dsl::model_id
+                                        .eq_any(&affected_model_ids),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to delete Rate Card bindings for provider {}: {}",
+                                    target_id_value, error
+                                )))
+                            })?;
+                        }
                         let query = diesel::update(
                             upstream_source::table.filter(
                                 upstream_source::dsl::provider_id
@@ -976,7 +1067,14 @@ impl Provider {
                                     )))
                                 })?;
                         }
-                        Ok(updated)
+                        Ok(ProviderDeleteResult {
+                            updated,
+                            affected_models: affected_models
+                                .into_iter()
+                                .map(|(id, model_name)| DeletedProviderModel { id, model_name })
+                                .collect(),
+                            affected_rate_card_ids,
+                        })
                     })
                 })
             })
@@ -985,7 +1083,9 @@ impl Provider {
 
     /// Soft deletes a provider record by setting `deleted_at` to the current time and `is_enabled` to false.
     pub async fn delete(database: &DatabaseRuntime, target_id_value: i64) -> DbResult<usize> {
-        Self::delete_with_dependents(database, target_id_value).await
+        Ok(Self::delete_with_dependents(database, target_id_value)
+            .await?
+            .updated)
     }
 }
 
@@ -1854,7 +1954,8 @@ mod tests {
             assert_eq!(
                 Provider::delete_with_dependents(&database, 401)
                     .await
-                    .expect("delete"),
+                    .expect("delete")
+                    .updated,
                 1
             );
             assert!(Provider::get_by_id(&database, 401).await.is_err());

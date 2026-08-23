@@ -66,6 +66,8 @@ fn migrate_sqlite_to_before_r48(connection: &mut SqliteConnection) -> Box<dyn Mi
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite pending migrations should load");
+    let r73 = pending.pop().expect("R7.3 SQLite migration should exist");
+    assert_eq!(r73.name().version().to_string(), "20260823180000");
     let r72 = pending.pop().expect("R7.2 SQLite migration should exist");
     assert_eq!(r72.name().version().to_string(), "20260823090000");
     let r71 = pending.pop().expect("R7.1 SQLite migration should exist");

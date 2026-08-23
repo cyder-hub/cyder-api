@@ -58,6 +58,12 @@ pub enum AdminCatalogInvalidation {
     RequestPatchModel {
         model_id: i64,
     },
+    RateCardTimeline {
+        rate_card_id: i64,
+    },
+    PublishedRateCardVersion {
+        version_id: i64,
+    },
 }
 
 impl AdminCatalogInvalidation {
@@ -71,6 +77,8 @@ impl AdminCatalogInvalidation {
             Self::ApiKeyId { .. } => "api_key_id",
             Self::ApiKeyHash { .. } => "api_key_hash",
             Self::RequestPatchModel { .. } => "request_patch_model",
+            Self::RateCardTimeline { .. } => "rate_card_timeline",
+            Self::PublishedRateCardVersion { .. } => "published_rate_card_version",
         }
     }
 }
@@ -283,6 +291,16 @@ impl AdminMutationRunner {
             }
             AdminCatalogInvalidation::RequestPatchModel { model_id } => {
                 self.catalog.invalidate_request_patch_model(*model_id).await
+            }
+            AdminCatalogInvalidation::RateCardTimeline { rate_card_id } => {
+                self.catalog
+                    .invalidate_rate_card_timeline(*rate_card_id)
+                    .await
+            }
+            AdminCatalogInvalidation::PublishedRateCardVersion { version_id } => {
+                self.catalog
+                    .invalidate_published_rate_card_version(*version_id)
+                    .await
             }
         }
     }

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
+use thiserror::Error;
 
 use crate::config::{CONFIG, CacheBackendType};
 use crate::controller::BaseError;
@@ -13,6 +14,7 @@ use crate::database::api_key::ApiKey;
 use crate::database::model::Model;
 use crate::database::model_source_binding::list_visible_by_model_id;
 use crate::database::provider::{Provider, ProviderApiKeyRepository};
+use crate::database::rate_card::RateCardRepository;
 use crate::database::request_patch::RequestPatchVariantRepository;
 use crate::database::runtime::DatabaseRuntime;
 use crate::service::app_state::AppStoreError;
@@ -22,6 +24,7 @@ use crate::service::cache::redis::RedisCacheBackend;
 use crate::service::cache::repository::{CacheRepository, DynCacheRepo};
 use crate::service::cache::types::{
     CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog, CacheProvider, CacheProviderKey,
+    CachePublishedVersionRef, CachePublishedVersionSnapshot, CacheRateCardTimeline,
     CacheRequestPatchVariant,
 };
 use crate::service::redis::{self, RedisPool};
@@ -32,8 +35,8 @@ use super::reload::{
 };
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r313:";
-const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r312:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r314:";
+const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r313:";
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
         + Send
@@ -53,12 +56,24 @@ pub struct CatalogCacheBackendStatus {
     pub fallback_reason: Option<String>,
 }
 
+#[derive(Debug, Error)]
+pub enum CatalogRateCardResolutionError {
+    #[error(transparent)]
+    Store(#[from] AppStoreError),
+    #[error(transparent)]
+    Resolution(#[from] crate::cost::rate_card::PublishedVersionResolutionError),
+    #[error("published Rate Card version {version_id} disappeared from persistence")]
+    SnapshotMissing { version_id: i64 },
+}
+
 pub struct CatalogService {
     database: Arc<DatabaseRuntime>,
     api_key_cache: CacheRepo<CacheApiKey>,
     models_catalog_cache: CacheRepo<CacheModelsCatalog>,
     provider_cache: CacheRepo<CacheProvider>,
     model_cache: CacheRepo<CacheModel>,
+    rate_card_timeline_cache: CacheRepo<CacheRateCardTimeline>,
+    published_rate_card_version_cache: CacheRepo<CachePublishedVersionSnapshot>,
     provider_api_keys_cache: CacheRepo<Vec<CacheProviderKey>>,
     backend_status: CatalogCacheBackendStatus,
     negative_cache_ttl: Duration,
@@ -117,6 +132,8 @@ impl CatalogService {
             models_catalog_cache: Self::create_repo(ttl, pool),
             provider_cache: Self::create_repo(ttl, pool),
             model_cache: Self::create_repo(ttl, pool),
+            rate_card_timeline_cache: Self::create_repo(ttl, pool),
+            published_rate_card_version_cache: Self::create_repo(ttl, pool),
             provider_api_keys_cache: Self::create_repo(ttl, pool),
             backend_status,
             negative_cache_ttl,
@@ -132,6 +149,14 @@ impl CatalogService {
 
     pub(crate) fn database(&self) -> Arc<DatabaseRuntime> {
         Arc::clone(&self.database)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rate_card_timeline_cache_for_test(
+        &mut self,
+        cache: Arc<dyn DynCacheRepo<CacheRateCardTimeline>>,
+    ) {
+        self.rate_card_timeline_cache = cache;
     }
 
     pub(crate) async fn set_provider_api_keys_invalidation_hook(
@@ -216,7 +241,20 @@ impl CatalogService {
                     "failed to load model source bindings: {error:?}"
                 ))
             })?;
-        Ok(CacheModel::from_db_with_bindings(row, source_bindings))
+        let rate_card_id = RateCardRepository::load_bindings_for_models(&self.database, &[row.id])
+            .await
+            .map_err(|error| {
+                AppStoreError::DatabaseError(format!(
+                    "failed to load model Rate Card binding: {error:?}"
+                ))
+            })?
+            .remove(&row.id)
+            .map(|binding| binding.rate_card_id);
+        Ok(CacheModel::from_db_with_bindings_and_rate_card(
+            row,
+            source_bindings,
+            rate_card_id,
+        ))
     }
 
     pub async fn reload(&self) {
@@ -465,10 +503,21 @@ impl CatalogService {
         if self.model_cache.clear().await.is_err() {
             failed_repos.push("model_cache");
         }
+        if self.rate_card_timeline_cache.clear().await.is_err() {
+            failed_repos.push("rate_card_timeline_cache");
+        }
+        if self
+            .published_rate_card_version_cache
+            .clear()
+            .await
+            .is_err()
+        {
+            failed_repos.push("published_rate_card_version_cache");
+        }
         if self.provider_api_keys_cache.clear().await.is_err() {
             failed_repos.push("provider_api_keys_cache");
         }
-        let total_repo_count = 5usize;
+        let total_repo_count = 7usize;
         let failed_repo_count = failed_repos.len();
         let failed_repo_summary = summarize_repo_names(&failed_repos);
 
@@ -528,6 +577,199 @@ impl CatalogService {
             }
             Err(e) => Err(e),
         }
+    }
+
+    async fn get_or_load_rate_card<T, F, Fut>(
+        &self,
+        cache: &CacheRepo<T>,
+        key: &str,
+        cache_name: &'static str,
+        loader: F,
+    ) -> Result<Option<Arc<T>>, AppStoreError>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync + Clone + 'static,
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<T>, AppStoreError>>,
+    {
+        match cache.get_entry(key).await {
+            Ok(Some(entry)) => {
+                return match &*entry {
+                    CacheEntry::Positive(value) => Ok(Some(value.clone())),
+                    CacheEntry::Negative => Ok(None),
+                };
+            }
+            Ok(None) => {}
+            Err(error) => {
+                crate::warn_event!(
+                    "cache.rate_card.read_failed",
+                    cache = cache_name,
+                    error = &error.to_string(),
+                );
+            }
+        }
+
+        let loaded = loader().await?;
+        match loaded {
+            Some(item) => {
+                if let Err(error) = cache.set_positive(key, &item).await {
+                    crate::warn_event!(
+                        "cache.rate_card.write_failed",
+                        cache = cache_name,
+                        error = &error.to_string(),
+                    );
+                }
+                Ok(Some(Arc::new(item)))
+            }
+            None => {
+                if let Err(error) = cache.set_negative(key, self.negative_cache_ttl).await {
+                    crate::warn_event!(
+                        "cache.rate_card.negative_write_failed",
+                        cache = cache_name,
+                        error = &error.to_string(),
+                    );
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    pub async fn get_rate_card_timeline(
+        &self,
+        rate_card_id: i64,
+    ) -> Result<Option<Arc<CacheRateCardTimeline>>, AppStoreError> {
+        let cache_key = CacheKey::RateCardTimeline(rate_card_id).to_compact_string();
+        self.get_or_load_rate_card(
+            &self.rate_card_timeline_cache,
+            &cache_key,
+            "timeline",
+            || async {
+                let Some(aggregate) = RateCardRepository::load(&self.database, rate_card_id)
+                    .await
+                    .map_err(|error| {
+                        AppStoreError::DatabaseError(format!(
+                            "failed to load Rate Card {rate_card_id} timeline: {error:?}"
+                        ))
+                    })?
+                else {
+                    return Ok(None);
+                };
+                let mut versions = aggregate
+                    .versions
+                    .iter()
+                    .filter(|version| {
+                        version.state == crate::cost::rate_card::VersionState::Published
+                    })
+                    .map(|version| {
+                        Ok(CachePublishedVersionRef {
+                            version_id: version.id,
+                            version_number: version.version_number.get(),
+                            revision: version.revision.get(),
+                            effective_from: version.effective_from.ok_or_else(|| {
+                                AppStoreError::DatabaseError(format!(
+                                    "published Rate Card version {} has no effective time",
+                                    version.id
+                                ))
+                            })?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, AppStoreError>>()?;
+                versions.sort_by_key(|version| (version.effective_from, version.version_id));
+                Ok(Some(CacheRateCardTimeline {
+                    rate_card_id,
+                    state: match aggregate.card.state {
+                        crate::cost::rate_card::CardState::Active => "ACTIVE",
+                        crate::cost::rate_card::CardState::Archived => "ARCHIVED",
+                    }
+                    .to_string(),
+                    model_kind: aggregate.card.model_kind,
+                    currency_code: aggregate.card.currency.as_str().to_string(),
+                    versions,
+                }))
+            },
+        )
+        .await
+    }
+
+    pub async fn get_published_rate_card_version(
+        &self,
+        version_id: i64,
+    ) -> Result<Option<Arc<CachePublishedVersionSnapshot>>, AppStoreError> {
+        let cache_key = CacheKey::PublishedRateCardVersion(version_id).to_compact_string();
+        self.get_or_load_rate_card(
+            &self.published_rate_card_version_cache,
+            &cache_key,
+            "published_version",
+            || async {
+                RateCardRepository::load_published_snapshot(&self.database, version_id)
+                    .await
+                    .map(|snapshot| {
+                        snapshot
+                            .as_ref()
+                            .map(CachePublishedVersionSnapshot::from_domain)
+                    })
+                    .map_err(|error| {
+                        AppStoreError::DatabaseError(format!(
+                            "failed to load published Rate Card version {version_id}: {error:?}"
+                        ))
+                    })
+            },
+        )
+        .await
+    }
+
+    pub async fn resolve_published_rate_card_version(
+        &self,
+        rate_card_id: i64,
+        pricing_at: i64,
+    ) -> Result<Arc<CachePublishedVersionSnapshot>, CatalogRateCardResolutionError> {
+        let timeline = self.get_rate_card_timeline(rate_card_id).await?;
+        let selected = match timeline {
+            Some(timeline) => timeline.resolve(pricing_at)?,
+            None => {
+                return Err(
+                    crate::cost::rate_card::PublishedVersionResolutionError::NoEffectiveVersion {
+                        rate_card_id,
+                        pricing_at,
+                    }
+                    .into(),
+                );
+            }
+        };
+        self.get_published_rate_card_version(selected.version_id)
+            .await?
+            .ok_or(CatalogRateCardResolutionError::SnapshotMissing {
+                version_id: selected.version_id,
+            })
+    }
+
+    pub async fn invalidate_rate_card_timeline(
+        &self,
+        rate_card_id: i64,
+    ) -> Result<(), AppStoreError> {
+        self.rate_card_timeline_cache
+            .delete(&CacheKey::RateCardTimeline(rate_card_id).to_compact_string())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn invalidate_published_rate_card_version(
+        &self,
+        version_id: i64,
+    ) -> Result<(), AppStoreError> {
+        self.published_rate_card_version_cache
+            .delete(&CacheKey::PublishedRateCardVersion(version_id).to_compact_string())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn invalidate_rate_card_version_change(
+        &self,
+        rate_card_id: i64,
+        version_id: i64,
+    ) -> Result<(), AppStoreError> {
+        self.invalidate_rate_card_timeline(rate_card_id).await?;
+        self.invalidate_published_rate_card_version(version_id)
+            .await
     }
 
     pub async fn get_api_key(&self, key: &str) -> Result<Option<Arc<CacheApiKey>>, AppStoreError> {
@@ -1077,9 +1319,65 @@ mod tests {
         Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
         UpstreamProfileType,
     };
-    use crate::service::cache::types::{CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog};
+    use crate::service::cache::repository::FailingCacheRepository;
+    use crate::service::cache::types::{
+        CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog, CachePublishedVersionSnapshot,
+        CacheRateCardTimeline,
+    };
     use crate::service::catalog::keys::CacheKey;
     use chrono::Utc;
+    use std::{sync::Arc, time::Duration};
+
+    async fn seed_rate_card_cache_fixture(
+        database: &TestDatabase,
+        card_id: i64,
+        version_1_id: i64,
+        version_2_id: i64,
+    ) {
+        database
+            .execute_sqlite_batch(format!(
+                "INSERT INTO rate_card (
+                    id, name, name_key, description, model_kind, currency_code,
+                    state, revision, created_at, updated_at
+                 ) VALUES (
+                    {card_id}, 'Cache {card_id}', 'cache {card_id}', NULL, 'CHAT', 'USD',
+                    'ACTIVE', 0, 1, 1
+                 );
+                 INSERT INTO rate_card_version (
+                    id, rate_card_id, version_number, state, revision, effective_from,
+                    created_at, updated_at
+                 ) VALUES
+                    ({version_1_id}, {card_id}, 1, 'PUBLISHED', 1, 100, 1, 1),
+                    ({version_2_id}, {card_id}, 2, 'PUBLISHED', 1, 200, 1, 1),
+                    ({}, {card_id}, 3, 'CANCELLED', 2, 300, 1, 1);
+                 INSERT INTO rate_card_price_band (
+                    id, version_id, min_total_input_tokens, created_at, updated_at
+                 ) VALUES
+                    ({}, {version_1_id}, 0, 1, 1),
+                    ({}, {version_2_id}, 0, 1, 1),
+                    ({}, {}, 0, 1, 1);
+                 INSERT INTO rate_card_price_item (
+                    id, price_band_id, meter, amount_picos, pricing_quantity,
+                    charge_trigger, created_at, updated_at
+                 ) VALUES
+                    ({}, {}, 'token.uncached_input', 10, 1000, NULL, 1, 1),
+                    ({}, {}, 'token.uncached_input', 20, 1000, NULL, 1, 1),
+                    ({}, {}, 'token.uncached_input', 30, 1000, NULL, 1, 1);",
+                version_2_id + 1,
+                version_1_id * 10,
+                version_2_id * 10,
+                (version_2_id + 1) * 10,
+                version_2_id + 1,
+                version_1_id * 100,
+                version_1_id * 10,
+                version_2_id * 100,
+                version_2_id * 10,
+                (version_2_id + 1) * 100,
+                (version_2_id + 1) * 10,
+            ))
+            .await
+            .expect("Rate Card cache fixture should be inserted");
+    }
 
     fn cache_api_key() -> CacheApiKey {
         CacheApiKey {
@@ -1209,13 +1507,384 @@ mod tests {
     }
 
     #[test]
-    fn catalog_cache_schema_uses_r313_and_retires_only_r312() {
-        assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r313:");
-        assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIX, "r312:");
+    fn catalog_cache_schema_uses_r314_and_retires_only_r313() {
+        assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r314:");
+        assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIX, "r313:");
         assert_ne!(
             CATALOG_CACHE_SCHEMA_PREFIX,
             RETIRED_CATALOG_CACHE_SCHEMA_PREFIX
         );
+    }
+
+    #[tokio::test]
+    async fn rate_card_cache_memory_resolves_arbitrary_time_and_invalidates_exactly() {
+        let database = TestDatabase::new_sqlite_default("rate-card-cache-memory.sqlite").await;
+        seed_rate_card_cache_fixture(&database, 10_001, 10_101, 10_102).await;
+        seed_rate_card_cache_fixture(&database, 20_001, 20_101, 20_102).await;
+        let runtime = database.runtime();
+        let catalog = CatalogService::new(runtime, true).await;
+
+        let timeline = catalog
+            .get_rate_card_timeline(10_001)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(timeline.state, "ACTIVE");
+        assert_eq!(
+            timeline
+                .versions
+                .iter()
+                .map(|version| version.version_id)
+                .collect::<Vec<_>>(),
+            vec![10_101, 10_102]
+        );
+        assert!(timeline.resolve(99).is_err());
+        assert_eq!(timeline.resolve(100).unwrap().version_id, 10_101);
+        assert_eq!(timeline.resolve(199).unwrap().version_id, 10_101);
+        assert_eq!(timeline.resolve(200).unwrap().version_id, 10_102);
+        assert_eq!(timeline.resolve(i64::MAX).unwrap().version_id, 10_102);
+
+        let first = catalog
+            .resolve_published_rate_card_version(10_001, 150)
+            .await
+            .unwrap();
+        let second = catalog
+            .resolve_published_rate_card_version(10_001, 250)
+            .await
+            .unwrap();
+        assert_eq!(first.version_id, 10_101);
+        assert_eq!(first.base.items[0].amount_picos, 10);
+        assert_eq!(second.version_id, 10_102);
+        assert_eq!(second.base.items[0].amount_picos, 20);
+
+        database
+            .execute_sqlite_batch(
+                "UPDATE rate_card_version
+                 SET state = 'CANCELLED', revision = revision + 1
+                 WHERE id = 10102;",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog
+                .get_rate_card_timeline(10_001)
+                .await
+                .unwrap()
+                .unwrap()
+                .resolve(250)
+                .unwrap()
+                .version_id,
+            10_102,
+            "the test must prove the pre-invalidation cache is stale"
+        );
+        catalog
+            .invalidate_rate_card_version_change(10_001, 10_102)
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog
+                .resolve_published_rate_card_version(10_001, 250)
+                .await
+                .unwrap()
+                .version_id,
+            10_101
+        );
+        assert!(
+            catalog
+                .get_published_rate_card_version(10_102)
+                .await
+                .is_err(),
+            "the cancelled version's cached immutable snapshot must be evicted"
+        );
+
+        catalog.get_rate_card_timeline(20_001).await.unwrap();
+        database
+            .execute_sqlite_batch(
+                "UPDATE rate_card SET state = 'ARCHIVED' WHERE id IN (10001, 20001);",
+            )
+            .await
+            .unwrap();
+        catalog.invalidate_rate_card_timeline(10_001).await.unwrap();
+
+        let refreshed = catalog
+            .get_rate_card_timeline(10_001)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refreshed.state, "ARCHIVED");
+        assert_eq!(refreshed.resolve(250).unwrap().version_id, 10_101);
+        let untouched = catalog
+            .get_rate_card_timeline(20_001)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(untouched.state, "ACTIVE");
+
+        catalog
+            .invalidate_published_rate_card_version(10_101)
+            .await
+            .unwrap();
+        let reloaded = catalog
+            .get_published_rate_card_version(10_101)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded.base.items[0].amount_picos, 10);
+    }
+
+    #[tokio::test]
+    async fn rate_card_cache_negative_entries_and_backend_errors_fall_back_to_database() {
+        let database = TestDatabase::new_sqlite_default("rate-card-cache-fallback.sqlite").await;
+        let runtime = database.runtime();
+        let mut catalog = CatalogService::new(Arc::clone(&runtime), true).await;
+
+        assert!(
+            catalog
+                .get_rate_card_timeline(30_001)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let negative = catalog
+            .rate_card_timeline_cache
+            .get_entry(&CacheKey::RateCardTimeline(30_001).to_compact_string())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&*negative, CacheEntry::Negative));
+
+        seed_rate_card_cache_fixture(&database, 30_001, 30_101, 30_102).await;
+        assert!(
+            catalog
+                .get_rate_card_timeline(30_001)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        catalog.invalidate_rate_card_timeline(30_001).await.unwrap();
+        assert!(
+            catalog
+                .get_rate_card_timeline(30_001)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        catalog.rate_card_timeline_cache = Arc::new(FailingCacheRepository);
+        catalog.published_rate_card_version_cache = Arc::new(FailingCacheRepository);
+        let resolved = catalog
+            .resolve_published_rate_card_version(30_001, 250)
+            .await
+            .expect("cache read and write failures must not replace database authority");
+        assert_eq!(resolved.version_id, 30_102);
+        assert_eq!(resolved.base.items[0].amount_picos, 20);
+    }
+
+    #[tokio::test]
+    async fn rate_card_cache_reload_and_model_invalidation_refresh_binding_snapshot() {
+        let database = TestDatabase::new_sqlite_default("rate-card-cache-binding.sqlite").await;
+        let runtime = database.runtime();
+        let provider = seed_provider(&runtime, 40_001, "rate-card-cache-provider").await;
+        let model = seed_model(&runtime, provider.id, "rate-card-cache-model").await;
+        seed_rate_card_cache_fixture(&database, 41_001, 41_101, 41_102).await;
+        seed_rate_card_cache_fixture(&database, 42_001, 42_101, 42_102).await;
+        database
+            .execute_sqlite_batch(format!(
+                "INSERT INTO model_rate_card_binding (
+                    model_id, rate_card_id, revision, created_at, updated_at
+                 ) VALUES ({}, 41001, 0, 1, 1);",
+                model.id
+            ))
+            .await
+            .unwrap();
+
+        let catalog = CatalogService::new(runtime, true).await;
+        catalog.reload().await;
+        assert_eq!(
+            catalog
+                .get_model_by_id(model.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .rate_card_id,
+            Some(41_001)
+        );
+        assert_eq!(
+            catalog
+                .get_models_catalog()
+                .await
+                .unwrap()
+                .models
+                .iter()
+                .find(|candidate| candidate.id == model.id)
+                .unwrap()
+                .rate_card_id,
+            Some(41_001)
+        );
+
+        database
+            .execute_sqlite_batch(format!(
+                "UPDATE model_rate_card_binding
+                 SET rate_card_id = 42001, revision = revision + 1
+                 WHERE model_id = {};",
+                model.id
+            ))
+            .await
+            .unwrap();
+        catalog
+            .invalidate_model(
+                model.id,
+                Some("rate-card-cache-provider/rate-card-cache-model"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog
+                .get_model_by_id(model.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .rate_card_id,
+            Some(42_001)
+        );
+        assert_eq!(
+            catalog
+                .get_models_catalog()
+                .await
+                .unwrap()
+                .models
+                .iter()
+                .find(|candidate| candidate.id == model.id)
+                .unwrap()
+                .rate_card_id,
+            Some(42_001)
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires CYDER_TEST_REDIS_URL"]
+    async fn rate_card_cache_external_redis_matches_memory_and_clears_only_r313() {
+        use crate::service::cache::{
+            memory::MemoryCacheBackend, redis::RedisCacheBackend, repository::CacheRepository,
+        };
+        use bb8::Pool;
+        use bb8_redis::RedisConnectionManager;
+
+        let url = std::env::var("CYDER_TEST_REDIS_URL")
+            .expect("CYDER_TEST_REDIS_URL must be set for this ignored test");
+        let manager = RedisConnectionManager::new(url.as_str()).unwrap();
+        let pool = Pool::builder().max_size(2).build(manager).await.unwrap();
+        let unique = format!(
+            "cyder:test:r73:{}:{}:",
+            std::process::id(),
+            Utc::now().timestamp_micros()
+        );
+        let current_prefix = format!("{unique}{CATALOG_CACHE_SCHEMA_PREFIX}");
+        let retired_prefix = format!("{unique}{RETIRED_CATALOG_CACHE_SCHEMA_PREFIX}");
+        let unrelated_prefix = format!("{unique}unrelated:");
+
+        let redis: CacheRepository<CacheRateCardTimeline, _> =
+            CacheRepository::new(RedisCacheBackend::new(pool.clone(), current_prefix), None);
+        let memory: CacheRepository<CacheRateCardTimeline, _> =
+            CacheRepository::new(MemoryCacheBackend::new(), None);
+        let redis_snapshot: CacheRepository<CachePublishedVersionSnapshot, _> =
+            CacheRepository::new(
+                RedisCacheBackend::new(pool.clone(), format!("{unique}r314:")),
+                None,
+            );
+        let memory_snapshot: CacheRepository<CachePublishedVersionSnapshot, _> =
+            CacheRepository::new(MemoryCacheBackend::new(), None);
+        let retired: CacheRepository<CacheRateCardTimeline, _> =
+            CacheRepository::new(RedisCacheBackend::new(pool.clone(), retired_prefix), None);
+        let unrelated: CacheRepository<CacheRateCardTimeline, _> =
+            CacheRepository::new(RedisCacheBackend::new(pool.clone(), unrelated_prefix), None);
+        let timeline = CacheRateCardTimeline {
+            rate_card_id: 50_001,
+            state: "ACTIVE".to_string(),
+            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            currency_code: "USD".to_string(),
+            versions: vec![crate::service::cache::types::CachePublishedVersionRef {
+                version_id: 50_101,
+                version_number: 1,
+                revision: 1,
+                effective_from: 100,
+            }],
+        };
+        let snapshot = CachePublishedVersionSnapshot {
+            rate_card_id: 50_001,
+            version_id: 50_101,
+            version_number: 1,
+            revision: 1,
+            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            currency_code: "USD".to_string(),
+            effective_from: 100,
+            base: crate::service::cache::types::CacheRateCardPriceBand {
+                min_total_input_tokens: 0,
+                items: vec![crate::service::cache::types::CacheRateCardPriceItem {
+                    meter: "token.uncached_input".to_string(),
+                    amount_picos: 10,
+                    pricing_quantity: 1_000,
+                    charge_trigger: None,
+                }],
+            },
+            tiers: vec![],
+            tou_windows: vec![],
+        };
+
+        assert!(redis.get("timeline").await.unwrap().is_none());
+        assert!(memory.get("timeline").await.unwrap().is_none());
+        redis.set_positive("timeline", &timeline).await.unwrap();
+        memory.set_positive("timeline", &timeline).await.unwrap();
+        assert_eq!(*redis.get("timeline").await.unwrap().unwrap(), timeline);
+        assert_eq!(*memory.get("timeline").await.unwrap().unwrap(), timeline);
+        redis_snapshot
+            .set_positive("version", &snapshot)
+            .await
+            .unwrap();
+        memory_snapshot
+            .set_positive("version", &snapshot)
+            .await
+            .unwrap();
+        assert_eq!(
+            *redis_snapshot.get("version").await.unwrap().unwrap(),
+            snapshot
+        );
+        assert_eq!(
+            *memory_snapshot.get("version").await.unwrap().unwrap(),
+            snapshot
+        );
+        redis.delete("timeline").await.unwrap();
+        memory.delete("timeline").await.unwrap();
+        assert!(redis.get("timeline").await.unwrap().is_none());
+        assert!(memory.get("timeline").await.unwrap().is_none());
+
+        redis
+            .set_negative("negative", Duration::from_secs(60))
+            .await
+            .unwrap();
+        memory
+            .set_negative("negative", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(matches!(
+            &*redis.get_entry("negative").await.unwrap().unwrap(),
+            CacheEntry::Negative
+        ));
+        assert!(matches!(
+            &*memory.get_entry("negative").await.unwrap().unwrap(),
+            CacheEntry::Negative
+        ));
+
+        redis.set_positive("kept", &timeline).await.unwrap();
+        retired.set_positive("retired", &timeline).await.unwrap();
+        unrelated.set_positive("kept", &timeline).await.unwrap();
+        retired.clear().await.unwrap();
+        assert!(retired.get("retired").await.unwrap().is_none());
+        assert!(redis.get("kept").await.unwrap().is_some());
+        assert!(unrelated.get("kept").await.unwrap().is_some());
+
+        redis.clear().await.unwrap();
+        unrelated.clear().await.unwrap();
     }
 
     #[tokio::test]

@@ -366,6 +366,7 @@ mod tests {
                 model_kind: crate::schema::enum_def::ModelKind::Chat,
                 source_selection_mode: "INHERIT_ALL".to_string(),
                 source_bindings: vec![],
+                rate_card_id: None,
                 is_enabled: true,
             }],
             request_patch_variants: variants.into_iter().collect(),
@@ -447,6 +448,7 @@ mod tests {
             model_kind: ModelKind::Embedding,
             source_selection_mode: "INHERIT_ALL".to_string(),
             source_bindings: Vec::new(),
+            rate_card_id: None,
             is_enabled: true,
         });
         catalog.models.push(CacheModel {
@@ -457,6 +459,7 @@ mod tests {
             model_kind: ModelKind::Rerank,
             source_selection_mode: "INHERIT_ALL".to_string(),
             source_bindings: Vec::new(),
+            rate_card_id: None,
             is_enabled: true,
         });
 

@@ -19,6 +19,9 @@
             {{ t("modelPage.table.sourceConfig") }}
           </TableHead>
           <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+            {{ t("modelPage.table.rateCard") }}
+          </TableHead>
+          <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
             {{ t("modelPage.table.enabled") }}
           </TableHead>
           <TableHead class="text-right text-xs font-medium uppercase tracking-wider text-gray-500">
@@ -65,6 +68,9 @@
             </div>
           </TableCell>
           <TableCell>
+            <ModelRateCardStatus :rate-card="model.rate_card" />
+          </TableCell>
+          <TableCell>
             <Badge :variant="model.is_enabled ? 'secondary' : 'outline'" class="font-mono text-[11px]">
               {{ model.is_enabled ? t("common.yes") : t("common.no") }}
             </Badge>
@@ -89,6 +95,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ModelSummaryItem } from "@/services/types";
+import ModelRateCardStatus from "./ModelRateCardStatus.vue";
 
 defineProps<{
   models: ModelSummaryItem[];

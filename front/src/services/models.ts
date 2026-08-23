@@ -3,10 +3,15 @@ import type {
   ModelDetailResponse,
   ModelItem,
   ModelPayload,
+  ModelRateCardMutationResult,
   ModelSourceConfigPayload,
   ModelSourceConfigSummary,
   ModelSourceExplain,
   ModelSummaryItem,
+  PublishModelRateCardPayload,
+  QuickCreateModelRateCardPayload,
+  SetModelRateCardPayload,
+  UnbindModelRateCardPayload,
 } from "./types";
 
 export function getModelSummaryList(): Promise<ModelSummaryItem[]> {
@@ -51,4 +56,37 @@ export function getModelSourceExplain(
   id: number | string,
 ): Promise<ModelSourceExplain> {
   return request.get(`/ai/manager/api/model/${id}/source-config/explain`);
+}
+
+export function setModelRateCard(
+  id: number | string,
+  payload: SetModelRateCardPayload,
+): Promise<ModelRateCardMutationResult> {
+  return request.put(`/ai/manager/api/model/${id}/rate-card-binding`, payload);
+}
+
+export function unbindModelRateCard(
+  id: number | string,
+  payload: UnbindModelRateCardPayload,
+): Promise<ModelRateCardMutationResult> {
+  return request.delete(`/ai/manager/api/model/${id}/rate-card-binding`, {
+    data: payload,
+  });
+}
+
+export function quickCreateModelRateCard(
+  id: number | string,
+  payload: QuickCreateModelRateCardPayload,
+): Promise<ModelRateCardMutationResult> {
+  return request.post(`/ai/manager/api/model/${id}/rate-card/quick-create`, payload);
+}
+
+export function publishModelRateCardDraftAndBind(
+  id: number | string,
+  payload: PublishModelRateCardPayload,
+): Promise<ModelRateCardMutationResult> {
+  return request.post(
+    `/ai/manager/api/model/${id}/rate-card/publish-and-bind`,
+    payload,
+  );
 }

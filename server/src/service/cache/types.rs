@@ -60,7 +60,219 @@ pub struct CacheModel {
     pub model_kind: ModelKind,
     pub source_selection_mode: String,
     pub source_bindings: Vec<CacheModelSourceBinding>,
+    pub rate_card_id: Option<i64>,
     pub is_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CachePublishedVersionRef {
+    pub version_id: i64,
+    pub version_number: i64,
+    pub revision: i64,
+    pub effective_from: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CacheRateCardTimeline {
+    pub rate_card_id: i64,
+    pub state: String,
+    pub model_kind: ModelKind,
+    pub currency_code: String,
+    pub versions: Vec<CachePublishedVersionRef>,
+}
+
+impl CacheRateCardTimeline {
+    pub fn resolve(
+        &self,
+        pricing_at: i64,
+    ) -> Result<CachePublishedVersionRef, crate::cost::rate_card::PublishedVersionResolutionError>
+    {
+        let entries = self
+            .versions
+            .iter()
+            .map(|version| crate::cost::rate_card::PublishedTimelineEntry {
+                rate_card_id: self.rate_card_id,
+                version_id: version.version_id,
+                effective_from: version.effective_from,
+            })
+            .collect::<Vec<_>>();
+        let selected = crate::cost::rate_card::resolve_published_version(
+            self.rate_card_id,
+            &entries,
+            pricing_at,
+        )?;
+        Ok(self
+            .versions
+            .iter()
+            .find(|version| version.version_id == selected.version_id)
+            .expect("resolved timeline entry originates from this cache snapshot")
+            .clone())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CacheRateCardPriceItem {
+    pub meter: String,
+    pub amount_picos: i64,
+    pub pricing_quantity: i64,
+    pub charge_trigger: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CacheRateCardPriceBand {
+    pub min_total_input_tokens: i64,
+    pub items: Vec<CacheRateCardPriceItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CacheRateCardTouWindow {
+    pub weekday: i16,
+    pub start_minute: i16,
+    pub end_minute: i16,
+    pub multiplier_ppm: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CachePublishedVersionSnapshot {
+    pub rate_card_id: i64,
+    pub version_id: i64,
+    pub version_number: i64,
+    pub revision: i64,
+    pub model_kind: ModelKind,
+    pub currency_code: String,
+    pub effective_from: i64,
+    pub base: CacheRateCardPriceBand,
+    pub tiers: Vec<CacheRateCardPriceBand>,
+    pub tou_windows: Vec<CacheRateCardTouWindow>,
+}
+
+impl CachePublishedVersionSnapshot {
+    pub fn from_domain(snapshot: &crate::cost::rate_card::PublishedVersionSnapshot) -> Self {
+        let config = snapshot.config().config();
+        Self {
+            rate_card_id: snapshot.rate_card_id(),
+            version_id: snapshot.version_id(),
+            version_number: snapshot.version_number().get(),
+            revision: snapshot.revision().get(),
+            model_kind: snapshot.model_kind(),
+            currency_code: snapshot.currency().as_str().to_string(),
+            effective_from: snapshot.effective_from(),
+            base: cache_band(
+                config
+                    .base
+                    .as_ref()
+                    .expect("published config always contains a Base band"),
+            ),
+            tiers: config.tiers.iter().map(cache_band).collect(),
+            tou_windows: config
+                .tou_windows
+                .iter()
+                .map(|window| CacheRateCardTouWindow {
+                    weekday: window.weekday,
+                    start_minute: window.start_minute,
+                    end_minute: window.end_minute,
+                    multiplier_ppm: window.multiplier_ppm,
+                })
+                .collect(),
+        }
+    }
+
+    pub fn try_into_domain(
+        self,
+    ) -> Result<crate::cost::rate_card::PublishedVersionSnapshot, String> {
+        let currency = crate::cost::rate_card::CurrencyCode::parse(&self.currency_code)
+            .map_err(|error| error.to_string())?;
+        let config = crate::cost::rate_card::RateCardConfigCandidate {
+            effective_from: Some(self.effective_from),
+            base: Some(domain_band(self.base)?),
+            tiers: self
+                .tiers
+                .into_iter()
+                .map(domain_band)
+                .collect::<Result<_, _>>()?,
+            tou_windows: self
+                .tou_windows
+                .into_iter()
+                .map(|window| crate::cost::rate_card::TouWindowCandidate {
+                    weekday: window.weekday,
+                    start_minute: window.start_minute,
+                    end_minute: window.end_minute,
+                    multiplier_ppm: window.multiplier_ppm,
+                })
+                .collect(),
+        };
+        let config =
+            crate::cost::rate_card::ValidatedPublishedConfig::try_new(self.model_kind, config)
+                .map_err(|error| error.to_string())?;
+        crate::cost::rate_card::PublishedVersionSnapshot::try_new(
+            self.rate_card_id,
+            self.version_id,
+            self.version_number,
+            self.revision,
+            self.model_kind,
+            currency,
+            self.effective_from,
+            config,
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
+fn cache_band(band: &crate::cost::rate_card::PriceBandCandidate) -> CacheRateCardPriceBand {
+    CacheRateCardPriceBand {
+        min_total_input_tokens: band.min_total_input_tokens,
+        items: band
+            .items
+            .iter()
+            .map(|item| CacheRateCardPriceItem {
+                meter: item.meter.as_str().to_string(),
+                amount_picos: item.amount_picos,
+                pricing_quantity: item.pricing_quantity,
+                charge_trigger: item.charge_trigger.map(|trigger| match trigger {
+                    crate::cost::rate_card::ChargeTrigger::UpstreamSuccess => {
+                        "UPSTREAM_SUCCESS".to_string()
+                    }
+                    crate::cost::rate_card::ChargeTrigger::UpstreamDispatched => {
+                        "UPSTREAM_DISPATCHED".to_string()
+                    }
+                }),
+            })
+            .collect(),
+    }
+}
+
+fn domain_band(
+    band: CacheRateCardPriceBand,
+) -> Result<crate::cost::rate_card::PriceBandCandidate, String> {
+    use std::str::FromStr;
+
+    Ok(crate::cost::rate_card::PriceBandCandidate {
+        min_total_input_tokens: band.min_total_input_tokens,
+        items: band
+            .items
+            .into_iter()
+            .map(|item| {
+                let meter = crate::usage::UsageMeter::from_str(&item.meter)
+                    .map_err(|error| error.to_string())?;
+                let charge_trigger = match item.charge_trigger.as_deref() {
+                    None => None,
+                    Some("UPSTREAM_SUCCESS") => {
+                        Some(crate::cost::rate_card::ChargeTrigger::UpstreamSuccess)
+                    }
+                    Some("UPSTREAM_DISPATCHED") => {
+                        Some(crate::cost::rate_card::ChargeTrigger::UpstreamDispatched)
+                    }
+                    Some(value) => return Err(format!("invalid charge trigger {value}")),
+                };
+                Ok(crate::cost::rate_card::PriceItemCandidate {
+                    meter,
+                    amount_picos: item.amount_picos,
+                    pricing_quantity: item.pricing_quantity,
+                    charge_trigger,
+                })
+            })
+            .collect::<Result<_, String>>()?,
+    })
 }
 
 /// Cached provider with only essential fields
@@ -399,6 +611,14 @@ impl CacheModel {
         db: crate::database::model::Model,
         source_bindings: Vec<ModelSourceBinding>,
     ) -> Self {
+        Self::from_db_with_bindings_and_rate_card(db, source_bindings, None)
+    }
+
+    pub fn from_db_with_bindings_and_rate_card(
+        db: crate::database::model::Model,
+        source_bindings: Vec<ModelSourceBinding>,
+        rate_card_id: Option<i64>,
+    ) -> Self {
         Self {
             id: db.id,
             provider_id: db.provider_id,
@@ -413,6 +633,7 @@ impl CacheModel {
                     is_default: binding.is_default,
                 })
                 .collect(),
+            rate_card_id,
             is_enabled: db.is_enabled,
         }
     }
@@ -420,7 +641,11 @@ impl CacheModel {
 
 #[cfg(test)]
 mod tests {
-    use super::{CacheModel, CacheModelSourceBinding};
+    use super::{
+        CacheModel, CacheModelSourceBinding, CachePublishedVersionRef,
+        CachePublishedVersionSnapshot, CacheRateCardPriceBand, CacheRateCardPriceItem,
+        CacheRateCardTimeline, CacheRateCardTouWindow,
+    };
 
     #[test]
     fn cache_model_roundtrip_preserves_source_selection_snapshot() {
@@ -435,6 +660,7 @@ mod tests {
                 source_id: 3,
                 is_default: true,
             }],
+            rate_card_id: Some(4),
             is_enabled: true,
         };
         let encoded = bincode::encode_to_vec(&model, bincode::config::standard())
@@ -445,6 +671,88 @@ mod tests {
 
         assert_eq!(decoded, model);
         assert_eq!(consumed, encoded.len());
+    }
+
+    #[test]
+    fn rate_card_cache_dtos_roundtrip_and_reuse_domain_timeline_resolution() {
+        let timeline = CacheRateCardTimeline {
+            rate_card_id: 10,
+            state: "ARCHIVED".to_string(),
+            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            currency_code: "USD".to_string(),
+            versions: vec![
+                CachePublishedVersionRef {
+                    version_id: 101,
+                    version_number: 1,
+                    revision: 2,
+                    effective_from: 100,
+                },
+                CachePublishedVersionRef {
+                    version_id: 102,
+                    version_number: 2,
+                    revision: 2,
+                    effective_from: 200,
+                },
+            ],
+        };
+        let encoded = bincode::encode_to_vec(&timeline, bincode::config::standard()).unwrap();
+        let (decoded, consumed) = bincode::decode_from_slice::<CacheRateCardTimeline, _>(
+            &encoded,
+            bincode::config::standard(),
+        )
+        .unwrap();
+        assert_eq!(decoded, timeline);
+        assert_eq!(consumed, encoded.len());
+        assert_eq!(decoded.resolve(199).unwrap().version_id, 101);
+        assert_eq!(decoded.resolve(200).unwrap().version_id, 102);
+        assert!(decoded.resolve(99).is_err());
+
+        let snapshot = CachePublishedVersionSnapshot {
+            rate_card_id: 10,
+            version_id: 102,
+            version_number: 2,
+            revision: 2,
+            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            currency_code: "USD".to_string(),
+            effective_from: 200,
+            base: CacheRateCardPriceBand {
+                min_total_input_tokens: 0,
+                items: vec![CacheRateCardPriceItem {
+                    meter: "token.uncached_input".to_string(),
+                    amount_picos: 25,
+                    pricing_quantity: 1_000,
+                    charge_trigger: None,
+                }],
+            },
+            tiers: vec![CacheRateCardPriceBand {
+                min_total_input_tokens: 10_000,
+                items: vec![CacheRateCardPriceItem {
+                    meter: "token.uncached_input".to_string(),
+                    amount_picos: 20,
+                    pricing_quantity: 1_000,
+                    charge_trigger: None,
+                }],
+            }],
+            tou_windows: vec![CacheRateCardTouWindow {
+                weekday: 1,
+                start_minute: 60,
+                end_minute: 120,
+                multiplier_ppm: 1_500_000,
+            }],
+        };
+        let encoded = bincode::encode_to_vec(&snapshot, bincode::config::standard()).unwrap();
+        let (decoded, consumed) = bincode::decode_from_slice::<CachePublishedVersionSnapshot, _>(
+            &encoded,
+            bincode::config::standard(),
+        )
+        .unwrap();
+        assert_eq!(decoded, snapshot);
+        assert_eq!(consumed, encoded.len());
+
+        let domain = decoded.clone().try_into_domain().unwrap();
+        assert_eq!(domain.rate_card_id(), 10);
+        assert_eq!(domain.version_id(), 102);
+        assert_eq!(CachePublishedVersionSnapshot::from_domain(&domain), decoded);
     }
 }
 

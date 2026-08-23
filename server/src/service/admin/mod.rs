@@ -8,6 +8,7 @@ use self::auth::ManagerAuthService;
 use self::model::ModelAdminService;
 use self::mutation::AdminMutationRunner;
 use self::provider::ProviderAdminService;
+use self::rate_card::RateCardAdminService;
 use self::request_patch::RequestPatchAdminService;
 
 pub mod api_key;
@@ -16,6 +17,7 @@ pub mod auth;
 pub mod model;
 pub mod mutation;
 pub mod provider;
+pub mod rate_card;
 pub mod request_patch;
 
 async fn await_cancellation_safe<T, F>(future: F) -> Result<T, tokio::task::JoinError>
@@ -35,6 +37,7 @@ pub struct AdminServices {
     pub api_key: Arc<ApiKeyAdminService>,
     pub model: Arc<ModelAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
+    pub rate_card: Arc<RateCardAdminService>,
     pub secret_encryption: Arc<SecretEncryptionService>,
 }
 
@@ -58,6 +61,7 @@ impl AdminServices {
             )),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
+            rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
             secret_encryption,
         }
     }
@@ -96,6 +100,10 @@ mod tests {
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
             services.request_patch.mutation_runner(),
+        ));
+        assert!(Arc::ptr_eq(
+            services.provider.mutation_runner(),
+            services.rate_card.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(&services.secret_encryption, &secret_encryption,));
         assert!(Arc::ptr_eq(

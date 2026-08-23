@@ -8,3 +8,4 @@ export * from "./models";
 export * from "./providerRuntime";
 export * from "./requestPatch";
 export * from "./records";
+export * from "./rateCards";

@@ -1,17 +1,27 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
 use serde::Serialize;
 
 use crate::controller::BaseError;
+use crate::cost::rate_card::{
+    BindingExpectation, CurrencyCode, PriceBandCandidate, PriceItemCandidate,
+    RateCardConfigCandidate, Revision, validate_card_metadata,
+};
 use crate::database::model::{Model, UpdateModelData};
 use crate::database::model_source_binding::{
     ModelSourceConfig, get_config as get_model_source_config, list_visible_by_model_ids,
     replace_for_model as replace_model_source_config,
 };
 use crate::database::provider::Provider;
+use crate::database::rate_card::RateCardRepository;
+use crate::database::rate_card_lifecycle::{
+    ModelRateCardBindingWriteReceipt, PublishDraftAndBindInput,
+    QuickCreatePublishedRateCardAndBindInput, RateCardLifecycleError, RateCardLifecycleRepository,
+    RateCardMissingTarget, SetModelRateCardBindingInput, UnbindModelRateCardInput,
+};
 use crate::database::request_patch::RequestPatchVariantRepository;
 use crate::database::runtime::DatabaseRuntime;
 use crate::database::upstream_source::UpstreamSource;
@@ -22,10 +32,16 @@ use crate::service::cache::types::{CacheModel, CacheModelSourceBinding, CachePro
 use crate::service::source_selector::{
     SourceSelectionTraceEntry, select_source, upstream_wire_family,
 };
+use crate::usage::UsageMeter;
+use crate::utils::ID_GENERATOR;
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
 use super::mutation::{
     AdminCatalogInvalidation, AdminModelCacheName, AdminMutationEffect, AdminMutationRunner,
+};
+use super::rate_card::{
+    RateCardAdminError, RateCardAdminService, RateCardDetail, RateCardVersionSummary,
+    RateCardWarning, project_summary,
 };
 
 #[derive(Debug, Clone)]
@@ -35,6 +51,18 @@ pub struct CreateModelInput {
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
     pub is_enabled: bool,
+}
+
+fn map_binding_model_load_error(model_id: i64, error: BaseError) -> RateCardAdminError {
+    match error {
+        BaseError::ParamInvalid(_) | BaseError::NotFound(_) => RateCardAdminError::Lifecycle(
+            RateCardLifecycleError::NotFound(RateCardMissingTarget::Model(model_id)),
+        ),
+        error => RateCardAdminError::Database {
+            operation: "load Model for Rate Card binding",
+            message: format!("{error:?}"),
+        },
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +120,78 @@ pub struct ModelSourceExplain {
 }
 
 #[derive(Debug, Clone)]
+pub struct SetModelRateCardCommand {
+    pub model_id: i64,
+    pub rate_card_id: i64,
+    pub expected_binding: BindingExpectation,
+    pub allow_no_effective_version: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnbindModelRateCardCommand {
+    pub model_id: i64,
+    pub expected_binding: BindingExpectation,
+}
+
+#[derive(Debug, Clone)]
+pub struct QuickCreateRateCardAndBindCommand {
+    pub model_id: i64,
+    pub expected_binding: BindingExpectation,
+    pub name: String,
+    pub description: Option<String>,
+    pub currency_code: String,
+    pub uncached_input_amount_picos: i64,
+    pub output_amount_picos: i64,
+    pub cache_write_amount_picos: Option<i64>,
+    pub cache_read_amount_picos: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PublishRateCardDraftAndBindCommand {
+    pub model_id: i64,
+    pub rate_card_id: i64,
+    pub expected_card_revision: i64,
+    pub expected_draft_revision: i64,
+    pub expected_binding: BindingExpectation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ModelRateCardWarning {
+    NoEffectiveVersion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelRateCardBindingSummary {
+    pub rate_card_id: i64,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelRateCardMutationResult {
+    pub model_id: i64,
+    pub previous_rate_card_id: Option<i64>,
+    pub binding: Option<ModelRateCardBindingSummary>,
+    pub binding_changed: bool,
+    pub warnings: Vec<ModelRateCardWarning>,
+    pub rate_card: Option<RateCardDetail>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelRateCardSummary {
+    pub rate_card_id: i64,
+    pub binding_revision: i64,
+    pub name: String,
+    pub currency_code: String,
+    pub state: crate::cost::rate_card::CardState,
+    pub current_version: Option<RateCardVersionSummary>,
+    pub next_future_version: Option<RateCardVersionSummary>,
+    pub warnings: Vec<RateCardWarning>,
+}
+
+pub const MODEL_RATE_CARD_SUMMARY_QUERY_COUNT: usize = 7;
+
+#[derive(Debug, Clone)]
 pub struct ModelSourceSnapshotOwner {
     pub model_id: i64,
     pub provider_id: i64,
@@ -105,6 +205,8 @@ pub async fn load_cache_model_snapshots(
 ) -> Result<HashMap<i64, CacheModel>, BaseError> {
     let model_ids = models.iter().map(|model| model.id).collect::<Vec<_>>();
     let bindings_by_model = list_visible_by_model_ids(database, &model_ids).await?;
+    let rate_card_bindings =
+        RateCardRepository::load_bindings_for_models(database, &model_ids).await?;
     Ok(models
         .iter()
         .map(|model| {
@@ -127,6 +229,9 @@ pub async fn load_cache_model_snapshots(
                     model_kind: model.model_kind,
                     source_selection_mode: model.source_selection_mode.clone(),
                     source_bindings,
+                    rate_card_id: rate_card_bindings
+                        .get(&model.id)
+                        .map(|binding| binding.rate_card_id),
                     is_enabled: model.is_enabled,
                 },
             )
@@ -399,6 +504,54 @@ impl ModelAdminService {
         Ok(get_model_source_config(&database, model_id).await?)
     }
 
+    pub async fn load_rate_card_summaries(
+        &self,
+        model_ids: &[i64],
+    ) -> Result<HashMap<i64, ModelRateCardSummary>, BaseError> {
+        if model_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let database = self.mutation_runner.database();
+        let bindings = RateCardRepository::load_bindings_for_models(&database, model_ids).await?;
+        let rate_card_ids = bindings
+            .values()
+            .map(|binding| binding.rate_card_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let cards = RateCardRepository::load_many(&database, &rate_card_ids)
+            .await?
+            .into_iter()
+            .map(|aggregate| (aggregate.card.id, aggregate))
+            .collect::<BTreeMap<_, _>>();
+        let now = chrono::Utc::now().timestamp_millis().max(0);
+        bindings
+            .into_iter()
+            .map(|(model_id, binding)| {
+                let aggregate = cards.get(&binding.rate_card_id).ok_or_else(|| {
+                    BaseError::DatabaseFatal(Some(format!(
+                        "Rate Card {} bound to Model {model_id} was not loaded",
+                        binding.rate_card_id
+                    )))
+                })?;
+                let summary = project_summary(aggregate, now);
+                Ok((
+                    model_id,
+                    ModelRateCardSummary {
+                        rate_card_id: summary.id,
+                        binding_revision: binding.revision.get(),
+                        name: summary.name,
+                        currency_code: summary.currency_code,
+                        state: summary.state,
+                        current_version: summary.current_version,
+                        next_future_version: summary.next_future_version,
+                        warnings: summary.warnings,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     pub async fn get_model_source_config_summary(
         &self,
         model_id: i64,
@@ -528,24 +681,213 @@ impl ModelAdminService {
         Ok(updated)
     }
 
+    pub async fn set_rate_card_binding(
+        &self,
+        command: SetModelRateCardCommand,
+    ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
+        let (model, provider) = self.binding_invalidation_identity(command.model_id).await?;
+        let receipt = RateCardLifecycleRepository::set_model_binding(
+            &self.mutation_runner.database(),
+            SetModelRateCardBindingInput {
+                model_id: command.model_id,
+                rate_card_id: command.rate_card_id,
+                expected_binding: command.expected_binding,
+                allow_no_effective_version: command.allow_no_effective_version,
+            },
+        )
+        .await?;
+        self.finish_rate_card_mutation("bind", &model, &provider, receipt)
+            .await
+    }
+
+    pub async fn unbind_rate_card(
+        &self,
+        command: UnbindModelRateCardCommand,
+    ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
+        let (model, provider) = self.binding_invalidation_identity(command.model_id).await?;
+        let receipt = RateCardLifecycleRepository::unbind_model(
+            &self.mutation_runner.database(),
+            UnbindModelRateCardInput {
+                model_id: command.model_id,
+                expected_binding: command.expected_binding,
+            },
+        )
+        .await?;
+        self.finish_rate_card_mutation("unbind", &model, &provider, receipt)
+            .await
+    }
+
+    pub async fn quick_create_rate_card_and_bind(
+        &self,
+        command: QuickCreateRateCardAndBindCommand,
+    ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
+        let (model, provider) = self.binding_invalidation_identity(command.model_id).await?;
+        let metadata = validate_card_metadata(command.name, command.description)?;
+        let currency = CurrencyCode::parse(&command.currency_code)
+            .map_err(|_| RateCardAdminError::InvalidCurrency)?;
+        let mut items = vec![
+            PriceItemCandidate {
+                meter: UsageMeter::TokenUncachedInput,
+                amount_picos: command.uncached_input_amount_picos,
+                pricing_quantity: 1_000_000,
+                charge_trigger: None,
+            },
+            PriceItemCandidate {
+                meter: UsageMeter::TokenOutput,
+                amount_picos: command.output_amount_picos,
+                pricing_quantity: 1_000_000,
+                charge_trigger: None,
+            },
+        ];
+        items.extend(
+            command
+                .cache_write_amount_picos
+                .map(|amount_picos| PriceItemCandidate {
+                    meter: UsageMeter::TokenCacheWrite,
+                    amount_picos,
+                    pricing_quantity: 1_000_000,
+                    charge_trigger: None,
+                }),
+        );
+        items.extend(
+            command
+                .cache_read_amount_picos
+                .map(|amount_picos| PriceItemCandidate {
+                    meter: UsageMeter::TokenCacheRead,
+                    amount_picos,
+                    pricing_quantity: 1_000_000,
+                    charge_trigger: None,
+                }),
+        );
+        let receipt = RateCardLifecycleRepository::quick_create_published_and_bind(
+            &self.mutation_runner.database(),
+            QuickCreatePublishedRateCardAndBindInput {
+                model_id: command.model_id,
+                expected_binding: command.expected_binding,
+                rate_card_id: ID_GENERATOR.generate_id(),
+                version_id: ID_GENERATOR.generate_id(),
+                metadata,
+                currency,
+                config: RateCardConfigCandidate {
+                    effective_from: None,
+                    base: Some(PriceBandCandidate {
+                        min_total_input_tokens: 0,
+                        items,
+                    }),
+                    tiers: Vec::new(),
+                    tou_windows: Vec::new(),
+                },
+            },
+        )
+        .await?;
+        self.finish_rate_card_mutation("quick_create_and_bind", &model, &provider, receipt)
+            .await
+    }
+
+    pub async fn publish_rate_card_draft_and_bind(
+        &self,
+        command: PublishRateCardDraftAndBindCommand,
+    ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
+        let (model, provider) = self.binding_invalidation_identity(command.model_id).await?;
+        let receipt = RateCardLifecycleRepository::publish_draft_and_bind(
+            &self.mutation_runner.database(),
+            PublishDraftAndBindInput {
+                model_id: command.model_id,
+                rate_card_id: command.rate_card_id,
+                expected_card_revision: Revision::new(command.expected_card_revision)?,
+                expected_draft_revision: Revision::new(command.expected_draft_revision)?,
+                expected_binding: command.expected_binding,
+            },
+        )
+        .await?;
+        self.finish_rate_card_mutation("publish_and_bind", &model, &provider, receipt)
+            .await
+    }
+
+    async fn binding_invalidation_identity(
+        &self,
+        model_id: i64,
+    ) -> Result<(Model, Provider), RateCardAdminError> {
+        let database = self.mutation_runner.database();
+        let model = Model::get_by_id(&database, model_id)
+            .await
+            .map_err(|error| map_binding_model_load_error(model_id, error))?;
+        let provider = Provider::get_by_id(&database, model.provider_id)
+            .await
+            .map_err(|error| RateCardAdminError::Database {
+                operation: "load Model provider for Rate Card binding",
+                message: format!("{error:?}"),
+            })?
+            .provider;
+        Ok((model, provider))
+    }
+
+    async fn finish_rate_card_mutation(
+        &self,
+        action: &'static str,
+        model: &Model,
+        provider: &Provider,
+        receipt: ModelRateCardBindingWriteReceipt,
+    ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
+        self.run_post_commit_effects(model_rate_card_effects(action, model, provider, receipt))
+            .await;
+        let rate_card = match receipt.rate_card_id {
+            Some(rate_card_id) => Some(
+                RateCardAdminService::new(Arc::clone(&self.mutation_runner))
+                    .detail(rate_card_id)
+                    .await?,
+            ),
+            None => None,
+        };
+        Ok(ModelRateCardMutationResult {
+            model_id: receipt.model_id,
+            previous_rate_card_id: receipt.previous_rate_card_id,
+            binding: receipt.rate_card_id.zip(receipt.binding_revision).map(
+                |(rate_card_id, revision)| ModelRateCardBindingSummary {
+                    rate_card_id,
+                    revision,
+                },
+            ),
+            binding_changed: receipt.binding_changed,
+            warnings: receipt
+                .no_effective_version_warning
+                .then_some(ModelRateCardWarning::NoEffectiveVersion)
+                .into_iter()
+                .collect(),
+            rate_card,
+        })
+    }
+
     pub async fn delete_model(&self, id: i64) -> Result<(), BaseError> {
         let database = self.mutation_runner.database();
         let model = Model::get_by_id(&database, id).await?;
         let provider = Provider::get_by_id(&database, model.provider_id).await?;
-        let num_deleted = Model::delete_with_dependents(&database, id).await?;
+        let delete_result = Model::delete_with_dependents(&database, id).await?;
 
-        if num_deleted == 0 {
+        if delete_result.updated == 0 {
             return Ok(());
         }
 
-        let effects = vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
+        let mut effects = vec![AdminMutationEffect::catalog_invalidation(
+            AdminCatalogInvalidation::Model {
                 id,
                 name: Some(model_cache_name(&provider, &model.model_name)),
                 previous_name: None,
-            }),
-            AdminMutationEffect::audit(model_audit_event("delete", &model)),
-        ];
+            },
+        )];
+        effects.extend(
+            delete_result
+                .affected_rate_card_ids
+                .into_iter()
+                .map(|rate_card_id| {
+                    AdminMutationEffect::catalog_invalidation(
+                        AdminCatalogInvalidation::RateCardTimeline { rate_card_id },
+                    )
+                }),
+        );
+        effects.push(AdminMutationEffect::audit(model_audit_event(
+            "delete", &model,
+        )));
 
         self.run_post_commit_effects(effects).await;
 
@@ -559,6 +901,99 @@ impl ModelAdminService {
 
 fn model_cache_name(provider: &Provider, model_name: &str) -> AdminModelCacheName {
     AdminModelCacheName::new(provider.provider_key.clone(), model_name.to_string())
+}
+
+fn model_rate_card_effects(
+    action: &'static str,
+    model: &Model,
+    provider: &Provider,
+    receipt: ModelRateCardBindingWriteReceipt,
+) -> Vec<AdminMutationEffect> {
+    let mut effects = Vec::new();
+    if receipt.binding_changed {
+        effects.push(AdminMutationEffect::catalog_invalidation(
+            AdminCatalogInvalidation::Model {
+                id: model.id,
+                name: Some(model_cache_name(provider, &model.model_name)),
+                previous_name: None,
+            },
+        ));
+    }
+    let mut rate_card_ids = BTreeSet::new();
+    if receipt.binding_changed {
+        rate_card_ids.extend(receipt.previous_rate_card_id);
+        rate_card_ids.extend(receipt.rate_card_id);
+    }
+    if let Some(card_receipt) = receipt.card_receipt {
+        rate_card_ids.insert(card_receipt.rate_card_id);
+        if let Some(version_id) = card_receipt.version_id {
+            effects.push(AdminMutationEffect::catalog_invalidation(
+                AdminCatalogInvalidation::PublishedRateCardVersion { version_id },
+            ));
+        }
+    }
+    effects.extend(rate_card_ids.into_iter().map(|rate_card_id| {
+        AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::RateCardTimeline {
+            rate_card_id,
+        })
+    }));
+    effects.push(AdminMutationEffect::audit(model_rate_card_audit_event(
+        action, receipt,
+    )));
+    effects
+}
+
+fn model_rate_card_audit_event(
+    action: &'static str,
+    receipt: ModelRateCardBindingWriteReceipt,
+) -> AdminAuditEvent {
+    let event_name = match action {
+        "bind" => "manager.model_rate_card_bound",
+        "unbind" => "manager.model_rate_card_unbound",
+        "quick_create_and_bind" => "manager.model_rate_card_quick_created_and_bound",
+        "publish_and_bind" => "manager.model_rate_card_draft_published_and_bound",
+        _ => unreachable!("unsupported Model Rate Card audit action: {action}"),
+    };
+    let mut fields = vec![
+        AdminAuditField::new("action", action),
+        AdminAuditField::new("model_id", receipt.model_id),
+        AdminAuditField::new("binding_changed", receipt.binding_changed),
+        AdminAuditField::new(
+            "no_effective_version_warning",
+            receipt.no_effective_version_warning,
+        ),
+    ];
+    fields.extend(AdminAuditField::optional(
+        "previous_rate_card_id",
+        receipt.previous_rate_card_id,
+    ));
+    fields.extend(AdminAuditField::optional(
+        "rate_card_id",
+        receipt.rate_card_id,
+    ));
+    fields.extend(AdminAuditField::optional(
+        "binding_revision",
+        receipt.binding_revision,
+    ));
+    if let Some(card_receipt) = receipt.card_receipt {
+        fields.push(AdminAuditField::new(
+            "card_revision",
+            card_receipt.card_revision,
+        ));
+        fields.extend(AdminAuditField::optional(
+            "version_id",
+            card_receipt.version_id,
+        ));
+        fields.extend(AdminAuditField::optional(
+            "version_revision",
+            card_receipt.version_revision,
+        ));
+        fields.extend(AdminAuditField::optional(
+            "effective_from",
+            card_receipt.effective_from,
+        ));
+    }
+    AdminAuditEvent::with_fields(event_name, fields)
 }
 
 fn model_audit_event(action: &'static str, model: &Model) -> AdminAuditEvent {
@@ -616,9 +1051,15 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::cost::rate_card::{
+        CardState, CurrencyCode, RateCardConfigCandidate, VersionState, validate_card_metadata,
+    };
     use crate::database::TestDatabase;
     use crate::database::model_source_binding::{ModelSourceBindingInput, ModelSourceConfig};
     use crate::database::provider::{NewProvider, Provider};
+    use crate::database::rate_card::{
+        CreateEmptyRateCardInput, RateCardListFilter, RateCardRepository,
+    };
     use crate::database::request_patch::{
         RequestPatchRuleInput, RequestPatchVariantInput, RequestPatchVariantRepository,
     };
@@ -626,7 +1067,35 @@ mod tests {
     use crate::schema::enum_def::{
         ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
     };
+    use crate::service::cache::repository::FailingCacheRepository;
     use crate::service::catalog::CatalogService;
+
+    use super::super::rate_card::{RateCardAdminService, ReplaceRateCardDraftCommand};
+
+    #[test]
+    fn binding_model_preflight_preserves_database_failures() {
+        assert!(matches!(
+            map_binding_model_load_error(
+                41,
+                BaseError::ParamInvalid(Some("Model with id 41 not found".to_string())),
+            ),
+            RateCardAdminError::Lifecycle(RateCardLifecycleError::NotFound(
+                RateCardMissingTarget::Model(41)
+            ))
+        ));
+
+        let error = map_binding_model_load_error(
+            41,
+            BaseError::DatabaseFatal(Some("pool timed out".to_string())),
+        );
+        match error {
+            RateCardAdminError::Database { operation, message } => {
+                assert_eq!(operation, "load Model for Rate Card binding");
+                assert!(message.contains("pool timed out"));
+            }
+            error => panic!("database failure was misclassified: {error:?}"),
+        }
+    }
 
     fn provider_input() -> NewProvider {
         NewProvider {
@@ -660,6 +1129,50 @@ mod tests {
             source_id: 8102,
             is_default: true,
         }])
+    }
+
+    async fn seed_admin_model_rate_card_binding(
+        database: &TestDatabase,
+        card_id: i64,
+        draft_id: i64,
+    ) -> Model {
+        let runtime = database.runtime();
+        Provider::create(&runtime, &provider_input(), &source_input())
+            .await
+            .unwrap();
+        let model = Model::create(
+            &runtime,
+            8101,
+            "rate-card-bound-model",
+            None,
+            crate::schema::enum_def::ModelKind::Chat,
+            true,
+        )
+        .await
+        .unwrap();
+        RateCardRepository::create_empty(
+            &runtime,
+            CreateEmptyRateCardInput {
+                rate_card_id: card_id,
+                draft_version_id: draft_id,
+                metadata: validate_card_metadata("Admin model cleanup", None).unwrap(),
+                model_kind: crate::schema::enum_def::ModelKind::Chat,
+                currency: CurrencyCode::parse("USD").unwrap(),
+                created_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        database
+            .execute_sqlite_batch(format!(
+                "INSERT INTO model_rate_card_binding (
+                    model_id, rate_card_id, revision, created_at, updated_at
+                 ) VALUES ({}, {card_id}, 0, 1, 1);",
+                model.id
+            ))
+            .await
+            .unwrap();
+        model
     }
 
     #[tokio::test]
@@ -870,5 +1383,575 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn rate_card_binding_cleanup_model_admin_refreshes_exact_cache_snapshots() {
+        let db = TestDatabase::new_sqlite_default("admin-model-rate-card-cleanup.sqlite").await;
+        let database = db.runtime();
+        let model = seed_admin_model_rate_card_binding(&db, 82_001, 82_101).await;
+        let catalog = Arc::new(CatalogService::new(Arc::clone(&database), true).await);
+        let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+        let service = ModelAdminService::new(Arc::clone(&runner));
+
+        assert!(matches!(
+            service.delete_model(i64::MAX).await,
+            Err(BaseError::ParamInvalid(_))
+        ));
+
+        assert_eq!(
+            catalog
+                .get_model_by_id(model.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .rate_card_id,
+            Some(82_001)
+        );
+        assert!(
+            catalog
+                .get_models_catalog()
+                .await
+                .unwrap()
+                .models
+                .iter()
+                .any(|candidate| candidate.id == model.id)
+        );
+        assert_eq!(
+            catalog
+                .get_rate_card_timeline(82_001)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "ACTIVE"
+        );
+        db.execute_sqlite_batch("UPDATE rate_card SET state = 'ARCHIVED' WHERE id = 82001;")
+            .await
+            .unwrap();
+
+        service.delete_model(model.id).await.unwrap();
+
+        assert!(
+            RateCardRepository::load_bindings_for_models(&database, &[model.id])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(catalog.get_model_by_id(model.id).await.unwrap().is_none());
+        assert!(
+            !catalog
+                .get_models_catalog()
+                .await
+                .unwrap()
+                .models
+                .iter()
+                .any(|candidate| candidate.id == model.id)
+        );
+        assert_eq!(
+            catalog
+                .get_rate_card_timeline(82_001)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "ARCHIVED"
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_card_binding_cleanup_model_commit_survives_cache_failure() {
+        let db =
+            TestDatabase::new_sqlite_default("admin-model-rate-card-cache-failure.sqlite").await;
+        let database = db.runtime();
+        let model = seed_admin_model_rate_card_binding(&db, 83_001, 83_101).await;
+        let mut catalog = CatalogService::new(Arc::clone(&database), true).await;
+        catalog.set_rate_card_timeline_cache_for_test(Arc::new(FailingCacheRepository));
+        let catalog = Arc::new(catalog);
+        let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+        let service = ModelAdminService::new(runner);
+
+        service
+            .delete_model(model.id)
+            .await
+            .expect("a post-commit cache failure must not roll back model deletion");
+        assert!(Model::get_by_id(&database, model.id).await.is_err());
+        assert!(
+            RateCardRepository::load_bindings_for_models(&database, &[model.id])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_model_rate_card_commands_project_warnings_and_refresh_cache() {
+        let db = TestDatabase::new_sqlite_default("admin-model-rate-card-commands.sqlite").await;
+        let database = db.runtime();
+        Provider::create(&database, &provider_input(), &source_input())
+            .await
+            .unwrap();
+        let catalog = Arc::new(CatalogService::new(Arc::clone(&database), true).await);
+        let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+        let service = ModelAdminService::new(Arc::clone(&runner));
+        let model = service
+            .create_model(CreateModelInput {
+                provider_id: 8101,
+                model_name: "priced-chat".to_string(),
+                real_model_name: None,
+                model_kind: ModelKind::Chat,
+                is_enabled: true,
+            })
+            .await
+            .unwrap();
+        let no_current_card = 84_001;
+        RateCardRepository::create_empty(
+            &database,
+            CreateEmptyRateCardInput {
+                rate_card_id: no_current_card,
+                draft_version_id: 84_101,
+                metadata: validate_card_metadata("No current", None).unwrap(),
+                model_kind: ModelKind::Chat,
+                currency: CurrencyCode::parse("USD").unwrap(),
+                created_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            catalog
+                .get_model_by_id(model.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .rate_card_id,
+            None
+        );
+        let _ = catalog.get_models_catalog().await.unwrap();
+
+        assert!(matches!(
+            service
+                .set_rate_card_binding(SetModelRateCardCommand {
+                    model_id: model.id,
+                    rate_card_id: no_current_card,
+                    expected_binding: BindingExpectation::Unbound,
+                    allow_no_effective_version: false,
+                })
+                .await,
+            Err(RateCardAdminError::Lifecycle(
+                RateCardLifecycleError::NoEffectiveVersion { rate_card_id }
+            )) if rate_card_id == no_current_card
+        ));
+        let bound = service
+            .set_rate_card_binding(SetModelRateCardCommand {
+                model_id: model.id,
+                rate_card_id: no_current_card,
+                expected_binding: BindingExpectation::Unbound,
+                allow_no_effective_version: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            bound.binding,
+            Some(ModelRateCardBindingSummary {
+                rate_card_id: no_current_card,
+                revision: 0,
+            })
+        );
+        assert_eq!(
+            bound.warnings,
+            vec![ModelRateCardWarning::NoEffectiveVersion]
+        );
+        assert_eq!(bound.rate_card.unwrap().bindings[0].model_id, model.id);
+        assert_eq!(
+            catalog
+                .get_model_by_id(model.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .rate_card_id,
+            Some(no_current_card)
+        );
+        assert_eq!(
+            catalog
+                .get_models_catalog()
+                .await
+                .unwrap()
+                .models
+                .iter()
+                .find(|candidate| candidate.id == model.id)
+                .unwrap()
+                .rate_card_id,
+            Some(no_current_card)
+        );
+
+        let unbound = service
+            .unbind_rate_card(UnbindModelRateCardCommand {
+                model_id: model.id,
+                expected_binding: BindingExpectation::Bound {
+                    revision: Revision::new(0).unwrap(),
+                },
+            })
+            .await
+            .unwrap();
+        assert!(unbound.binding.is_none());
+        assert_eq!(
+            catalog
+                .get_model_by_id(model.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .rate_card_id,
+            None
+        );
+        let events = runner.drain_audit_events();
+        let binding_events = events
+            .iter()
+            .filter(|event| event.event_name().starts_with("manager.model_rate_card_"))
+            .collect::<Vec<_>>();
+        assert_eq!(binding_events.len(), 2);
+        assert!(
+            binding_events
+                .iter()
+                .flat_map(|event| event.fields())
+                .all(|field| {
+                    !matches!(
+                        field.key(),
+                        "amount_picos" | "pricing_quantity" | "currency_code"
+                    )
+                })
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_model_rate_card_atomic_workflows_commit_or_roll_back_together() {
+        let db = TestDatabase::new_sqlite_default("admin-model-rate-card-atomic.sqlite").await;
+        let database = db.runtime();
+        Provider::create(&database, &provider_input(), &source_input())
+            .await
+            .unwrap();
+        let catalog = Arc::new(CatalogService::new(Arc::clone(&database), true).await);
+        let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+        let service = ModelAdminService::new(Arc::clone(&runner));
+        let rate_card_service = RateCardAdminService::new(Arc::clone(&runner));
+        let model = service
+            .create_model(CreateModelInput {
+                provider_id: 8101,
+                model_name: "atomic-chat".to_string(),
+                real_model_name: None,
+                model_kind: ModelKind::Chat,
+                is_enabled: true,
+            })
+            .await
+            .unwrap();
+        let quick = service
+            .quick_create_rate_card_and_bind(QuickCreateRateCardAndBindCommand {
+                model_id: model.id,
+                expected_binding: BindingExpectation::Unbound,
+                name: "Quick service card".to_string(),
+                description: Some("atomic".to_string()),
+                currency_code: "USD".to_string(),
+                uncached_input_amount_picos: 1_000,
+                output_amount_picos: 2_000,
+                cache_write_amount_picos: Some(1_500),
+                cache_read_amount_picos: Some(500),
+            })
+            .await
+            .unwrap();
+        let quick_card = quick.binding.as_ref().unwrap().rate_card_id;
+        let quick_detail = quick.rate_card.unwrap();
+        assert_eq!(quick_detail.summary.state, CardState::Active);
+        assert_eq!(quick_detail.summary.revision, 1);
+        assert!(quick_detail.summary.current_version.is_some());
+        let quick_version = quick_detail
+            .versions
+            .iter()
+            .find(|version| version.summary.state == VersionState::Published)
+            .unwrap();
+        let base = quick_version.config.base.as_ref().unwrap();
+        assert_eq!(base.items.len(), 4);
+        assert!(
+            base.items
+                .iter()
+                .all(|item| item.pricing_quantity == 1_000_000)
+        );
+        assert!(quick_version.config.tiers.is_empty());
+        assert!(quick_version.config.tou_windows.is_empty());
+        assert_eq!(
+            base.items
+                .iter()
+                .map(|item| (item.meter, item.amount_picos))
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            std::collections::BTreeMap::from([
+                (UsageMeter::TokenUncachedInput, 1_000),
+                (UsageMeter::TokenCacheWrite, 1_500),
+                (UsageMeter::TokenCacheRead, 500),
+                (UsageMeter::TokenOutput, 2_000),
+            ])
+        );
+        assert_eq!(
+            catalog
+                .get_model_by_id(model.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .rate_card_id,
+            Some(quick_card)
+        );
+
+        let count_before = rate_card_service
+            .list(RateCardListFilter {
+                limit: 100,
+                ..RateCardListFilter::default()
+            })
+            .await
+            .unwrap()
+            .total;
+        assert!(matches!(
+            service
+                .quick_create_rate_card_and_bind(QuickCreateRateCardAndBindCommand {
+                    model_id: model.id,
+                    expected_binding: BindingExpectation::Unbound,
+                    name: "Rolled back quick".to_string(),
+                    description: None,
+                    currency_code: "USD".to_string(),
+                    uncached_input_amount_picos: 1,
+                    output_amount_picos: 1,
+                    cache_write_amount_picos: None,
+                    cache_read_amount_picos: None,
+                })
+                .await,
+            Err(RateCardAdminError::Lifecycle(
+                RateCardLifecycleError::BindingConflict { .. }
+            ))
+        ));
+        assert_eq!(
+            rate_card_service
+                .list(RateCardListFilter {
+                    limit: 100,
+                    ..RateCardListFilter::default()
+                })
+                .await
+                .unwrap()
+                .total,
+            count_before
+        );
+
+        let target_card = 85_001;
+        let target_draft = 85_101;
+        RateCardRepository::create_empty(
+            &database,
+            CreateEmptyRateCardInput {
+                rate_card_id: target_card,
+                draft_version_id: target_draft,
+                metadata: validate_card_metadata("Copied draft target", None).unwrap(),
+                model_kind: ModelKind::Chat,
+                currency: CurrencyCode::parse("USD").unwrap(),
+                created_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        rate_card_service
+            .replace_draft(ReplaceRateCardDraftCommand {
+                rate_card_id: target_card,
+                expected_draft_revision: 0,
+                config: RateCardConfigCandidate {
+                    effective_from: Some(chrono::Utc::now().timestamp_millis() + 600_000),
+                    base: Some(PriceBandCandidate {
+                        min_total_input_tokens: 0,
+                        items: vec![
+                            PriceItemCandidate {
+                                meter: UsageMeter::TokenUncachedInput,
+                                amount_picos: 3_000,
+                                pricing_quantity: 1_000_000,
+                                charge_trigger: None,
+                            },
+                            PriceItemCandidate {
+                                meter: UsageMeter::TokenOutput,
+                                amount_picos: 6_000,
+                                pricing_quantity: 1_000_000,
+                                charge_trigger: None,
+                            },
+                        ],
+                    }),
+                    tiers: Vec::new(),
+                    tou_windows: Vec::new(),
+                },
+            })
+            .await
+            .unwrap();
+        let before_publish = chrono::Utc::now().timestamp_millis();
+        let published = service
+            .publish_rate_card_draft_and_bind(PublishRateCardDraftAndBindCommand {
+                model_id: model.id,
+                rate_card_id: target_card,
+                expected_card_revision: 0,
+                expected_draft_revision: 1,
+                expected_binding: BindingExpectation::Bound {
+                    revision: Revision::new(0).unwrap(),
+                },
+            })
+            .await
+            .unwrap();
+        let after_publish = chrono::Utc::now().timestamp_millis();
+        assert_eq!(published.previous_rate_card_id, Some(quick_card));
+        assert_eq!(published.binding.as_ref().unwrap().revision, 1);
+        let published_detail = published.rate_card.unwrap();
+        assert!(
+            (before_publish..=after_publish).contains(
+                &published_detail
+                    .summary
+                    .current_version
+                    .unwrap()
+                    .effective_from
+                    .unwrap()
+            )
+        );
+        assert_eq!(
+            catalog
+                .get_model_by_id(model.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .rate_card_id,
+            Some(target_card)
+        );
+
+        let invalid_card = 85_002;
+        RateCardRepository::create_empty(
+            &database,
+            CreateEmptyRateCardInput {
+                rate_card_id: invalid_card,
+                draft_version_id: 85_102,
+                metadata: validate_card_metadata("Invalid publish target", None).unwrap(),
+                model_kind: ModelKind::Chat,
+                currency: CurrencyCode::parse("USD").unwrap(),
+                created_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            service
+                .publish_rate_card_draft_and_bind(PublishRateCardDraftAndBindCommand {
+                    model_id: model.id,
+                    rate_card_id: invalid_card,
+                    expected_card_revision: 0,
+                    expected_draft_revision: 0,
+                    expected_binding: BindingExpectation::Bound {
+                        revision: Revision::new(1).unwrap(),
+                    },
+                })
+                .await,
+            Err(RateCardAdminError::Lifecycle(
+                RateCardLifecycleError::Validation(_)
+            ))
+        ));
+        assert_eq!(
+            RateCardRepository::load(&database, invalid_card)
+                .await
+                .unwrap()
+                .unwrap()
+                .card
+                .revision
+                .get(),
+            0
+        );
+        assert_eq!(
+            RateCardRepository::load_bindings_for_models(&database, &[model.id])
+                .await
+                .unwrap()
+                .get(&model.id)
+                .unwrap()
+                .rate_card_id,
+            target_card
+        );
+    }
+
+    #[test]
+    fn admin_model_rate_card_effects_are_exact_and_same_card_noop_only_audits() {
+        let provider = Provider {
+            id: 1,
+            provider_key: "provider".to_string(),
+            name: "Provider".to_string(),
+            is_enabled: true,
+            deleted_at: None,
+            created_at: 1,
+            updated_at: 1,
+            provider_api_key_mode: ProviderApiKeyMode::Queue,
+        };
+        let model = Model {
+            id: 2,
+            provider_id: 1,
+            model_name: "model".to_string(),
+            real_model_name: None,
+            model_kind: ModelKind::Chat,
+            source_selection_mode: "INHERIT_ALL".to_string(),
+            deleted_at: None,
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let changed = model_rate_card_effects(
+            "publish_and_bind",
+            &model,
+            &provider,
+            ModelRateCardBindingWriteReceipt {
+                model_id: model.id,
+                previous_rate_card_id: Some(10),
+                rate_card_id: Some(20),
+                binding_revision: Some(1),
+                binding_changed: true,
+                no_effective_version_warning: false,
+                card_receipt: Some(crate::database::rate_card_lifecycle::RateCardWriteReceipt {
+                    rate_card_id: 20,
+                    card_revision: 1,
+                    version_id: Some(30),
+                    version_revision: Some(2),
+                    effective_from: Some(40),
+                }),
+            },
+        );
+        assert_eq!(changed.len(), 5);
+        assert!(matches!(
+            changed[0],
+            AdminMutationEffect::CatalogInvalidation(AdminCatalogInvalidation::Model { id: 2, .. })
+        ));
+        assert!(changed.iter().any(|effect| matches!(
+            effect,
+            AdminMutationEffect::CatalogInvalidation(
+                AdminCatalogInvalidation::PublishedRateCardVersion { version_id: 30 }
+            )
+        )));
+        assert_eq!(
+            changed
+                .iter()
+                .filter_map(|effect| match effect {
+                    AdminMutationEffect::CatalogInvalidation(
+                        AdminCatalogInvalidation::RateCardTimeline { rate_card_id },
+                    ) => Some(*rate_card_id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            vec![10, 20]
+        );
+
+        let noop = model_rate_card_effects(
+            "bind",
+            &model,
+            &provider,
+            ModelRateCardBindingWriteReceipt {
+                model_id: model.id,
+                previous_rate_card_id: Some(20),
+                rate_card_id: Some(20),
+                binding_revision: Some(1),
+                binding_changed: false,
+                no_effective_version_warning: false,
+                card_receipt: None,
+            },
+        );
+        assert_eq!(noop.len(), 1);
+        assert!(matches!(noop[0], AdminMutationEffect::Audit(_)));
     }
 }

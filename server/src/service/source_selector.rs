@@ -533,6 +533,7 @@ mod tests {
             model_kind: crate::schema::enum_def::ModelKind::Chat,
             source_selection_mode: mode.to_string(),
             source_bindings: bindings,
+            rate_card_id: None,
             is_enabled: true,
         }
     }

@@ -616,6 +616,7 @@ mod tests {
                 model_kind: ModelKind::Chat,
                 source_selection_mode: "ordered".to_string(),
                 source_bindings: vec![],
+                rate_card_id: None,
                 is_enabled: true,
             }),
             upstream_source: source,

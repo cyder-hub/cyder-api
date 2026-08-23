@@ -41,6 +41,17 @@ const router = createRouter({
           },
         },
         {
+          path: "rate-card",
+          name: "RateCard",
+          component: () => import("@/pages/rate-card/RateCardPage.vue"),
+          meta: {
+            titleKey: "rateCardPage.title",
+            navKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "secondary",
+          },
+        },
+        {
           path: "security",
           name: "Security",
           component: () => import("@/pages/security/SecurityPage.vue"),
@@ -116,6 +127,30 @@ const router = createRouter({
             navKey: "providerEdit",
             parentNavKey: "provider",
             navGroup: "resources",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "rate-card/new",
+          name: "RateCardNew",
+          component: () => import("@/pages/rate-card/RateCardNewPage.vue"),
+          meta: {
+            titleKey: "rateCardNewPage.title",
+            navKey: "rateCardNew",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
+            operatorPriority: "detail",
+          },
+        },
+        {
+          path: "rate-card/edit/:id",
+          name: "RateCardEdit",
+          component: () => import("@/pages/rate-card/RateCardEditPage.vue"),
+          meta: {
+            titleKey: "rateCardEditPage.title",
+            navKey: "rateCardEdit",
+            parentNavKey: "rateCard",
+            navGroup: "governance",
             operatorPriority: "detail",
           },
         },

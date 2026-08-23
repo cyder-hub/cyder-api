@@ -24,6 +24,58 @@ pub trait DynCacheRepo<T: Clone + Serialize + DeserializeOwned + Send + Sync + '
     async fn clear(&self) -> Result<(), CacheError>;
 }
 
+#[cfg(test)]
+pub(crate) struct FailingCacheRepository;
+
+#[cfg(test)]
+#[async_trait]
+impl<T> DynCacheRepo<T> for FailingCacheRepository
+where
+    T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
+{
+    async fn get(&self, _key: &str) -> Result<Option<Arc<T>>, CacheError> {
+        Err(CacheError::BackendError(
+            "injected cache failure".to_string(),
+        ))
+    }
+
+    async fn mget(&self, _keys: &[&str]) -> Result<Vec<Option<Arc<T>>>, CacheError> {
+        Err(CacheError::BackendError(
+            "injected cache failure".to_string(),
+        ))
+    }
+
+    async fn get_entry(&self, _key: &str) -> Result<Option<Arc<CacheEntry<T>>>, CacheError> {
+        Err(CacheError::BackendError(
+            "injected cache failure".to_string(),
+        ))
+    }
+
+    async fn set_positive(&self, _key: &str, _value: &T) -> Result<(), CacheError> {
+        Err(CacheError::BackendError(
+            "injected cache failure".to_string(),
+        ))
+    }
+
+    async fn set_negative(&self, _key: &str, _ttl: Duration) -> Result<(), CacheError> {
+        Err(CacheError::BackendError(
+            "injected cache failure".to_string(),
+        ))
+    }
+
+    async fn delete(&self, _key: &str) -> Result<(), CacheError> {
+        Err(CacheError::BackendError(
+            "injected cache failure".to_string(),
+        ))
+    }
+
+    async fn clear(&self) -> Result<(), CacheError> {
+        Err(CacheError::BackendError(
+            "injected cache failure".to_string(),
+        ))
+    }
+}
+
 /// Simplified cache repository - just basic KV operations
 /// No more CacheStorable trait with id(), key(), group_id()
 /// Cache keys are managed by the caller (AppState)

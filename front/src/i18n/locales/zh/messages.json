@@ -232,6 +232,7 @@
     "provider": "渠道",
     "providerRuntime": "渠道 Runtime",
     "apiKey": "API密钥",
+    "rateCard": "Rate Cards",
     "accessControlPolicy": "访问控制",
     "security": "安全",
     "sections": {
@@ -1453,9 +1454,84 @@
       "kind": "类型",
       "realModel": "真实模型",
       "sourceConfig": "Source 配置",
+      "rateCard": "Rate Card",
       "enabled": "启用"
     },
     "sourceWarnings": "{count} 个警告"
+  },
+  "modelRateCard": {
+    "title": "Rate Card 绑定",
+    "description": "可绑定兼容的共享 Card，或为普通对话价格使用原子快捷路径。高级 Tier 与 UTC TOU 配置始终留在 Rate Card 全页。",
+    "current": "当前绑定",
+    "next": "下一 v{version}",
+    "state": {
+      "UNBOUND": "未绑定",
+      "CURRENT": "当前已计价",
+      "FUTURE_ONLY": "仅有未来版本",
+      "NO_EFFECTIVE_VERSION": "无有效 Version",
+      "ARCHIVED_BOUND": "已归档绑定"
+    },
+    "actions": {
+      "advanced": "打开高级编辑器",
+      "bind": "绑定",
+      "switch": "切换",
+      "unbind": "解绑",
+      "bindWithoutCurrent": "仍绑定无当前价格的 Card",
+      "copy": "复制并自定义",
+      "quickCreate": "快速创建"
+    },
+    "search": {
+      "title": "共享现有 Rate Card",
+      "hint": "通过全局列表 API 只检索 ACTIVE 且类型为 {kind} 的 Card。",
+      "placeholder": "搜索兼容 Rate Card",
+      "loading": "正在加载兼容 Rate Card...",
+      "empty": "没有兼容的 ACTIVE Rate Card。",
+      "currentVersion": "当前 v{version}",
+      "noCurrent": "无当前 Version"
+    },
+    "confirm": {
+      "noEffectiveTitle": "绑定无当前价格的 Card？",
+      "noEffectiveDescription": "{name}（{currency}）没有已生效的当前 Version。在 Published Version 生效前，此模型会明确显示为未计价。",
+      "unbindTitle": "解绑此 Rate Card？",
+      "unbindDescription": "{name} 将不再为此模型提供价格；Card 及其历史不会改变。"
+    },
+    "copy": {
+      "title": "从绑定 Version 开始",
+      "hint": "优先复制当前 Version；若没有当前版本，则复制下一未来 Version，然后进入完整编辑器。",
+      "name": "新 Rate Card 名称",
+      "createAndEdit": "创建副本并编辑"
+    },
+    "quick": {
+      "title": "普通对话价格",
+      "hint": "以服务器时间原子创建、立即发布并绑定一张简单的每 1M Token Card。",
+      "formTitle": "快速 Rate Card",
+      "atomicHint": "输入和输出必填，缓存价格可选；任一步失败都会整体回滚创建、发布与绑定。",
+      "invalidField": "请检查{field}。金额必须非负、精确到最多 12 位小数，且不超过浏览器安全整数范围。",
+      "submit": "创建、发布并绑定",
+      "fields": {
+        "name": "Rate Card 名称",
+        "description": "描述",
+        "currency": "币种",
+        "uncachedInput": "每 1M Token 未缓存输入",
+        "output": "每 1M Token 输出",
+        "cacheWrite": "每 1M Token Cache write（可选）",
+        "cacheRead": "每 1M Token Cache read（可选）"
+      }
+    },
+    "publishBind": {
+      "title": "携此 Draft 返回模型",
+      "description": "以服务器当前时间立即发布此复制 Draft，并在一个事务中绑定到模型 #{modelId}。",
+      "futureBlocked": "请先清空计划生效时间。模型上下文的发布并绑定固定为立即生效；未来计划应使用全局普通发布。",
+      "submit": "立即发布并绑定",
+      "loading": "正在加载模型绑定上下文..."
+    },
+    "messages": {
+      "bound": "Rate Card 已绑定。",
+      "switched": "Rate Card 绑定已切换。",
+      "unbound": "Rate Card 已解绑。",
+      "quickCreated": "Rate Card 已原子创建、发布并绑定。",
+      "publishedAndBound": "Draft 已原子发布并绑定。"
+    }
   },
   "modelKinds": {
     "CHAT": "对话",
@@ -2132,6 +2208,262 @@
       "apiKeyLabel": "Provider Key",
       "apiKeyPlaceholder": "选择启用的 Provider Key"
     }
+  },
+  "rateCardPage": {
+    "title": "Rate Cards",
+    "loading": "正在加载 Rate Cards...",
+    "empty": "当前视图没有匹配的 Rate Card。",
+    "emptyHint": "可重置筛选，或创建第一条共享价格策略。",
+    "bindingCount": "{count} 个绑定",
+    "actions": {
+      "create": "创建 Rate Card",
+      "open": "打开 {name}",
+      "manage": "管理 Rate Card"
+    },
+    "filters": {
+      "title": "Rate Card 筛选",
+      "name": "名称",
+      "namePlaceholder": "搜索 Rate Card 名称",
+      "modelKind": "模型类型",
+      "currency": "币种代码",
+      "state": "Card 状态",
+      "binding": "绑定状态",
+      "modelId": "精确模型 ID",
+      "pageSize": "每页行数",
+      "versionFeatures": "版本特征",
+      "all": "全部",
+      "bound": "已绑定",
+      "unbound": "未绑定",
+      "reset": "重置筛选"
+    },
+    "feature": {
+      "HAS_DRAFT": "有 Draft",
+      "HAS_CURRENT": "有当前版本",
+      "HAS_FUTURE": "有未来版本",
+      "HAS_HISTORY": "有历史版本",
+      "NO_PUBLISHED": "无 Published 版本"
+    },
+    "status": {
+      "active": "Active",
+      "archived": "Archived",
+      "current": "当前",
+      "future": "未来",
+      "draft": "Draft"
+    },
+    "warning": {
+      "ARCHIVED": "绑定 Card 已归档",
+      "NO_CURRENT_VERSION": "无当前版本",
+      "FUTURE_ONLY": "仅有未来版本",
+      "DRAFT_PRESENT": "存在 Draft",
+      "RELOAD_ON_REVISION_CONFLICT": "需要重新加载"
+    },
+    "table": {
+      "identity": "Rate Card",
+      "status": "状态",
+      "current": "当前版本",
+      "next": "下一未来版本",
+      "bindings": "绑定数"
+    },
+    "pagination": {
+      "summary": "共 {total} 条 · 第 {page}/{pages} 页",
+      "previous": "上一页",
+      "next": "下一页"
+    }
+  },
+  "rateCardNewPage": {
+    "title": "创建 Rate Card",
+    "back": "返回 Rate Cards",
+    "identityTitle": "价格身份",
+    "identityHint": "创建后会得到一张 ACTIVE Card 和一个空 Draft；下一页继续配置并发布。",
+    "name": "名称",
+    "description": "描述",
+    "modelKind": "模型类型",
+    "currency": "币种",
+    "immutableHint": "模型类型和币种创建后永久不可修改。创建选择器按约定只提供 CNY 与 USD。",
+    "create": "创建并继续",
+    "validation": {
+      "name": {
+        "required": "名称不能为空。",
+        "tooLong": "名称最多包含 120 个 Unicode 字符。",
+        "control": "名称不能包含控制字符。"
+      }
+    }
+  },
+  "rateCardEditPage": {
+    "title": "Rate Card",
+    "back": "返回 Rate Cards",
+    "loading": "正在加载 Rate Card...",
+    "notFound": "Rate Card 详情不可用。",
+    "noDescription": "无描述",
+    "metadata": {
+      "name": "名称",
+      "description": "描述",
+      "immutable": "模型类型和币种永久不可修改。",
+      "save": "保存元数据",
+      "nameRequired": "名称不能为空。"
+    },
+    "actions": {
+      "archive": "归档",
+      "restore": "恢复",
+      "delete": "永久删除"
+    },
+    "conflict": {
+      "title": "服务器上的 Draft 已发生变化",
+      "description": "本地输入已保留，但继续保存已被阻止。请按需复制，再重新加载服务器当前 revision；系统不会自动合并。",
+      "copy": "复制本地 Draft JSON",
+      "reload": "重新加载服务器 revision"
+    },
+    "draft": {
+      "title": "Draft v{version}",
+      "revision": "Draft revision {revision}",
+      "noneTitle": "当前没有 Draft",
+      "noneHint": "Published 与 Cancelled Version 均不可变。如需修改，请从时间线中明确选择一个 Version 创建新 Draft。",
+      "chooseTimelineSource": "请在下方目标 Version 旁选择“创建 Draft”。",
+      "discard": "丢弃 Draft",
+      "save": "保存 Draft",
+      "publish": "发布",
+      "effectiveUtc": "生效时间（绝对 UTC）",
+      "effectiveHint": "留空表示按服务器当前时间立即发布。未来计划必须是以 Z 结尾的绝对 ISO 时间。",
+      "base": "Base 档",
+      "amountHint": "金额使用最多 12 位小数的精确币种单位。零价表示明确声明该 Meter 免费。",
+      "addBase": "添加 Base",
+      "threshold": "最小总输入 Token",
+      "addMeter": "添加 Meter",
+      "meter": "Meter",
+      "amount": "报价金额",
+      "quantity": "报价数量",
+      "removeMeter": "移除 {meter}",
+      "requestTrigger": "请求计费 trigger",
+      "moveTierUp": "上移 Tier {index}",
+      "moveTierDown": "下移 Tier {index}",
+      "removeTier": "移除 Tier {index}",
+      "removeTierMeter": "从 Tier {index} 移除 {meter}",
+      "removeWindow": "移除 UTC 窗口 {index}",
+      "noItems": "尚无 Price Item。可发布的 Base 至少需要一项。",
+      "tiers": "Volume Tier",
+      "tierHint": "复制前一档以保留完整 Meter 和 trigger 集合，然后只修改金额或数量。",
+      "cloneTier": "复制下一 Tier",
+      "tierThreshold": "Tier {index} 阈值",
+      "tou": "UTC 分时窗口",
+      "touHint": "使用 ISO weekday 1–7，并始终显示 UTC 起止值。窗口为 [start, end)，且不可重叠。",
+      "addWindow": "添加窗口",
+      "weekday": "UTC weekday",
+      "startUtc": "UTC 开始",
+      "endUtc": "UTC 结束",
+      "multiplier": "倍率",
+      "splitWindow": "把跨午夜窗口拆成两条显式 UTC 记录",
+      "validationTitle": "请修正这些 Draft 字段",
+      "issue": {
+        "invalid_threshold": "请输入有效安全整数阈值；Base 必须为零，Tier 必须为正数。",
+        "meter_not_applicable": "此 Meter 不适用于当前模型类型。",
+        "duplicate_meter": "同一档内每个 Meter 只能出现一次。",
+        "missing_trigger": "request.count 必须配置计费 trigger。",
+        "unexpected_trigger": "只有 request.count 可以配置计费 trigger。",
+        "invalid_amount": "请输入非负精确金额，最多 12 位小数。",
+        "invalid_quantity": "报价数量必须是正的安全整数。",
+        "too_many_tiers": "每个 Version 最多支持 32 个 Tier。",
+        "too_many_windows": "每个 Version 最多支持 64 个 UTC 窗口。",
+        "missing_base": "Tier、预览和发布都要求存在 Base 档。",
+        "tier_not_increasing": "Tier 阈值必须按显示顺序严格递增。",
+        "tier_parity": "每个 Tier 必须与 Base 拥有相同 Meter 与请求 trigger 集合。",
+        "missing_price": "发布要求 Base 至少包含一个 Price Item。",
+        "invalid_utc_timestamp": "请使用以 Z 结尾的绝对 UTC ISO 时间；留空则使用服务器时间。",
+        "invalid_tou_range": "UTC 开始必须早于结束；跨午夜窗口必须显式拆分。",
+        "invalid_multiplier": "倍率必须在 0 到 10 之间。",
+        "invalid_weekday": "Weekday 必须是 1 到 7 的 ISO 值。",
+        "tou_overlap": "同一 weekday 的 UTC 窗口不能重叠。"
+      }
+    },
+    "timeline": {
+      "title": "版本时间线",
+      "hint": "阶段在读取时派生；Published 与 Cancelled 配置始终不可变。",
+      "empty": "暂无 Version。",
+      "notScheduled": "无生效时间",
+      "revision": "revision {revision}",
+      "configSummary": "Base {items} 项 · {tiers} 个 Tier · {windows} 个 UTC 窗口",
+      "createDraft": "创建 Draft",
+      "copy": "复制为新 Card",
+      "cancelFuture": "取消未来 Version"
+    },
+    "preview": {
+      "title": "服务端预览",
+      "hint": "服务端 validator 与计价内核是唯一权威。省略值默认为已知零；不可用必须明确标记。",
+      "source": "预览来源",
+      "inlineDraft": "当前未保存 Draft",
+      "outcome": "请求结果",
+      "unavailable": "Usage 不可用",
+      "invalidUsage": "请为 {meter} 输入非负安全整数，或将其标记为不可用。",
+      "sourceRequired": "请选择当前 Draft 或一个已持久化 Version。",
+      "run": "运行预览",
+      "coverage": "覆盖状态",
+      "band": "选中阈值",
+      "tou": "TOU 倍率",
+      "total": "服务端总额",
+      "issues": "计价问题",
+      "meter": "Meter",
+      "usage": "观测 Usage",
+      "quote": "报价金额 / 数量",
+      "amount": "行金额"
+    },
+    "copy": {
+      "title": "把 Version 复制为新 Rate Card",
+      "hint": "Version v{version} 将生成一张 ACTIVE Card 和一个可编辑 Draft；生效时间、历史和绑定不会复制。",
+      "submit": "创建副本"
+    },
+    "confirm": {
+      "publishImmediateTitle": "立即发布？",
+      "publishImmediateDescription": "服务器将分配当前 UTC 时间。发布后，该 Version 及其价格永久不可修改。",
+      "publishFutureTitle": "发布未来 Version？",
+      "publishFutureDescription": "该不可变 Version 计划在 {timestamp} 生效，且只能在生效前取消。",
+      "discardTitle": "丢弃此 Draft？",
+      "discardDescription": "本地未保存和服务端已保存的 Draft 配置都会移除；Published 历史不受影响。",
+      "cancelTitle": "取消此未来 Version？",
+      "cancelDescription": "它将永不生效，并以不可变的 Cancelled Version 保留。",
+      "archiveTitle": "归档此 Rate Card？",
+      "archiveDescription": "归档后禁止新绑定和 Draft 操作；现有绑定继续使用 Published 时间线。",
+      "deleteTitle": "永久删除 {name}？",
+      "deleteDescription": "只有从未发布且未绑定的 Card 可物理删除，此操作不可撤销。",
+      "leaveTitle": "存在未保存更改，仍要离开？",
+      "leaveDescription": "本地元数据或 Draft 输入将会丢失。",
+      "leaveConfirm": "不保存并离开"
+    },
+    "messages": {
+      "metadataSaved": "Rate Card 元数据已保存。",
+      "draftSaved": "Draft 已保存。",
+      "published": "Draft 已发布。",
+      "discarded": "Draft 已丢弃。",
+      "draftCreated": "已从所选 Version 创建 Draft。",
+      "cancelled": "未来 Version 已取消。",
+      "localDraftCopied": "本地 Draft JSON 已复制。"
+    }
+  },
+  "rateCardVersion": {
+    "state": {
+      "DRAFT": "Draft",
+      "PUBLISHED": "Published",
+      "CANCELLED": "Cancelled"
+    },
+    "phase": {
+      "DRAFT": "Draft",
+      "FUTURE": "未来",
+      "CURRENT": "当前",
+      "HISTORICAL": "历史",
+      "CANCELLED": "已取消"
+    }
+  },
+  "rateCardOutcome": {
+    "UPSTREAM_SUCCESS": "上游成功",
+    "UPSTREAM_DISPATCHED_ONLY": "上游已派发但未成功"
+  },
+  "rateCardTrigger": {
+    "UPSTREAM_SUCCESS": "上游成功时计费",
+    "UPSTREAM_DISPATCHED": "上游派发后即计费"
+  },
+  "rateCardPricingIssue": {
+    "missing_price": "缺少价格",
+    "missing_usage": "Usage 不可用",
+    "tier_basis_unavailable": "Tier basis 不可用",
+    "overflow": "安全整数溢出"
   },
   "modelEditPage": {
     "title": "编辑模型",

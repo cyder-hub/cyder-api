@@ -204,7 +204,14 @@ fn is_openai_final_usage_snapshot(value: &Value) -> bool {
         && value
             .get("choices")
             .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
+            .is_some_and(|choices| {
+                choices.is_empty()
+                    || choices.iter().all(|choice| {
+                        choice
+                            .get("finish_reason")
+                            .is_some_and(|finish_reason| !finish_reason.is_null())
+                    })
+            })
 }
 
 fn observe_protocol_usage(
@@ -282,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn openai_ignores_usage_until_the_final_empty_choices_snapshot() {
+    fn openai_accepts_usage_only_on_a_terminal_snapshot() {
         let mut reducer = WireUsageStreamReducer::new(UpstreamProtocol::Openai);
         reducer.observe_event(&event(json!({
             "choices":[{"index":0,"delta":{"content":"hello"}}],
@@ -297,7 +304,11 @@ mod tests {
         assert!(reducer.take_observation(false).unwrap().is_none());
 
         reducer.observe_event(&event(json!({
-            "choices":[],
+            "choices":[{
+                "index":0,
+                "delta":{"content":""},
+                "finish_reason":"stop"
+            }],
             "usage":{
                 "prompt_tokens":3,
                 "completion_tokens":2,
@@ -313,6 +324,25 @@ mod tests {
         assert_eq!(
             observed.meters().get(UsageMeter::TokenOutput),
             UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+        );
+
+        let mut separate_usage_reducer = WireUsageStreamReducer::new(UpstreamProtocol::Openai);
+        separate_usage_reducer.observe_event(&event(json!({
+            "choices":[],
+            "usage":{
+                "prompt_tokens":3,
+                "completion_tokens":2,
+                "total_tokens":5,
+                "prompt_tokens_details":{"cached_tokens":1},
+                "completion_tokens_details":{"reasoning_tokens":1}
+            }
+        })));
+        assert!(
+            separate_usage_reducer
+                .take_observation(false)
+                .unwrap()
+                .is_some(),
+            "the standard OpenAI empty-choices Usage frame must remain supported",
         );
     }
 

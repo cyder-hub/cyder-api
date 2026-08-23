@@ -232,6 +232,7 @@
     "provider": "Provider",
     "providerRuntime": "Provider Runtime",
     "apiKey": "API Key",
+    "rateCard": "Rate Cards",
     "accessControlPolicy": "Access Control",
     "security": "Security",
     "sections": {
@@ -1458,9 +1459,84 @@
       "kind": "Kind",
       "realModel": "Real Model",
       "sourceConfig": "Source Config",
+      "rateCard": "Rate Card",
       "enabled": "Enabled"
     },
     "sourceWarnings": "{count} warning(s)"
+  },
+  "modelRateCard": {
+    "title": "Rate Card binding",
+    "description": "Bind a compatible shared Card, or use a short atomic path for ordinary Chat pricing. Advanced Tier and UTC TOU work stays on the Rate Card page.",
+    "current": "Current binding",
+    "next": "next v{version}",
+    "state": {
+      "UNBOUND": "Unbound",
+      "CURRENT": "Current pricing",
+      "FUTURE_ONLY": "Future only",
+      "NO_EFFECTIVE_VERSION": "No effective Version",
+      "ARCHIVED_BOUND": "Archived binding"
+    },
+    "actions": {
+      "advanced": "Open advanced editor",
+      "bind": "Bind",
+      "switch": "Switch",
+      "unbind": "Unbind",
+      "bindWithoutCurrent": "Bind without current pricing",
+      "copy": "Copy and customize",
+      "quickCreate": "Quick create"
+    },
+    "search": {
+      "title": "Share an existing Rate Card",
+      "hint": "Only ACTIVE {kind} Cards are searched through the global list API.",
+      "placeholder": "Search compatible Rate Cards",
+      "loading": "Loading compatible Rate Cards...",
+      "empty": "No compatible ACTIVE Rate Cards found.",
+      "currentVersion": "current v{version}",
+      "noCurrent": "no current Version"
+    },
+    "confirm": {
+      "noEffectiveTitle": "Bind without current pricing?",
+      "noEffectiveDescription": "{name} ({currency}) has no effective current Version. The Model will remain visibly unpriced until a Published Version becomes effective.",
+      "unbindTitle": "Unbind this Rate Card?",
+      "unbindDescription": "{name} will no longer provide pricing for this Model. The Card and its history remain unchanged."
+    },
+    "copy": {
+      "title": "Start from the bound Version",
+      "hint": "Copy the current Version, or the next future Version when no current one exists, then continue in the full editor.",
+      "name": "New Rate Card name",
+      "createAndEdit": "Create copy and edit"
+    },
+    "quick": {
+      "title": "Ordinary Chat pricing",
+      "hint": "Create, immediately publish at server time, and bind one simple per-1M-token Card atomically.",
+      "formTitle": "Quick Rate Card",
+      "atomicHint": "Input and output are required; cache prices are optional. Any failure rolls back Card creation, publication, and binding together.",
+      "invalidField": "Check {field}. Use a non-negative exact amount with at most 12 decimal places and within the browser safe-integer range.",
+      "submit": "Create, publish, and bind",
+      "fields": {
+        "name": "Rate Card name",
+        "description": "Description",
+        "currency": "Currency",
+        "uncachedInput": "Uncached input per 1M Tokens",
+        "output": "Output per 1M Tokens",
+        "cacheWrite": "Cache write per 1M Tokens (optional)",
+        "cacheRead": "Cache read per 1M Tokens (optional)"
+      }
+    },
+    "publishBind": {
+      "title": "Return to Model with this Draft",
+      "description": "Publish this copied Draft immediately at server time and bind it to Model #{modelId} in one transaction.",
+      "futureBlocked": "Clear the planned effective time first. Model-context publish-and-bind is intentionally immediate; future schedules use normal global publishing.",
+      "submit": "Publish now and bind",
+      "loading": "Loading Model binding context..."
+    },
+    "messages": {
+      "bound": "Rate Card bound.",
+      "switched": "Rate Card binding switched.",
+      "unbound": "Rate Card unbound.",
+      "quickCreated": "Rate Card created, published, and bound atomically.",
+      "publishedAndBound": "Draft published and bound atomically."
+    }
   },
   "modelKinds": {
     "CHAT": "Chat",
@@ -2137,6 +2213,262 @@
       "apiKeyLabel": "Provider Key",
       "apiKeyPlaceholder": "Select an enabled Provider Key"
     }
+  },
+  "rateCardPage": {
+    "title": "Rate Cards",
+    "loading": "Loading Rate Cards...",
+    "empty": "No Rate Cards match this view.",
+    "emptyHint": "Reset filters or create the first shared pricing policy.",
+    "bindingCount": "{count} bindings",
+    "actions": {
+      "create": "Create Rate Card",
+      "open": "Open {name}",
+      "manage": "Manage Rate Card"
+    },
+    "filters": {
+      "title": "Rate Card filters",
+      "name": "Name",
+      "namePlaceholder": "Search Rate Card name",
+      "modelKind": "Model kind",
+      "currency": "Currency code",
+      "state": "Card state",
+      "binding": "Binding state",
+      "modelId": "Exact model ID",
+      "pageSize": "Rows per page",
+      "versionFeatures": "Version features",
+      "all": "All",
+      "bound": "Bound",
+      "unbound": "Unbound",
+      "reset": "Reset filters"
+    },
+    "feature": {
+      "HAS_DRAFT": "Has Draft",
+      "HAS_CURRENT": "Has current Version",
+      "HAS_FUTURE": "Has future Version",
+      "HAS_HISTORY": "Has history",
+      "NO_PUBLISHED": "No Published Version"
+    },
+    "status": {
+      "active": "Active",
+      "archived": "Archived",
+      "current": "Current",
+      "future": "Future",
+      "draft": "Draft"
+    },
+    "warning": {
+      "ARCHIVED": "Archived binding",
+      "NO_CURRENT_VERSION": "No current Version",
+      "FUTURE_ONLY": "Future only",
+      "DRAFT_PRESENT": "Draft present",
+      "RELOAD_ON_REVISION_CONFLICT": "Reload required"
+    },
+    "table": {
+      "identity": "Rate Card",
+      "status": "State",
+      "current": "Current Version",
+      "next": "Next future Version",
+      "bindings": "Bindings"
+    },
+    "pagination": {
+      "summary": "{total} total · page {page} of {pages}",
+      "previous": "Previous",
+      "next": "Next"
+    }
+  },
+  "rateCardNewPage": {
+    "title": "Create Rate Card",
+    "back": "Back to Rate Cards",
+    "identityTitle": "Pricing identity",
+    "identityHint": "Creation starts an ACTIVE Card with an empty Draft. Configure and publish it on the next page.",
+    "name": "Name",
+    "description": "Description",
+    "modelKind": "Model kind",
+    "currency": "Currency",
+    "immutableHint": "Model kind and currency are permanent after creation. The create selector intentionally offers only CNY and USD.",
+    "create": "Create and continue",
+    "validation": {
+      "name": {
+        "required": "Name is required.",
+        "tooLong": "Name must contain at most 120 Unicode characters.",
+        "control": "Name cannot contain control characters."
+      }
+    }
+  },
+  "rateCardEditPage": {
+    "title": "Rate Card",
+    "back": "Back to Rate Cards",
+    "loading": "Loading Rate Card...",
+    "notFound": "Rate Card details are unavailable.",
+    "noDescription": "No description",
+    "metadata": {
+      "name": "Name",
+      "description": "Description",
+      "immutable": "Model kind and currency are permanent.",
+      "save": "Save metadata",
+      "nameRequired": "Name is required."
+    },
+    "actions": {
+      "archive": "Archive",
+      "restore": "Restore",
+      "delete": "Delete permanently"
+    },
+    "conflict": {
+      "title": "This Draft changed on the server",
+      "description": "Your local input is preserved, but saving is blocked. Copy it if needed, then reload the current server revision. Automatic merge is intentionally unavailable.",
+      "copy": "Copy local Draft JSON",
+      "reload": "Reload server revision"
+    },
+    "draft": {
+      "title": "Draft v{version}",
+      "revision": "Draft revision {revision}",
+      "noneTitle": "No Draft",
+      "noneHint": "Published and Cancelled Versions are immutable. Create a new Draft from an explicit timeline Version to make changes.",
+      "chooseTimelineSource": "Choose Create Draft beside the required source Version below.",
+      "discard": "Discard Draft",
+      "save": "Save Draft",
+      "publish": "Publish",
+      "effectiveUtc": "Effective from (absolute UTC)",
+      "effectiveHint": "Leave empty to publish at the server's current time. Future schedules must be absolute ISO timestamps ending in Z.",
+      "base": "Base band",
+      "amountHint": "Amounts use exact currency units with up to 12 decimal places. Zero explicitly declares a free Meter.",
+      "addBase": "Add Base",
+      "threshold": "Minimum total input tokens",
+      "addMeter": "Add Meter",
+      "meter": "Meter",
+      "amount": "Quoted amount",
+      "quantity": "Pricing quantity",
+      "removeMeter": "Remove {meter}",
+      "requestTrigger": "Request charge trigger",
+      "moveTierUp": "Move Tier {index} up",
+      "moveTierDown": "Move Tier {index} down",
+      "removeTier": "Remove Tier {index}",
+      "removeTierMeter": "Remove {meter} from Tier {index}",
+      "removeWindow": "Remove UTC window {index}",
+      "noItems": "No Price Items yet. A publishable Base requires at least one.",
+      "tiers": "Volume tiers",
+      "tierHint": "Clone the previous band to preserve the complete Meter and trigger set, then change amounts or quantities.",
+      "cloneTier": "Clone next Tier",
+      "tierThreshold": "Tier {index} threshold",
+      "tou": "UTC time-of-use windows",
+      "touHint": "ISO weekday 1–7, with visible UTC start/end. Windows use [start, end) and cannot overlap.",
+      "addWindow": "Add window",
+      "weekday": "UTC weekday",
+      "startUtc": "Start UTC",
+      "endUtc": "End UTC",
+      "multiplier": "Multiplier",
+      "splitWindow": "Split a cross-midnight window into two explicit UTC rows",
+      "validationTitle": "Fix these Draft fields",
+      "issue": {
+        "invalid_threshold": "Enter a valid safe-integer threshold; Base must be zero and Tiers must be positive.",
+        "meter_not_applicable": "This Meter is not applicable to the Model kind.",
+        "duplicate_meter": "A Meter can appear only once per band.",
+        "missing_trigger": "Request count requires a charge trigger.",
+        "unexpected_trigger": "Only request count accepts a charge trigger.",
+        "invalid_amount": "Enter a non-negative exact amount with at most 12 decimal places.",
+        "invalid_quantity": "Pricing quantity must be a positive safe integer.",
+        "too_many_tiers": "A Version supports at most 32 Tiers.",
+        "too_many_windows": "A Version supports at most 64 UTC windows.",
+        "missing_base": "A Base band is required for Tiers, preview, and publish.",
+        "tier_not_increasing": "Tier thresholds must be strictly increasing in displayed order.",
+        "tier_parity": "Every Tier must contain the same Meter and request-trigger set as Base.",
+        "missing_price": "Publish requires at least one Base Price Item.",
+        "invalid_utc_timestamp": "Use an absolute UTC ISO timestamp ending in Z, or leave it empty for server time.",
+        "invalid_tou_range": "UTC start must be before end; explicitly split cross-midnight windows.",
+        "invalid_multiplier": "Multiplier must be between 0 and 10.",
+        "invalid_weekday": "Weekday must be an ISO value from 1 through 7.",
+        "tou_overlap": "UTC windows cannot overlap on the same weekday."
+      }
+    },
+    "timeline": {
+      "title": "Version timeline",
+      "hint": "Phases are derived at read time. Published and Cancelled configurations remain immutable.",
+      "empty": "No Versions are available.",
+      "notScheduled": "No effective time",
+      "revision": "revision {revision}",
+      "configSummary": "{items} Base items · {tiers} Tiers · {windows} UTC windows",
+      "createDraft": "Create Draft",
+      "copy": "Copy to new Card",
+      "cancelFuture": "Cancel future Version"
+    },
+    "preview": {
+      "title": "Server preview",
+      "hint": "The server validator and pricing kernel are authoritative. Omitted values default to known zero; mark unavailable explicitly.",
+      "source": "Preview source",
+      "inlineDraft": "Current unsaved Draft",
+      "outcome": "Request outcome",
+      "unavailable": "Usage unavailable",
+      "invalidUsage": "Enter a non-negative safe integer for {meter}, or mark it unavailable.",
+      "sourceRequired": "Select the current Draft or a persisted Version.",
+      "run": "Run preview",
+      "coverage": "Coverage",
+      "band": "Selected threshold",
+      "tou": "TOU multiplier",
+      "total": "Server total",
+      "issues": "Pricing issues",
+      "meter": "Meter",
+      "usage": "Observed usage",
+      "quote": "Quoted amount / quantity",
+      "amount": "Line amount"
+    },
+    "copy": {
+      "title": "Copy Version to a new Rate Card",
+      "hint": "Version v{version} becomes a new ACTIVE Card with one editable Draft. Effective time, history, and bindings are not copied.",
+      "submit": "Create copy"
+    },
+    "confirm": {
+      "publishImmediateTitle": "Publish immediately?",
+      "publishImmediateDescription": "The server will assign its current UTC time. Once published, this Version and its prices are immutable.",
+      "publishFutureTitle": "Publish future Version?",
+      "publishFutureDescription": "This immutable Version is scheduled for {timestamp}. It can only be cancelled before that time.",
+      "discardTitle": "Discard this Draft?",
+      "discardDescription": "All unsaved and persisted Draft configuration will be removed. Published history is unchanged.",
+      "cancelTitle": "Cancel this future Version?",
+      "cancelDescription": "It will never become effective. The cancelled Version remains immutable history.",
+      "archiveTitle": "Archive this Rate Card?",
+      "archiveDescription": "New bindings and Draft work will be blocked. Existing bindings continue to use the Published timeline.",
+      "deleteTitle": "Permanently delete {name}?",
+      "deleteDescription": "Only a never-published, unbound Card can be physically deleted. This cannot be undone.",
+      "leaveTitle": "Leave with unsaved changes?",
+      "leaveDescription": "Your local metadata or Draft input will be lost.",
+      "leaveConfirm": "Leave without saving"
+    },
+    "messages": {
+      "metadataSaved": "Rate Card metadata saved.",
+      "draftSaved": "Draft saved.",
+      "published": "Draft published.",
+      "discarded": "Draft discarded.",
+      "draftCreated": "Draft created from the selected Version.",
+      "cancelled": "Future Version cancelled.",
+      "localDraftCopied": "Local Draft JSON copied."
+    }
+  },
+  "rateCardVersion": {
+    "state": {
+      "DRAFT": "Draft",
+      "PUBLISHED": "Published",
+      "CANCELLED": "Cancelled"
+    },
+    "phase": {
+      "DRAFT": "Draft",
+      "FUTURE": "Future",
+      "CURRENT": "Current",
+      "HISTORICAL": "Historical",
+      "CANCELLED": "Cancelled"
+    }
+  },
+  "rateCardOutcome": {
+    "UPSTREAM_SUCCESS": "Upstream succeeded",
+    "UPSTREAM_DISPATCHED_ONLY": "Upstream dispatched without success"
+  },
+  "rateCardTrigger": {
+    "UPSTREAM_SUCCESS": "Charge on upstream success",
+    "UPSTREAM_DISPATCHED": "Charge once upstream is dispatched"
+  },
+  "rateCardPricingIssue": {
+    "missing_price": "Missing price",
+    "missing_usage": "Usage unavailable",
+    "tier_basis_unavailable": "Tier basis unavailable",
+    "overflow": "Safe-integer overflow"
   },
   "modelEditPage": {
     "title": "Edit Model",

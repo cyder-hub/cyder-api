@@ -46,6 +46,10 @@
             </Badge>
           </div>
         </div>
+        <div class="rounded-lg border border-gray-100 px-3 py-2.5">
+          <span>{{ t("modelPage.table.rateCard") }}</span>
+          <ModelRateCardStatus class="mt-2" :rate-card="model.rate_card" />
+        </div>
       </div>
 
       <template #actions>
@@ -66,6 +70,7 @@ import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ModelSummaryItem } from "@/services/types";
+import ModelRateCardStatus from "./ModelRateCardStatus.vue";
 
 defineProps<{
   models: ModelSummaryItem[];

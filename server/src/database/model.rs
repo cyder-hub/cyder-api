@@ -76,6 +76,12 @@ pub struct ModelSummaryItem {
     pub is_enabled: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelDeleteResult {
+    pub updated: usize,
+    pub affected_rate_card_ids: Vec<i64>,
+}
+
 impl Model {
     pub async fn get_by_name_and_provider_id(
         database: &DatabaseRuntime,
@@ -118,11 +124,15 @@ impl Model {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         let query = model::table
+                            .inner_join(
+                                provider::table.on(provider::dsl::id.eq(model::dsl::provider_id)),
+                            )
                             .filter(
                                 model::dsl::id
                                     .eq(id_value)
                                     .and(model::dsl::deleted_at.is_null()),
                             )
+                            .filter(provider::dsl::deleted_at.is_null())
                             .select(ModelDb::as_select());
                         let result: Result<ModelDb, diesel::result::Error> =
                             diesel_async::RunQueryDsl::first(query, &mut **conn).await;
@@ -237,25 +247,72 @@ impl Model {
     pub async fn delete_with_dependents(
         database: &DatabaseRuntime,
         id_value: i64,
-    ) -> DbResult<usize> {
+    ) -> DbResult<ModelDeleteResult> {
         let current_time = Utc::now().timestamp_millis();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = diesel::update(model::table.find(id_value)).set((
-                            model::dsl::deleted_at.eq(current_time),
-                            model::dsl::is_enabled.eq(false),
-                            model::dsl::updated_at.eq(current_time),
-                        ));
-                        diesel_async::RunQueryDsl::execute(query, &mut **conn)
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let query = diesel::update(
+                                model::table
+                                    .filter(model::dsl::id.eq(id_value))
+                                    .filter(model::dsl::deleted_at.is_null()),
+                            )
+                            .set((
+                                model::dsl::deleted_at.eq(current_time),
+                                model::dsl::is_enabled.eq(false),
+                                model::dsl::updated_at.eq(current_time),
+                            ));
+                            let updated = diesel_async::RunQueryDsl::execute(query, &mut *conn)
+                                .await
+                                .map_err(|error| {
+                                    BaseError::DatabaseFatal(Some(format!(
+                                        "Failed to delete model {}: {}",
+                                        id_value, error
+                                    )))
+                                })?;
+                            if updated == 0 {
+                                return Ok(ModelDeleteResult {
+                                    updated,
+                                    affected_rate_card_ids: Vec::new(),
+                                });
+                            }
+                            let affected_rate_card_ids = diesel_async::RunQueryDsl::load::<i64>(
+                                model_rate_card_binding::table
+                                    .filter(model_rate_card_binding::dsl::model_id.eq(id_value))
+                                    .select(model_rate_card_binding::dsl::rate_card_id),
+                                &mut *conn,
+                            )
                             .await
                             .map_err(|error| {
                                 BaseError::DatabaseFatal(Some(format!(
-                                    "Failed to delete model {}: {}",
+                                    "Failed to load Rate Card bindings for deleted model {}: {}",
                                     id_value, error
                                 )))
+                            })?;
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::delete(
+                                    model_rate_card_binding::table.filter(
+                                        model_rate_card_binding::dsl::model_id.eq(id_value),
+                                    ),
+                                ),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to delete Rate Card bindings for model {}: {}",
+                                    id_value, error
+                                )))
+                            })?;
+                            Ok(ModelDeleteResult {
+                                updated,
+                                affected_rate_card_ids,
                             })
+                        })
+                        .await
                     })
                 })
             })
@@ -680,7 +737,8 @@ mod tests {
             assert_eq!(
                 Model::delete_with_dependents(&database, model.id)
                     .await
-                    .expect("model delete"),
+                    .expect("model delete")
+                    .updated,
                 1
             );
             assert!(Model::get_by_id(&database, model.id).await.is_err());

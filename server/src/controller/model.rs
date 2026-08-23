@@ -1,23 +1,30 @@
 use crate::{
     controller::BaseError,
+    cost::rate_card::BindingExpectation,
     database::model::{Model, ModelDetail, ModelSummaryItem},
     database::model_source_binding::ModelSourceConfig,
     schema::enum_def::ModelKind,
     service::{
         admin::model::{
-            CreateModelInput, ModelSourceConfigSummary, ModelSourceExplain,
-            ModelSourceSnapshotOwner, UpdateModelInput, load_model_source_config_summaries,
+            CreateModelInput, ModelRateCardBindingSummary, ModelRateCardMutationResult,
+            ModelRateCardSummary, ModelRateCardWarning, ModelSourceConfigSummary,
+            ModelSourceExplain, ModelSourceSnapshotOwner, PublishRateCardDraftAndBindCommand,
+            QuickCreateRateCardAndBindCommand, SetModelRateCardCommand, UnbindModelRateCardCommand,
+            UpdateModelInput, load_model_source_config_summaries,
         },
+        admin::rate_card::RateCardSummary,
         app_state::{AppState, StateRouter, create_state_router},
     },
     utils::HttpResult, // Import HttpResult
 };
 use axum::{
-    extract::{Json, Path, State}, // Added State
+    extract::{Json, Path, State, rejection::JsonRejection}, // Added State
     routing::{delete, get, post, put},
 };
 use serde::Deserialize;
 use std::sync::Arc; // Added Arc
+
+use super::rate_card::{RateCardHttpError, json_payload, parse_positive_i64};
 
 fn default_true() -> bool {
     true
@@ -40,6 +47,7 @@ struct ModelResponse {
     #[serde(flatten)]
     model: Model,
     source_config: ModelSourceConfigSummary,
+    rate_card: Option<ModelRateCardSummary>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -47,6 +55,7 @@ struct ModelSummaryResponse {
     #[serde(flatten)]
     summary: ModelSummaryItem,
     source_config: ModelSourceConfigSummary,
+    rate_card: Option<ModelRateCardSummary>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -54,6 +63,7 @@ struct ModelDetailResponse {
     #[serde(flatten)]
     detail: ModelDetail,
     source_config: ModelSourceConfigSummary,
+    rate_card: Option<ModelRateCardSummary>,
 }
 
 async fn insert_model(
@@ -83,6 +93,7 @@ async fn insert_model(
     Ok(HttpResult::new(ModelResponse {
         model: created_model,
         source_config,
+        rate_card: None,
     }))
 }
 
@@ -144,6 +155,11 @@ async fn list_models(
         })
         .collect::<Vec<_>>();
     let summaries = load_model_source_config_summaries(&app_state.database, &owners).await?;
+    let mut rate_cards = app_state
+        .admin
+        .model
+        .load_rate_card_summaries(&models.iter().map(|model| model.id).collect::<Vec<_>>())
+        .await?;
     let response = models
         .into_iter()
         .map(|model| {
@@ -154,6 +170,7 @@ async fn list_models(
                 )))
             })?;
             Ok(ModelResponse {
+                rate_card: rate_cards.remove(&model.id),
                 model,
                 source_config,
             })
@@ -166,17 +183,26 @@ async fn list_model_summaries(
     State(app_state): State<Arc<AppState>>,
 ) -> Result<HttpResult<Vec<ModelSummaryResponse>>, BaseError> {
     let summaries = Model::list_summary(&app_state.database).await?;
-    let models = Model::list_all(&app_state.database).await?;
-    let owners = models
+    let owners = summaries
         .iter()
-        .map(|model| ModelSourceSnapshotOwner {
-            model_id: model.id,
-            provider_id: model.provider_id,
-            model_kind: model.model_kind,
-            source_selection_mode: model.source_selection_mode.clone(),
+        .map(|summary| ModelSourceSnapshotOwner {
+            model_id: summary.id,
+            provider_id: summary.provider_id,
+            model_kind: summary.model_kind,
+            source_selection_mode: summary.source_selection_mode.clone(),
         })
         .collect::<Vec<_>>();
     let source_configs = load_model_source_config_summaries(&app_state.database, &owners).await?;
+    let mut rate_cards = app_state
+        .admin
+        .model
+        .load_rate_card_summaries(
+            &summaries
+                .iter()
+                .map(|summary| summary.id)
+                .collect::<Vec<_>>(),
+        )
+        .await?;
     let response = summaries
         .into_iter()
         .map(|summary| {
@@ -187,6 +213,7 @@ async fn list_model_summaries(
                 )))
             })?;
             Ok(ModelSummaryResponse {
+                rate_card: rate_cards.remove(&summary.id),
                 summary,
                 source_config,
             })
@@ -205,9 +232,16 @@ async fn get_model_detail(
         .model
         .get_model_source_config_summary(id)
         .await?;
+    let rate_card = app_state
+        .admin
+        .model
+        .load_rate_card_summaries(&[id])
+        .await?
+        .remove(&id);
     Ok(HttpResult::new(ModelDetailResponse {
         detail,
         source_config,
+        rate_card,
     }))
 }
 
@@ -256,8 +290,161 @@ async fn explain_model_source_config(
     ))
 }
 
-// Price related structs and functions (InsertPriceRequest, insert_model_price, list_model_prices)
-// are removed as they are not supported by the new server/src/database/model.rs.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetModelRateCardRequest {
+    rate_card_id: i64,
+    expected_binding: BindingExpectation,
+    #[serde(default)]
+    allow_no_effective_version: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnbindModelRateCardRequest {
+    expected_binding: BindingExpectation,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuickCreateModelRateCardRequest {
+    expected_binding: BindingExpectation,
+    name: String,
+    description: Option<String>,
+    currency_code: String,
+    uncached_input_amount_picos: i64,
+    output_amount_picos: i64,
+    cache_write_amount_picos: Option<i64>,
+    cache_read_amount_picos: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishModelRateCardRequest {
+    rate_card_id: i64,
+    expected_card_revision: i64,
+    expected_draft_revision: i64,
+    expected_binding: BindingExpectation,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ModelRateCardMutationResponse {
+    model_id: i64,
+    previous_rate_card_id: Option<i64>,
+    binding: Option<ModelRateCardBindingSummary>,
+    binding_changed: bool,
+    warnings: Vec<ModelRateCardWarning>,
+    rate_card: Option<RateCardSummary>,
+}
+
+impl From<ModelRateCardMutationResult> for ModelRateCardMutationResponse {
+    fn from(value: ModelRateCardMutationResult) -> Self {
+        Self {
+            model_id: value.model_id,
+            previous_rate_card_id: value.previous_rate_card_id,
+            binding: value.binding,
+            binding_changed: value.binding_changed,
+            warnings: value.warnings,
+            rate_card: value.rate_card.map(|detail| detail.summary),
+        }
+    }
+}
+
+async fn set_model_rate_card_binding(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    payload: Result<Json<SetModelRateCardRequest>, JsonRejection>,
+) -> Result<HttpResult<ModelRateCardMutationResponse>, RateCardHttpError> {
+    let id = parse_positive_i64(&id, "model_id")?;
+    let request = json_payload(payload)?;
+    Ok(HttpResult::new(
+        app_state
+            .admin
+            .model
+            .set_rate_card_binding(SetModelRateCardCommand {
+                model_id: id,
+                rate_card_id: request.rate_card_id,
+                expected_binding: request.expected_binding,
+                allow_no_effective_version: request.allow_no_effective_version,
+            })
+            .await
+            .map_err(RateCardHttpError::from)?
+            .into(),
+    ))
+}
+
+async fn unbind_model_rate_card(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    payload: Result<Json<UnbindModelRateCardRequest>, JsonRejection>,
+) -> Result<HttpResult<ModelRateCardMutationResponse>, RateCardHttpError> {
+    let id = parse_positive_i64(&id, "model_id")?;
+    let request = json_payload(payload)?;
+    Ok(HttpResult::new(
+        app_state
+            .admin
+            .model
+            .unbind_rate_card(UnbindModelRateCardCommand {
+                model_id: id,
+                expected_binding: request.expected_binding,
+            })
+            .await
+            .map_err(RateCardHttpError::from)?
+            .into(),
+    ))
+}
+
+async fn quick_create_model_rate_card(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    payload: Result<Json<QuickCreateModelRateCardRequest>, JsonRejection>,
+) -> Result<HttpResult<ModelRateCardMutationResponse>, RateCardHttpError> {
+    let id = parse_positive_i64(&id, "model_id")?;
+    let request = json_payload(payload)?;
+    Ok(HttpResult::new(
+        app_state
+            .admin
+            .model
+            .quick_create_rate_card_and_bind(QuickCreateRateCardAndBindCommand {
+                model_id: id,
+                expected_binding: request.expected_binding,
+                name: request.name,
+                description: request.description,
+                currency_code: request.currency_code,
+                uncached_input_amount_picos: request.uncached_input_amount_picos,
+                output_amount_picos: request.output_amount_picos,
+                cache_write_amount_picos: request.cache_write_amount_picos,
+                cache_read_amount_picos: request.cache_read_amount_picos,
+            })
+            .await
+            .map_err(RateCardHttpError::from)?
+            .into(),
+    ))
+}
+
+async fn publish_model_rate_card_and_bind(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    payload: Result<Json<PublishModelRateCardRequest>, JsonRejection>,
+) -> Result<HttpResult<ModelRateCardMutationResponse>, RateCardHttpError> {
+    let id = parse_positive_i64(&id, "model_id")?;
+    let request = json_payload(payload)?;
+    Ok(HttpResult::new(
+        app_state
+            .admin
+            .model
+            .publish_rate_card_draft_and_bind(PublishRateCardDraftAndBindCommand {
+                model_id: id,
+                rate_card_id: request.rate_card_id,
+                expected_card_revision: request.expected_card_revision,
+                expected_draft_revision: request.expected_draft_revision,
+                expected_binding: request.expected_binding,
+            })
+            .await
+            .map_err(RateCardHttpError::from)?
+            .into(),
+    ))
+}
 
 pub fn create_model_controller_router() -> StateRouter {
     create_state_router().nest(
@@ -274,11 +461,21 @@ pub fn create_model_controller_router() -> StateRouter {
                 "/{id}/source-config/explain",
                 get(explain_model_source_config),
             )
+            .route(
+                "/{id}/rate-card-binding",
+                put(set_model_rate_card_binding).delete(unbind_model_rate_card),
+            )
+            .route(
+                "/{id}/rate-card/quick-create",
+                post(quick_create_model_rate_card),
+            )
+            .route(
+                "/{id}/rate-card/publish-and-bind",
+                post(publish_model_rate_card_and_bind),
+            )
             .route("/{id}", delete(delete_model))
             .route("/{id}", put(update_model))
             .route("/{id}/detail", get(get_model_detail)),
-        // .route("/{id}/prices", get(list_model_prices)) // Removed price route
-        // .route("/{id}/price", post(insert_model_price)), // Removed price route
     )
 }
 
@@ -293,12 +490,19 @@ mod tests {
     use serde_json::{Value, json};
     use tower::util::ServiceExt;
 
+    use crate::cost::rate_card::{PriceBandCandidate, PriceItemCandidate, RateCardConfigCandidate};
     use crate::database::TestDatabase;
     use crate::database::model::Model;
     use crate::database::provider::{NewProvider, Provider, UpdateProviderData};
     use crate::database::upstream_source::{NewUpstreamSource, UpstreamSource};
-    use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
+    use crate::schema::enum_def::{ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+    use crate::service::admin::model::MODEL_RATE_CARD_SUMMARY_QUERY_COUNT;
+    use crate::service::admin::rate_card::{
+        CreateRateCardCommand, CreateRateCardDraftCommand, RateCardCardLifecycleCommand,
+        RateCardDetail, RateCardDraftLifecycleCommand, ReplaceRateCardDraftCommand,
+    };
     use crate::service::app_state::{AppState, create_test_app_state};
+    use crate::usage::UsageMeter;
 
     use super::create_model_controller_router;
 
@@ -410,6 +614,82 @@ mod tests {
             .await
             .expect("response body should read");
         serde_json::from_slice(&body).expect("response should be json")
+    }
+
+    fn chat_rate_card_config(effective_from: Option<i64>) -> RateCardConfigCandidate {
+        RateCardConfigCandidate {
+            effective_from,
+            base: Some(PriceBandCandidate {
+                min_total_input_tokens: 0,
+                items: vec![
+                    PriceItemCandidate {
+                        meter: UsageMeter::TokenUncachedInput,
+                        amount_picos: 1_000,
+                        pricing_quantity: 1_000_000,
+                        charge_trigger: None,
+                    },
+                    PriceItemCandidate {
+                        meter: UsageMeter::TokenCacheWrite,
+                        amount_picos: 0,
+                        pricing_quantity: 1_000_000,
+                        charge_trigger: None,
+                    },
+                    PriceItemCandidate {
+                        meter: UsageMeter::TokenCacheRead,
+                        amount_picos: 0,
+                        pricing_quantity: 1_000_000,
+                        charge_trigger: None,
+                    },
+                    PriceItemCandidate {
+                        meter: UsageMeter::TokenOutput,
+                        amount_picos: 2_000,
+                        pricing_quantity: 1_000_000,
+                        charge_trigger: None,
+                    },
+                ],
+            }),
+            tiers: Vec::new(),
+            tou_windows: Vec::new(),
+        }
+    }
+
+    async fn create_published_chat_card(
+        app_state: &Arc<AppState>,
+        name: &str,
+        effective_from: Option<i64>,
+    ) -> RateCardDetail {
+        let created = app_state
+            .admin
+            .rate_card
+            .create(CreateRateCardCommand {
+                name: name.to_string(),
+                description: None,
+                model_kind: ModelKind::Chat,
+                currency_code: "USD".to_string(),
+            })
+            .await
+            .unwrap();
+        let draft = created.summary.draft.as_ref().unwrap();
+        app_state
+            .admin
+            .rate_card
+            .replace_draft(ReplaceRateCardDraftCommand {
+                rate_card_id: created.summary.id,
+                expected_draft_revision: draft.revision,
+                config: chat_rate_card_config(effective_from),
+            })
+            .await
+            .unwrap();
+        app_state
+            .admin
+            .rate_card
+            .publish_draft(RateCardDraftLifecycleCommand {
+                rate_card_id: created.summary.id,
+                expected_card_revision: created.summary.revision,
+                expected_draft_revision: draft.revision + 1,
+            })
+            .await
+            .unwrap()
     }
 
     #[test]
@@ -744,5 +1024,489 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn model_rate_card_projection_covers_unbound_current_future_archived_and_next() {
+        let database =
+            TestDatabase::new_sqlite_default("controller-model-rate-card-projection.sqlite").await;
+        let provider = seed_provider(&database, 25_101, 25_102).await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let mut models = Vec::new();
+        for name in ["unbound", "current", "future", "archived", "next"] {
+            models.push(
+                Model::create(
+                    &app_state.database,
+                    provider.id,
+                    name,
+                    None,
+                    ModelKind::Chat,
+                    true,
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        let current = create_published_chat_card(&app_state, "Projection current", None).await;
+        let future = create_published_chat_card(
+            &app_state,
+            "Projection future",
+            Some(chrono::Utc::now().timestamp_millis() + 600_000),
+        )
+        .await;
+        let archived = create_published_chat_card(&app_state, "Projection archived", None).await;
+        let next = create_published_chat_card(&app_state, "Projection next", None).await;
+        let next_current_version_id = next.summary.current_version.as_ref().unwrap().id;
+        let with_draft = app_state
+            .admin
+            .rate_card
+            .create_draft(CreateRateCardDraftCommand {
+                rate_card_id: next.summary.id,
+                source_version_id: next_current_version_id,
+                expected_card_revision: next.summary.revision,
+            })
+            .await
+            .unwrap();
+        let next_draft = with_draft.summary.draft.as_ref().unwrap().clone();
+        app_state
+            .admin
+            .rate_card
+            .replace_draft(ReplaceRateCardDraftCommand {
+                rate_card_id: next.summary.id,
+                expected_draft_revision: next_draft.revision,
+                config: chat_rate_card_config(Some(
+                    chrono::Utc::now().timestamp_millis() + 900_000,
+                )),
+            })
+            .await
+            .unwrap();
+        let with_next = app_state
+            .admin
+            .rate_card
+            .publish_draft(RateCardDraftLifecycleCommand {
+                rate_card_id: next.summary.id,
+                expected_card_revision: with_draft.summary.revision,
+                expected_draft_revision: next_draft.revision + 1,
+            })
+            .await
+            .unwrap();
+        let next_future_version_id = with_next.summary.next_future_version.as_ref().unwrap().id;
+
+        database
+            .execute_sqlite_batch(format!(
+                "INSERT INTO model_rate_card_binding VALUES
+                    ({}, {}, 0, 1, 1),
+                    ({}, {}, 0, 1, 1),
+                    ({}, {}, 0, 1, 1),
+                    ({}, {}, 0, 1, 1);",
+                models[1].id,
+                current.summary.id,
+                models[2].id,
+                future.summary.id,
+                models[3].id,
+                archived.summary.id,
+                models[4].id,
+                next.summary.id,
+            ))
+            .await
+            .unwrap();
+        app_state
+            .admin
+            .rate_card
+            .archive(RateCardCardLifecycleCommand {
+                rate_card_id: archived.summary.id,
+                expected_card_revision: archived.summary.revision,
+            })
+            .await
+            .unwrap();
+
+        for uri in ["/model/list", "/model/summary/list"] {
+            let response = send(&app_state, empty_request(Method::GET, uri)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_json(response).await;
+            let items = body["data"].as_array().unwrap();
+            let by_id = |id: i64| items.iter().find(|item| item["id"] == id).unwrap();
+            assert_eq!(by_id(models[0].id)["rate_card"], Value::Null);
+            assert_eq!(
+                by_id(models[1].id)["rate_card"]["current_version"]["id"],
+                current.summary.current_version.as_ref().unwrap().id
+            );
+            assert_eq!(
+                by_id(models[2].id)["rate_card"]["current_version"],
+                Value::Null
+            );
+            assert_eq!(
+                by_id(models[2].id)["rate_card"]["next_future_version"]["id"],
+                future.summary.next_future_version.as_ref().unwrap().id
+            );
+            assert!(
+                by_id(models[2].id)["rate_card"]["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("FUTURE_ONLY"))
+            );
+            assert_eq!(by_id(models[3].id)["rate_card"]["state"], "ARCHIVED");
+            assert!(
+                by_id(models[3].id)["rate_card"]["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("ARCHIVED"))
+            );
+            assert_eq!(
+                by_id(models[4].id)["rate_card"]["current_version"]["id"],
+                next_current_version_id
+            );
+            assert_eq!(
+                by_id(models[4].id)["rate_card"]["next_future_version"]["id"],
+                next_future_version_id
+            );
+            assert!(
+                !serde_json::to_string(&body)
+                    .unwrap()
+                    .contains("amount_picos"),
+                "Model list DTO must not expose price details"
+            );
+        }
+
+        let response = send(
+            &app_state,
+            empty_request(Method::GET, &format!("/model/{}/detail", models[4].id)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let detail = response_json(response).await;
+        assert_eq!(
+            detail["data"]["rate_card"]["next_future_version"]["id"],
+            next_future_version_id
+        );
+        assert_eq!(detail["data"]["rate_card"]["binding_revision"], 0);
+    }
+
+    #[tokio::test]
+    async fn model_rate_card_summary_batch_query_shape_is_constant_for_one_hundred_models() {
+        let database =
+            TestDatabase::new_sqlite_default("controller-model-rate-card-batch.sqlite").await;
+        let provider = seed_provider(&database, 25_201, 25_202).await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let card = create_published_chat_card(&app_state, "Batch shared", None).await;
+        let mut model_ids = Vec::new();
+        for index in 0..100 {
+            model_ids.push(
+                Model::create(
+                    &app_state.database,
+                    provider.id,
+                    &format!("batch-{index:03}"),
+                    None,
+                    ModelKind::Chat,
+                    true,
+                )
+                .await
+                .unwrap()
+                .id,
+            );
+        }
+        let bindings = model_ids
+            .iter()
+            .map(|model_id| {
+                format!(
+                    "INSERT INTO model_rate_card_binding VALUES
+                     ({model_id}, {}, 0, 1, 1);",
+                    card.summary.id
+                )
+            })
+            .collect::<String>();
+        database.execute_sqlite_batch(&bindings).await.unwrap();
+
+        assert_eq!(MODEL_RATE_CARD_SUMMARY_QUERY_COUNT, 7);
+        let one = app_state
+            .admin
+            .model
+            .load_rate_card_summaries(&model_ids[..1])
+            .await
+            .unwrap();
+        let hundred = app_state
+            .admin
+            .model
+            .load_rate_card_summaries(&model_ids)
+            .await
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(hundred.len(), 100);
+        assert!(hundred.values().all(|summary| {
+            summary.rate_card_id == card.summary.id && summary.current_version.is_some()
+        }));
+    }
+
+    #[tokio::test]
+    async fn model_rate_card_command_routes_preserve_typed_errors_and_compact_responses() {
+        let database =
+            TestDatabase::new_sqlite_default("controller-model-rate-card-commands.sqlite").await;
+        let provider = seed_provider(&database, 25_301, 25_302).await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let model = Model::create(
+            &app_state.database,
+            provider.id,
+            "command-chat",
+            None,
+            ModelKind::Chat,
+            true,
+        )
+        .await
+        .unwrap();
+        let future = create_published_chat_card(
+            &app_state,
+            "Command future",
+            Some(chrono::Utc::now().timestamp_millis() + 600_000),
+        )
+        .await;
+        let wrong_kind = app_state
+            .admin
+            .rate_card
+            .create(CreateRateCardCommand {
+                name: "Command embedding".to_string(),
+                description: None,
+                model_kind: ModelKind::Embedding,
+                currency_code: "USD".to_string(),
+            })
+            .await
+            .unwrap();
+        let archived = create_published_chat_card(&app_state, "Command archived", None).await;
+        app_state
+            .admin
+            .rate_card
+            .archive(RateCardCardLifecycleCommand {
+                rate_card_id: archived.summary.id,
+                expected_card_revision: archived.summary.revision,
+            })
+            .await
+            .unwrap();
+
+        let bind_uri = format!("/model/{}/rate-card-binding", model.id);
+        let response = send(
+            &app_state,
+            json_request(
+                Method::PUT,
+                &bind_uri,
+                json!({
+                    "rate_card_id": future.summary.id,
+                    "expected_binding": {"kind": "UNBOUND"},
+                    "allow_no_effective_version": false
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response_json(response).await["code"], 1509);
+
+        let response = send(
+            &app_state,
+            json_request(
+                Method::PUT,
+                &bind_uri,
+                json!({
+                    "rate_card_id": future.summary.id,
+                    "expected_binding": {"kind": "UNBOUND"},
+                    "allow_no_effective_version": true
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bound = response_json(response).await;
+        assert_eq!(bound["data"]["binding"]["revision"], 0);
+        assert_eq!(bound["data"]["warnings"], json!(["NO_EFFECTIVE_VERSION"]));
+        assert_eq!(bound["data"]["rate_card"]["current_version"], Value::Null);
+
+        let response = send(
+            &app_state,
+            json_request(
+                Method::PUT,
+                &bind_uri,
+                json!({
+                    "rate_card_id": wrong_kind.summary.id,
+                    "expected_binding": {"kind": "BOUND", "revision": 0},
+                    "allow_no_effective_version": true
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response_json(response).await["code"], 1508);
+
+        let response = send(
+            &app_state,
+            json_request(
+                Method::DELETE,
+                &bind_uri,
+                json!({"expected_binding": {"kind": "BOUND", "revision": 9}}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response_json(response).await["code"], 1506);
+        let response = send(
+            &app_state,
+            json_request(
+                Method::DELETE,
+                &bind_uri,
+                json!({"expected_binding": {"kind": "BOUND", "revision": 0}}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(response).await["data"]["binding"],
+            Value::Null
+        );
+
+        let quick_uri = format!("/model/{}/rate-card/quick-create", model.id);
+        let response = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &quick_uri,
+                json!({
+                    "expected_binding": {"kind": "UNBOUND"},
+                    "name": "Command quick",
+                    "description": null,
+                    "currency_code": "USD",
+                    "uncached_input_amount_picos": 1000,
+                    "output_amount_picos": 2000,
+                    "cache_write_amount_picos": null,
+                    "cache_read_amount_picos": null
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let quick = response_json(response).await;
+        let quick_card_id = quick["data"]["rate_card"]["id"].as_i64().unwrap();
+        assert_eq!(quick["data"]["binding"]["revision"], 0);
+        assert!(quick["data"]["rate_card"]["current_version"]["id"].is_i64());
+        assert!(quick["data"]["rate_card"].get("versions").is_none());
+        assert!(
+            !serde_json::to_string(&quick)
+                .unwrap()
+                .contains("amount_picos")
+        );
+
+        let response = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &quick_uri,
+                json!({
+                    "expected_binding": {"kind": "BOUND", "revision": 0},
+                    "name": "Command invalid quick",
+                    "description": null,
+                    "currency_code": "USD",
+                    "uncached_input_amount_picos": -1,
+                    "output_amount_picos": 1,
+                    "cache_write_amount_picos": null,
+                    "cache_read_amount_picos": null
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["code"], 1501);
+
+        let target = app_state
+            .admin
+            .rate_card
+            .create(CreateRateCardCommand {
+                name: "Command publish target".to_string(),
+                description: None,
+                model_kind: ModelKind::Chat,
+                currency_code: "USD".to_string(),
+            })
+            .await
+            .unwrap();
+        let target_draft = target.summary.draft.as_ref().unwrap().clone();
+        app_state
+            .admin
+            .rate_card
+            .replace_draft(ReplaceRateCardDraftCommand {
+                rate_card_id: target.summary.id,
+                expected_draft_revision: target_draft.revision,
+                config: chat_rate_card_config(Some(
+                    chrono::Utc::now().timestamp_millis() + 600_000,
+                )),
+            })
+            .await
+            .unwrap();
+        let publish_uri = format!("/model/{}/rate-card/publish-and-bind", model.id);
+        let response = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &publish_uri,
+                json!({
+                    "rate_card_id": target.summary.id,
+                    "expected_card_revision": target.summary.revision,
+                    "expected_draft_revision": target_draft.revision + 1,
+                    "expected_binding": {"kind": "BOUND", "revision": 0}
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let published = response_json(response).await;
+        assert_eq!(published["data"]["previous_rate_card_id"], quick_card_id);
+        assert_eq!(published["data"]["binding"]["revision"], 1);
+        assert_eq!(published["data"]["rate_card"]["id"], target.summary.id);
+        assert_eq!(
+            published["data"]["rate_card"]["current_version"]["id"],
+            target_draft.id
+        );
+
+        let response = send(
+            &app_state,
+            json_request(
+                Method::PUT,
+                &bind_uri,
+                json!({
+                    "rate_card_id": archived.summary.id,
+                    "expected_binding": {"kind": "BOUND", "revision": 1},
+                    "allow_no_effective_version": false
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response_json(response).await["code"], 1507);
+
+        let response = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &publish_uri,
+                json!({
+                    "rate_card_id": target.summary.id,
+                    "expected_card_revision": 0,
+                    "expected_draft_revision": target_draft.revision + 1,
+                    "expected_binding": {"kind": "BOUND", "revision": 1}
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(response_json(response).await["code"], 1505);
+
+        let response = send(
+            &app_state,
+            json_request(
+                Method::PUT,
+                "/model/999999/rate-card-binding",
+                json!({
+                    "rate_card_id": future.summary.id,
+                    "expected_binding": {"kind": "UNBOUND"},
+                    "allow_no_effective_version": true
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(response).await["code"], 1002);
     }
 }

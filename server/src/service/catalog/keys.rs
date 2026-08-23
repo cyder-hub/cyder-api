@@ -8,6 +8,8 @@ pub(super) enum CacheKey<'a> {
     ModelById(i64),
     ModelByName(&'a str, &'a str),
     ProviderApiKeys(i64),
+    RateCardTimeline(i64),
+    PublishedRateCardVersion(i64),
 }
 
 impl<'a> CacheKey<'a> {
@@ -23,6 +25,12 @@ impl<'a> CacheKey<'a> {
             }
             CacheKey::ProviderApiKeys(provider_id) => {
                 format_compact!("provider_keys:{}", provider_id)
+            }
+            CacheKey::RateCardTimeline(rate_card_id) => {
+                format_compact!("rate_card:timeline:{}", rate_card_id)
+            }
+            CacheKey::PublishedRateCardVersion(version_id) => {
+                format_compact!("rate_card:version:{}", version_id)
             }
         }
     }

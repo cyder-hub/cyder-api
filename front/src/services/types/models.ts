@@ -1,4 +1,5 @@
 import type { RequestPatchVariantAggregate } from "./requestPatch";
+import type { ModelRateCardSummary } from "./rateCards";
 
 export type ModelSourceSelectionMode = "INHERIT_ALL" | "EXPLICIT";
 export type ModelKind = "CHAT" | "EMBEDDING" | "RERANK";
@@ -66,6 +67,7 @@ export interface ModelItem {
   model_kind: ModelKind;
   source_selection_mode: ModelSourceSelectionMode | string;
   source_config: ModelSourceConfigSummary;
+  rate_card: ModelRateCardSummary | null;
   is_enabled: boolean;
 }
 
@@ -85,6 +87,7 @@ export interface ModelSummaryItem {
   model_kind: ModelKind;
   source_selection_mode: ModelSourceSelectionMode | string;
   source_config: ModelSourceConfigSummary;
+  rate_card: ModelRateCardSummary | null;
   is_enabled: boolean;
 }
 
@@ -106,6 +109,7 @@ export interface ModelDetailResponse {
   model: ModelDetailModel;
   request_patch_variants: RequestPatchVariantAggregate[];
   source_config: ModelSourceConfigSummary;
+  rate_card: ModelRateCardSummary | null;
 }
 
 

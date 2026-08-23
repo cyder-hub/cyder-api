@@ -11,6 +11,7 @@ use metrics::create_metrics_router;
 use model::create_model_controller_router;
 use provider::create_provider_router;
 use provider_runtime::create_provider_runtime_router;
+use rate_card::create_rate_card_router;
 use request_patch::create_request_patch_router;
 use request_record::create_request_record_router;
 use stat::routes as create_stat_router;
@@ -28,6 +29,7 @@ mod api_key;
 mod model;
 mod provider;
 mod provider_runtime;
+mod rate_card;
 mod request_patch;
 mod request_record;
 mod stat;
@@ -66,6 +68,7 @@ fn create_manager_router_with_public_dir(
             .merge(create_provider_runtime_router())
             .merge(create_api_key_management_router())
             .merge(create_model_controller_router())
+            .merge(create_rate_card_router())
             .merge(create_request_patch_router())
             .merge(create_metrics_router())
             .merge(create_stat_router())
@@ -658,6 +661,12 @@ mod tests {
                 (Method::GET, "/manager/api/cost/catalog/list"),
                 (Method::GET, "/manager/api/cost/version/1"),
                 (Method::POST, "/manager/api/cost/preview"),
+                (Method::GET, "/manager/api/cost/catalog"),
+                (Method::GET, "/manager/api/cost/preview"),
+                (Method::GET, "/manager/api/model/1/prices"),
+                (Method::PUT, "/manager/api/model/1/prices"),
+                (Method::GET, "/manager/api/model/1/price"),
+                (Method::PUT, "/manager/api/model/1/price"),
             ] {
                 let response = send(
                     &app_state,

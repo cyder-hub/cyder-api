@@ -31,6 +31,7 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   assert.equal(byPath.get("/provider")?.section, "resources");
   assert.equal(byPath.get("/model")?.section, "resources");
   assert.equal(byPath.get("/api_key")?.section, "resources");
+  assert.equal(byPath.get("/rate-card")?.section, "governance");
   assert.equal(byPath.has("/cost"), false);
   assert.equal(byPath.has("/system/portable"), false);
   assert.equal(byPath.has("/system/config"), false);
@@ -59,6 +60,9 @@ test("router uses Dashboard as the default entry and defines manager route metad
     /name:\s*"ProviderEdit"[\s\S]*parentNavKey:\s*"provider"/,
   );
   assert.match(routerSource, /name:\s*"ModelEdit"[\s\S]*parentNavKey:\s*"model"/);
+  assert.match(routerSource, /name:\s*"RateCard"[\s\S]*navGroup:\s*"governance"/);
+  assert.match(routerSource, /name:\s*"RateCardNew"[\s\S]*parentNavKey:\s*"rateCard"/);
+  assert.match(routerSource, /name:\s*"RateCardEdit"[\s\S]*parentNavKey:\s*"rateCard"/);
   assert.match(routerSource, /titleKey:\s*"dashboard\.title"/);
   assert.match(routerSource, /navKey:\s*"dashboard"/);
 });

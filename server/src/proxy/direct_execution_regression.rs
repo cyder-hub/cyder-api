@@ -19867,6 +19867,173 @@ fn ollama_openai_compatible_recipe_streams_v1_chat_once() {
     );
 }
 
+fn assert_openai_compatible_terminal_choice_usage(
+    case_name: &'static str,
+    terminal_data: Value,
+    expected_uncached_input: i64,
+    expected_output: i64,
+    expected_reasoning: i64,
+) {
+    let (_, mut fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("OpenAI direct execution fixture");
+    fixture.profile_type = UpstreamProfileType::OpenaiCompatible;
+    fixture
+        .stream
+        .upstream_events
+        .retain(|event| event.data.get("usage").is_none());
+    let terminal_event = fixture
+        .stream
+        .upstream_events
+        .iter_mut()
+        .find(|event| {
+            event
+                .data
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str)
+                == Some("stop")
+        })
+        .expect("OpenAI stream fixture terminal choice event");
+    let expected_total = terminal_data["usage"]["total_tokens"]
+        .as_i64()
+        .expect("terminal Usage total_tokens");
+    terminal_event.data = terminal_data;
+
+    run_case(case_name, move |context| async move {
+        let upstream = TestUpstream::spawn(ScriptedReply::Sse {
+            events: fixture.stream.upstream_events.clone(),
+        })
+        .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+        let response = router
+            .send(&fixture, true, &fixture.stream.downstream_request)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("OpenAI-compatible stream should complete");
+        let response_events = parse_downstream_events(fixture.protocol, &response_body);
+        assert!(
+            response_events
+                .iter()
+                .any(|event| event.data["usage"]["total_tokens"] == expected_total),
+            "the terminal Usage frame must remain visible downstream",
+        );
+
+        let log = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_eq!(
+            log.source_profile_type,
+            Some(UpstreamProfileType::OpenaiCompatible)
+        );
+        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            log.internal_record_id(),
+        )
+        .await
+        .expect("OpenAI-compatible stream UsageFact should load")
+        .expect("terminal choice Usage must produce a UsageFact");
+        assert_eq!(
+            usage_fact.meters().get(UsageMeter::TokenUncachedInput),
+            UsageValue::known(expected_uncached_input, UsageEvidenceSource::DerivedExact).unwrap(),
+        );
+        assert_eq!(
+            usage_fact.meters().get(UsageMeter::TokenCacheRead),
+            UsageValue::known(0, UsageEvidenceSource::ProviderReported).unwrap(),
+        );
+        assert_eq!(
+            usage_fact.meters().get(UsageMeter::TokenOutput),
+            UsageValue::known(expected_output, UsageEvidenceSource::ProviderReported).unwrap(),
+        );
+        assert_eq!(
+            usage_fact.details().get(UsageDetail::ReasoningOutputTokens),
+            UsageValue::known(expected_reasoning, UsageEvidenceSource::ProviderReported).unwrap(),
+        );
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn deepseek_openai_compatible_stream_persists_usage_from_terminal_choice_frame() {
+    assert_openai_compatible_terminal_choice_usage(
+        "deepseek-openai-compatible-terminal-choice-usage",
+        json!({
+        "id": "7941a849-bf91-425f-b10e-027ea766bd93",
+        "object": "chat.completion.chunk",
+        "created": 1787535997,
+        "model": "deepseek-v4-flash",
+        "system_fingerprint": "a26a7955944dc5c60445bff77fac9c8e",
+        "choices": [{
+            "index": 0,
+            "delta": {"content": "", "reasoning_content": null},
+            "logprobs": null,
+            "finish_reason": "stop"
+        }],
+        "usage": {
+            "prompt_tokens": 91,
+            "completion_tokens": 98,
+            "total_tokens": 189,
+            "prompt_tokens_details": {"cached_tokens": 0},
+            "completion_tokens_details": {"reasoning_tokens": 88},
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 91
+        }
+        }),
+        91,
+        98,
+        88,
+    );
+}
+
+#[test]
+fn openrouter_openai_compatible_stream_persists_usage_from_terminal_choice_frame() {
+    assert_openai_compatible_terminal_choice_usage(
+        "openrouter-openai-compatible-terminal-choice-usage",
+        json!({
+            "id": "gen-1787536475-PqV1xGgFppNEqAF0HNTR",
+            "object": "chat.completion.chunk",
+            "created": 1787536475,
+            "model": "openai/gpt-5.6-luna",
+            "provider": "OpenAI",
+            "service_tier": "default",
+            "choices": [{
+                "index": 0,
+                "delta": {"content": "", "role": "assistant"},
+                "finish_reason": "stop",
+                "native_finish_reason": "completed"
+            }],
+            "usage": {
+                "prompt_tokens": 18,
+                "completion_tokens": 13,
+                "total_tokens": 31,
+                "cost": 0.0000192,
+                "is_byok": false,
+                "prompt_tokens_details": {
+                    "cached_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "audio_tokens": 0,
+                    "video_tokens": 0
+                },
+                "cost_details": {
+                    "upstream_inference_cost": 0.0000192,
+                    "upstream_inference_prompt_cost": 0.0000036,
+                    "upstream_inference_completions_cost": 0.0000156
+                },
+                "completion_tokens_details": {
+                    "reasoning_tokens": 0,
+                    "image_tokens": 0,
+                    "audio_tokens": 0
+                }
+            }
+        }),
+        18,
+        13,
+        0,
+    );
+}
+
 #[test]
 fn ollama_openai_compatible_recipe_targets_v1_embeddings_once() {
     let fixture = ollama_openai_compatible_fixture();

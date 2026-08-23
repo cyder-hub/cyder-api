@@ -50,6 +50,7 @@ export function useModelEdit(
   const sourceConfigError = ref<string | null>(null);
   const sourceConfigExplain = ref<ModelSourceExplain | null>(null);
   let fetchSequence = 0;
+  let rateCardRefreshSequence = 0;
 
   const currentProvider = computed(() =>
     providerStore.getProviderById(editingData.value?.provider_id),
@@ -66,6 +67,7 @@ export function useModelEdit(
     }
 
     const requestSequence = ++fetchSequence;
+    rateCardRefreshSequence += 1;
     try {
       isLoading.value = true;
       modelDetail.value = null;
@@ -124,6 +126,41 @@ export function useModelEdit(
       if (requestSequence === fetchSequence) {
         isLoading.value = false;
       }
+    }
+  };
+
+  const refreshRateCard = async (): Promise<void> => {
+    const requestedModelId = modelId.value;
+    if (requestedModelId === null || Number.isNaN(requestedModelId)) return;
+    const fullFetchSequence = fetchSequence;
+    const requestSequence = ++rateCardRefreshSequence;
+    try {
+      const detail = await modelService.getModelDetail(requestedModelId);
+      if (
+        requestSequence !== rateCardRefreshSequence ||
+        fullFetchSequence !== fetchSequence ||
+        requestedModelId !== modelId.value ||
+        !modelDetail.value
+      ) {
+        return;
+      }
+      modelDetail.value = {
+        ...modelDetail.value,
+        rate_card: detail.rate_card,
+      };
+    } catch (error: unknown) {
+      if (
+        requestSequence !== rateCardRefreshSequence ||
+        fullFetchSequence !== fetchSequence ||
+        requestedModelId !== modelId.value
+      ) {
+        return;
+      }
+      const normalizedError = normalizeError(error, t("common.unknownError"));
+      toastController.error(
+        t("modelEditPage.alert.loadDataFailed", { modelId: requestedModelId }),
+        normalizedError.message,
+      );
     }
   };
 
@@ -255,6 +292,7 @@ export function useModelEdit(
     sourceConfigExplain,
     currentProvider,
     fetchData,
+    refreshRateCard,
     handleSaveModel,
     handleSaveSourceConfig,
     handleExplainSourceConfig,

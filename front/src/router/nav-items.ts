@@ -2,6 +2,7 @@ import type { Component } from "vue";
 import {
   Activity,
   ArrowRightLeft,
+  BadgeDollarSign,
   ClipboardList,
   KeyRound,
   LayoutDashboard,
@@ -68,6 +69,13 @@ export const navItems: NavItem[] = [
     i18nKey: "sidebar.apiKey",
     icon: KeyRound,
     section: "resources",
+  },
+  {
+    path: "/rate-card",
+    navKey: "rateCard",
+    i18nKey: "sidebar.rateCard",
+    icon: BadgeDollarSign,
+    section: "governance",
   },
   {
     path: "/security",

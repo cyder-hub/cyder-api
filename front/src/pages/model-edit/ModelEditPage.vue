@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Loader2 } from "lucide-vue-next";
 import ModelBaseInfoForm from "./components/ModelBaseInfoForm.vue";
 import ModelRequestPatchPanel from "./components/ModelRequestPatchPanel.vue";
+import ModelRateCardPanel from "./components/ModelRateCardPanel.vue";
 import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourceConfigEditor.vue";
 import { useModelEdit } from "./composables/useModelEdit";
 
@@ -25,6 +26,7 @@ const {
   sourceConfigExplain,
   currentProvider,
   fetchData,
+  refreshRateCard,
   handleSaveModel,
   handleSaveSourceConfig,
   handleExplainSourceConfig,
@@ -109,6 +111,14 @@ const {
           :error="sourceConfigError"
           @save="handleSaveSourceConfig"
           @explain="handleExplainSourceConfig"
+        />
+
+        <ModelRateCardPanel
+          :model-id="editingData.id"
+          :model-name="editingData.model_name"
+          :model-kind="editingData.model_kind"
+          :rate-card="modelDetail.rate_card"
+          @refresh="refreshRateCard"
         />
 
         <ModelRequestPatchPanel

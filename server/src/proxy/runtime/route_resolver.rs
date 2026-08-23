@@ -618,6 +618,7 @@ mod tests {
                 model_kind: crate::schema::enum_def::ModelKind::Chat,
                 source_selection_mode: "INHERIT_ALL".to_string(),
                 source_bindings: vec![],
+                rate_card_id: None,
                 is_enabled: true,
             }],
             request_patch_variants: Vec::new(),
@@ -662,6 +663,7 @@ mod tests {
             model_kind: crate::schema::enum_def::ModelKind::Chat,
             source_selection_mode: "INHERIT_ALL".to_string(),
             source_bindings: vec![],
+            rate_card_id: None,
             is_enabled: true,
         });
         assert_eq!(

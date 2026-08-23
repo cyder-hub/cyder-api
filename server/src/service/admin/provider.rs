@@ -25,7 +25,9 @@ use crate::service::vertex::invalidate_vertex_token;
 use crate::utils::ID_GENERATOR;
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
-use super::mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutationRunner};
+use super::mutation::{
+    AdminCatalogInvalidation, AdminModelCacheName, AdminMutationEffect, AdminMutationRunner,
+};
 
 #[derive(Debug, Clone)]
 pub struct ProviderUpsertInput {
@@ -873,9 +875,9 @@ impl ProviderAdminService {
                 .into_iter()
                 .map(|key| key.id)
                 .collect::<Vec<_>>();
-        let num_deleted_db = Provider::delete_with_dependents(&database, id).await?;
+        let delete_result = Provider::delete_with_dependents(&database, id).await?;
 
-        if num_deleted_db == 0 {
+        if delete_result.updated == 0 {
             return Ok(());
         }
         for key_id in provider_key_ids {
@@ -891,6 +893,26 @@ impl ProviderAdminService {
                 provider_id: id,
             }),
         ];
+        effects.extend(delete_result.affected_models.into_iter().map(|model| {
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
+                id: model.id,
+                name: Some(AdminModelCacheName::new(
+                    provider_to_delete.provider_key.clone(),
+                    model.model_name,
+                )),
+                previous_name: None,
+            })
+        }));
+        effects.extend(
+            delete_result
+                .affected_rate_card_ids
+                .into_iter()
+                .map(|rate_card_id| {
+                    AdminMutationEffect::catalog_invalidation(
+                        AdminCatalogInvalidation::RateCardTimeline { rate_card_id },
+                    )
+                }),
+        );
         effects.push(AdminMutationEffect::audit(provider_audit_event(
             "delete",
             &provider_to_delete,
@@ -1121,8 +1143,11 @@ mod tests {
 
     use super::*;
     use crate::config::SecretEncryptionConfig;
+    use crate::cost::rate_card::{CurrencyCode, validate_card_metadata};
     use crate::database::TestDatabase;
+    use crate::database::model::Model;
     use crate::database::provider::{NewProvider, Provider};
+    use crate::database::rate_card::{CreateEmptyRateCardInput, RateCardRepository};
     use crate::database::request_patch::{
         RequestPatchRuleInput, RequestPatchVariantInput, RequestPatchVariantRepository,
     };
@@ -1131,9 +1156,97 @@ mod tests {
         ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
     };
     use crate::service::admin::mutation::AdminMutationRunner;
+    use crate::service::cache::repository::FailingCacheRepository;
     use crate::service::catalog::CatalogService;
     use crate::service::secret_encryption::SecretEncryptionService;
     use serde_json::json;
+
+    async fn seed_provider_rate_card_cleanup_fixture(
+        database: &TestDatabase,
+        provider_id: i64,
+        source_id: i64,
+        card_id: i64,
+        draft_id: i64,
+        provider_key: &str,
+    ) -> Vec<Model> {
+        let runtime = database.runtime();
+        Provider::create(
+            &runtime,
+            &NewProvider {
+                id: provider_id,
+                provider_key: provider_key.to_string(),
+                name: provider_key.to_string(),
+                is_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                provider_api_key_mode: ProviderApiKeyMode::Queue,
+            },
+            &NewUpstreamSource {
+                id: source_id,
+                provider_id,
+                profile_type: UpstreamProfileType::Openai,
+                base_url: format!("https://{provider_key}.example/v1"),
+                use_proxy: false,
+                is_enabled: true,
+                is_default: true,
+                created_at: 1,
+                updated_at: 1,
+                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            },
+        )
+        .await
+        .unwrap();
+        RateCardRepository::create_empty(
+            &runtime,
+            CreateEmptyRateCardInput {
+                rate_card_id: card_id,
+                draft_version_id: draft_id,
+                metadata: validate_card_metadata(format!("Cleanup {provider_key}"), None).unwrap(),
+                model_kind: ModelKind::Chat,
+                currency: CurrencyCode::parse("USD").unwrap(),
+                created_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        let mut models = Vec::new();
+        for suffix in ["a", "b"] {
+            let model = Model::create(
+                &runtime,
+                provider_id,
+                &format!("{provider_key}-{suffix}"),
+                None,
+                ModelKind::Chat,
+                true,
+            )
+            .await
+            .unwrap();
+            database
+                .execute_sqlite_batch(format!(
+                    "INSERT INTO model_rate_card_binding (
+                        model_id, rate_card_id, revision, created_at, updated_at
+                     ) VALUES ({}, {card_id}, 0, 1, 1);",
+                    model.id
+                ))
+                .await
+                .unwrap();
+            models.push(model);
+        }
+        models
+    }
+
+    fn provider_admin_service(
+        catalog: Arc<CatalogService>,
+    ) -> (Arc<AdminMutationRunner>, ProviderAdminService) {
+        let runner = Arc::new(AdminMutationRunner::new(catalog));
+        let service = ProviderAdminService::new(
+            Arc::clone(&runner),
+            Arc::new(SecretEncryptionService::from_config(
+                &SecretEncryptionConfig::default(),
+            )),
+        );
+        (runner, service)
+    }
 
     #[test]
     fn provider_secret_masks_always_hide_at_least_one_character() {
@@ -1290,6 +1403,125 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn rate_card_binding_cleanup_provider_admin_refreshes_only_affected_snapshots() {
+        let database =
+            TestDatabase::new_sqlite_default("admin-provider-rate-card-cleanup.sqlite").await;
+        let runtime = database.runtime();
+        let deleted_models = seed_provider_rate_card_cleanup_fixture(
+            &database,
+            93_001,
+            93_101,
+            94_001,
+            94_101,
+            "cleanup-deleted",
+        )
+        .await;
+        let kept_models = seed_provider_rate_card_cleanup_fixture(
+            &database,
+            93_002,
+            93_102,
+            94_002,
+            94_102,
+            "cleanup-kept",
+        )
+        .await;
+        let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
+        let (_runner, service) = provider_admin_service(Arc::clone(&catalog));
+
+        assert!(service.delete_provider(i64::MAX).await.is_err());
+
+        for model in deleted_models.iter().chain(&kept_models) {
+            assert!(catalog.get_model_by_id(model.id).await.unwrap().is_some());
+        }
+        assert_eq!(
+            catalog
+                .get_rate_card_timeline(94_001)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "ACTIVE"
+        );
+        database
+            .execute_sqlite_batch("UPDATE rate_card SET state = 'ARCHIVED' WHERE id = 94001;")
+            .await
+            .unwrap();
+
+        service.delete_provider(93_001).await.unwrap();
+
+        let all_model_ids = deleted_models
+            .iter()
+            .chain(&kept_models)
+            .map(|model| model.id)
+            .collect::<Vec<_>>();
+        let bindings = RateCardRepository::load_bindings_for_models(&runtime, &all_model_ids)
+            .await
+            .unwrap();
+        for model in &deleted_models {
+            assert!(!bindings.contains_key(&model.id));
+            assert!(catalog.get_model_by_id(model.id).await.unwrap().is_none());
+        }
+        for model in &kept_models {
+            assert_eq!(bindings[&model.id].rate_card_id, 94_002);
+            assert!(catalog.get_model_by_id(model.id).await.unwrap().is_some());
+        }
+        assert_eq!(
+            catalog
+                .get_rate_card_timeline(94_001)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "ARCHIVED"
+        );
+        assert!(
+            catalog
+                .get_models_catalog()
+                .await
+                .unwrap()
+                .models
+                .iter()
+                .all(|model| model.provider_id != 93_001)
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_card_binding_cleanup_provider_commit_is_reported_after_cache_failure() {
+        let database =
+            TestDatabase::new_sqlite_default("admin-provider-rate-card-cache-failure.sqlite").await;
+        let runtime = database.runtime();
+        let models = seed_provider_rate_card_cleanup_fixture(
+            &database,
+            95_001,
+            95_101,
+            96_001,
+            96_101,
+            "cleanup-cache-failure",
+        )
+        .await;
+        let mut catalog = CatalogService::new(Arc::clone(&runtime), true).await;
+        catalog.set_rate_card_timeline_cache_for_test(Arc::new(FailingCacheRepository));
+        let catalog = Arc::new(catalog);
+        let (_runner, service) = provider_admin_service(catalog);
+
+        assert!(matches!(
+            service.delete_provider(95_001).await,
+            Err(BaseError::ProviderRuntimeRefreshFailed)
+        ));
+        assert!(Provider::get_by_id(&runtime, 95_001).await.is_err());
+        assert!(
+            RateCardRepository::load_bindings_for_models(
+                &runtime,
+                &models.iter().map(|model| model.id).collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap()
+            .is_empty(),
+            "cache failure occurs post-commit and cannot resurrect bindings"
+        );
+    }
+
     #[test]
     fn deleting_a_source_removes_its_bindings_from_the_simulated_snapshots() {
         let mut snapshots = HashMap::from([(
@@ -1305,6 +1537,7 @@ mod tests {
                     crate::service::source_selector::source_binding(10, true),
                     crate::service::source_selector::source_binding(20, false),
                 ],
+                rate_card_id: None,
                 is_enabled: true,
             },
         )]);

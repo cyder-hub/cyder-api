@@ -176,6 +176,93 @@ diesel::table! {
 }
 
 diesel::table! {
+    use crate::schema::enum_def::ModelKindMapping;
+    use diesel::sql_types::{BigInt, Nullable, Text};
+
+    rate_card (id) {
+        id -> BigInt,
+        name -> Text,
+        name_key -> Text,
+        description -> Nullable<Text>,
+        model_kind -> ModelKindMapping,
+        currency_code -> Text,
+        state -> Text,
+        revision -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{BigInt, Nullable, Text};
+
+    rate_card_version (id) {
+        id -> BigInt,
+        rate_card_id -> BigInt,
+        version_number -> BigInt,
+        state -> Text,
+        revision -> BigInt,
+        effective_from -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::BigInt;
+
+    rate_card_price_band (id) {
+        id -> BigInt,
+        version_id -> BigInt,
+        min_total_input_tokens -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{BigInt, Nullable, Text};
+
+    rate_card_price_item (id) {
+        id -> BigInt,
+        price_band_id -> BigInt,
+        meter -> Text,
+        amount_picos -> BigInt,
+        pricing_quantity -> BigInt,
+        charge_trigger -> Nullable<Text>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{BigInt, SmallInt};
+
+    rate_card_tou_window (id) {
+        id -> BigInt,
+        version_id -> BigInt,
+        weekday -> SmallInt,
+        start_minute -> SmallInt,
+        end_minute -> SmallInt,
+        multiplier_ppm -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::BigInt;
+
+    model_rate_card_binding (model_id) {
+        model_id -> BigInt,
+        rate_card_id -> BigInt,
+        revision -> BigInt,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
     use crate::schema::enum_def::ProviderApiKeyModeMapping;
     use diesel::sql_types::{BigInt, Text, Bool, Nullable};
 
@@ -712,6 +799,8 @@ diesel::joinable!(api_key_acl_rule -> provider (provider_id));
 diesel::joinable!(api_key_rollup_daily -> api_key (api_key_id));
 diesel::joinable!(api_key_rollup_monthly -> api_key (api_key_id));
 diesel::joinable!(model -> provider (provider_id));
+diesel::joinable!(model_rate_card_binding -> model (model_id));
+diesel::joinable!(model_rate_card_binding -> rate_card (rate_card_id));
 diesel::joinable!(model_source_binding -> model (model_id));
 diesel::joinable!(model_source_binding -> upstream_source (source_id));
 diesel::joinable!(manager_totp_recovery_code -> manager_credential (manager_id));
@@ -734,6 +823,10 @@ diesel::joinable!(request_diagnostic_truncation -> request_diagnostic_event (eve
 diesel::joinable!(request_patch_rule -> request_patch_variant (variant_id));
 diesel::joinable!(request_patch_variant -> model (model_id));
 diesel::joinable!(request_patch_variant -> upstream_source (source_id));
+diesel::joinable!(rate_card_price_band -> rate_card_version (version_id));
+diesel::joinable!(rate_card_price_item -> rate_card_price_band (price_band_id));
+diesel::joinable!(rate_card_tou_window -> rate_card_version (version_id));
+diesel::joinable!(rate_card_version -> rate_card (rate_card_id));
 diesel::joinable!(upstream_source -> provider (provider_id));
 diesel::joinable!(usage_fact -> request_record (request_record_id));
 
@@ -749,9 +842,15 @@ diesel::allow_tables_to_appear_in_same_query!(
     metric_ingested_request_record,
     metric_request_rollup_minute,
     model,
+    model_rate_card_binding,
     model_source_binding,
     provider,
     provider_api_key,
+    rate_card,
+    rate_card_price_band,
+    rate_card_price_item,
+    rate_card_tou_window,
+    rate_card_version,
     request_artifact,
     request_diagnostic_acl,
     request_diagnostic_event,

@@ -12,6 +12,7 @@ use crate::{
         },
         request_record::{RequestRecordRepository, RequestRecordRow},
         runtime::DatabaseRuntime,
+        usage_fact::UsageFactRepository,
     },
     service::request_evidence::{
         RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
@@ -135,7 +136,17 @@ impl MetricsService {
             completed_at: request_record.completed_at,
             ingested_at: now_ms,
         };
-        let deltas = build_rollup_deltas(request_record, self.config.rollup_bucket_seconds, now_ms);
+        let usage_fact = UsageFactRepository::load_for_request_record(
+            &self.database,
+            request_record.internal_record_id(),
+        )
+        .await?;
+        let deltas = build_rollup_deltas(
+            request_record,
+            usage_fact.as_ref(),
+            self.config.rollup_bucket_seconds,
+            now_ms,
+        );
         if !ingest_metric_rollups(
             &self.database,
             &marker,
@@ -382,12 +393,13 @@ impl RequestRecordPersistedSink for MetricsService {
                 );
                 Ok(())
             }
-            Err(_) => {
+            Err(error) => {
                 crate::warn_event!(
                     "metrics.request_record_ingest_failed",
                     request_id = &context.request_id,
                     request_record_id = context.request_record_id,
                     reason = "storage",
+                    error = format!("{error:?}"),
                 );
                 Err(RequestRecordPersistedSinkError::IngestFailed)
             }

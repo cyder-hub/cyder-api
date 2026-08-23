@@ -1,10 +1,10 @@
 import type { UsageStatItem } from "@/services/types";
 
 export type UsageMetric =
-  | "total_input_tokens"
-  | "total_output_tokens"
-  | "total_reasoning_tokens"
-  | "total_tokens"
+  | "known_input_token_lower_bound"
+  | "token_output_known_sum"
+  | "reasoning_output_tokens_known_sum"
+  | "known_token_lower_bound"
   | "request_count"
   | "success_rate"
   | "avg_latency"
@@ -51,14 +51,29 @@ export function usageMetricValue(
   metric: UsageMetric,
 ): number | null {
   switch (metric) {
-    case "total_input_tokens":
-      return item.total_input_tokens;
-    case "total_output_tokens":
-      return item.total_output_tokens;
-    case "total_reasoning_tokens":
-      return item.total_reasoning_tokens;
-    case "total_tokens":
-      return item.total_tokens;
+    case "known_input_token_lower_bound":
+      return item.usage.token_uncached_input.known_count +
+        item.usage.token_cache_write.known_count +
+        item.usage.token_cache_read.known_count >
+        0
+        ? item.usage.known_input_token_lower_bound
+        : null;
+    case "token_output_known_sum":
+      return item.usage.token_output.known_count > 0
+        ? item.usage.token_output.known_sum
+        : null;
+    case "reasoning_output_tokens_known_sum":
+      return item.usage.reasoning_output_tokens.known_count > 0
+        ? item.usage.reasoning_output_tokens.known_sum
+        : null;
+    case "known_token_lower_bound":
+      return item.usage.token_uncached_input.known_count +
+        item.usage.token_cache_write.known_count +
+        item.usage.token_cache_read.known_count +
+        item.usage.token_output.known_count >
+        0
+        ? item.usage.known_token_lower_bound
+        : null;
     case "request_count":
       return item.request_count;
     case "success_rate":

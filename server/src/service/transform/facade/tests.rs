@@ -4,7 +4,6 @@ use crate::service::transform::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
     TransformReasonCode, TransformSemanticUnit,
 };
-use crate::utils::usage::UsageInfo;
 use serde_json::{Value, json};
 
 #[test]
@@ -4017,7 +4016,7 @@ fn test_transform_result_openai_to_gemini_facade_smoke() {
         DownstreamProtocol::Gemini,
     )
     .expect("OpenAI to Gemini response transform must succeed");
-    let (transformed, usage_info) = transformed.value;
+    let (transformed, projection_usage) = transformed.value;
 
     assert_eq!(
         transformed,
@@ -4032,19 +4031,12 @@ fn test_transform_result_openai_to_gemini_facade_smoke() {
               },
               "finishReason": "STOP"
             }
-          ],
-          "usageMetadata": {
-            "promptTokenCount": 9,
-            "candidatesTokenCount": 12,
-            "totalTokenCount": 21,
-            "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 9}],
-            "candidatesTokensDetails": [{"modality": "TEXT", "tokenCount": 12}]
-          }
+          ]
         })
     );
     assert_eq!(
-        usage_info,
-        Some(UsageInfo {
+        projection_usage,
+        Some(crate::service::transform::unified::UnifiedUsage {
             input_tokens: 9,
             output_tokens: 12,
             total_tokens: 21,
@@ -4093,7 +4085,7 @@ fn openai_response_target_rejects_cross_wire_audio_and_file_data() {
 }
 
 #[test]
-fn successful_response_without_usage_has_a_payload_free_degraded_observation() {
+fn successful_response_without_usage_leaves_observation_to_the_wire_producer() {
     const PRIVATE_MARKER: &str = "missing-usage-private-payload-marker";
     let transformed = transform_result_with_usage(
         json!({
@@ -4112,22 +4104,14 @@ fn successful_response_without_usage_has_a_payload_free_degraded_observation() {
     )
     .expect("valid same-wire response without usage must remain successful");
 
-    assert_eq!(transformed.value.usage_info, None);
-    assert_eq!(transformed.value.usage_normalization, None);
-    let usage_fact = transformed
-        .summary
-        .facts
-        .iter()
-        .find(|fact| fact.reason_code == TransformReasonCode::UpstreamUsageMissing)
-        .expect("missing usage should produce a typed diagnostic fact");
-    assert_eq!(usage_fact.phase, TransformPhase::ResponseObserve);
-    assert_eq!(usage_fact.semantic_unit, TransformSemanticUnit::Usage);
-    assert_eq!(
-        usage_fact.outcome,
-        TransformOutcomeKind::ObservationDegraded
+    assert_eq!(transformed.value.projection_usage, None);
+    assert!(
+        transformed
+            .summary
+            .facts
+            .iter()
+            .all(|fact| fact.reason_code != TransformReasonCode::UpstreamUsageMissing)
     );
-    assert_eq!(usage_fact.action, TransformAction::PassThrough);
-    assert_eq!(usage_fact.safe_summary, None);
     assert!(!format!("{:?}", transformed.summary).contains(PRIVATE_MARKER));
 }
 

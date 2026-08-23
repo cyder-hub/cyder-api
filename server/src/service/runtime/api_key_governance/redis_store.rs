@@ -11,68 +11,18 @@ use crate::service::cache::types::CacheApiKey;
 use crate::service::redis::RedisPool;
 
 use super::types::{
-    ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
-    ApiKeyRequestLease, ApiKeyRollupBaseline, ApiKeyRuntimeStore, minute_bucket_start,
-    retry_after_to_next_day, retry_after_to_next_minute, retry_after_to_next_month,
+    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
+    ApiKeyRollupBaseline, ApiKeyRuntimeStore, minute_bucket_start, retry_after_to_next_day,
+    retry_after_to_next_minute, retry_after_to_next_month,
 };
 
-const API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v3";
-const RETIRED_API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v2";
-const V2_CUTOVER_COMPLETED_MARKER: &str = "api_key:v3:cutover:v2-completed";
+const API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v4";
+const RETIRED_API_KEY_RUNTIME_NAMESPACE: &str = "api_key:v3";
+const V3_CUTOVER_COMPLETED_MARKER: &str = "api_key:v4:cutover:v3-completed";
 
-const V2_CUTOVER_SCRIPT: &str = r#"
+const V3_CUTOVER_SCRIPT: &str = r#"
 local old_state_key = KEYS[1]
 local old_leases_key = KEYS[2]
-local new_state_key = KEYS[3]
-local new_leases_key = KEYS[4]
-local new_active_key = KEYS[5]
-
-local api_key_id = ARGV[1]
-local now_ms = tonumber(ARGV[2])
-local state_ttl_seconds = tonumber(ARGV[3])
-local fields = {
-    'minute_bucket',
-    'minute_request_count',
-    'day_bucket',
-    'daily_request_count',
-    'daily_token_count',
-    'month_bucket',
-    'monthly_token_count',
-    'updated_at_ms'
-}
-
-if redis.call('EXISTS', new_state_key) == 0 then
-    for _, field in ipairs(fields) do
-        local value = redis.call('HGET', old_state_key, field)
-        if value then
-            redis.call('HSET', new_state_key, field, value)
-        end
-    end
-end
-
-redis.call('ZREMRANGEBYSCORE', old_leases_key, '-inf', now_ms)
-local leases = redis.call('ZRANGE', old_leases_key, 0, -1, 'WITHSCORES')
-for idx = 1, #leases, 2 do
-    redis.call('ZADD', new_leases_key, leases[idx + 1], leases[idx])
-end
-
-local active = tonumber(redis.call('ZCARD', new_leases_key)) or 0
-for _, field in ipairs({'minute_request_count', 'daily_request_count', 'daily_token_count', 'monthly_token_count'}) do
-    local value = tonumber(redis.call('HGET', new_state_key, field)) or 0
-    if value > 0 then
-        active = 1
-    end
-end
-if active > 0 then
-    redis.call('SADD', new_active_key, api_key_id)
-end
-
-if redis.call('EXISTS', new_state_key) == 1 then
-    redis.call('EXPIRE', new_state_key, state_ttl_seconds)
-end
-if redis.call('EXISTS', new_leases_key) == 1 then
-    redis.call('EXPIRE', new_leases_key, state_ttl_seconds)
-end
 redis.call('DEL', old_state_key, old_leases_key)
 return 1
 "#;
@@ -90,15 +40,17 @@ local state_ttl_seconds = tonumber(ARGV[5])
 local minute_bucket = ARGV[6]
 local day_bucket = ARGV[7]
 local baseline_daily_request_count = tonumber(ARGV[8])
-local baseline_daily_token_count = tonumber(ARGV[9])
-local month_bucket = ARGV[10]
-local baseline_monthly_token_count = tonumber(ARGV[11])
-local rate_limit_rpm = ARGV[12]
-local max_concurrent_requests = ARGV[13]
-local quota_daily_requests = ARGV[14]
-local quota_daily_tokens = ARGV[15]
-local quota_monthly_tokens = ARGV[16]
-local lease_id = ARGV[17]
+local baseline_daily_known_token_lower_bound = tonumber(ARGV[9])
+local baseline_daily_token_usage_gap_count = tonumber(ARGV[10])
+local month_bucket = ARGV[11]
+local baseline_monthly_known_token_lower_bound = tonumber(ARGV[12])
+local baseline_monthly_token_usage_gap_count = tonumber(ARGV[13])
+local rate_limit_rpm = ARGV[14]
+local max_concurrent_requests = ARGV[15]
+local quota_daily_requests = ARGV[16]
+local quota_daily_tokens = ARGV[17]
+local quota_monthly_tokens = ARGV[18]
+local lease_id = ARGV[19]
 
 local function hnum(field)
     local value = redis.call('HGET', state_key, field)
@@ -123,8 +75,10 @@ if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
         day_bucket,
         'daily_request_count',
         baseline_daily_request_count,
-        'daily_token_count',
-        baseline_daily_token_count
+        'daily_known_token_lower_bound',
+        baseline_daily_known_token_lower_bound,
+        'daily_token_usage_gap_count',
+        baseline_daily_token_usage_gap_count
     )
 end
 
@@ -134,15 +88,17 @@ if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
         state_key,
         'month_bucket',
         month_bucket,
-        'monthly_token_count',
-        baseline_monthly_token_count
+        'monthly_known_token_lower_bound',
+        baseline_monthly_known_token_lower_bound,
+        'monthly_token_usage_gap_count',
+        baseline_monthly_token_usage_gap_count
     )
 end
 
 local current_minute_request_count = hnum('minute_request_count')
 local current_daily_request_count = hnum('daily_request_count')
-local current_daily_token_count = hnum('daily_token_count')
-local current_monthly_token_count = hnum('monthly_token_count')
+local current_daily_known_token_lower_bound = hnum('daily_known_token_lower_bound')
+local current_monthly_known_token_lower_bound = hnum('monthly_known_token_lower_bound')
 
 if rate_limit_rpm ~= '' and current_minute_request_count >= tonumber(rate_limit_rpm) then
     return {0, 'rate', tonumber(rate_limit_rpm), current_minute_request_count, ''}
@@ -150,11 +106,11 @@ end
 if quota_daily_requests ~= '' and current_daily_request_count >= tonumber(quota_daily_requests) then
     return {0, 'daily_request', tonumber(quota_daily_requests), current_daily_request_count, ''}
 end
-if quota_daily_tokens ~= '' and current_daily_token_count >= tonumber(quota_daily_tokens) then
-    return {0, 'daily_token', tonumber(quota_daily_tokens), current_daily_token_count, ''}
+if quota_daily_tokens ~= '' and current_daily_known_token_lower_bound >= tonumber(quota_daily_tokens) then
+    return {0, 'daily_token', tonumber(quota_daily_tokens), current_daily_known_token_lower_bound, ''}
 end
-if quota_monthly_tokens ~= '' and current_monthly_token_count >= tonumber(quota_monthly_tokens) then
-    return {0, 'monthly_token', tonumber(quota_monthly_tokens), current_monthly_token_count, ''}
+if quota_monthly_tokens ~= '' and current_monthly_known_token_lower_bound >= tonumber(quota_monthly_tokens) then
+    return {0, 'monthly_token', tonumber(quota_monthly_tokens), current_monthly_known_token_lower_bound, ''}
 end
 if max_concurrent_requests ~= '' and current_concurrency >= tonumber(max_concurrent_requests) then
     return {0, 'concurrency', tonumber(max_concurrent_requests), current_concurrency, ''}
@@ -177,19 +133,28 @@ redis.call('EXPIRE', active_key, state_ttl_seconds)
 return {1, admitted_lease_id, 0, 0, ''}
 "#;
 
-const COMPLETION_SCRIPT: &str = r#"
+const RECONCILE_ROLLUP_SCRIPT: &str = r#"
 local state_key = KEYS[1]
 local active_key = KEYS[2]
 
 local api_key_id = ARGV[1]
-local occurred_at = tonumber(ARGV[2])
+local reconciled_at = tonumber(ARGV[2])
 local state_ttl_seconds = tonumber(ARGV[3])
 local day_bucket = ARGV[4]
 local baseline_daily_request_count = tonumber(ARGV[5])
-local baseline_daily_token_count = tonumber(ARGV[6])
-local month_bucket = ARGV[7]
-local baseline_monthly_token_count = tonumber(ARGV[8])
-local total_tokens = tonumber(ARGV[9])
+local baseline_daily_known_token_lower_bound = tonumber(ARGV[6])
+local baseline_daily_token_usage_gap_count = tonumber(ARGV[7])
+local month_bucket = ARGV[8]
+local baseline_monthly_known_token_lower_bound = tonumber(ARGV[9])
+local baseline_monthly_token_usage_gap_count = tonumber(ARGV[10])
+
+local function hnum(field)
+    local value = redis.call('HGET', state_key, field)
+    if not value then
+        return 0
+    end
+    return tonumber(value) or 0
+end
 
 if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
     redis.call(
@@ -199,8 +164,16 @@ if redis.call('HGET', state_key, 'day_bucket') ~= day_bucket then
         day_bucket,
         'daily_request_count',
         baseline_daily_request_count,
-        'daily_token_count',
-        baseline_daily_token_count
+        'daily_known_token_lower_bound',
+        baseline_daily_known_token_lower_bound,
+        'daily_token_usage_gap_count',
+        baseline_daily_token_usage_gap_count
+    )
+else
+    redis.call('HSET', state_key,
+        'daily_request_count', math.max(hnum('daily_request_count'), baseline_daily_request_count),
+        'daily_known_token_lower_bound', math.max(hnum('daily_known_token_lower_bound'), baseline_daily_known_token_lower_bound),
+        'daily_token_usage_gap_count', math.max(hnum('daily_token_usage_gap_count'), baseline_daily_token_usage_gap_count)
     )
 end
 
@@ -210,14 +183,19 @@ if redis.call('HGET', state_key, 'month_bucket') ~= month_bucket then
         state_key,
         'month_bucket',
         month_bucket,
-        'monthly_token_count',
-        baseline_monthly_token_count
+        'monthly_known_token_lower_bound',
+        baseline_monthly_known_token_lower_bound,
+        'monthly_token_usage_gap_count',
+        baseline_monthly_token_usage_gap_count
+    )
+else
+    redis.call('HSET', state_key,
+        'monthly_known_token_lower_bound', math.max(hnum('monthly_known_token_lower_bound'), baseline_monthly_known_token_lower_bound),
+        'monthly_token_usage_gap_count', math.max(hnum('monthly_token_usage_gap_count'), baseline_monthly_token_usage_gap_count)
     )
 end
 
-redis.call('HINCRBY', state_key, 'daily_token_count', total_tokens)
-redis.call('HINCRBY', state_key, 'monthly_token_count', total_tokens)
-redis.call('HSET', state_key, 'updated_at_ms', occurred_at)
+redis.call('HSET', state_key, 'updated_at_ms', reconciled_at)
 redis.call('SADD', active_key, api_key_id)
 redis.call('EXPIRE', state_key, state_ttl_seconds)
 redis.call('EXPIRE', active_key, state_ttl_seconds)
@@ -271,7 +249,7 @@ impl RedisApiKeyRuntimeStore {
     }
 
     fn retired_cutover_completed_key(&self) -> String {
-        format!("{}{V2_CUTOVER_COMPLETED_MARKER}", self.key_prefix)
+        format!("{}{V3_CUTOVER_COMPLETED_MARKER}", self.key_prefix)
     }
 
     fn retired_state_key(&self, api_key_id: i64) -> String {
@@ -311,7 +289,7 @@ impl RedisApiKeyRuntimeStore {
         ApiKeyGovernanceAdmissionError::Internal(format!("{context}: {err}"))
     }
 
-    pub async fn cutover_retired_v2_namespace(&self) -> Result<(), AppStoreError> {
+    pub async fn cutover_retired_v3_namespace(&self) -> Result<(), AppStoreError> {
         let retired_prefix = self.retired_namespace_prefix();
         let retired_active_key = self.retired_active_key();
         let cutover_completed_key = self.retired_cutover_completed_key();
@@ -379,19 +357,12 @@ impl RedisApiKeyRuntimeStore {
             }
         }
 
-        let now_ms = Utc::now().timestamp_millis();
         for api_key_id in api_key_ids {
             let _: i64 = cmd("EVAL")
-                .arg(V2_CUTOVER_SCRIPT)
-                .arg(5)
+                .arg(V3_CUTOVER_SCRIPT)
+                .arg(2)
                 .arg(self.retired_state_key(api_key_id))
                 .arg(self.retired_leases_key(api_key_id))
-                .arg(self.state_key(api_key_id))
-                .arg(self.leases_key(api_key_id))
-                .arg(self.active_key())
-                .arg(api_key_id)
-                .arg(now_ms)
-                .arg(self.state_ttl_seconds())
                 .query_async(&mut *conn)
                 .await
                 .map_err(|err| {
@@ -438,9 +409,11 @@ impl RedisApiKeyRuntimeStore {
             .arg(minute_bucket)
             .arg(baseline.day_bucket)
             .arg(baseline.daily_request_count)
-            .arg(baseline.daily_token_count)
+            .arg(baseline.daily_known_token_lower_bound)
+            .arg(baseline.daily_token_usage_gap_count)
             .arg(baseline.month_bucket)
-            .arg(baseline.monthly_token_count)
+            .arg(baseline.monthly_known_token_lower_bound)
+            .arg(baseline.monthly_token_usage_gap_count)
             .arg(optional_i32(api_key.rate_limit_rpm))
             .arg(optional_i32(api_key.max_concurrent_requests))
             .arg(optional_i64(api_key.quota_daily_requests))
@@ -449,22 +422,23 @@ impl RedisApiKeyRuntimeStore {
             .arg(lease_id);
     }
 
-    fn append_completion_args(
+    fn append_reconciliation_args(
         &self,
         command: &mut Cmd,
-        delta: &ApiKeyCompletionDelta,
+        api_key_id: i64,
         baseline: &ApiKeyRollupBaseline,
     ) {
         command
-            .arg(delta.api_key_id)
-            .arg(delta.occurred_at)
+            .arg(api_key_id)
+            .arg(Utc::now().timestamp_millis())
             .arg(self.state_ttl_seconds())
             .arg(baseline.day_bucket)
             .arg(baseline.daily_request_count)
-            .arg(baseline.daily_token_count)
+            .arg(baseline.daily_known_token_lower_bound)
+            .arg(baseline.daily_token_usage_gap_count)
             .arg(baseline.month_bucket)
-            .arg(baseline.monthly_token_count)
-            .arg(delta.total_tokens);
+            .arg(baseline.monthly_known_token_lower_bound)
+            .arg(baseline.monthly_token_usage_gap_count);
     }
 
     async fn prune_expired_leases(&self, api_key_id: i64) -> Result<u32, AppStoreError> {
@@ -621,9 +595,9 @@ impl ApiKeyRuntimeStore for RedisApiKeyRuntimeStore {
         Ok(())
     }
 
-    async fn apply_completion(
+    async fn reconcile_rollup_baseline(
         &self,
-        delta: &ApiKeyCompletionDelta,
+        api_key_id: i64,
         baseline: &ApiKeyRollupBaseline,
     ) -> Result<(), AppStoreError> {
         let mut conn = self
@@ -633,15 +607,14 @@ impl ApiKeyRuntimeStore for RedisApiKeyRuntimeStore {
             .map_err(|err| Self::redis_cache_error("failed to get redis connection", err))?;
         let mut command = cmd("EVAL");
         command
-            .arg(COMPLETION_SCRIPT)
+            .arg(RECONCILE_ROLLUP_SCRIPT)
             .arg(2)
-            .arg(self.state_key(delta.api_key_id))
+            .arg(self.state_key(api_key_id))
             .arg(self.active_key());
-        self.append_completion_args(&mut command, delta, baseline);
-        let _: i64 = command
-            .query_async(&mut *conn)
-            .await
-            .map_err(|err| Self::redis_cache_error("api key completion script failed", err))?;
+        self.append_reconciliation_args(&mut command, api_key_id, baseline);
+        let _: i64 = command.query_async(&mut *conn).await.map_err(|err| {
+            Self::redis_cache_error("api key rollup reconciliation script failed", err)
+        })?;
         Ok(())
     }
 }
@@ -681,9 +654,11 @@ fn snapshot_from_hash(
         current_minute_request_count: parse_u32_field(state, "minute_request_count"),
         day_bucket: parse_optional_i64_field(state, "day_bucket"),
         daily_request_count: parse_i64_field(state, "daily_request_count"),
-        daily_token_count: parse_i64_field(state, "daily_token_count"),
+        daily_known_token_lower_bound: parse_i64_field(state, "daily_known_token_lower_bound"),
+        daily_token_usage_gap_count: parse_i64_field(state, "daily_token_usage_gap_count"),
         month_bucket: parse_optional_i64_field(state, "month_bucket"),
-        monthly_token_count: parse_i64_field(state, "monthly_token_count"),
+        monthly_known_token_lower_bound: parse_i64_field(state, "monthly_known_token_lower_bound"),
+        monthly_token_usage_gap_count: parse_i64_field(state, "monthly_token_usage_gap_count"),
     }
 }
 
@@ -691,8 +666,10 @@ fn snapshot_is_active(snapshot: &ApiKeyGovernanceSnapshot) -> bool {
     snapshot.current_concurrency > 0
         || snapshot.current_minute_request_count > 0
         || snapshot.daily_request_count > 0
-        || snapshot.daily_token_count > 0
-        || snapshot.monthly_token_count > 0
+        || snapshot.daily_known_token_lower_bound > 0
+        || snapshot.daily_token_usage_gap_count > 0
+        || snapshot.monthly_known_token_lower_bound > 0
+        || snapshot.monthly_token_usage_gap_count > 0
 }
 
 fn admission_result_to_domain(
@@ -758,10 +735,10 @@ mod tests {
     };
 
     #[test]
-    fn redis_v3_runtime_contract_has_no_monetary_arguments_or_hash_fields() {
-        assert_eq!(API_KEY_RUNTIME_NAMESPACE, "api_key:v3");
-        assert_eq!(RETIRED_API_KEY_RUNTIME_NAMESPACE, "api_key:v2");
-        for script in [ADMISSION_SCRIPT, COMPLETION_SCRIPT] {
+    fn redis_v4_runtime_contract_has_known_usage_gap_and_no_monetary_fields() {
+        assert_eq!(API_KEY_RUNTIME_NAMESPACE, "api_key:v4");
+        assert_eq!(RETIRED_API_KEY_RUNTIME_NAMESPACE, "api_key:v3");
+        for script in [ADMISSION_SCRIPT, RECONCILE_ROLLUP_SCRIPT] {
             for retired_term in ["budget", "currency", "billed", "amount_nanos"] {
                 assert!(
                     !script
@@ -881,18 +858,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redis_v3_cutover_whitelists_non_monetary_v2_state_and_preserves_provider_cursor() {
+    async fn redis_v4_cutover_discards_untrusted_v3_usage_and_preserves_provider_cursor() {
         let Some(pool) = redis_pool_or_skip().await else {
             return;
         };
         let prefix = format!("runtime:test:{}:", Uuid::new_v4());
         let api_key = cache_api_key(710_000);
         let now_ms = Utc::now().timestamp_millis();
-        let baseline = ApiKeyRollupBaseline {
-            day_bucket: day_bucket_start(now_ms),
-            month_bucket: month_bucket_start(now_ms),
-            ..ApiKeyRollupBaseline::default()
-        };
         let cursor = RedisProviderKeyCursorStore::new(
             pool.clone(),
             prefix.clone(),
@@ -902,9 +874,9 @@ mod tests {
         assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 1);
 
         let mut connection = pool.get().await.expect("Redis test connection");
-        let old_state_key = format!("{}api_key:v2:{}:state", prefix, api_key.id);
-        let old_leases_key = format!("{}api_key:v2:{}:leases", prefix, api_key.id);
-        let old_active_key = format!("{}api_key:v2:active", prefix);
+        let old_state_key = format!("{}api_key:v3:{}:state", prefix, api_key.id);
+        let old_leases_key = format!("{}api_key:v3:{}:leases", prefix, api_key.id);
+        let old_active_key = format!("{}api_key:v3:active", prefix);
         let _: i64 = cmd("HSET")
             .arg(&old_state_key)
             .arg("minute_bucket")
@@ -929,7 +901,7 @@ mod tests {
             .arg(999)
             .query_async(&mut *connection)
             .await
-            .expect("v2 API key namespace state should seed");
+            .expect("v3 API key namespace state should seed");
         let _: i64 = cmd("ZADD")
             .arg(&old_leases_key)
             .arg(now_ms.saturating_sub(1))
@@ -938,52 +910,50 @@ mod tests {
             .arg("active")
             .query_async(&mut *connection)
             .await
-            .expect("v2 request leases should seed");
+            .expect("v3 request leases should seed");
         let _: i64 = cmd("SADD")
             .arg(&old_active_key)
             .arg(api_key.id)
             .query_async(&mut *connection)
             .await
-            .expect("v2 API key namespace active set should seed");
+            .expect("v3 API key namespace active set should seed");
         drop(connection);
 
         let store = redis_store(pool.clone(), &prefix);
         store
-            .cutover_retired_v2_namespace()
+            .cutover_retired_v3_namespace()
             .await
-            .expect("v2 API key runtime state should cut over");
+            .expect("v3 API key runtime state should be discarded");
         let snapshot = store
             .snapshot(api_key.id)
             .await
-            .expect("v3 snapshot should load");
-        assert_eq!(snapshot.current_minute_request_count, 4);
-        assert_eq!(snapshot.daily_request_count, 5);
-        assert_eq!(snapshot.daily_token_count, 6);
-        assert_eq!(snapshot.monthly_token_count, 7);
-        assert_eq!(snapshot.current_concurrency, 1);
+            .expect("v4 snapshot should load");
+        assert_eq!(snapshot.current_minute_request_count, 0);
+        assert_eq!(snapshot.daily_request_count, 0);
+        assert_eq!(snapshot.daily_known_token_lower_bound, 0);
+        assert_eq!(snapshot.monthly_known_token_lower_bound, 0);
+        assert_eq!(snapshot.current_concurrency, 0);
 
         let mut connection = pool.get().await.expect("Redis test connection");
         let old_keys: Vec<String> = cmd("KEYS")
-            .arg(format!("{}api_key:v2:*", prefix))
+            .arg(format!("{}api_key:v3:*", prefix))
             .query_async(&mut *connection)
             .await
             .expect("retired namespace should be queryable");
         assert!(old_keys.is_empty());
-        let fields: Vec<String> = cmd("HKEYS")
+        let new_state_exists: bool = cmd("EXISTS")
             .arg(store.state_key(api_key.id))
             .query_async(&mut *connection)
             .await
-            .expect("v3 state fields should load");
-        assert!(fields.iter().all(|field| {
-            !field.contains("budget") && !field.contains("currency") && !field.contains("billed")
-        }));
+            .expect("v4 state should be queryable");
+        assert!(!new_state_exists);
         assert_eq!(cursor.next_queue_index(810_000, 3).await.unwrap(), 2);
 
         let cutover_completed: bool = cmd("EXISTS")
             .arg(store.retired_cutover_completed_key())
             .query_async(&mut *connection)
             .await
-            .expect("v2 cutover completion marker should be queryable");
+            .expect("v3 cutover completion marker should be queryable");
         assert!(cutover_completed);
         cmd("SET")
             .arg(&old_active_key)
@@ -994,9 +964,9 @@ mod tests {
         drop(connection);
 
         store
-            .cutover_retired_v2_namespace()
+            .cutover_retired_v3_namespace()
             .await
-            .expect("completed v2 cutover should not inspect the retired namespace again");
+            .expect("completed v3 cutover should not inspect the retired namespace again");
     }
 
     #[tokio::test]
@@ -1097,7 +1067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redis_store_completion_written_by_one_service_is_visible_to_another() {
+    async fn redis_store_rollup_reconciled_by_one_service_is_visible_to_another() {
         let Some(pool) = redis_pool_or_skip().await else {
             return;
         };
@@ -1105,10 +1075,8 @@ mod tests {
         let test_db_context =
             TestDatabase::new_sqlite_default("redis-api-key-completion-contract.sqlite").await;
         let database = test_db_context.runtime();
-        let service_a = ApiKeyGovernanceService::new(
-            Arc::clone(&database),
-            Arc::new(redis_store(pool.clone(), &prefix)),
-        );
+        let store_a = Arc::new(redis_store(pool.clone(), &prefix));
+        let service_a = ApiKeyGovernanceService::new(Arc::clone(&database), store_a.clone());
         let service_b =
             ApiKeyGovernanceService::new(database, Arc::new(redis_store(pool.clone(), &prefix)));
         let api_key = cache_api_key(710_003);
@@ -1117,22 +1085,32 @@ mod tests {
                 .try_begin_api_key_request(&api_key)
                 .await
                 .expect("request should be admitted");
-            service_a
-                .record_api_key_completion(&ApiKeyCompletionDelta {
-                    api_key_id: api_key.id,
-                    occurred_at: Utc::now().timestamp_millis(),
-                    total_tokens: 17,
-                })
+            let now_ms = Utc::now().timestamp_millis();
+            store_a
+                .reconcile_rollup_baseline(
+                    api_key.id,
+                    &ApiKeyRollupBaseline {
+                        day_bucket: day_bucket_start(now_ms),
+                        daily_request_count: 1,
+                        daily_known_token_lower_bound: 17,
+                        daily_token_usage_gap_count: 1,
+                        month_bucket: month_bucket_start(now_ms),
+                        monthly_known_token_lower_bound: 17,
+                        monthly_token_usage_gap_count: 1,
+                    },
+                )
                 .await
-                .expect("completion should be recorded");
+                .expect("rollup should be reconciled");
 
             let snapshot = service_b
                 .get_api_key_governance_snapshot(api_key.id)
                 .await
                 .expect("snapshot should load from shared Redis state");
             assert_eq!(snapshot.daily_request_count, 1);
-            assert_eq!(snapshot.daily_token_count, 17);
-            assert_eq!(snapshot.monthly_token_count, 17);
+            assert_eq!(snapshot.daily_known_token_lower_bound, 17);
+            assert_eq!(snapshot.daily_token_usage_gap_count, 1);
+            assert_eq!(snapshot.monthly_known_token_lower_bound, 17);
+            assert_eq!(snapshot.monthly_token_usage_gap_count, 1);
             assert_eq!(
                 service_b
                     .list_api_key_governance_snapshots()
@@ -1146,7 +1124,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redis_store_same_bucket_baseline_does_not_overwrite_live_counters() {
+    async fn redis_store_same_bucket_reconciliation_advances_monotonic_counters() {
         let Some(pool) = redis_pool_or_skip().await else {
             return;
         };
@@ -1158,9 +1136,11 @@ mod tests {
         let baseline = ApiKeyRollupBaseline {
             day_bucket: day_bucket_start(now_ms),
             daily_request_count: 10,
-            daily_token_count: 20,
+            daily_known_token_lower_bound: 20,
+            daily_token_usage_gap_count: 2,
             month_bucket: month_bucket_start(now_ms),
-            monthly_token_count: 40,
+            monthly_known_token_lower_bound: 40,
+            monthly_token_usage_gap_count: 3,
         };
 
         store_a
@@ -1168,21 +1148,26 @@ mod tests {
             .await
             .expect("request should be admitted");
         store_a
-            .apply_completion(
-                &ApiKeyCompletionDelta {
-                    api_key_id: api_key.id,
-                    occurred_at: now_ms,
-                    total_tokens: 5,
+            .reconcile_rollup_baseline(
+                api_key.id,
+                &ApiKeyRollupBaseline {
+                    daily_request_count: 11,
+                    daily_known_token_lower_bound: 25,
+                    daily_token_usage_gap_count: 3,
+                    monthly_known_token_lower_bound: 45,
+                    monthly_token_usage_gap_count: 4,
+                    ..baseline.clone()
                 },
-                &baseline,
             )
             .await
-            .expect("completion should apply");
+            .expect("durable rollup should reconcile");
 
         let conflicting_baseline = ApiKeyRollupBaseline {
             daily_request_count: 999,
-            daily_token_count: 999,
-            monthly_token_count: 999,
+            daily_known_token_lower_bound: 999,
+            daily_token_usage_gap_count: 999,
+            monthly_known_token_lower_bound: 999,
+            monthly_token_usage_gap_count: 999,
             ..baseline.clone()
         };
         store_b
@@ -1195,7 +1180,9 @@ mod tests {
             .await
             .expect("snapshot should load");
         assert_eq!(snapshot.daily_request_count, 12);
-        assert_eq!(snapshot.daily_token_count, 25);
-        assert_eq!(snapshot.monthly_token_count, 45);
+        assert_eq!(snapshot.daily_known_token_lower_bound, 25);
+        assert_eq!(snapshot.daily_token_usage_gap_count, 3);
+        assert_eq!(snapshot.monthly_known_token_lower_bound, 45);
+        assert_eq!(snapshot.monthly_token_usage_gap_count, 4);
     }
 }

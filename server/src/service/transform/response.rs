@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::adapter::{downstream_adapter_for, upstream_adapter_for};
 use super::diagnostics::{
     capture_transform_diagnostics, merge_transform_summaries, record_captured_transform_fact,
-    transform_failure, transform_success, upstream_usage_missing_summary,
+    transform_failure, transform_success,
 };
 use super::{
     TransformAction, TransformDiagnosticCollector, TransformDiagnosticFact, TransformFailure,
@@ -12,13 +12,12 @@ use super::{
     TransformSuccess,
 };
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
-use crate::utils::usage::{UsageInfo, UsageNormalization};
+use crate::usage::UsageIssueReason;
 
 #[derive(Debug, Clone)]
 pub struct ResponseTransformValue {
     pub value: Value,
-    pub usage_info: Option<UsageInfo>,
-    pub usage_normalization: Option<UsageNormalization>,
+    pub projection_usage: Option<super::unified::UnifiedUsage>,
     pub application_outcome: ResponseApplicationOutcome,
 }
 
@@ -30,14 +29,123 @@ pub enum ResponseApplicationOutcome {
     Indeterminate,
 }
 
+/// Counts image outputs from a fully materialized upstream response without
+/// coupling content evidence to the provider's independent Usage object.
+pub(crate) fn materialized_response_output_image_count(
+    data: &Value,
+    upstream_protocol: UpstreamProtocol,
+) -> Option<i64> {
+    let count = match upstream_protocol {
+        UpstreamProtocol::Openai => count_openai_response_images(data)?,
+        UpstreamProtocol::Responses => count_responses_response_images(data)?,
+        UpstreamProtocol::Anthropic => {
+            data.get("content")?.as_array()?;
+            0
+        }
+        UpstreamProtocol::Gemini => count_gemini_response_images(data)?,
+    };
+    i64::try_from(count).ok()
+}
+
+fn count_openai_response_images(data: &Value) -> Option<usize> {
+    let mut count = 0_usize;
+    for choice in data.get("choices")?.as_array()? {
+        let message = choice.get("message")?.as_object()?;
+        let Some(content) = message.get("content") else {
+            continue;
+        };
+        let Some(parts) = content.as_array() else {
+            if content.is_string() || content.is_null() {
+                continue;
+            }
+            return None;
+        };
+        for part in parts {
+            if part.get("type").and_then(Value::as_str) == Some("image_url") {
+                let valid_url = part
+                    .get("image_url")?
+                    .get("url")?
+                    .as_str()
+                    .is_some_and(|url| !url.is_empty());
+                if !valid_url {
+                    return None;
+                }
+                count = count.checked_add(1)?;
+            }
+        }
+    }
+    Some(count)
+}
+
+fn count_responses_response_images(data: &Value) -> Option<usize> {
+    let mut count = 0_usize;
+    for item in data.get("output")?.as_array()? {
+        if item.get("type").and_then(Value::as_str) == Some("image_generation_call") {
+            if item
+                .get("result")
+                .and_then(Value::as_str)
+                .is_some_and(|result| !result.is_empty())
+            {
+                count = count.checked_add(1)?;
+            }
+            continue;
+        }
+    }
+    Some(count)
+}
+
+pub(in crate::service::transform) fn materialized_responses_stream_terminal_output_image_count(
+    data: &str,
+) -> Option<i64> {
+    let frame = serde_json::from_str::<Value>(data).ok()?;
+    if !matches!(
+        frame.get("type").and_then(Value::as_str),
+        Some("response.completed" | "response.incomplete" | "response.failed")
+    ) {
+        return None;
+    }
+    materialized_response_output_image_count(frame.get("response")?, UpstreamProtocol::Responses)
+}
+
+fn count_gemini_response_images(data: &Value) -> Option<usize> {
+    let mut count = 0_usize;
+    let candidates = match data.get("candidates") {
+        Some(candidates) => candidates.as_array()?,
+        None if data.get("promptFeedback").is_some() || data.get("prompt_feedback").is_some() => {
+            return Some(0);
+        }
+        None => return None,
+    };
+    for candidate in candidates {
+        let Some(content) = candidate.get("content") else {
+            continue;
+        };
+        for part in content.get("parts")?.as_array()? {
+            for key in ["inlineData", "inline_data", "fileData", "file_data"] {
+                let Some(blob) = part.get(key) else {
+                    continue;
+                };
+                let mime_type = blob
+                    .get("mimeType")
+                    .or_else(|| blob.get("mime_type"))?
+                    .as_str()?;
+                if mime_type.starts_with("image/") {
+                    count = count.checked_add(1)?;
+                }
+            }
+        }
+    }
+    Some(count)
+}
+
 pub(in crate::service::transform) fn transform_result(
     data: Value,
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,
-) -> TransformResult<(Value, Option<UsageInfo>)> {
+) -> TransformResult<(Value, Option<super::unified::UnifiedUsage>)> {
     transform_result_with_usage(data, upstream_protocol, downstream_protocol).map(|success| {
         TransformSuccess {
-            value: (success.value.value, success.value.usage_info),
+            value: (success.value.value, success.value.projection_usage),
             summary: success.summary,
         }
     })
@@ -52,53 +160,21 @@ pub(in crate::service::transform) fn transform_result_with_usage(
         observe_application_outcome(&data, upstream_protocol, downstream_protocol)?;
 
     if super::protocols_share_wire_format(downstream_protocol, upstream_protocol) {
+        let source_usage_present = wire_usage_present(&data, upstream_protocol);
+        let source_usage_issue = strict_usage_issue(&data, upstream_protocol);
         let source_adapter = upstream_adapter_for(upstream_protocol);
         let observation = (source_adapter.response.decode)(data.clone());
-        let (usage_info, usage_normalization, observation_summary) = match observation {
+        let (projection_usage, observation_summary) = match observation {
             Ok(decoded) => {
-                let observed_usage = match upstream_protocol {
-                    UpstreamProtocol::Responses => observe_responses_usage(&data),
-                    UpstreamProtocol::Anthropic => observe_anthropic_usage(&data).ok().flatten(),
-                    _ => decoded.value.usage,
-                };
-                match observed_usage.as_ref() {
-                    Some(usage) => match UsageInfo::try_from(usage) {
-                        Ok(usage_info) => (
-                            Some(usage_info),
-                            Some(usage.into()),
-                            transform_success(
-                                (),
-                                TransformPhase::ResponseObserve,
-                                TransformSemanticUnit::Usage,
-                                TransformOutcomeKind::Lossless,
-                                TransformAction::PassThrough,
-                                TransformReasonCode::LosslessConversion,
-                            )
-                            .summary,
-                        ),
-                        Err(_) => {
-                            if upstream_protocol == UpstreamProtocol::Gemini {
-                                application_outcome = ResponseApplicationOutcome::Success;
-                            }
-                            let mut collector = TransformDiagnosticCollector::default();
-                            collector.record(TransformDiagnosticFact {
-                                sequence: 0,
-                                phase: TransformPhase::ResponseObserve,
-                                semantic_unit: TransformSemanticUnit::Usage,
-                                outcome: TransformOutcomeKind::ObservationDegraded,
-                                action: TransformAction::PassThrough,
-                                reason_code: TransformReasonCode::UsageOverflow,
-                                safe_summary: None,
-                            });
-                            (None, None, collector.into_summary())
-                        }
-                    },
-                    None => (
-                        None,
-                        None,
-                        upstream_usage_missing_summary(TransformPhase::ResponseObserve),
-                    ),
-                }
+                let projection_summary = usage_projection_omission_summary(
+                    source_usage_present && decoded.value.usage.is_none(),
+                    source_usage_issue,
+                    TransformAction::PassThrough,
+                );
+                (
+                    decoded.value.usage,
+                    merge_transform_summaries([decoded.summary, projection_summary]),
+                )
             }
             Err(failure) => {
                 if upstream_protocol == UpstreamProtocol::Gemini
@@ -124,39 +200,13 @@ pub(in crate::service::transform) fn transform_result_with_usage(
                         .first()
                         .and_then(|fact| fact.safe_summary.clone()),
                 });
-                let observed_usage = match upstream_protocol {
-                    UpstreamProtocol::Responses => observe_responses_usage(&data),
-                    UpstreamProtocol::Anthropic => observe_anthropic_usage(&data).ok().flatten(),
-                    _ => None,
-                };
-                let usage_info = observed_usage
-                    .as_ref()
-                    .and_then(|usage| UsageInfo::try_from(usage).ok());
-                let usage_normalization = observed_usage.as_ref().map(Into::into);
-                let summary = merge_transform_summaries([
-                    collector.into_summary(),
-                    if observed_usage.is_some() {
-                        transform_success(
-                            (),
-                            TransformPhase::ResponseObserve,
-                            TransformSemanticUnit::Usage,
-                            TransformOutcomeKind::Lossless,
-                            TransformAction::PassThrough,
-                            TransformReasonCode::LosslessConversion,
-                        )
-                        .summary
-                    } else {
-                        upstream_usage_missing_summary(TransformPhase::ResponseObserve)
-                    },
-                ]);
-                (usage_info, usage_normalization, summary)
+                (None, collector.into_summary())
             }
         };
         let passthrough = transform_success(
             ResponseTransformValue {
                 value: data,
-                usage_info,
-                usage_normalization,
+                projection_usage,
                 application_outcome,
             },
             TransformPhase::ResponseObserve,
@@ -219,6 +269,8 @@ fn transform_result_with_usage_inner(
     downstream_protocol: DownstreamProtocol,
     application_outcome: ResponseApplicationOutcome,
 ) -> TransformResult<ResponseTransformValue> {
+    let source_usage_present = wire_usage_present(&data, upstream_protocol);
+    let source_usage_issue = strict_usage_issue(&data, upstream_protocol);
     if upstream_protocol == UpstreamProtocol::Anthropic
         && downstream_protocol != DownstreamProtocol::Anthropic
     {
@@ -248,51 +300,170 @@ fn transform_result_with_usage_inner(
     let source_adapter = upstream_adapter_for(upstream_protocol);
     let target_adapter = downstream_adapter_for(downstream_protocol);
     let decoded = (source_adapter.response.decode)(data)?;
-    let usage_info = decoded
-        .value
-        .usage
-        .as_ref()
-        .map(UsageInfo::try_from)
-        .transpose()
-        .map_err(|_| {
-            transform_failure(
-                TransformFailureOrigin::UpstreamPayload,
-                TransformPhase::ResponseObserve,
-                TransformSemanticUnit::Usage,
-                TransformReasonCode::UsageOverflow,
-                None,
-            )
-        })?;
-    let usage_normalization = decoded.value.usage.as_ref().map(Into::into);
-    let usage_summary = if decoded.value.usage.is_some() {
-        transform_success(
-            (),
-            TransformPhase::ResponseObserve,
-            TransformSemanticUnit::Usage,
-            TransformOutcomeKind::Lossless,
-            TransformAction::PassThrough,
-            TransformReasonCode::LosslessConversion,
-        )
-        .summary
-    } else {
-        upstream_usage_missing_summary(TransformPhase::ResponseObserve)
-    };
+    let projection_usage = decoded.value.usage.clone();
+    let projection_summary = usage_projection_omission_summary(
+        source_usage_present && projection_usage.is_none(),
+        source_usage_issue,
+        TransformAction::Drop,
+    );
 
     match (target_adapter.response.encode)(decoded.value) {
         Ok(encoded) => Ok(TransformSuccess {
             value: ResponseTransformValue {
                 value: encoded.value,
-                usage_info,
-                usage_normalization,
+                projection_usage,
                 application_outcome,
             },
-            summary: merge_transform_summaries([decoded.summary, usage_summary, encoded.summary]),
+            summary: merge_transform_summaries([
+                decoded.summary,
+                projection_summary,
+                encoded.summary,
+            ]),
         }),
         Err(mut failure) => {
             failure.summary =
-                merge_transform_summaries([decoded.summary, usage_summary, failure.summary]);
+                merge_transform_summaries([decoded.summary, projection_summary, failure.summary]);
             Err(failure)
         }
+    }
+}
+
+fn wire_usage_present(data: &Value, protocol: UpstreamProtocol) -> bool {
+    let usage = match protocol {
+        UpstreamProtocol::Openai | UpstreamProtocol::Responses | UpstreamProtocol::Anthropic => {
+            data.get("usage")
+        }
+        UpstreamProtocol::Gemini => data.get("usageMetadata"),
+    };
+    usage.is_some_and(|usage| !usage.is_null())
+}
+
+fn usage_projection_omission_summary(
+    omitted: bool,
+    issue: Option<UsageIssueReason>,
+    action: TransformAction,
+) -> TransformOutcomeSummary {
+    if !omitted {
+        return TransformOutcomeSummary::default();
+    }
+    let reason_code = issue
+        .map(transform_reason_for_usage_issue)
+        .unwrap_or(TransformReasonCode::UsageOverflow);
+    let mut collector = TransformDiagnosticCollector::default();
+    collector.record(TransformDiagnosticFact {
+        sequence: 0,
+        phase: TransformPhase::ResponseDecode,
+        semantic_unit: TransformSemanticUnit::Usage,
+        outcome: TransformOutcomeKind::ObservationDegraded,
+        action,
+        reason_code,
+        safe_summary: None,
+    });
+    collector.into_summary()
+}
+
+fn strict_usage_issue(data: &Value, protocol: UpstreamProtocol) -> Option<UsageIssueReason> {
+    if wire_usage_projection_overflows(data, protocol) {
+        return Some(UsageIssueReason::ArithmeticOverflow);
+    }
+    let observation = match protocol {
+        UpstreamProtocol::Openai => {
+            super::providers::openai::observe_openai_response_usage(data, true).ok()?
+        }
+        UpstreamProtocol::Responses => {
+            super::providers::responses::observe_responses_usage(data, true).ok()?
+        }
+        UpstreamProtocol::Gemini => {
+            super::providers::gemini::observe_gemini_usage(data, true).ok()?
+        }
+        UpstreamProtocol::Anthropic => {
+            let bytes = serde_json::to_vec(data).ok()?;
+            super::providers::anthropic::observe_anthropic_response_usage_bytes(&bytes, true)
+                .ok()?
+        }
+    }?;
+    [
+        UsageIssueReason::ArithmeticOverflow,
+        UsageIssueReason::ComponentConflict,
+        UsageIssueReason::MalformedValue,
+        UsageIssueReason::ExpectedFieldMissing,
+        UsageIssueReason::SnapshotRegression,
+        UsageIssueReason::TerminalUsageNotObserved,
+    ]
+    .into_iter()
+    .find(|reason| {
+        observation
+            .issues()
+            .iter()
+            .any(|issue| issue.reason == *reason)
+    })
+}
+
+fn wire_usage_projection_overflows(data: &Value, protocol: UpstreamProtocol) -> bool {
+    let exceeds_u32 = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_u64)
+            .is_some_and(|quantity| quantity > u64::from(u32::MAX))
+    };
+    match protocol {
+        UpstreamProtocol::Openai => data.get("usage").is_some_and(|usage| {
+            ["prompt_tokens", "completion_tokens", "total_tokens"]
+                .into_iter()
+                .any(|field| exceeds_u32(usage.get(field)))
+        }),
+        UpstreamProtocol::Responses => data.get("usage").is_some_and(|usage| {
+            ["input_tokens", "output_tokens", "total_tokens"]
+                .into_iter()
+                .any(|field| exceeds_u32(usage.get(field)))
+        }),
+        UpstreamProtocol::Anthropic => data.get("usage").is_some_and(|usage| {
+            let quantities = [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ]
+            .map(|field| usage.get(field).and_then(Value::as_u64));
+            quantities
+                .into_iter()
+                .flatten()
+                .try_fold(0_u64, u64::checked_add)
+                .is_none_or(|total| total > u64::from(u32::MAX))
+        }),
+        UpstreamProtocol::Gemini => data.get("usageMetadata").is_some_and(|usage| {
+            let fields = [
+                "promptTokenCount",
+                "candidatesTokenCount",
+                "cachedContentTokenCount",
+                "thoughtsTokenCount",
+                "toolUsePromptTokenCount",
+                "totalTokenCount",
+            ];
+            let component_total = [
+                "promptTokenCount",
+                "candidatesTokenCount",
+                "thoughtsTokenCount",
+                "toolUsePromptTokenCount",
+            ]
+            .into_iter()
+            .map(|field| usage.get(field).and_then(Value::as_u64).unwrap_or(0))
+            .try_fold(0_u64, u64::checked_add);
+            fields
+                .into_iter()
+                .any(|field| exceeds_u32(usage.get(field)))
+                || component_total.is_none_or(|total| total > u64::from(u32::MAX))
+        }),
+    }
+}
+
+const fn transform_reason_for_usage_issue(reason: UsageIssueReason) -> TransformReasonCode {
+    match reason {
+        UsageIssueReason::ArithmeticOverflow => TransformReasonCode::UsageOverflow,
+        UsageIssueReason::ComponentConflict => TransformReasonCode::UsageComponentConflict,
+        UsageIssueReason::ExpectedFieldMissing => TransformReasonCode::UpstreamUsageMissing,
+        UsageIssueReason::MalformedValue
+        | UsageIssueReason::SnapshotRegression
+        | UsageIssueReason::TerminalUsageNotObserved => TransformReasonCode::ObservationParseFailed,
     }
 }
 
@@ -431,20 +602,4 @@ pub(in crate::service::transform) fn observe_responses_usage(
             .and_then(|value| u32::try_from(value).ok()),
         ..Default::default()
     })
-}
-
-pub(in crate::service::transform) fn observe_anthropic_usage(
-    data: &Value,
-) -> Result<Option<super::unified::UnifiedUsage>, TransformReasonCode> {
-    let Some(usage) = data.get("usage") else {
-        return Ok(None);
-    };
-    if usage.is_null() {
-        return Ok(None);
-    }
-    let usage: super::providers::anthropic::AnthropicUsage = serde_json::from_value(usage.clone())
-        .map_err(|_| TransformReasonCode::SourceDecodeFailed)?;
-    super::providers::anthropic::anthropic_usage_to_unified(&usage)
-        .map(Some)
-        .ok_or(TransformReasonCode::UsageOverflow)
 }

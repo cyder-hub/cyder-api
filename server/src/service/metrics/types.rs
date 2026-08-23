@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::database::metrics::MetricUsageAggregate;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricsScopeType {
@@ -113,5 +115,5 @@ pub struct MetricsTimeseriesPoint {
     pub request_count: i64,
     pub success_count: i64,
     pub error_count: i64,
-    pub total_tokens: i64,
+    pub usage: MetricUsageAggregate,
 }

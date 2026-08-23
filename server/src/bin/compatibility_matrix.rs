@@ -8,12 +8,15 @@ use std::{
 };
 
 use cyder_api::{
-    schema::enum_def::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol},
+    schema::enum_def::{
+        DownstreamProtocol, RequestOperation, UpstreamProfileType, UpstreamProtocol,
+    },
     service::upstream_profile::upstream_runtime_profile,
+    usage::{UsageDetail, UsageMeter, UsageProducerProfile},
 };
 use serde::Deserialize;
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 const SOURCE_RELATIVE_PATH: &str = "docs/protocol-compatibility.yaml";
 const GENERATED_RELATIVE_PATH: &str = "docs/protocol-compatibility.md";
 
@@ -30,9 +33,54 @@ struct CompatibilityMatrix {
     upstream_source_profiles: Vec<UpstreamSourceProfileContract>,
     openai_wire_profiles: Vec<OpenAiWireProfileContract>,
     gemini_wire_contract: GeminiWireContract,
+    usage_fact_contract: UsageFactCompatibilityContract,
     routes: Vec<RouteContract>,
     generation_cells: Vec<GenerationCell>,
+    generation_usage_cells: Vec<GenerationUsageCell>,
     utilities: Vec<UtilityContract>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct UsageFactCompatibilityContract {
+    owner: String,
+    schema_version: u16,
+    evidence_schema_version: u16,
+    diagnostic_schema_version: u16,
+    storage: String,
+    fact_source: String,
+    lifecycle: UsageLifecycleContract,
+    fields: Vec<UsageFieldProducerContract>,
+    evidence: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct UsageLifecycleContract {
+    dispatch: String,
+    no_dispatch: String,
+    complete_response: String,
+    complete_http_error: String,
+    abnormal_eof: String,
+    client_cancel: String,
+    fact_projection_boundary: String,
+    evidence: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct UsageFieldProducerContract {
+    key: String,
+    kind: UsageFieldKind,
+    producers: Vec<UsageProducerProfile>,
+    evidence: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum UsageFieldKind {
+    RatingMeter,
+    NonAdditiveDetail,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -327,6 +375,54 @@ struct GenerationCell {
     advanced: AdvancedDimensions,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct GenerationUsageCell {
+    downstream: DownstreamProtocol,
+    upstream: UpstreamProtocol,
+    mode: GenerationMode,
+    producer_profile: UsageProducerProfile,
+    usage_fact: BaseStatus,
+    downstream_projection: UsageProjectionBehavior,
+    evidence: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+enum GenerationMode {
+    NonStream,
+    Stream,
+}
+
+impl GenerationMode {
+    const ALL: [Self; 2] = [Self::NonStream, Self::Stream];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::NonStream => "non_stream",
+            Self::Stream => "stream",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum UsageProjectionBehavior {
+    NativePreserved,
+    PresentExact,
+    OmittedInexact,
+}
+
+impl UsageProjectionBehavior {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::NativePreserved => "native_preserved",
+            Self::PresentExact => "present_exact",
+            Self::OmittedInexact => "omitted_inexact",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BaseDimensions {
@@ -438,7 +534,26 @@ struct UtilityContract {
     execution: UtilityExecution,
     allowed_upstreams: Vec<UpstreamProtocol>,
     incompatible_upstream_behavior: IncompatibleUpstreamBehavior,
+    usage_fact_behavior: UtilityUsageFactBehavior,
     verification: UtilityVerification,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum UtilityUsageFactBehavior {
+    AbsentNotDispatched,
+    DispatchedBillable,
+    DispatchedNotBillable,
+}
+
+impl UtilityUsageFactBehavior {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::AbsentNotDispatched => "absent_not_dispatched",
+            Self::DispatchedBillable => "dispatched_billable",
+            Self::DispatchedNotBillable => "dispatched_not_billable",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -587,8 +702,10 @@ fn validate_matrix(matrix: &CompatibilityMatrix) -> Result<(), String> {
     validate_upstream_source_profiles(&matrix.upstream_source_profiles)?;
     validate_openai_wire_profiles(&matrix.openai_wire_profiles, &evidence)?;
     validate_gemini_wire_contract(&matrix.gemini_wire_contract, &evidence)?;
+    validate_usage_fact_contract(&matrix.usage_fact_contract, &evidence)?;
     validate_routes(&matrix.routes)?;
     validate_generation_cells(&matrix.generation_cells, &evidence)?;
+    validate_generation_usage_cells(&matrix.generation_usage_cells, &evidence)?;
     validate_utilities(&matrix.utilities, &evidence)?;
     Ok(())
 }
@@ -973,7 +1090,7 @@ const REQUIRED_R318_EXECUTABLE_EVIDENCE: [(&str, &str); 38] = [
     ),
     (
         "r3-18-stream-eof",
-        "proxy::direct_execution_regression::anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage",
+        "proxy::direct_execution_regression::anthropic_stream_eof_emits_one_native_error_and_preserves_partial_usage",
     ),
     (
         "r3-18-non-stream-fail-closed",
@@ -1243,7 +1360,7 @@ const REQUIRED_R44_EXECUTABLE_EVIDENCE: [(&str, &str); 12] = [
     ),
     (
         "r4-4-envelope-transaction",
-        "database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-4-writer-runtime",
@@ -1304,7 +1421,7 @@ const REQUIRED_R45_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
     ),
     (
         "r4-5-envelope-artifact-transaction",
-        "database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-5-local-path-safety",
@@ -1377,7 +1494,7 @@ const REQUIRED_R46_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
     ),
     (
         "r4-6-envelope-artifact-transaction",
-        "database::request_record::tests::postgres_v5_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-6-plaintext-reservation",
@@ -1450,7 +1567,7 @@ const REQUIRED_R47_EXECUTABLE_EVIDENCE: [(&str, &str); 16] = [
     ),
     (
         "r4-7-envelope-artifact-transaction",
-        "database::request_record::tests::postgres_v6_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-7-incremental-single-member",
@@ -2282,6 +2399,290 @@ fn endpoint(path: &str, method: &str, kind: EndpointKind) -> RouteEndpoint {
     }
 }
 
+const REQUIRED_R72_EVIDENCE: [(&str, &str); 19] = [
+    (
+        "r7-2-usage-domain-registry",
+        "usage::fact::tests::registry_is_closed_stable_and_separates_rating_from_details",
+    ),
+    (
+        "r7-2-openai-usage-producer",
+        "service::transform::providers::openai::usage::tests::exact_usage_maps_mutually_exclusive_tokens_and_explicit_details",
+    ),
+    (
+        "r7-2-responses-usage-producer",
+        "service::transform::providers::responses::usage::tests::exact_top_level_and_nested_terminal_usage_map_without_double_counting",
+    ),
+    (
+        "r7-2-anthropic-usage-producer",
+        "service::transform::providers::anthropic::usage::tests::non_stream_preserves_four_mutually_exclusive_components_and_zero",
+    ),
+    (
+        "r7-2-gemini-usage-producer",
+        "service::transform::providers::gemini::usage::tests::strict_usage_maps_official_equation_and_complete_modality_details",
+    ),
+    (
+        "r7-2-generation-usage-32-cells",
+        "proxy::direct_execution_regression::generation_usage_fact_and_downstream_projection_matrix_covers_32_cells",
+    ),
+    (
+        "r7-2-http-error-usage",
+        "proxy::direct_execution_regression::anthropic_complete_http_error_body_retains_final_usage_for_all_downstreams",
+    ),
+    (
+        "r7-2-stream-eof-usage",
+        "proxy::direct_execution_regression::responses_stream_eof_without_terminal_fails_closed_for_all_downstreams",
+    ),
+    (
+        "r7-2-client-cancel-usage",
+        "proxy::direct_execution_regression::responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams",
+    ),
+    (
+        "r7-2-models-no-fact",
+        "proxy::direct_execution_regression::request_record_models_list_routes_persist_one_targetless_success_for_every_alias",
+    ),
+    (
+        "r7-2-embedding-usage",
+        "proxy::direct_execution_regression::embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_response",
+    ),
+    (
+        "r7-2-rerank-usage",
+        "proxy::direct_execution_regression::compatible_rerank_is_a_single_call_transparent_transport_without_private_usage_parsing",
+    ),
+    (
+        "r7-2-count-tokens-usage",
+        "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage",
+    ),
+    (
+        "r7-2-evidence-v9",
+        "service::request_evidence::envelope::tests::canonical_v9_usage_fact_presence_quantity_source_and_status_are_digest_sensitive",
+    ),
+    (
+        "r7-2-diagnostic-v3",
+        "service::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping",
+    ),
+    (
+        "r7-2-manager-usage-contract",
+        "controller::request_record::tests::http_usage_fact_contract_and_known_lower_bound_filter_are_exact",
+    ),
+    (
+        "r7-2-manager-openapi",
+        "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts",
+    ),
+    (
+        "r7-2-sqlite-migration",
+        "server/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows",
+    ),
+    (
+        "r7-2-postgres-migration",
+        "server/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows",
+    ),
+];
+
+fn validate_usage_fact_contract(
+    contract: &UsageFactCompatibilityContract,
+    evidence: &HashMap<&str, &Evidence>,
+) -> Result<(), String> {
+    for (id, reference) in REQUIRED_R72_EVIDENCE {
+        let item = evidence
+            .get(id)
+            .ok_or_else(|| format!("R7.2 requires executable evidence '{id}'"))?;
+        if item.kind != EvidenceKind::Test || item.reference != reference {
+            return Err(format!(
+                "R7.2 evidence '{id}' must reference stable automated test '{reference}'"
+            ));
+        }
+    }
+
+    let required_contract_evidence = [
+        "r7-2-usage-domain-registry",
+        "r7-2-generation-usage-32-cells",
+        "r7-2-evidence-v9",
+        "r7-2-diagnostic-v3",
+        "r7-2-manager-usage-contract",
+        "r7-2-manager-openapi",
+        "r7-2-sqlite-migration",
+        "r7-2-postgres-migration",
+    ];
+    let required_lifecycle_evidence = [
+        "r7-2-generation-usage-32-cells",
+        "r7-2-http-error-usage",
+        "r7-2-stream-eof-usage",
+        "r7-2-client-cancel-usage",
+        "r7-2-models-no-fact",
+    ];
+    if contract.owner != "R7.2"
+        || contract.schema_version != 1
+        || contract.evidence_schema_version != 9
+        || contract.diagnostic_schema_version != 3
+        || contract.storage != "request_record_shared_primary_key_wide_row"
+        || contract.fact_source != "upstream_wire_observation_only"
+        || contract
+            .evidence
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            != required_contract_evidence
+        || contract.lifecycle.dispatch != "exactly_one_fact_per_supported_upstream_dispatch"
+        || contract.lifecycle.no_dispatch != "no_fact"
+        || contract.lifecycle.complete_response != "final_last_trustworthy_observation"
+        || contract.lifecycle.complete_http_error != "final_last_trustworthy_observation"
+        || contract.lifecycle.abnormal_eof != "non_final_last_trustworthy_observation"
+        || contract.lifecycle.client_cancel != "non_final_last_trustworthy_observation"
+        || contract.lifecycle.fact_projection_boundary
+            != "fact_from_upstream_wire_projection_is_separate"
+        || contract
+            .lifecycle
+            .evidence
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            != required_lifecycle_evidence
+    {
+        return Err(
+            "usage_fact_contract must pin the R7.2 V1/V9/V3 upstream-wire and lifecycle boundary"
+                .to_string(),
+        );
+    }
+
+    let expected_len = UsageMeter::ALL.len() + UsageDetail::ALL.len();
+    if contract.fields.len() != expected_len {
+        return Err(format!(
+            "usage_fact_contract fields must contain exact 7+3 registry entries, found {}",
+            contract.fields.len()
+        ));
+    }
+    let mut seen = HashSet::new();
+    for (index, field) in contract.fields.iter().enumerate() {
+        if !seen.insert(field.key.as_str()) {
+            return Err(format!("duplicate UsageFact field '{}'", field.key));
+        }
+        let (expected_key, expected_kind, expected_producers) = if index < UsageMeter::ALL.len() {
+            let meter = UsageMeter::ALL[index];
+            (
+                meter.as_str(),
+                UsageFieldKind::RatingMeter,
+                UsageProducerProfile::ALL
+                    .into_iter()
+                    .filter(|profile| profile.is_meter_applicable(meter))
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            let detail = UsageDetail::ALL[index - UsageMeter::ALL.len()];
+            (
+                detail.as_str(),
+                UsageFieldKind::NonAdditiveDetail,
+                UsageProducerProfile::ALL
+                    .into_iter()
+                    .filter(|profile| profile.is_detail_applicable(detail))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        if field.key != expected_key
+            || field.kind != expected_kind
+            || field.producers != expected_producers
+            || field.evidence.is_empty()
+        {
+            return Err(format!(
+                "UsageFact field '{}' must match its closed registry kind, applicability, and evidence",
+                field.key
+            ));
+        }
+        for id in &field.evidence {
+            let item = evidence.get(id.as_str()).ok_or_else(|| {
+                format!("UsageFact field '{}' requires evidence '{id}'", field.key)
+            })?;
+            if item.kind != EvidenceKind::Test {
+                return Err(format!(
+                    "UsageFact field '{}' evidence '{id}' must be an automated test",
+                    field.key
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn generation_usage_projection_behavior(
+    downstream: DownstreamProtocol,
+    upstream: UpstreamProtocol,
+) -> UsageProjectionBehavior {
+    if matches!(
+        (downstream, upstream),
+        (DownstreamProtocol::Openai, UpstreamProtocol::Openai)
+            | (DownstreamProtocol::Responses, UpstreamProtocol::Responses)
+            | (DownstreamProtocol::Anthropic, UpstreamProtocol::Anthropic)
+            | (DownstreamProtocol::Gemini, UpstreamProtocol::Gemini)
+    ) {
+        return UsageProjectionBehavior::NativePreserved;
+    }
+    match (downstream, upstream) {
+        (DownstreamProtocol::Openai | DownstreamProtocol::Responses, _) => {
+            UsageProjectionBehavior::PresentExact
+        }
+        (DownstreamProtocol::Gemini, UpstreamProtocol::Responses) => {
+            UsageProjectionBehavior::PresentExact
+        }
+        _ => UsageProjectionBehavior::OmittedInexact,
+    }
+}
+
+fn validate_generation_usage_cells(
+    cells: &[GenerationUsageCell],
+    evidence: &HashMap<&str, &Evidence>,
+) -> Result<(), String> {
+    let expected_count =
+        DownstreamProtocol::ALL.len() * UpstreamProtocol::ALL.len() * GenerationMode::ALL.len();
+    if cells.len() != expected_count {
+        return Err(format!(
+            "generation_usage_cells must contain exactly 4x4x2={expected_count} entries, found {}",
+            cells.len()
+        ));
+    }
+    let mut seen = HashSet::new();
+    for cell in cells {
+        if !seen.insert((cell.downstream, cell.upstream, cell.mode)) {
+            return Err(format!(
+                "duplicate generation usage cell {:?}->{:?} {:?}",
+                cell.downstream, cell.upstream, cell.mode
+            ));
+        }
+        let expected_profile =
+            UsageProducerProfile::for_request(cell.upstream, RequestOperation::Generation)
+                .expect("all four upstream generation wires have a Usage profile");
+        if cell.producer_profile != expected_profile
+            || cell.usage_fact != BaseStatus::Verified
+            || cell.downstream_projection
+                != generation_usage_projection_behavior(cell.downstream, cell.upstream)
+            || cell.evidence != ["r7-2-generation-usage-32-cells"]
+        {
+            return Err(format!(
+                "generation usage cell {:?}->{:?} {:?} must pin its profile, verified Fact, projection behavior, and 32-cell evidence",
+                cell.downstream, cell.upstream, cell.mode
+            ));
+        }
+        validate_assessment_evidence(
+            "R7.2 generation UsageFact cell",
+            true,
+            &cell.evidence,
+            None,
+            None,
+            evidence,
+        )?;
+    }
+    for downstream in DownstreamProtocol::ALL {
+        for upstream in UpstreamProtocol::ALL {
+            for mode in GenerationMode::ALL {
+                if !seen.contains(&(downstream, upstream, mode)) {
+                    return Err(format!(
+                        "missing generation usage cell {downstream:?}->{upstream:?} {mode:?}"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_generation_cells(
     cells: &[GenerationCell],
     evidence: &HashMap<&str, &Evidence>,
@@ -2941,6 +3342,24 @@ fn validate_utilities(
             },
             evidence,
         )?;
+        let required_usage_evidence = match utility.name.as_str() {
+            "models" => "r7-2-models-no-fact",
+            "embeddings" => "r7-2-embedding-usage",
+            "rerank" => "r7-2-rerank-usage",
+            "countTokens" => "r7-2-count-tokens-usage",
+            _ => unreachable!("utility shapes are closed"),
+        };
+        if !utility
+            .verification
+            .evidence
+            .iter()
+            .any(|id| id == required_usage_evidence)
+        {
+            return Err(format!(
+                "utility '{}' must pin its R7.2 UsageFact evidence '{required_usage_evidence}'",
+                utility.name
+            ));
+        }
         if utility.name == "countTokens"
             && utility
                 .verification
@@ -2952,6 +3371,7 @@ fn validate_utilities(
                     "r3-19-count-tokens",
                     "r3-19-count-tokens-reject",
                     "r3-19-route-boundary",
+                    "r7-2-count-tokens-usage",
                 ]
         {
             return Err(
@@ -2973,6 +3393,7 @@ struct UtilityShape {
     execution: UtilityExecution,
     allowed_upstreams: Vec<UpstreamProtocol>,
     incompatible_upstream_behavior: IncompatibleUpstreamBehavior,
+    usage_fact_behavior: UtilityUsageFactBehavior,
     verification_status: UtilityVerificationStatus,
 }
 
@@ -2987,6 +3408,7 @@ impl From<&UtilityContract> for UtilityShape {
             execution: value.execution,
             allowed_upstreams: value.allowed_upstreams.clone(),
             incompatible_upstream_behavior: value.incompatible_upstream_behavior,
+            usage_fact_behavior: value.usage_fact_behavior,
             verification_status: value.verification.status,
         }
     }
@@ -3003,6 +3425,7 @@ fn expected_utility_shapes() -> Vec<UtilityShape> {
             execution: UtilityExecution::Local,
             allowed_upstreams: vec![],
             incompatible_upstream_behavior: IncompatibleUpstreamBehavior::NotApplicable,
+            usage_fact_behavior: UtilityUsageFactBehavior::AbsentNotDispatched,
             verification_status: UtilityVerificationStatus::Verified,
         },
         UtilityShape {
@@ -3018,6 +3441,7 @@ fn expected_utility_shapes() -> Vec<UtilityShape> {
             execution: UtilityExecution::Upstream,
             allowed_upstreams: vec![UpstreamProtocol::Openai],
             incompatible_upstream_behavior: IncompatibleUpstreamBehavior::PreSendReject,
+            usage_fact_behavior: UtilityUsageFactBehavior::DispatchedBillable,
             verification_status: UtilityVerificationStatus::Verified,
         },
         UtilityShape {
@@ -3033,6 +3457,7 @@ fn expected_utility_shapes() -> Vec<UtilityShape> {
             execution: UtilityExecution::Upstream,
             allowed_upstreams: vec![UpstreamProtocol::Openai],
             incompatible_upstream_behavior: IncompatibleUpstreamBehavior::PreSendReject,
+            usage_fact_behavior: UtilityUsageFactBehavior::DispatchedBillable,
             verification_status: UtilityVerificationStatus::Verified,
         },
         UtilityShape {
@@ -3048,6 +3473,7 @@ fn expected_utility_shapes() -> Vec<UtilityShape> {
             execution: UtilityExecution::Upstream,
             allowed_upstreams: vec![UpstreamProtocol::Gemini],
             incompatible_upstream_behavior: IncompatibleUpstreamBehavior::PreSendReject,
+            usage_fact_behavior: UtilityUsageFactBehavior::DispatchedNotBillable,
             verification_status: UtilityVerificationStatus::Verified,
         },
     ]
@@ -3410,6 +3836,64 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     )
     .unwrap();
 
+    let usage_contract = &matrix.usage_fact_contract;
+    writeln!(output, "\n## UsageFact contract\n").unwrap();
+    writeln!(
+        output,
+        "- Owner `{}`; UsageFact schema v{}; Evidence V{}; Diagnostic V{}.",
+        usage_contract.owner,
+        usage_contract.schema_version,
+        usage_contract.evidence_schema_version,
+        usage_contract.diagnostic_schema_version,
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "- Storage `{}`; fact source `{}`; downstream usage projection is a separate compatibility surface.",
+        usage_contract.storage, usage_contract.fact_source,
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "- Lifecycle: dispatch `{}`; no dispatch `{}`; complete response `{}`; complete HTTP error `{}`; abnormal EOF `{}`; client cancel `{}`.",
+        usage_contract.lifecycle.dispatch,
+        usage_contract.lifecycle.no_dispatch,
+        usage_contract.lifecycle.complete_response,
+        usage_contract.lifecycle.complete_http_error,
+        usage_contract.lifecycle.abnormal_eof,
+        usage_contract.lifecycle.client_cancel,
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "- Lifecycle evidence: {}.",
+        usage_contract.lifecycle.evidence.join(", ")
+    )
+    .unwrap();
+    writeln!(output, "\n### Closed Usage registry\n").unwrap();
+    writeln!(
+        output,
+        "| Field | Kind | Applicable producer profiles | Evidence |\n| --- | --- | --- | --- |"
+    )
+    .unwrap();
+    for field in &usage_contract.fields {
+        writeln!(
+            output,
+            "| `{}` | `{}` | {} | {} |",
+            field.key,
+            usage_field_kind_label(field.kind),
+            join_usage_profiles(&field.producers),
+            field.evidence.join(", "),
+        )
+        .unwrap();
+    }
+    writeln!(
+        output,
+        "\nContract evidence: {}.",
+        usage_contract.evidence.join(", ")
+    )
+    .unwrap();
+
     writeln!(output, "\n## Public downstream routes\n").unwrap();
     writeln!(
         output,
@@ -3474,6 +3958,28 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
         .unwrap();
     }
 
+    writeln!(output, "\n## Generation UsageFact matrix\n").unwrap();
+    writeln!(
+        output,
+        "| Downstream | Upstream | Mode | Producer profile | UsageFact | Downstream usage projection | Evidence |"
+    )
+    .unwrap();
+    writeln!(output, "| --- | --- | --- | --- | --- | --- | --- |").unwrap();
+    for cell in &matrix.generation_usage_cells {
+        writeln!(
+            output,
+            "| {} | {} | `{}` | `{}` | {} | `{}` | {} |",
+            downstream_label(cell.downstream),
+            upstream_label(cell.upstream),
+            cell.mode.label(),
+            cell.producer_profile,
+            cell.usage_fact.label(),
+            cell.downstream_projection.label(),
+            cell.evidence.join(", "),
+        )
+        .unwrap();
+    }
+
     writeln!(output, "\n## Generation advanced dimensions\n").unwrap();
     writeln!(
         output,
@@ -3512,18 +4018,18 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     writeln!(output, "\n## Utility contracts\n").unwrap();
     writeln!(
         output,
-        "| Utility | Route suffix | Method | Exposed on | Not exposed on | Execution | Allowed upstreams | Incompatible upstream | Verification | Owner | Evidence |"
+        "| Utility | Route suffix | Method | Exposed on | Not exposed on | Execution | Allowed upstreams | Incompatible upstream | UsageFact | Verification | Owner | Evidence |"
     )
     .unwrap();
     writeln!(
         output,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     )
     .unwrap();
     for utility in &matrix.utilities {
         writeln!(
             output,
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | `{}` | {} | {} | {} |",
             utility.name,
             utility.route_suffix,
             utility.method,
@@ -3532,6 +4038,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
             utility_execution_label(utility.execution),
             join_upstream(&utility.allowed_upstreams),
             incompatible_behavior_label(utility.incompatible_upstream_behavior),
+            utility.usage_fact_behavior.label(),
             utility.verification.status.label(),
             utility.verification.owner.as_deref().unwrap_or("—"),
             utility.verification.evidence.join(", ")
@@ -3563,6 +4070,16 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     writeln!(
         output,
         "- Advanced: `full`, `controlled_loss`, `explicit_reject`, `not_verified`."
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "- Usage projection: `native_preserved` retains same-wire syntax, `present_exact` emits only exactly representable cross-wire fields, and `omitted_inexact` deliberately emits no usage object."
+    )
+    .unwrap();
+    writeln!(
+        output,
+        "- UsageFact is upstream-wire evidence and is never reconstructed from a downstream projection."
     )
     .unwrap();
     writeln!(
@@ -3602,6 +4119,24 @@ fn join_upstream(values: &[UpstreamProtocol]) -> String {
         .map(|value| upstream_label(*value))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn join_usage_profiles(values: &[UsageProducerProfile]) -> String {
+    if values.is_empty() {
+        return "—".to_string();
+    }
+    values
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+const fn usage_field_kind_label(value: UsageFieldKind) -> &'static str {
+    match value {
+        UsageFieldKind::RatingMeter => "rating_meter",
+        UsageFieldKind::NonAdditiveDetail => "non_additive_detail",
+    }
 }
 
 const fn downstream_label(value: DownstreamProtocol) -> &'static str {
@@ -3863,6 +4398,61 @@ mod tests {
         let mut matrix = canonical_matrix();
         matrix.generation_cells.pop();
         assert!(validate_matrix(&matrix).unwrap_err().contains("4x4=16"));
+    }
+
+    #[test]
+    fn r72_usage_contract_registry_and_32_cells_are_closed() {
+        let matrix = canonical_matrix();
+        assert_eq!(matrix.usage_fact_contract.fields.len(), 10);
+        assert_eq!(matrix.generation_usage_cells.len(), 32);
+        assert_eq!(matrix.usage_fact_contract.schema_version, 1);
+        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 9);
+        assert_eq!(matrix.usage_fact_contract.diagnostic_schema_version, 3);
+
+        let mut matrix = canonical_matrix();
+        matrix.usage_fact_contract.fields[0].key = "token.custom".to_string();
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("closed registry")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix.generation_usage_cells.pop();
+        assert!(validate_matrix(&matrix).unwrap_err().contains("4x4x2=32"));
+
+        let mut matrix = canonical_matrix();
+        matrix.generation_usage_cells[0].downstream_projection =
+            UsageProjectionBehavior::OmittedInexact;
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("projection behavior")
+        );
+
+        let mut matrix = canonical_matrix();
+        matrix.utilities[3].usage_fact_behavior = UtilityUsageFactBehavior::DispatchedBillable;
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("runtime utility contract")
+        );
+    }
+
+    #[test]
+    fn r72_executable_evidence_reference_drift_is_rejected() {
+        let mut matrix = canonical_matrix();
+        matrix
+            .evidence
+            .iter_mut()
+            .find(|item| item.id == "r7-2-generation-usage-32-cells")
+            .expect("R7.2 generation usage evidence")
+            .reference = "wrong-test".to_string();
+        assert!(
+            validate_matrix(&matrix)
+                .unwrap_err()
+                .contains("must reference stable automated test")
+        );
     }
 
     #[test]
@@ -4328,7 +4918,7 @@ mod tests {
         );
 
         let mut matrix = canonical_matrix();
-        matrix.utilities[3].verification.evidence.pop();
+        matrix.utilities[3].verification.evidence.remove(0);
         assert!(
             validate_matrix(&matrix)
                 .unwrap_err()
@@ -4408,11 +4998,11 @@ mod tests {
     }
 
     #[test]
-    fn schema_v4_and_provider_profile_fields_are_not_accepted() {
-        let v5 = CANONICAL_SOURCE.replacen("schema_version: 6", "schema_version: 5", 1);
-        let matrix = serde_yaml::from_str::<CompatibilityMatrix>(&v5)
+    fn schema_v6_and_provider_profile_fields_are_not_accepted() {
+        let v6 = CANONICAL_SOURCE.replacen("schema_version: 7", "schema_version: 6", 1);
+        let matrix = serde_yaml::from_str::<CompatibilityMatrix>(&v6)
             .expect("schema number should parse before validation");
-        assert!(validate_matrix(&matrix).unwrap_err().contains("must be 6"));
+        assert!(validate_matrix(&matrix).unwrap_err().contains("must be 7"));
 
         let legacy = CANONICAL_SOURCE
             .replacen("upstream_source_profiles:", "provider_profiles:", 1)

@@ -2,15 +2,12 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use chrono::Utc;
-use tokio::sync::{Mutex as TokioMutex, oneshot};
+use tokio::sync::Mutex as TokioMutex;
 
 use crate::{
     proxy::{
         ProxyError, ProxyErrorCode,
-        logging::{
-            RequestEvidenceContext, RequestEvidenceStatus, record_request_completion,
-            request_evidence_usage_summary,
-        },
+        logging::{RequestEvidenceContext, RequestEvidenceStatus},
         request_context::ProxyRequestContext,
         runtime::route_resolver::{ExecutionTarget, SourceSelectionReason},
     },
@@ -25,8 +22,6 @@ use crate::{
             normalize_url,
         },
     },
-    utils::usage::UsageInfo,
-    utils::usage::UsageNormalization,
 };
 
 pub(in crate::proxy) struct RequestEvidenceContextInput<'a> {
@@ -45,8 +40,6 @@ pub(in crate::proxy) fn new_request_evidence_context(
 ) -> RequestEvidenceContext {
     let mut context = RequestEvidenceContext::new(
         input.api_key,
-        &input.target.model,
-        &input.target.upstream_source,
         None,
         input.requested_model_name,
         input.request_context,
@@ -130,48 +123,18 @@ fn truncate(value: &str, max_chars: usize) -> String {
 }
 
 pub(in crate::proxy) async fn record_completion(
-    app_state: &Arc<AppState>,
+    _app_state: &Arc<AppState>,
     evidence_context: RequestEvidenceContext,
 ) -> bool {
-    record_completion_once(app_state, evidence_context).await
+    record_completion_once(evidence_context).await
 }
 
-async fn record_completion_once(
-    app_state: &Arc<AppState>,
-    evidence_context: RequestEvidenceContext,
-) -> bool {
-    let governance_app_state = Arc::clone(app_state);
-    let governance_context = evidence_context.clone();
-    let mut governance_completion = None;
-    let evidence_finish = finish_request_evidence_from_context(&evidence_context, || {
-        governance_completion = Some(spawn_request_completion(
-            governance_app_state,
-            governance_context,
-        ));
-    })
-    .await;
+async fn record_completion_once(evidence_context: RequestEvidenceContext) -> bool {
+    let evidence_finish = finish_request_evidence_from_context(&evidence_context, || {}).await;
     if evidence_finish == RequestEvidenceFinish::AlreadyTerminal {
         return false;
     }
-    if let Some(governance_completion) = governance_completion {
-        let _ = governance_completion.await;
-    }
     true
-}
-
-fn spawn_request_completion(
-    app_state: Arc<AppState>,
-    evidence_context: RequestEvidenceContext,
-) -> oneshot::Receiver<()> {
-    let (completed, completion) = oneshot::channel();
-    app_state.infra.spawn_request_cleanup({
-        let app_state = Arc::clone(&app_state);
-        async move {
-            record_request_completion(&app_state, evidence_context).await;
-            let _ = completed.send(());
-        }
-    });
-    completion
 }
 
 fn request_error_facts(proxy_error: &ProxyError) -> ErrorFacts {
@@ -278,9 +241,6 @@ async fn finish_request_evidence_from_context(
 
     match context.overall_status {
         RequestEvidenceStatus::Success => {
-            context
-                .evidence
-                .record_usage_summary(request_evidence_usage_summary(context));
             let visibility = if context.is_stream
                 && context
                     .transport_timing
@@ -361,14 +321,10 @@ pub(in crate::proxy) fn finalize_non_streaming_evidence_context(
     status_code: StatusCode,
     completed_at: i64,
     overall_status: RequestEvidenceStatus,
-    usage: Option<UsageInfo>,
-    usage_normalization: Option<UsageNormalization>,
 ) {
     context.request_url = Some(url.to_string());
     context.llm_status = Some(status_code);
     context.completed_at = Some(completed_at);
-    context.usage = usage;
-    context.usage_normalization = usage_normalization;
     context.overall_status = overall_status;
 }
 
@@ -383,19 +339,14 @@ pub(in crate::proxy) fn finalize_streaming_evidence_context(
     context.request_url = Some(url.to_string());
     context.llm_status = Some(status_code);
     context.completed_at = Some(completed_at);
-    let succeeded = overall_status == RequestEvidenceStatus::Success;
     context.overall_status = overall_status;
-    if !succeeded {
-        context.usage = None;
-        context.usage_normalization = None;
-    }
     if let Some(error) = final_error {
         apply_final_error_fact(context, error);
     }
 }
 
 pub(in crate::proxy) async fn finalize_cancelled_evidence_context(
-    app_state: &Arc<AppState>,
+    _app_state: &Arc<AppState>,
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: Option<StatusCode>,
@@ -406,8 +357,6 @@ pub(in crate::proxy) async fn finalize_cancelled_evidence_context(
     context.llm_status = status_code;
     context.completed_at = Some(Utc::now().timestamp_millis());
     context.overall_status = RequestEvidenceStatus::Cancelled;
-    context.usage = None;
-    context.usage_normalization = None;
     apply_final_error_fact(&mut context, proxy_error);
     crate::logging::log_proxy_error_event(
         "proxy.stream_terminal_error",
@@ -415,7 +364,7 @@ pub(in crate::proxy) async fn finalize_cancelled_evidence_context(
         Some(context.id),
         proxy_error,
     );
-    record_completion_once(app_state, context.clone()).await
+    record_completion_once(context.clone()).await
 }
 
 #[cfg(test)]
@@ -441,6 +390,7 @@ mod tests {
                 ApiKeySnapshot, EvidenceWriter, RequestEvidenceStart, normalize_url,
             },
         },
+        usage::{UsageDetail, UsageEvidenceSource, UsageMeter, UsageProducerProfile},
     };
 
     const API_KEY_ID: i64 = 42;
@@ -502,7 +452,7 @@ mod tests {
         writer: &EvidenceWriter,
         predicate: impl Fn(&crate::service::request_evidence::EvidenceWriterSnapshot) -> bool,
     ) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 if predicate(&writer.snapshot()) {
                     return;
@@ -510,12 +460,16 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         })
-        .await
-        .expect("writer snapshot condition should become true");
+        .await;
+        assert!(
+            result.is_ok(),
+            "writer snapshot condition should become true: {:?}",
+            writer.snapshot()
+        );
     }
 
     #[tokio::test]
-    async fn cancellation_during_evidence_admission_still_records_token_and_cost_governance() {
+    async fn cancellation_during_evidence_admission_still_records_token_governance() {
         let database = TestDatabase::new_sqlite(
             "log-writer-governance-cancellation.sqlite",
             1,
@@ -527,10 +481,22 @@ mod tests {
             },
         )
         .await;
+        database
+            .execute_sqlite_batch(
+                "INSERT INTO api_key (
+                    id, api_key_hash, key_prefix, key_last4, name,
+                    default_action, is_enabled, created_at, updated_at
+                 ) VALUES (
+                    42, 'governance-cancellation-hash', 'cyde', 'last',
+                    'governance test key', 'ALLOW', TRUE, 1, 1
+                 );",
+            )
+            .await
+            .expect("governed API key fixture should seed");
         let initial_state = create_test_app_state(database.clone()).await;
         initial_state.evidence_writer.close_and_drain().await;
 
-        let writer = Arc::new(EvidenceWriter::with_config(
+        let writer = Arc::new(EvidenceWriter::with_config_and_sink(
             database.runtime(),
             EvidenceWriterConfig {
                 queue_capacity: 1,
@@ -539,6 +505,7 @@ mod tests {
                 max_buffered_bytes: 1024 * 1024,
                 ..EvidenceWriterConfig::default()
             },
+            initial_state.test_persisted_sink.clone(),
         ));
         let mut owned_state = (*initial_state).clone();
         owned_state.evidence_writer = Arc::clone(&writer);
@@ -673,23 +640,53 @@ mod tests {
             normalize_url("https://example.com/v1/chat/completions"),
         ));
         assert!(evidence.record_upstream_status(200));
-        let normalization = UsageNormalization {
-            total_input_tokens: 10,
-            input_text_tokens: 10,
-            ..UsageNormalization::default()
-        };
+        assert!(evidence.record_timing(RequestEvidenceTimingFacts {
+            upstream_request_sent_after_ms: Some(0),
+            ..RequestEvidenceTimingFacts::default()
+        }));
+        assert_eq!(
+            evidence.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),
+            Ok(true)
+        );
+        assert_eq!(
+            evidence.observe_usage_meter(
+                UsageMeter::TokenUncachedInput,
+                10,
+                UsageEvidenceSource::ProviderReported,
+            ),
+            Ok(true)
+        );
+        for meter in [UsageMeter::TokenCacheRead, UsageMeter::TokenOutput] {
+            assert_eq!(
+                evidence.observe_usage_meter(meter, 0, UsageEvidenceSource::ProviderReported),
+                Ok(true)
+            );
+        }
+        assert_eq!(
+            evidence.observe_usage_meter(
+                UsageMeter::ImageOutputCount,
+                0,
+                UsageEvidenceSource::DerivedExact,
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            evidence.observe_usage_detail(
+                UsageDetail::ReasoningOutputTokens,
+                0,
+                UsageEvidenceSource::ProviderReported,
+            ),
+            Ok(true)
+        );
+        assert!(
+            evidence.record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded)
+        );
         finalize_non_streaming_evidence_context(
             &mut evidence_context,
             "https://example.com/v1/chat/completions",
             StatusCode::OK,
             Utc::now().timestamp_millis(),
             RequestEvidenceStatus::Success,
-            Some(UsageInfo {
-                input_tokens: 10,
-                total_tokens: 10,
-                ..UsageInfo::default()
-            }),
-            Some(normalization),
         );
         assert!(evidence.record_actual_response(
             crate::schema::enum_def::ActualResponseMode::NonStreaming,
@@ -715,19 +712,19 @@ mod tests {
             .drain_request_cleanup_tasks(Duration::from_secs(5))
             .await;
 
-        let governance = app_state
-            .api_key_governance
-            .get_api_key_governance_snapshot(API_KEY_ID)
-            .await
-            .expect("governance snapshot should load");
-        assert_eq!(governance.daily_token_count, 10);
-        assert_eq!(governance.monthly_token_count, 10);
-
         let report = writer.close_and_drain().await;
         assert_eq!(
             report.inserted, 3,
             "supervised finalization must survive cancellation of the response owner"
         );
         assert_eq!(report.gaps, 0);
+
+        let governance = app_state
+            .api_key_governance
+            .get_api_key_governance_snapshot(API_KEY_ID)
+            .await
+            .expect("governance snapshot should load");
+        assert_eq!(governance.daily_known_token_lower_bound, 10);
+        assert_eq!(governance.monthly_known_token_lower_bound, 10);
     }
 }

@@ -8,9 +8,10 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::service::artifact::ArtifactCaptureHandle;
+use crate::usage::UsageFact;
 
 use super::{
-    DiagnosticEventV2, EvidenceAdmissionResult, EvidenceEnvelopeV8,
+    DiagnosticEventV3, EvidenceAdmissionResult, EvidenceEnvelopeV9,
     EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission,
     EvidenceWriter, RequestEvidenceFinish, RequestRecord, RequestRecordId,
 };
@@ -18,7 +19,8 @@ use super::{
 pub(crate) struct FrozenRequestEvidence {
     pub(crate) request_id: RequestRecordId,
     pub(crate) request_record: RequestRecord,
-    pub(crate) diagnostic_events: Vec<DiagnosticEventV2>,
+    pub(crate) usage_fact: Option<UsageFact>,
+    pub(crate) diagnostic_events: Vec<DiagnosticEventV3>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
 }
 
@@ -38,9 +40,10 @@ impl FrozenRequestEvidence {
         }
 
         let sequence = writer.allocate_submission_sequence();
-        let envelope = match EvidenceEnvelopeV8::try_new(
+        let envelope = match EvidenceEnvelopeV9::try_new_with_usage_fact(
             self.request_id.clone(),
             self.request_record,
+            self.usage_fact,
             self.diagnostic_events,
             artifact_initial_manifests,
         ) {

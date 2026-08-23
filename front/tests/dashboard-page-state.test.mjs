@@ -7,6 +7,7 @@ import {
   useDashboardData,
 } from "../src/pages/dashboard/composables/useDashboardData.ts";
 import { useDashboardOperations } from "../src/pages/dashboard/composables/useDashboardOperations.ts";
+import { buildEmptyUsageAggregate } from "../src/services/types/usage.ts";
 
 function createApiMock(overrides = {}) {
   return {
@@ -55,6 +56,7 @@ function buildOperationsSection(overrides = {}) {
         request_count: 10,
         success_count: 8,
         error_count: 2,
+        usage: buildEmptyUsageAggregate(),
         success_rate: 0.8,
         avg_total_latency_ms: 1200,
       },
@@ -67,7 +69,14 @@ function buildOperationsSection(overrides = {}) {
         model_name: "gpt-test",
         real_model_name: null,
         request_count: 10,
-        total_tokens: 3000,
+        usage: {
+          ...buildEmptyUsageAggregate(),
+          token_uncached_input: { known_sum: 1000, known_count: 10 },
+          token_output: { known_sum: 2000, known_count: 10 },
+          usage_fact_count: 10,
+          known_input_token_lower_bound: 1000,
+          known_token_lower_bound: 3000,
+        },
       },
     ],
   };

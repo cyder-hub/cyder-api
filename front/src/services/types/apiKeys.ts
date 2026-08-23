@@ -60,9 +60,11 @@ export interface ApiKeyRuntimeSnapshot {
   current_minute_request_count: number;
   day_bucket: number | null;
   daily_request_count: number;
-  daily_token_count: number;
+  daily_known_token_lower_bound: number;
+  daily_token_usage_gap_count: number;
   month_bucket: number | null;
-  monthly_token_count: number;
+  monthly_known_token_lower_bound: number;
+  monthly_token_usage_gap_count: number;
 }
 
 export interface ApiKeyAclRulePayload {

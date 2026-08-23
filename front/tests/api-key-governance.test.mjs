@@ -92,3 +92,37 @@ test("runtime rejection view reports the first active governance limit", () => {
     "disabled",
   );
 });
+
+test("token governance uses known lower bounds while preserving visible gap counts", () => {
+  const runtime = {
+    ...emptyRuntimeSnapshot(7),
+    daily_known_token_lower_bound: 100,
+    daily_token_usage_gap_count: 2,
+    monthly_known_token_lower_bound: 200,
+    monthly_token_usage_gap_count: 3,
+  };
+
+  assert.equal(
+    buildRuntimeRejectionView(apiKey({ quota_daily_tokens: 100 }), runtime, t)
+      .reason,
+    "dailyTokens",
+  );
+  assert.equal(
+    buildRuntimeRejectionView(apiKey({ quota_monthly_tokens: 200 }), runtime, t)
+      .reason,
+    "monthlyTokens",
+  );
+  assert.deepEqual(emptyRuntimeSnapshot(7), {
+    api_key_id: 7,
+    current_concurrency: 0,
+    current_minute_bucket: null,
+    current_minute_request_count: 0,
+    day_bucket: null,
+    daily_request_count: 0,
+    daily_known_token_lower_bound: 0,
+    daily_token_usage_gap_count: 0,
+    month_bucket: null,
+    monthly_known_token_lower_bound: 0,
+    monthly_token_usage_gap_count: 0,
+  });
+});

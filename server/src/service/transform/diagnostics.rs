@@ -325,20 +325,6 @@ impl TransformReasonCode {
     }
 }
 
-pub(crate) fn upstream_usage_missing_summary(phase: TransformPhase) -> TransformOutcomeSummary {
-    let mut collector = TransformDiagnosticCollector::default();
-    collector.record(TransformDiagnosticFact {
-        sequence: 0,
-        phase,
-        semantic_unit: TransformSemanticUnit::Usage,
-        outcome: TransformOutcomeKind::ObservationDegraded,
-        action: TransformAction::PassThrough,
-        reason_code: TransformReasonCode::UpstreamUsageMissing,
-        safe_summary: None,
-    });
-    collector.into_summary()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TransformSeverity {
     Debug,

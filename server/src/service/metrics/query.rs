@@ -85,12 +85,12 @@ impl MetricsService {
                 request_count: 0,
                 success_count: 0,
                 error_count: 0,
-                total_tokens: 0,
+                usage: Default::default(),
             });
             entry.request_count += row.request_count;
             entry.success_count += row.success_count;
             entry.error_count += row.error_count + row.cancelled_count;
-            entry.total_tokens += row.total_tokens;
+            entry.usage.checked_add_assign(&row.usage_aggregate()?)?;
         }
         Ok(points.into_values().collect())
     }
@@ -147,7 +147,7 @@ impl MetricsService {
                     .unwrap_or_else(|| model_id.to_string()),
                 real_model_name: model.and_then(|item| item.real_model_name.clone()),
                 request_count: item.request_count,
-                total_tokens: item.total_tokens,
+                usage: item.usage_aggregate()?,
             });
         }
 
@@ -259,10 +259,7 @@ impl MetricsService {
                 api_key_name: identity.api_key_name.clone(),
                 group_label: identity.group_label.clone(),
                 group_detail: identity.group_detail.clone(),
-                total_input_tokens: 0,
-                total_output_tokens: 0,
-                total_reasoning_tokens: 0,
-                total_tokens: 0,
+                usage: Default::default(),
                 request_count: 0,
                 success_count: 0,
                 error_count: 0,
@@ -274,10 +271,7 @@ impl MetricsService {
                 avg_total_latency_ms: None,
                 total_latency_sample_count: 0,
             });
-            entry.total_input_tokens += row.input_tokens;
-            entry.total_output_tokens += row.output_tokens;
-            entry.total_reasoning_tokens += row.reasoning_tokens;
-            entry.total_tokens += row.total_tokens;
+            entry.usage.checked_add_assign(&row.usage_aggregate()?)?;
             entry.request_count += row.request_count;
             entry.success_count += row.success_count;
             entry.error_count += row.error_count + row.cancelled_count;

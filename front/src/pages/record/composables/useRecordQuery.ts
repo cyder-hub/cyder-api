@@ -63,8 +63,8 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   received_at_to: "",
   total_duration_ms_min: "",
   total_duration_ms_max: "",
-  total_tokens_min: "",
-  total_tokens_max: "",
+  known_token_lower_bound_min: "",
+  known_token_lower_bound_max: "",
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
@@ -81,8 +81,8 @@ export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
   "received_at_to",
   "total_duration_ms_min",
   "total_duration_ms_max",
-  "total_tokens_min",
-  "total_tokens_max",
+  "known_token_lower_bound_min",
+  "known_token_lower_bound_max",
 ];
 
 const OPERATIONS = new Set<RequestOperation>([
@@ -172,8 +172,8 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   received_at_to: "received_at_to",
   total_duration_ms_min: "total_duration_ms_min",
   total_duration_ms_max: "total_duration_ms_max",
-  total_tokens_min: "total_tokens_min",
-  total_tokens_max: "total_tokens_max",
+  known_token_lower_bound_min: "known_token_lower_bound_min",
+  known_token_lower_bound_max: "known_token_lower_bound_max",
 };
 
 export const RECORD_LIST_ROUTE_KEYS = [
@@ -200,6 +200,18 @@ const nonNegativeNumberString = (raw: string) => {
   if (!raw) return "";
   const value = Number(raw);
   return Number.isFinite(value) && value >= 0 ? raw : "";
+};
+
+const INT64_MAX_DECIMAL = "9223372036854775807";
+
+const nonNegativeInt64String = (raw: string) => {
+  if (!/^\d+$/.test(raw)) return "";
+  const normalized = raw.replace(/^0+(?=\d)/, "");
+  return normalized.length < INT64_MAX_DECIMAL.length ||
+    (normalized.length === INT64_MAX_DECIMAL.length &&
+      normalized <= INT64_MAX_DECIMAL)
+    ? raw
+    : "";
 };
 
 export interface ParsedRecordRouteState {
@@ -254,8 +266,12 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       received_at_to: text("received_at_to"),
       total_duration_ms_min: nonNegativeNumberString(text("total_duration_ms_min")),
       total_duration_ms_max: nonNegativeNumberString(text("total_duration_ms_max")),
-      total_tokens_min: nonNegativeNumberString(text("total_tokens_min")),
-      total_tokens_max: nonNegativeNumberString(text("total_tokens_max")),
+      known_token_lower_bound_min: nonNegativeInt64String(
+        text("known_token_lower_bound_min"),
+      ),
+      known_token_lower_bound_max: nonNegativeInt64String(
+        text("known_token_lower_bound_max"),
+      ),
     },
     cursor: getSingleRecordQueryValue(query.cursor),
     limit:
@@ -290,6 +306,8 @@ const numericParam = (value: string) => {
   const parsed = Number(value);
   return value !== "" && Number.isFinite(parsed) ? parsed : undefined;
 };
+
+const int64Param = (value: string) => value || undefined;
 
 const timestampParam = (value: string) => {
   if (!value) return undefined;
@@ -326,8 +344,8 @@ export const buildRecordListParams = (
   received_at_to: timestampParam(filters.received_at_to),
   total_duration_ms_min: numericParam(filters.total_duration_ms_min),
   total_duration_ms_max: numericParam(filters.total_duration_ms_max),
-  total_tokens_min: numericParam(filters.total_tokens_min),
-  total_tokens_max: numericParam(filters.total_tokens_max),
+  known_token_lower_bound_min: int64Param(filters.known_token_lower_bound_min),
+  known_token_lower_bound_max: int64Param(filters.known_token_lower_bound_max),
   cursor: cursor || undefined,
   limit,
 });

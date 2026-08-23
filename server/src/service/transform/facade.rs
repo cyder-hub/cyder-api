@@ -4,7 +4,6 @@ use super::TransformResult;
 pub use super::response::{ResponseApplicationOutcome, ResponseTransformValue};
 use super::{request, response};
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
-use crate::utils::usage::UsageInfo;
 
 pub fn finalize_request_data(
     data: Value,
@@ -50,7 +49,7 @@ pub fn transform_result(
     data: Value,
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,
-) -> TransformResult<(Value, Option<UsageInfo>)> {
+) -> TransformResult<(Value, Option<super::unified::UnifiedUsage>)> {
     response::transform_result(data, upstream_protocol, downstream_protocol)
 }
 

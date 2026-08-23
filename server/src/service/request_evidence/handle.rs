@@ -8,20 +8,24 @@ use std::{
 
 use crate::schema::enum_def::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode,
-    ResponseVisibility,
+    ResponseVisibility, UpstreamOutcome,
 };
 use crate::service::artifact::{ArtifactCaptureHandle, ArtifactKindV4};
 use crate::service::transform::{TransformFailure, TransformOutcomeSummary};
+use crate::usage::{
+    UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField, UsageFinality,
+    UsageIssueReason, UsageMeter, UsageObservation, UsageProducerProfile, UsageValue,
+};
 
 use super::{
-    ApiKeySnapshot, DiagnosticCollectorV2, DiagnosticDetailV2, DiagnosticValidationError,
-    ErrorFacts, EvidenceEnvelopeV8, EvidenceEnvelopeValidationError, EvidenceErrorCategory,
+    ApiKeySnapshot, DiagnosticCollectorV3, DiagnosticDetailV3, DiagnosticValidationError,
+    ErrorFacts, EvidenceEnvelopeV9, EvidenceEnvelopeValidationError, EvidenceErrorCategory,
     EvidenceFinalizer, EvidenceGapReason, EvidenceWriter, FrozenRequestEvidence, ModelSnapshot,
     PatchConflictDetailV1, PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
     PatchRuleOverriddenDetailV1, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
     RequestRecordId, RequestRecordInput, RequestRecordValidationError, RequestTiming,
-    RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV2,
-    UpstreamSnapshot, UrlSnapshot, UsageSummary, envelope_failure, project_transform_segment,
+    RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
+    UpstreamSnapshot, UrlSnapshot, envelope_failure, project_transform_segment,
 };
 
 #[derive(Debug, Clone)]
@@ -81,12 +85,14 @@ struct RequestEvidenceDraft {
     resolved_patch_suffix: Option<String>,
     target: Option<TargetSnapshot>,
     upstream: Option<UpstreamSnapshot>,
+    upstream_outcome: UpstreamOutcome,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<u16>,
     actual_response_recorded: bool,
     timing: RequestEvidenceTimingFacts,
-    usage_summary: Option<UsageSummary>,
-    diagnostics: DiagnosticCollectorV2,
+    usage_observation: Option<UsageObservation>,
+    usage_finality: UsageFinality,
+    diagnostics: DiagnosticCollectorV3,
 }
 
 struct RequestEvidenceInner {
@@ -203,7 +209,7 @@ impl RequestEvidenceHandle {
         start: RequestEvidenceStart,
     ) -> Result<Self, RequestRecordValidationError> {
         let request_id = RequestRecordId::parse(start.request_id)?;
-        let diagnostics = DiagnosticCollectorV2::new(request_id.clone());
+        let diagnostics = DiagnosticCollectorV3::new(request_id.clone());
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
                 terminal: AtomicBool::new(false),
@@ -224,11 +230,13 @@ impl RequestEvidenceHandle {
                     resolved_patch_suffix: None,
                     target: None,
                     upstream: None,
+                    upstream_outcome: UpstreamOutcome::NotDispatched,
                     actual_response_mode: ActualResponseMode::NotFormed,
                     downstream_http_status: None,
                     actual_response_recorded: false,
                     timing: RequestEvidenceTimingFacts::default(),
-                    usage_summary: None,
+                    usage_observation: None,
+                    usage_finality: UsageFinality::NonFinal,
                     diagnostics,
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
@@ -493,12 +501,201 @@ impl RequestEvidenceHandle {
         })
     }
 
-    pub(crate) fn record_usage_summary(&self, usage_summary: Option<UsageSummary>) -> bool {
+    pub(crate) fn begin_usage_observation(
+        &self,
+        profile: UsageProducerProfile,
+        input_image_count: i64,
+    ) -> Result<bool, UsageDomainError> {
+        if input_image_count < 0 {
+            return Err(UsageDomainError::NegativeQuantity(input_image_count));
+        }
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let mut draft = self.lock_draft();
+        if self.is_terminal() || draft.usage_observation.is_some() {
+            return Ok(false);
+        }
+        let expected_profile = draft
+            .target
+            .as_ref()
+            .and_then(|target| target.source.as_ref())
+            .and_then(|source| {
+                UsageProducerProfile::for_request(source.upstream_protocol, draft.operation).ok()
+            });
+        if expected_profile != Some(profile) {
+            return Ok(false);
+        }
+        let mut observation = UsageObservation::dispatched(profile);
+        observation.observe_meter(
+            UsageMeter::ImageInputCount,
+            input_image_count,
+            UsageEvidenceSource::DerivedExact,
+        )?;
+        draft.usage_observation = Some(observation);
+        draft.usage_finality = UsageFinality::NonFinal;
+        draft.upstream_outcome = UpstreamOutcome::Indeterminate;
+        Ok(true)
+    }
+
+    pub(crate) fn observe_usage_meter(
+        &self,
+        meter: UsageMeter,
+        quantity: i64,
+        source: UsageEvidenceSource,
+    ) -> Result<bool, UsageDomainError> {
+        self.mutate_usage_observation(|observation| {
+            observation.observe_meter(meter, quantity, source)
+        })
+    }
+
+    pub(crate) fn observe_usage_detail(
+        &self,
+        detail: UsageDetail,
+        quantity: i64,
+        source: UsageEvidenceSource,
+    ) -> Result<bool, UsageDomainError> {
+        self.mutate_usage_observation(|observation| {
+            observation.observe_detail(detail, quantity, source)
+        })
+    }
+
+    pub(crate) fn degrade_usage(
+        &self,
+        field: UsageField,
+        reason: UsageIssueReason,
+    ) -> Result<bool, UsageDomainError> {
+        self.mutate_usage_observation(|observation| observation.degrade(field, reason))
+    }
+
+    pub(crate) fn apply_usage_observation(
+        &self,
+        observed: &UsageObservation,
+    ) -> Result<bool, UsageDomainError> {
+        let replace_snapshot = matches!(
+            observed.profile(),
+            UsageProducerProfile::ResponsesGeneration
+                | UsageProducerProfile::AnthropicGeneration
+                | UsageProducerProfile::GeminiGeneration
+        );
+        self.mutate_usage_observation(|current| {
+            if current.profile() != observed.profile() {
+                return Err(UsageDomainError::ProducerProfileMismatch {
+                    expected: current.profile(),
+                    observed: observed.profile(),
+                });
+            }
+            for meter in UsageMeter::ALL {
+                if let UsageValue::Known { quantity, source } = observed.meters().get(meter) {
+                    if replace_snapshot {
+                        replace_snapshot_field(
+                            current,
+                            UsageField::Meter(meter),
+                            quantity.get(),
+                            source,
+                        )?;
+                    } else {
+                        merge_observed_field(
+                            current,
+                            UsageField::Meter(meter),
+                            quantity.get(),
+                            source,
+                        )?;
+                    }
+                }
+            }
+            for detail in UsageDetail::ALL {
+                if let UsageValue::Known { quantity, source } = observed.details().get(detail) {
+                    if replace_snapshot {
+                        replace_snapshot_field(
+                            current,
+                            UsageField::Detail(detail),
+                            quantity.get(),
+                            source,
+                        )?;
+                    } else {
+                        merge_observed_field(
+                            current,
+                            UsageField::Detail(detail),
+                            quantity.get(),
+                            source,
+                        )?;
+                    }
+                }
+            }
+            for issue in observed.issues() {
+                for field in issue.affected_fields.fields() {
+                    current.degrade(field, issue.reason)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn mutate_usage_observation(
+        &self,
+        mutate: impl FnOnce(&mut UsageObservation) -> Result<(), UsageDomainError>,
+    ) -> Result<bool, UsageDomainError> {
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let mut draft = self.lock_draft();
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let Some(observation) = draft.usage_observation.as_mut() else {
+            return Ok(false);
+        };
+        mutate(observation)?;
+        Ok(true)
+    }
+
+    pub(crate) fn record_upstream_outcome(&self, outcome: UpstreamOutcome) -> bool {
+        self.record_upstream_outcome_with_usage_finality(outcome, true)
+    }
+
+    pub(crate) fn record_upstream_outcome_preserving_usage_finality(
+        &self,
+        outcome: UpstreamOutcome,
+    ) -> bool {
+        self.record_upstream_outcome_with_usage_finality(outcome, false)
+    }
+
+    pub(crate) fn mark_usage_final(&self) -> bool {
         self.mutate(|draft| {
-            if draft.usage_summary.is_some() {
+            if draft.usage_observation.is_none() || draft.usage_finality == UsageFinality::Final {
                 return false;
             }
-            draft.usage_summary = usage_summary;
+            draft.usage_finality = UsageFinality::Final;
+            true
+        })
+    }
+
+    fn record_upstream_outcome_with_usage_finality(
+        &self,
+        outcome: UpstreamOutcome,
+        usage_is_final: bool,
+    ) -> bool {
+        if outcome == UpstreamOutcome::NotDispatched {
+            return false;
+        }
+        self.mutate(|draft| {
+            if !matches!(
+                draft.upstream_outcome,
+                UpstreamOutcome::NotDispatched | UpstreamOutcome::Indeterminate
+            ) {
+                return false;
+            }
+            draft.upstream_outcome = outcome;
+            if usage_is_final
+                && matches!(
+                    outcome,
+                    UpstreamOutcome::Succeeded | UpstreamOutcome::Failed
+                )
+                && draft.usage_observation.is_some()
+            {
+                draft.usage_finality = UsageFinality::Final;
+            }
             true
         })
     }
@@ -506,7 +703,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn record_diagnostic(
         &self,
         stage: ExecutionStage,
-        detail: DiagnosticDetailV2,
+        detail: DiagnosticDetailV3,
     ) -> Result<bool, DiagnosticValidationError> {
         if self.is_terminal() {
             return Ok(false);
@@ -554,13 +751,13 @@ impl RequestEvidenceHandle {
         draft.diagnostics.try_record(
             ExecutionStage::Patch,
             occurred_after_ms,
-            DiagnosticDetailV2::PatchEvaluated(evaluation),
+            DiagnosticDetailV3::PatchEvaluated(evaluation),
         )?;
         for layer in layers {
             draft.diagnostics.try_record(
                 ExecutionStage::Patch,
                 occurred_after_ms,
-                DiagnosticDetailV2::PatchLayer(layer),
+                DiagnosticDetailV3::PatchLayer(layer),
             )?;
         }
         draft.diagnostics.record_patch_details(
@@ -575,7 +772,7 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn record_transform_diagnostics(
         &self,
-        segment: TransformSegmentV2,
+        segment: TransformSegmentV3,
         protocols_share_wire_format: bool,
         summary: &TransformOutcomeSummary,
         failure: Option<&TransformFailure>,
@@ -760,8 +957,9 @@ impl RequestEvidenceHandle {
             return Err(RequestEvidenceFinish::AlreadyTerminal);
         }
 
+        let terminal_stage = outcome.stage;
         let draft = self.lock_draft().clone();
-        let diagnostic_events = draft.diagnostics.clone().into_events();
+        let mut diagnostics = draft.diagnostics.clone();
         let request_id = draft.request_id.clone();
         let total_duration_ms = draft
             .received_instant
@@ -796,17 +994,66 @@ impl RequestEvidenceHandle {
             resolved_patch_suffix: draft.resolved_patch_suffix,
             target: draft.target,
             upstream: draft.upstream,
+            upstream_outcome: if timing.upstream_request_sent_after_ms.is_some()
+                && draft.upstream_outcome == UpstreamOutcome::NotDispatched
+            {
+                UpstreamOutcome::Indeterminate
+            } else {
+                draft.upstream_outcome
+            },
             actual_response_mode: draft.actual_response_mode,
             downstream_http_status: draft.downstream_http_status,
             outcome,
             timing,
-            usage_summary: draft.usage_summary,
         };
 
         let record = RequestRecord::try_new(input)
             .map_err(|error| self.invalid_snapshot(&request_id, error))?;
-        EvidenceEnvelopeV8::validate_frozen_parts(&request_id, &record, &diagnostic_events)
-            .map_err(|error| self.invalid_envelope(&request_id, error))?;
+        let usage_fact = match draft.usage_observation {
+            Some(mut observation) => {
+                for field in UsageField::ALL {
+                    let value = match field {
+                        UsageField::Meter(meter) => observation.meters().get(meter),
+                        UsageField::Detail(detail) => observation.details().get(detail),
+                    };
+                    let already_diagnosed = observation
+                        .issues()
+                        .iter()
+                        .any(|issue| issue.affected_fields.contains(field));
+                    if value == UsageValue::Unavailable && !already_diagnosed {
+                        observation
+                            .degrade(field, UsageIssueReason::TerminalUsageNotObserved)
+                            .map_err(|error| self.invalid_usage(&request_id, error))?;
+                    }
+                }
+                let frozen = UsageFact::freeze(observation, draft.usage_finality)
+                    .map_err(|error| self.invalid_usage(&request_id, error))?;
+                for issue in frozen.issues {
+                    diagnostics
+                        .try_record(
+                            terminal_stage,
+                            total_duration_ms,
+                            DiagnosticDetailV3::UsageObservationDegraded(
+                                super::UsageObservationDegradedDetailV1 {
+                                    reason: issue.reason,
+                                    affected_fields: issue.affected_fields,
+                                },
+                            ),
+                        )
+                        .map_err(|error| self.invalid_diagnostic(&request_id, error))?;
+                }
+                Some(frozen.fact)
+            }
+            None => None,
+        };
+        let diagnostic_events = diagnostics.into_events();
+        EvidenceEnvelopeV9::validate_frozen_parts(
+            &request_id,
+            &record,
+            usage_fact.as_ref(),
+            &diagnostic_events,
+        )
+        .map_err(|error| self.invalid_envelope(&request_id, error))?;
         let artifact_captures = std::mem::take(
             &mut *self
                 .inner
@@ -818,6 +1065,7 @@ impl RequestEvidenceHandle {
         Ok(FrozenRequestEvidence {
             request_id,
             request_record: record,
+            usage_fact,
             diagnostic_events,
             artifact_captures,
         })
@@ -879,6 +1127,44 @@ impl RequestEvidenceHandle {
         RequestEvidenceFinish::InvalidSnapshot
     }
 
+    fn invalid_usage(
+        &self,
+        request_id: &RequestRecordId,
+        error: UsageDomainError,
+    ) -> RequestEvidenceFinish {
+        self.invalid_domain_snapshot(request_id, "usage_fact", &error.to_string())
+    }
+
+    fn invalid_diagnostic(
+        &self,
+        request_id: &RequestRecordId,
+        error: DiagnosticValidationError,
+    ) -> RequestEvidenceFinish {
+        self.invalid_domain_snapshot(request_id, "diagnostic", &error.to_string())
+    }
+
+    fn invalid_domain_snapshot(
+        &self,
+        request_id: &RequestRecordId,
+        field: &'static str,
+        reason: &str,
+    ) -> RequestEvidenceFinish {
+        crate::error_event!(
+            "persistence.request_record_freeze_failed",
+            request_id = request_id.as_str(),
+            field = field,
+            reason = reason,
+        );
+        let sequence = self.inner.writer.allocate_submission_sequence();
+        self.inner.writer.complete_freeze_gap(
+            sequence,
+            request_id,
+            EvidenceGapReason::FreezeInvalid,
+            EvidenceErrorCategory::Validation,
+        );
+        RequestEvidenceFinish::InvalidSnapshot
+    }
+
     fn mutate(&self, update: impl FnOnce(&mut RequestEvidenceDraft) -> bool) -> bool {
         if self.is_terminal() {
             return false;
@@ -898,6 +1184,58 @@ impl RequestEvidenceHandle {
     }
 }
 
+fn merge_observed_field(
+    current: &mut UsageObservation,
+    field: UsageField,
+    quantity: i64,
+    source: UsageEvidenceSource,
+) -> Result<(), UsageDomainError> {
+    let observed = match field {
+        UsageField::Meter(meter) => current.observe_meter(meter, quantity, source),
+        UsageField::Detail(detail) => current.observe_detail(detail, quantity, source),
+    };
+    match observed {
+        Ok(()) => Ok(()),
+        Err(UsageDomainError::ObservationConflict {
+            existing, observed, ..
+        }) => {
+            let reason = match (existing.quantity(), observed.quantity()) {
+                (Some(existing), Some(observed)) if observed < existing => {
+                    UsageIssueReason::SnapshotRegression
+                }
+                _ => UsageIssueReason::ComponentConflict,
+            };
+            current.degrade(field, reason)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn replace_snapshot_field(
+    current: &mut UsageObservation,
+    field: UsageField,
+    quantity: i64,
+    source: UsageEvidenceSource,
+) -> Result<(), UsageDomainError> {
+    if current.issues().iter().any(|issue| {
+        issue.reason == UsageIssueReason::SnapshotRegression
+            && issue.affected_fields.contains(field)
+    }) {
+        return Ok(());
+    }
+    let observed = match field {
+        UsageField::Meter(meter) => current.replace_meter(meter, quantity, source),
+        UsageField::Detail(detail) => current.replace_detail(detail, quantity, source),
+    };
+    match observed {
+        Ok(()) => Ok(()),
+        Err(UsageDomainError::ObservationConflict { .. }) => {
+            current.degrade(field, UsageIssueReason::SnapshotRegression)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -909,22 +1247,63 @@ mod tests {
             TestDatabase, error::PersistenceError, request_record::RequestRecordRepository,
             runtime::DatabaseWorkload,
         },
-        schema::enum_def::{ProxyErrorCode, RequestRecordStatus},
+        schema::enum_def::{
+            ModelKind, ProxyErrorCode, RequestRecordStatus, UpstreamProfileType, UpstreamProtocol,
+        },
         service::artifact::{
             ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
             ArtifactInitialManifestV4, FailedArtifactManifestInputV4,
         },
         service::request_evidence::{
-            AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV2, DiagnosticEventKindV2,
+            AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV3, DiagnosticEventKindV3,
             normalize_url,
         },
+        service::source_selector::SourceSelectionReason,
         service::transform::{
             TransformAction, TransformDiagnosticCollector, TransformDiagnosticFact,
             TransformFailureOrigin, TransformOutcomeKind, TransformPhase, TransformReasonCode,
             TransformSemanticUnit, transform_failure,
         },
+        usage::{UsageBillability, UsageCompleteness},
     };
     use tokio::sync::{Barrier, Notify};
+
+    #[test]
+    fn regressed_cumulative_snapshot_field_cannot_be_rehydrated() {
+        let mut observation = UsageObservation::dispatched(UsageProducerProfile::GeminiGeneration);
+        let field = UsageField::Meter(UsageMeter::TokenOutput);
+
+        replace_snapshot_field(
+            &mut observation,
+            field,
+            9,
+            UsageEvidenceSource::DerivedExact,
+        )
+        .unwrap();
+        replace_snapshot_field(
+            &mut observation,
+            field,
+            8,
+            UsageEvidenceSource::DerivedExact,
+        )
+        .unwrap();
+        replace_snapshot_field(
+            &mut observation,
+            field,
+            8,
+            UsageEvidenceSource::DerivedExact,
+        )
+        .unwrap();
+
+        assert_eq!(
+            observation.meters().get(UsageMeter::TokenOutput),
+            UsageValue::Unavailable,
+        );
+        assert!(observation.issues().iter().any(|issue| {
+            issue.reason == UsageIssueReason::SnapshotRegression
+                && issue.affected_fields.contains(field)
+        }));
+    }
 
     fn start(request_id: &str) -> RequestEvidenceStart {
         RequestEvidenceStart {
@@ -944,6 +1323,49 @@ mod tests {
             downstream_request_url: normalize_url("/ai/openai/v1/models"),
             received_at: 1_700_000_000_000,
             received_instant: Instant::now(),
+        }
+    }
+
+    fn metered_start(request_id: &str, operation: RequestOperation) -> RequestEvidenceStart {
+        let mut start = start(request_id);
+        start.operation = operation;
+        start.stream_mode = RequestStreamMode::NonStreaming;
+        start.downstream_method = "POST".to_string();
+        start.downstream_request_url = normalize_url("/ai/openai/v1/metered");
+        start.received_instant = Instant::now() - Duration::from_millis(100);
+        start
+    }
+
+    fn metered_target(
+        id: i64,
+        protocol: UpstreamProtocol,
+        model_kind: ModelKind,
+    ) -> TargetSnapshot {
+        TargetSnapshot {
+            provider: ProviderSnapshot {
+                id,
+                provider_key: format!("provider-{id}"),
+                name: format!("Provider {id}"),
+            },
+            model: ModelSnapshot {
+                id,
+                name: format!("model-{id}"),
+                real_model_name: format!("upstream-model-{id}"),
+                model_kind,
+            },
+            source: Some(SourceSnapshot {
+                id,
+                profile_type: match protocol {
+                    UpstreamProtocol::Openai => UpstreamProfileType::Openai,
+                    UpstreamProtocol::Responses => UpstreamProfileType::Responses,
+                    UpstreamProtocol::Anthropic => UpstreamProfileType::Anthropic,
+                    UpstreamProtocol::Gemini => UpstreamProfileType::Gemini,
+                },
+                base_url: normalize_url("https://upstream.example/v1"),
+                upstream_protocol: protocol,
+                selection_reason: SourceSelectionReason::ProtocolMatch,
+                provider_key: None,
+            }),
         }
     }
 
@@ -1023,7 +1445,253 @@ mod tests {
         .await
         .expect("terminal RequestRecord should persist");
         assert_eq!(row.status, RequestRecordStatus::Success);
+        assert_eq!(row.upstream_outcome, UpstreamOutcome::NotDispatched);
+        assert!(
+            crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &database.runtime(),
+                row.internal_record_id(),
+            )
+            .await
+            .expect("ModelsList UsageFact lookup should succeed")
+            .is_none(),
+        );
         handle.inner.writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn dispatch_boundary_creates_one_profiled_fact_and_preserves_explicit_outcome() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-usage-dispatch.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let cases = [
+            (
+                "1f1cc9e5-12f7-45eb-a020-71a0b742fef1",
+                RequestOperation::Generation,
+                UpstreamProtocol::Openai,
+                ModelKind::Chat,
+                UsageProducerProfile::OpenAiGeneration,
+                2,
+            ),
+            (
+                "2f1cc9e5-12f7-45eb-a020-71a0b742fef2",
+                RequestOperation::Embedding,
+                UpstreamProtocol::Openai,
+                ModelKind::Embedding,
+                UsageProducerProfile::OpenAiEmbedding,
+                0,
+            ),
+            (
+                "3f1cc9e5-12f7-45eb-a020-71a0b742fef3",
+                RequestOperation::Rerank,
+                UpstreamProtocol::Openai,
+                ModelKind::Rerank,
+                UsageProducerProfile::OpenAiRerank,
+                0,
+            ),
+            (
+                "4f1cc9e5-12f7-45eb-a020-71a0b742fef4",
+                RequestOperation::CountTokens,
+                UpstreamProtocol::Gemini,
+                ModelKind::Chat,
+                UsageProducerProfile::GeminiCountTokens,
+                2,
+            ),
+        ];
+
+        for (index, (request_id, operation, protocol, model_kind, profile, image_count)) in
+            cases.into_iter().enumerate()
+        {
+            let handle = RequestEvidenceHandle::try_new(
+                Arc::clone(&writer),
+                metered_start(request_id, operation),
+            )
+            .expect("metered handle should construct");
+            assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
+            assert!(handle.record_target(metered_target(index as i64 + 1, protocol, model_kind)));
+            assert!(handle.record_upstream_request(
+                Some("POST".to_string()),
+                normalize_url("https://upstream.example/v1/operation"),
+            ));
+            assert_eq!(
+                handle.begin_usage_observation(UsageProducerProfile::AnthropicGeneration, 0),
+                Ok(false),
+                "a mismatched materialized profile must not start a Fact",
+            );
+            assert_eq!(
+                handle.begin_usage_observation(profile, image_count),
+                Ok(true),
+            );
+            assert_eq!(
+                handle.begin_usage_observation(profile, image_count),
+                Ok(false),
+                "a second dispatch draft must be rejected",
+            );
+            assert!(handle.record_timing(RequestEvidenceTimingFacts {
+                upstream_request_sent_after_ms: Some(1),
+                upstream_response_headers_after_ms: Some(2),
+                upstream_first_body_chunk_after_ms: Some(3),
+                first_response_body_after_ms: Some(3),
+                max_upstream_response_idle_ms: Some(1),
+                ..RequestEvidenceTimingFacts::default()
+            }));
+            assert!(handle.record_upstream_status(200));
+            assert!(handle.record_upstream_outcome(UpstreamOutcome::Succeeded));
+            assert!(
+                !handle.record_upstream_outcome(UpstreamOutcome::Failed),
+                "a determined upstream outcome must not be overwritten",
+            );
+            assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
+            assert_eq!(
+                handle
+                    .finish_success_async(ResponseVisibility::HeadersCommitted)
+                    .await,
+                RequestEvidenceFinish::Submitted,
+            );
+        }
+
+        writer.flush().await.expect("metered Evidence should flush");
+        for (request_id, operation, _, _, _, image_count) in cases {
+            let row = RequestRecordRepository::get_by_request_id(&database, request_id)
+                .await
+                .expect("metered RequestRecord should persist");
+            assert_eq!(row.upstream_outcome, UpstreamOutcome::Succeeded);
+            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &database.runtime(),
+                row.internal_record_id(),
+            )
+            .await
+            .expect("metered UsageFact should load")
+            .expect("real dispatch must own exactly one UsageFact");
+            assert_eq!(
+                fact.meters().get(UsageMeter::RequestCount),
+                UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::ImageInputCount),
+                UsageValue::known(image_count, UsageEvidenceSource::DerivedExact).unwrap(),
+            );
+            if operation == RequestOperation::CountTokens {
+                assert_eq!(fact.billability(), UsageBillability::NotBillable);
+                assert_eq!(fact.completeness(), UsageCompleteness::Complete);
+                assert_eq!(fact.finality(), UsageFinality::Final);
+                assert_eq!(
+                    fact.meters().get(UsageMeter::TokenUncachedInput),
+                    UsageValue::NotApplicable,
+                );
+            } else {
+                assert_eq!(fact.billability(), UsageBillability::Billable);
+                assert_eq!(fact.completeness(), UsageCompleteness::Partial);
+                assert_eq!(fact.finality(), UsageFinality::Final);
+            }
+        }
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn selected_target_rejected_before_dispatch_has_no_usage_fact() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-before-dispatch.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
+        let handle = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            metered_start(request_id, RequestOperation::Generation),
+        )
+        .expect("pre-dispatch handle should construct");
+        assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
+        assert!(
+            handle.record_target(metered_target(1, UpstreamProtocol::Openai, ModelKind::Chat,))
+        );
+        assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(500)));
+        assert_eq!(
+            handle
+                .finish_error_async(
+                    ExecutionStage::Materialize,
+                    ResponseVisibility::HeadersCommitted,
+                    error_facts(),
+                )
+                .await,
+            RequestEvidenceFinish::Submitted,
+        );
+        writer
+            .flush()
+            .await
+            .expect("pre-dispatch Evidence should flush");
+        let row = RequestRecordRepository::get_by_request_id(&database, request_id)
+            .await
+            .expect("pre-dispatch RequestRecord should persist");
+        assert_eq!(row.upstream_outcome, UpstreamOutcome::NotDispatched);
+        assert!(
+            crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &database.runtime(),
+                row.internal_record_id(),
+            )
+            .await
+            .expect("pre-dispatch UsageFact lookup should succeed")
+            .is_none(),
+        );
+        writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn dispatched_application_failure_preserves_failed_outcome_and_partial_fact() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-upstream-failed.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "6f1cc9e5-12f7-45eb-a020-71a0b742fef6";
+        let handle = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            metered_start(request_id, RequestOperation::Generation),
+        )
+        .expect("failed-dispatch handle should construct");
+        assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
+        assert!(
+            handle.record_target(metered_target(1, UpstreamProtocol::Openai, ModelKind::Chat,))
+        );
+        assert!(handle.record_upstream_request(
+            Some("POST".to_string()),
+            normalize_url("https://upstream.example/v1/chat/completions"),
+        ));
+        assert_eq!(
+            handle.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),
+            Ok(true),
+        );
+        assert!(handle.record_timing(RequestEvidenceTimingFacts {
+            upstream_request_sent_after_ms: Some(1),
+            upstream_response_headers_after_ms: Some(2),
+            upstream_first_body_chunk_after_ms: Some(3),
+            first_response_body_after_ms: Some(3),
+            max_upstream_response_idle_ms: Some(1),
+            ..RequestEvidenceTimingFacts::default()
+        }));
+        assert!(handle.record_upstream_status(400));
+        assert!(handle.record_upstream_outcome(UpstreamOutcome::Failed));
+        assert!(!handle.record_upstream_outcome(UpstreamOutcome::Succeeded));
+        assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(502)));
+        assert_eq!(
+            handle
+                .finish_error_async(
+                    ExecutionStage::UpstreamResponse,
+                    ResponseVisibility::HeadersCommitted,
+                    error_facts(),
+                )
+                .await,
+            RequestEvidenceFinish::Submitted,
+        );
+        writer.flush().await.expect("failed dispatch should flush");
+        let row = RequestRecordRepository::get_by_request_id(&database, request_id)
+            .await
+            .expect("failed dispatch RequestRecord should persist");
+        assert_eq!(row.upstream_outcome, UpstreamOutcome::Failed);
+        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &database.runtime(),
+            row.internal_record_id(),
+        )
+        .await
+        .expect("failed dispatch UsageFact should load")
+        .expect("a failed real dispatch must retain a UsageFact");
+        assert_eq!(fact.finality(), UsageFinality::Final);
+        writer.close_and_drain().await;
     }
 
     #[tokio::test]
@@ -1413,7 +2081,7 @@ mod tests {
         assert!(
             handle
                 .record_transform_diagnostics(
-                    TransformSegmentV2::Request,
+                    TransformSegmentV3::Request,
                     false,
                     &failure.summary,
                     Some(&failure),
@@ -1423,7 +2091,7 @@ mod tests {
         assert!(
             !handle
                 .record_transform_diagnostics(
-                    TransformSegmentV2::Request,
+                    TransformSegmentV3::Request,
                     false,
                     &failure.summary,
                     Some(&failure),
@@ -1443,7 +2111,7 @@ mod tests {
         assert!(
             !handle
                 .record_transform_diagnostics(
-                    TransformSegmentV2::Request,
+                    TransformSegmentV3::Request,
                     false,
                     &failure.summary,
                     Some(&failure),
@@ -1460,10 +2128,10 @@ mod tests {
                 .await
                 .expect("fatal request diagnostics should reconstruct");
         assert_eq!(timeline.events.len(), 2);
-        let DiagnosticDetailV2::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
+        let DiagnosticDetailV3::TransformIssueGrouped(issue) = &timeline.events[0].detail else {
             panic!("fatal request should persist an Issue first");
         };
-        assert_eq!(issue.segment, TransformSegmentV2::Request);
+        assert_eq!(issue.segment, TransformSegmentV3::Request);
         assert_eq!(issue.outcome, TransformOutcomeKind::FatalError);
         assert_eq!(issue.action, TransformAction::Terminate);
         assert_eq!(
@@ -1472,7 +2140,7 @@ mod tests {
         );
         assert!(matches!(
             timeline.events[1].detail,
-            DiagnosticDetailV2::TransformSegmentSummarized(_)
+            DiagnosticDetailV3::TransformSegmentSummarized(_)
         ));
         writer.close_and_drain().await;
     }
@@ -1512,7 +2180,7 @@ mod tests {
         assert!(
             handle
                 .record_transform_diagnostics(
-                    TransformSegmentV2::NonStreamResponse,
+                    TransformSegmentV3::NonStreamResponse,
                     false,
                     &summary,
                     None,
@@ -1522,7 +2190,7 @@ mod tests {
         assert!(
             !handle
                 .record_transform_diagnostics(
-                    TransformSegmentV2::NonStreamResponse,
+                    TransformSegmentV3::NonStreamResponse,
                     false,
                     &summary,
                     None,
@@ -1539,7 +2207,7 @@ mod tests {
         assert!(
             !handle
                 .record_transform_diagnostics(
-                    TransformSegmentV2::NonStreamResponse,
+                    TransformSegmentV3::NonStreamResponse,
                     false,
                     &summary,
                     None,
@@ -1557,13 +2225,13 @@ mod tests {
             .events
             .iter()
             .filter_map(|event| match &event.detail {
-                DiagnosticDetailV2::TransformIssueGrouped(issue) => Some(issue),
+                DiagnosticDetailV3::TransformIssueGrouped(issue) => Some(issue),
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(issues.len(), 2);
         assert!(issues.iter().all(|issue| {
-            issue.segment == TransformSegmentV2::NonStreamResponse && issue.failure_origin.is_none()
+            issue.segment == TransformSegmentV3::NonStreamResponse && issue.failure_origin.is_none()
         }));
         assert!(
             issues
@@ -1575,11 +2243,11 @@ mod tests {
                 .iter()
                 .any(|issue| issue.outcome == TransformOutcomeKind::ControlledLossMajor)
         );
-        let DiagnosticDetailV2::TransformSegmentSummarized(segment) = &timeline.events[2].detail
+        let DiagnosticDetailV3::TransformSegmentSummarized(segment) = &timeline.events[2].detail
         else {
             panic!("non-stream response segment must end with a Summary")
         };
-        assert_eq!(segment.segment, TransformSegmentV2::NonStreamResponse);
+        assert_eq!(segment.segment, TransformSegmentV3::NonStreamResponse);
         assert_eq!(
             segment.highest_outcome,
             TransformOutcomeKind::ControlledLossMajor
@@ -1625,7 +2293,7 @@ mod tests {
             assert!(
                 handle
                     .record_transform_diagnostics(
-                        TransformSegmentV2::NonStreamResponse,
+                        TransformSegmentV3::NonStreamResponse,
                         false,
                         &failure.summary,
                         Some(&failure),
@@ -1651,11 +2319,11 @@ mod tests {
                     .await
                     .expect("typed response failure diagnostics should reconstruct");
             assert_eq!(timeline.events.len(), 2);
-            let DiagnosticDetailV2::TransformIssueGrouped(issue) = &timeline.events[0].detail
+            let DiagnosticDetailV3::TransformIssueGrouped(issue) = &timeline.events[0].detail
             else {
                 panic!("typed response failure must persist an Issue")
             };
-            assert_eq!(issue.segment, TransformSegmentV2::NonStreamResponse);
+            assert_eq!(issue.segment, TransformSegmentV3::NonStreamResponse);
             assert_eq!(issue.outcome, TransformOutcomeKind::FatalError);
             assert_eq!(issue.action, TransformAction::Terminate);
             assert_eq!(issue.failure_origin, Some(expected_origin));
@@ -1737,7 +2405,7 @@ mod tests {
             handle
                 .record_diagnostic(
                     ExecutionStage::Authentication,
-                    DiagnosticDetailV2::AclAllowed(AclDecisionDetailV1::default(
+                    DiagnosticDetailV3::AclAllowed(AclDecisionDetailV1::default(
                         AclEffectV1::Allow,
                     )),
                 )
@@ -1754,7 +2422,7 @@ mod tests {
             !handle
                 .record_diagnostic(
                     ExecutionStage::Governance,
-                    DiagnosticDetailV2::GovernanceAdmitted,
+                    DiagnosticDetailV3::GovernanceAdmitted,
                 )
                 .expect("post-terminal mutation should be a no-op")
         );
@@ -1763,7 +2431,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].sequence(), 1);
         assert!(events[0].occurred_after_ms() >= 0);
-        assert_eq!(events[0].kind(), DiagnosticEventKindV2::AclAllowed);
+        assert_eq!(events[0].kind(), DiagnosticEventKindV3::AclAllowed);
         writer.close_and_drain().await;
     }
 
@@ -1808,7 +2476,6 @@ mod tests {
         assert_eq!(row.error_code.as_deref(), Some("downstream_send_error"));
         assert!(row.provider_id.is_none());
         assert!(row.upstream_request_url.is_none());
-        assert!(row.total_tokens.is_none());
         handle.inner.writer.close_and_drain().await;
     }
 
@@ -1889,7 +2556,7 @@ mod tests {
             handle
                 .record_diagnostic(
                     ExecutionStage::Authentication,
-                    DiagnosticDetailV2::AclAllowed(AclDecisionDetailV1::default(
+                    DiagnosticDetailV3::AclAllowed(AclDecisionDetailV1::default(
                         AclEffectV1::Allow,
                     )),
                 )

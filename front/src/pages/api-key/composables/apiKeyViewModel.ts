@@ -96,9 +96,11 @@ export function emptyRuntimeSnapshot(apiKeyId: number): ApiKeyRuntimeSnapshot {
     current_minute_request_count: 0,
     day_bucket: null,
     daily_request_count: 0,
-    daily_token_count: 0,
+    daily_known_token_lower_bound: 0,
+    daily_token_usage_gap_count: 0,
     month_bucket: null,
-    monthly_token_count: 0,
+    monthly_known_token_lower_bound: 0,
+    monthly_token_usage_gap_count: 0,
   };
 }
 
@@ -137,13 +139,13 @@ export function getRuntimeRejectionReason(
   }
   if (
     detail.quota_daily_tokens != null &&
-    runtime.daily_token_count >= detail.quota_daily_tokens
+    runtime.daily_known_token_lower_bound >= detail.quota_daily_tokens
   ) {
     return "dailyTokens";
   }
   if (
     detail.quota_monthly_tokens != null &&
-    runtime.monthly_token_count >= detail.quota_monthly_tokens
+    runtime.monthly_known_token_lower_bound >= detail.quota_monthly_tokens
   ) {
     return "monthlyTokens";
   }

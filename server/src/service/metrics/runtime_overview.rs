@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::{controller::BaseError, database::metrics::MetricUsageAggregate};
+
 use super::provider_runtime::{ProviderRuntimeItem, ProviderRuntimeLevel};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -30,6 +32,7 @@ pub struct DashboardTopProviderReadItem {
     pub request_count: i64,
     pub success_count: i64,
     pub error_count: i64,
+    pub usage: MetricUsageAggregate,
     pub success_rate: Option<f64>,
     pub avg_time_to_first_response_body_ms: Option<f64>,
     pub time_to_first_response_body_sample_count: i64,
@@ -41,8 +44,8 @@ pub struct DashboardTopProviderReadItem {
 
 pub fn operational_signals_from_runtime_items(
     items: &[ProviderRuntimeItem],
-) -> DashboardOperationalSignalsReadModel {
-    let provider_items = aggregate_provider_runtime_items(items);
+) -> Result<DashboardOperationalSignalsReadModel, BaseError> {
+    let provider_items = aggregate_provider_runtime_items(items)?;
 
     let mut degraded_providers = provider_items
         .iter()
@@ -65,16 +68,16 @@ pub fn operational_signals_from_runtime_items(
     });
     top_error_providers.truncate(5);
 
-    DashboardOperationalSignalsReadModel {
+    Ok(DashboardOperationalSignalsReadModel {
         degraded_providers,
         top_error_providers,
-    }
+    })
 }
 
 pub fn top_providers_from_runtime_items(
     items: &[ProviderRuntimeItem],
-) -> Vec<DashboardTopProviderReadItem> {
-    let mut top_providers = aggregate_provider_runtime_items(items)
+) -> Result<Vec<DashboardTopProviderReadItem>, BaseError> {
+    let mut top_providers = aggregate_provider_runtime_items(items)?
         .iter()
         .map(top_provider_item_from_runtime_item)
         .collect::<Vec<_>>();
@@ -85,7 +88,7 @@ pub fn top_providers_from_runtime_items(
             .then_with(|| left.provider_id.cmp(&right.provider_id))
     });
     top_providers.truncate(5);
-    top_providers
+    Ok(top_providers)
 }
 
 fn sort_provider_signals(items: &mut [DashboardProviderSignalReadItem]) {
@@ -120,6 +123,7 @@ fn top_provider_item_from_runtime_item(item: &ProviderRuntimeItem) -> DashboardT
         request_count: item.request_count,
         success_count: item.success_count,
         error_count: item.error_count,
+        usage: item.usage.clone(),
         success_rate: item.success_rate,
         avg_time_to_first_response_body_ms: item.avg_time_to_first_response_body_ms,
         time_to_first_response_body_sample_count: item.time_to_first_response_body_sample_count,
@@ -130,19 +134,24 @@ fn top_provider_item_from_runtime_item(item: &ProviderRuntimeItem) -> DashboardT
     }
 }
 
-fn aggregate_provider_runtime_items(items: &[ProviderRuntimeItem]) -> Vec<ProviderRuntimeItem> {
+fn aggregate_provider_runtime_items(
+    items: &[ProviderRuntimeItem],
+) -> Result<Vec<ProviderRuntimeItem>, BaseError> {
     let mut providers = HashMap::<i64, ProviderRuntimeItem>::new();
     for item in items {
         if let Some(existing) = providers.get_mut(&item.provider_id) {
-            merge_provider_runtime_item(existing, item);
+            merge_provider_runtime_item(existing, item)?;
         } else {
             providers.insert(item.provider_id, item.clone());
         }
     }
-    providers.into_values().collect()
+    Ok(providers.into_values().collect())
 }
 
-fn merge_provider_runtime_item(existing: &mut ProviderRuntimeItem, incoming: &ProviderRuntimeItem) {
+fn merge_provider_runtime_item(
+    existing: &mut ProviderRuntimeItem,
+    incoming: &ProviderRuntimeItem,
+) -> Result<(), BaseError> {
     existing.request_count = existing
         .request_count
         .saturating_add(incoming.request_count);
@@ -150,6 +159,7 @@ fn merge_provider_runtime_item(existing: &mut ProviderRuntimeItem, incoming: &Pr
         .success_count
         .saturating_add(incoming.success_count);
     existing.error_count = existing.error_count.saturating_add(incoming.error_count);
+    existing.usage.checked_add_assign(&incoming.usage)?;
     existing.success_rate = (existing.request_count > 0)
         .then_some(existing.success_count as f64 / existing.request_count as f64);
 
@@ -200,6 +210,7 @@ fn merge_provider_runtime_item(existing: &mut ProviderRuntimeItem, incoming: &Pr
         &mut existing.status_code_breakdown,
         &incoming.status_code_breakdown,
     );
+    Ok(())
 }
 
 fn merge_weighted_average(
@@ -279,7 +290,7 @@ mod tests {
             runtime_item(3, ProviderRuntimeLevel::Healthy, 30, 1),
         ];
 
-        let read_model = operational_signals_from_runtime_items(&items);
+        let read_model = operational_signals_from_runtime_items(&items).expect("signals");
 
         assert_eq!(
             read_model
@@ -291,6 +302,7 @@ mod tests {
         );
         assert_eq!(
             top_providers_from_runtime_items(&items)
+                .expect("top providers")
                 .iter()
                 .map(|item| item.provider_id)
                 .collect::<Vec<_>>(),
@@ -312,7 +324,8 @@ mod tests {
         healthy_source.last_error_at = Some(200);
         healthy_source.last_error_summary = Some("source 72 failed".to_string());
 
-        let signals = operational_signals_from_runtime_items(&[degraded_source, healthy_source]);
+        let signals = operational_signals_from_runtime_items(&[degraded_source, healthy_source])
+            .expect("signals");
         assert_eq!(signals.degraded_providers.len(), 1);
         assert_eq!(signals.degraded_providers[0].provider_id, 7);
         assert_eq!(signals.degraded_providers[0].request_count, 40);
@@ -325,7 +338,8 @@ mod tests {
         let top = top_providers_from_runtime_items(&[
             runtime_item(7, ProviderRuntimeLevel::Degraded, 10, 4),
             runtime_item(7, ProviderRuntimeLevel::Healthy, 30, 1),
-        ]);
+        ])
+        .expect("top providers");
         assert_eq!(top.len(), 1);
         assert_eq!(top[0].provider_id, 7);
         assert_eq!(top[0].request_count, 40);
@@ -358,6 +372,7 @@ mod tests {
             request_count,
             success_count: request_count.saturating_sub(error_count),
             error_count,
+            usage: MetricUsageAggregate::default(),
             success_rate: (request_count > 0)
                 .then_some((request_count - error_count) as f64 / request_count as f64),
             avg_time_to_first_response_body_ms: Some(100.0),

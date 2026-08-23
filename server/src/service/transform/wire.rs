@@ -20,7 +20,7 @@ pub(crate) const fn protocols_share_wire_format(
 mod tests {
     use super::*;
     use crate::service::{
-        request_evidence::{DiagnosticDetailV2, TransformSegmentV2, project_transform_segment},
+        request_evidence::{DiagnosticDetailV3, TransformSegmentV3, project_transform_segment},
         transform::transform_request_data,
     };
     use serde_json::{Value, json};
@@ -107,7 +107,7 @@ mod tests {
                 });
                 let same_wire = protocols_share_wire_format(downstream_protocol, upstream_protocol);
                 let projected = project_transform_segment(
-                    TransformSegmentV2::Request,
+                    TransformSegmentV3::Request,
                     same_wire,
                     &transformed.summary,
                     None,
@@ -126,7 +126,7 @@ mod tests {
                     );
                     assert!(matches!(
                         projected[0],
-                        DiagnosticDetailV2::TransformSegmentSummarized(_)
+                        DiagnosticDetailV3::TransformSegmentSummarized(_)
                     ));
                 }
             }

@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use cyder_tools::log::{debug, warn};
 use serde_json::Value;
 
+use super::output_images::OutputImageStreamReducer;
 use super::session::{SessionContext, StreamTransformContext};
-use super::usage::UsageMergeStrategy;
+use super::usage::{UsageMergeStrategy, WireUsageStreamReducer};
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::service::transform::adapter::{
     DecodedSourceStreamFrame, DownstreamAdapter, UpstreamAdapter, downstream_adapter_for,
@@ -20,14 +20,15 @@ use crate::service::transform::{
     TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformResult,
     TransformSemanticUnit, TransformSuccess,
 };
+use crate::usage::{UsageDomainError, UsageObservation};
 use crate::utils::sse::SseEvent;
-use crate::utils::usage::UsageNormalization;
-use crate::utils::usage::{self, UsageInfo};
 
 pub struct StreamTransformer {
     pub(in crate::service::transform) upstream_protocol: UpstreamProtocol,
     pub(in crate::service::transform) downstream_protocol: DownstreamProtocol,
     pub(in crate::service::transform) session: SessionContext,
+    usage_reducer: WireUsageStreamReducer,
+    output_image_reducer: OutputImageStreamReducer,
     last_meaningful_output_observed: bool,
     terminal_failure: Option<crate::service::transform::TransformFailure>,
     stream_summary: crate::service::transform::TransformDiagnosticCollector,
@@ -194,6 +195,8 @@ impl StreamTransformer {
             upstream_protocol,
             downstream_protocol,
             session: SessionContext::default(),
+            usage_reducer: WireUsageStreamReducer::new(upstream_protocol),
+            output_image_reducer: OutputImageStreamReducer::new(upstream_protocol),
             last_meaningful_output_observed: false,
             terminal_failure: None,
             stream_summary: Default::default(),
@@ -274,95 +277,13 @@ impl StreamTransformer {
         }
     }
 
-    pub fn parse_usage_info(&mut self) -> Option<UsageInfo> {
-        if let Some(usage) = self.session.usage_cache_clone() {
-            return Some(usage);
-        }
-
-        if self.session.original_events_is_empty() {
-            self.record_post_transform_diagnostic(TransformDiagnosticFact {
-                sequence: 0,
-                phase: TransformPhase::ResponseObserve,
-                semantic_unit: TransformSemanticUnit::Usage,
-                outcome: TransformOutcomeKind::ObservationDegraded,
-                action: TransformAction::PassThrough,
-                reason_code: TransformReasonCode::UpstreamUsageMissing,
-                safe_summary: None,
-            });
-            debug!(
-                "[transform][usage] stream_id={:?} provider={:?} no cached usage and no diagnostic events available",
-                self.session.stream_id_clone(),
-                self.upstream_protocol
-            );
-            return None;
-        }
-
-        let parsed = match self.upstream_protocol {
-            UpstreamProtocol::Openai => self.session.original_events().iter().rev().find_map(|e| {
-                if e.data == "[DONE]" || e.data.is_empty() {
-                    return None;
-                }
-                serde_json::from_str::<Value>(&e.data)
-                    .ok()
-                    .and_then(|v| usage::parse_usage_info(&v, self.upstream_protocol))
-            }),
-            UpstreamProtocol::Gemini | UpstreamProtocol::Responses => {
-                self.session.original_events().iter().rev().find_map(|e| {
-                    serde_json::from_str::<Value>(&e.data)
-                        .ok()
-                        .and_then(|v| usage::parse_usage_info(&v, self.upstream_protocol))
-                })
-            }
-            UpstreamProtocol::Anthropic => self
-                .session
-                .original_events()
-                .iter()
-                .rev()
-                .find(|e| {
-                    if let Ok(value) = serde_json::from_str::<Value>(&e.data) {
-                        value.get("type").and_then(|t| t.as_str()) == Some("message_stop")
-                    } else {
-                        false
-                    }
-                })
-                .and_then(|e| {
-                    serde_json::from_str::<Value>(&e.data)
-                        .ok()
-                        .and_then(|v| usage::parse_usage_info(&v, self.upstream_protocol))
-                }),
-        };
-
-        if parsed.is_none() {
-            self.record_post_transform_diagnostic(TransformDiagnosticFact {
-                sequence: 0,
-                phase: TransformPhase::ResponseObserve,
-                semantic_unit: TransformSemanticUnit::Usage,
-                outcome: TransformOutcomeKind::ObservationDegraded,
-                action: TransformAction::PassThrough,
-                reason_code: TransformReasonCode::UpstreamUsageMissing,
-                safe_summary: None,
-            });
-            warn!(
-                "[transform][usage] stream_id={:?} provider={:?} usage cache miss and diagnostic fallback failed; recent_original_events={}",
-                self.session.stream_id_clone(),
-                self.upstream_protocol,
-                self.session.original_events_len()
-            );
-        }
-
-        parsed
-    }
-
-    pub fn cached_usage_info(&self) -> Option<UsageInfo> {
-        self.session.usage_cache_clone()
-    }
-
-    pub fn cached_usage_normalization(&self) -> Option<UsageNormalization> {
-        self.session.usage_normalization_cache_clone()
-    }
-
-    pub fn parse_usage_normalization(&mut self) -> Option<UsageNormalization> {
-        self.session.usage_normalization_cache_clone()
+    /// Drains the wire-specific reducer once per observed snapshot. A terminal
+    /// caller sets `usage_required` to materialize controlled missing fields.
+    pub(crate) fn observe_usage_fact(
+        &mut self,
+        usage_required: bool,
+    ) -> Result<Option<UsageObservation>, UsageDomainError> {
+        self.usage_reducer.take_observation(usage_required)
     }
 
     pub fn diagnostics_snapshot(&self) -> TransformOutcomeSummary {
@@ -487,11 +408,6 @@ impl StreamTransformer {
             TransformAction::Drop,
             TransformReasonCode::NoSemanticOutput,
         ))
-    }
-
-    fn record_post_transform_diagnostic(&mut self, fact: TransformDiagnosticFact) {
-        self.session.record_diagnostic(fact.clone());
-        self.stream_summary.record(fact);
     }
 
     fn observe_degraded_responses_core(&mut self, raw: &str) -> Result<(), ()> {
@@ -658,7 +574,7 @@ impl StreamTransformer {
 
     fn stream_events_to_target_events(
         &mut self,
-        stream_events: Vec<UnifiedStreamEvent>,
+        mut stream_events: Vec<UnifiedStreamEvent>,
     ) -> TransformResult<Vec<SseEvent>> {
         if let Some(error) = stream_events.iter().find_map(|event| match event {
             UnifiedStreamEvent::Error { error } => Some(error),
@@ -674,6 +590,10 @@ impl StreamTransformer {
             ));
         }
 
+        if self.session.usage_projection_blocked() {
+            stream_events.retain(|event| !matches!(event, UnifiedStreamEvent::Usage { .. }));
+        }
+
         let target_adapter = self.target_adapter();
         let mut context = self.stream_context();
         (target_adapter.stream.encode_events)(stream_events, &mut context)
@@ -682,6 +602,13 @@ impl StreamTransformer {
     pub fn transform_event(&mut self, event: SseEvent) -> TransformResult<StreamTransformOutput> {
         if let Some(failure) = &self.terminal_failure {
             return Err(failure.clone());
+        }
+
+        self.output_image_reducer.observe_event(&event);
+        let usage_frame = self.usage_reducer.observe_event(&event);
+        if usage_frame.usage_observed {
+            self.session
+                .prepare_usage_projection_frame(usage_frame.snapshot_regression_observed);
         }
 
         let input_is_empty = event.data.is_empty();
@@ -918,6 +845,9 @@ impl StreamTransformer {
                 let consistent_id = self.get_or_generate_stream_id();
                 unified_chunk.id = consistent_id;
                 self.normalize_unified_chunk_session_state(&mut unified_chunk);
+                if self.session.usage_projection_blocked() {
+                    unified_chunk.usage = None;
+                }
                 if self.upstream_protocol == UpstreamProtocol::Gemini
                     && self.downstream_protocol != DownstreamProtocol::Gemini
                 {
@@ -941,6 +871,10 @@ impl StreamTransformer {
                 Err(failure)
             }
         }
+    }
+
+    pub(crate) fn materialized_output_image_count(&self) -> Result<Option<i64>, UsageDomainError> {
+        self.output_image_reducer.quantity()
     }
 }
 

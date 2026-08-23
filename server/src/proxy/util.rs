@@ -4,7 +4,6 @@ use crate::{
     schema::enum_def::UpstreamProtocol,
     service::cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
     service::upstream_profile::upstream_runtime_profile,
-    utils::usage::UsageNormalization,
 };
 
 pub(super) fn top_level_json_field_count(value: &Value) -> usize {
@@ -20,31 +19,6 @@ pub(super) fn json_top_level_field_count_from_bytes(body: impl AsRef<[u8]>) -> O
     serde_json::from_slice::<Value>(body.as_ref())
         .ok()
         .map(|value| top_level_json_field_count(&value))
-}
-
-pub(super) fn parse_utility_usage_normalization(
-    response_body: &Value,
-) -> Option<UsageNormalization> {
-    let tokens = response_body
-        .get("usage")
-        .and_then(|u| u.get("prompt_tokens").or_else(|| u.get("total_tokens")))
-        .and_then(|t| t.as_i64())
-        .or_else(|| {
-            response_body
-                .get("meta")
-                .and_then(|m| m.get("tokens"))
-                .and_then(|t| t.get("input_tokens"))
-                .and_then(|it| it.as_i64())
-        });
-
-    tokens
-        .filter(|tokens| (0..=i64::from(i32::MAX)).contains(tokens))
-        .map(|tokens| {
-            UsageNormalization::input_only(
-                tokens,
-                "utility usage was normalized as input_text_tokens; output tokens are not applicable",
-            )
-        })
 }
 
 pub(crate) fn determine_upstream_protocol(source: &CacheUpstreamSource) -> UpstreamProtocol {
@@ -74,7 +48,7 @@ pub(super) fn format_model_str(provider: &CacheProvider, model: &CacheModel) -> 
 mod tests {
     use super::{
         determine_upstream_protocol, json_top_level_field_count_from_bytes,
-        parse_utility_usage_normalization, top_level_json_field_count,
+        top_level_json_field_count,
     };
     use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
     use crate::service::cache::types::{CacheProvider, CacheUpstreamSource};
@@ -107,33 +81,6 @@ mod tests {
         assert_eq!(
             determine_upstream_protocol(&provider.upstream_sources[0]),
             crate::schema::enum_def::UpstreamProtocol::Openai
-        );
-    }
-
-    #[test]
-    fn parse_utility_usage_normalization_supports_recordable_utility_shapes_only() {
-        let openai_usage = parse_utility_usage_normalization(&serde_json::json!({
-            "usage": {"prompt_tokens": 4, "total_tokens": 7}
-        }))
-        .unwrap();
-
-        assert_eq!(openai_usage.total_input_tokens, 4);
-        assert_eq!(openai_usage.total_output_tokens, 0);
-        assert!(!openai_usage.output_tokens_applicable);
-        assert!(
-            parse_utility_usage_normalization(&serde_json::json!({"totalTokens": 9})).is_none()
-        );
-        assert!(
-            parse_utility_usage_normalization(&serde_json::json!({
-                "usage": {"prompt_tokens": -1}
-            }))
-            .is_none()
-        );
-        assert!(
-            parse_utility_usage_normalization(&serde_json::json!({
-                "usage": {"prompt_tokens": i64::from(i32::MAX) + 1}
-            }))
-            .is_none()
         );
     }
 

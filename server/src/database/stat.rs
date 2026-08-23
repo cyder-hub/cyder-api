@@ -1,5 +1,6 @@
 use crate::controller::BaseError;
 use crate::database::DbResult;
+use crate::database::metrics::{MetricKnownUsageAggregate, MetricUsageAggregate};
 use crate::database::runtime::{DatabaseRuntime, DatabaseWorkload, RuntimeConnection};
 use crate::db_object;
 use chrono::{DateTime, TimeZone, Utc};
@@ -30,10 +31,7 @@ pub struct SystemOverviewStats {
 #[derive(Serialize, Debug, Default)]
 pub struct TodayRequestRecordStats {
     pub requests_count: i64,
-    pub total_input_tokens: i64,
-    pub total_output_tokens: i64,
-    pub total_reasoning_tokens: i64,
-    pub total_tokens: i64,
+    pub usage: MetricUsageAggregate,
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -54,10 +52,7 @@ pub struct DashboardTodayStats {
     pub success_count: i64,
     pub error_count: i64,
     pub success_rate: Option<f64>,
-    pub total_input_tokens: i64,
-    pub total_output_tokens: i64,
-    pub total_reasoning_tokens: i64,
-    pub total_tokens: i64,
+    pub usage: MetricUsageAggregate,
     pub avg_time_to_first_response_body_ms: Option<f64>,
     pub time_to_first_response_body_sample_count: i64,
     pub avg_ttft_ms: Option<f64>,
@@ -77,21 +72,69 @@ pub struct DashboardTopModelItem {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub request_count: i64,
-    pub total_tokens: i64,
+    pub usage: MetricUsageAggregate,
 }
 
 #[derive(QueryableByName, Debug)]
 struct TodayRequestSummaryRow {
     #[diesel(sql_type = BigInt)]
     request_count: i64,
+    #[diesel(embed)]
+    usage: UsageAggregateSqlRow,
+}
+
+#[derive(QueryableByName, Debug, Clone)]
+struct UsageAggregateSqlRow {
     #[diesel(sql_type = BigInt)]
-    total_input_tokens: i64,
+    token_uncached_input_sum: i64,
     #[diesel(sql_type = BigInt)]
-    total_output_tokens: i64,
+    token_uncached_input_known_count: i64,
     #[diesel(sql_type = BigInt)]
-    total_reasoning_tokens: i64,
+    token_cache_write_sum: i64,
     #[diesel(sql_type = BigInt)]
-    total_tokens: i64,
+    token_cache_write_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    token_cache_read_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    token_cache_read_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    token_output_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    token_output_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    request_meter_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    request_meter_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    image_input_count_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    image_input_count_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    image_output_count_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    image_output_count_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    reasoning_output_tokens_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    reasoning_output_tokens_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    image_input_tokens_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    image_input_tokens_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    image_output_tokens_sum: i64,
+    #[diesel(sql_type = BigInt)]
+    image_output_tokens_known_count: i64,
+    #[diesel(sql_type = BigInt)]
+    usage_fact_count: i64,
+    #[diesel(sql_type = BigInt)]
+    usage_complete_count: i64,
+    #[diesel(sql_type = BigInt)]
+    usage_partial_count: i64,
+    #[diesel(sql_type = BigInt)]
+    usage_non_final_count: i64,
+    #[diesel(sql_type = BigInt)]
+    token_usage_gap_count: i64,
 }
 
 #[derive(QueryableByName, Debug)]
@@ -108,8 +151,8 @@ struct DashboardTopModelBaseRow {
     real_model_name: Option<String>,
     #[diesel(sql_type = BigInt)]
     request_count: i64,
-    #[diesel(sql_type = BigInt)]
-    total_tokens: i64,
+    #[diesel(embed)]
+    usage: UsageAggregateSqlRow,
 }
 
 #[derive(QueryableByName, Debug)]
@@ -120,14 +163,8 @@ struct DashboardTodayAggregateRow {
     success_count: i64,
     #[diesel(sql_type = BigInt)]
     error_count: i64,
-    #[diesel(sql_type = BigInt)]
-    total_input_tokens: i64,
-    #[diesel(sql_type = BigInt)]
-    total_output_tokens: i64,
-    #[diesel(sql_type = BigInt)]
-    total_reasoning_tokens: i64,
-    #[diesel(sql_type = BigInt)]
-    total_tokens: i64,
+    #[diesel(embed)]
+    usage: UsageAggregateSqlRow,
     #[diesel(sql_type = Nullable<Double>)]
     avg_time_to_first_response_body_ms: Option<f64>,
     #[diesel(sql_type = BigInt)]
@@ -168,10 +205,7 @@ pub struct UsageStatsQueryItem {
     pub api_key_name: Option<String>,
     pub group_label: String,
     pub group_detail: Option<String>,
-    pub total_input_tokens: i64,
-    pub total_output_tokens: i64,
-    pub total_reasoning_tokens: i64,
-    pub total_tokens: i64,
+    pub usage: MetricUsageAggregate,
     pub request_count: i64,
     pub success_count: i64,
     pub error_count: i64,
@@ -208,14 +242,8 @@ struct UsageStatsBaseRow {
     group_label: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     group_detail: Option<String>,
-    #[diesel(sql_type = BigInt)]
-    total_input_tokens: i64,
-    #[diesel(sql_type = BigInt)]
-    total_output_tokens: i64,
-    #[diesel(sql_type = BigInt)]
-    total_reasoning_tokens: i64,
-    #[diesel(sql_type = BigInt)]
-    total_tokens: i64,
+    #[diesel(embed)]
+    usage: UsageAggregateSqlRow,
     #[diesel(sql_type = BigInt)]
     request_count: i64,
     #[diesel(sql_type = BigInt)]
@@ -234,6 +262,151 @@ struct UsageStatsBaseRow {
     total_latency_sum_ms: Option<f64>,
     #[diesel(sql_type = BigInt)]
     total_latency_sample_count: i64,
+}
+
+impl UsageAggregateSqlRow {
+    fn try_into_domain(self) -> DbResult<MetricUsageAggregate> {
+        let known_input_token_lower_bound = self
+            .token_uncached_input_sum
+            .checked_add(self.token_cache_write_sum)
+            .and_then(|value| value.checked_add(self.token_cache_read_sum))
+            .ok_or_else(|| {
+                BaseError::DatabaseFatal(Some(
+                    "UsageFact aggregate known input token lower bound overflow".to_string(),
+                ))
+            })?;
+        let known_token_lower_bound = known_input_token_lower_bound
+            .checked_add(self.token_output_sum)
+            .ok_or_else(|| {
+                BaseError::DatabaseFatal(Some(
+                    "UsageFact aggregate known token lower bound overflow".to_string(),
+                ))
+            })?;
+        Ok(MetricUsageAggregate {
+            token_uncached_input: MetricKnownUsageAggregate {
+                known_sum: self.token_uncached_input_sum,
+                known_count: self.token_uncached_input_known_count,
+            },
+            token_cache_write: MetricKnownUsageAggregate {
+                known_sum: self.token_cache_write_sum,
+                known_count: self.token_cache_write_known_count,
+            },
+            token_cache_read: MetricKnownUsageAggregate {
+                known_sum: self.token_cache_read_sum,
+                known_count: self.token_cache_read_known_count,
+            },
+            token_output: MetricKnownUsageAggregate {
+                known_sum: self.token_output_sum,
+                known_count: self.token_output_known_count,
+            },
+            request_count: MetricKnownUsageAggregate {
+                known_sum: self.request_meter_sum,
+                known_count: self.request_meter_known_count,
+            },
+            image_input_count: MetricKnownUsageAggregate {
+                known_sum: self.image_input_count_sum,
+                known_count: self.image_input_count_known_count,
+            },
+            image_output_count: MetricKnownUsageAggregate {
+                known_sum: self.image_output_count_sum,
+                known_count: self.image_output_count_known_count,
+            },
+            reasoning_output_tokens: MetricKnownUsageAggregate {
+                known_sum: self.reasoning_output_tokens_sum,
+                known_count: self.reasoning_output_tokens_known_count,
+            },
+            image_input_tokens: MetricKnownUsageAggregate {
+                known_sum: self.image_input_tokens_sum,
+                known_count: self.image_input_tokens_known_count,
+            },
+            image_output_tokens: MetricKnownUsageAggregate {
+                known_sum: self.image_output_tokens_sum,
+                known_count: self.image_output_tokens_known_count,
+            },
+            usage_fact_count: self.usage_fact_count,
+            usage_complete_count: self.usage_complete_count,
+            usage_partial_count: self.usage_partial_count,
+            usage_non_final_count: self.usage_non_final_count,
+            token_usage_gap_count: self.token_usage_gap_count,
+            known_input_token_lower_bound,
+            known_token_lower_bound,
+        })
+    }
+
+    fn checked_add_assign(&mut self, other: Self) -> DbResult<()> {
+        macro_rules! add_field {
+            ($field:ident) => {
+                self.$field = self.$field.checked_add(other.$field).ok_or_else(|| {
+                    BaseError::DatabaseFatal(Some(format!(
+                        "UsageFact aggregate {} overflow",
+                        stringify!($field)
+                    )))
+                })?;
+            };
+        }
+        add_field!(token_uncached_input_sum);
+        add_field!(token_uncached_input_known_count);
+        add_field!(token_cache_write_sum);
+        add_field!(token_cache_write_known_count);
+        add_field!(token_cache_read_sum);
+        add_field!(token_cache_read_known_count);
+        add_field!(token_output_sum);
+        add_field!(token_output_known_count);
+        add_field!(request_meter_sum);
+        add_field!(request_meter_known_count);
+        add_field!(image_input_count_sum);
+        add_field!(image_input_count_known_count);
+        add_field!(image_output_count_sum);
+        add_field!(image_output_count_known_count);
+        add_field!(reasoning_output_tokens_sum);
+        add_field!(reasoning_output_tokens_known_count);
+        add_field!(image_input_tokens_sum);
+        add_field!(image_input_tokens_known_count);
+        add_field!(image_output_tokens_sum);
+        add_field!(image_output_tokens_known_count);
+        add_field!(usage_fact_count);
+        add_field!(usage_complete_count);
+        add_field!(usage_partial_count);
+        add_field!(usage_non_final_count);
+        add_field!(token_usage_gap_count);
+        Ok(())
+    }
+}
+
+fn usage_aggregate_select_sql(alias: &str) -> String {
+    format!(
+        "CAST(COALESCE(SUM({alias}.token_uncached_input_quantity), 0) AS BIGINT) AS token_uncached_input_sum,
+         CAST(COUNT({alias}.token_uncached_input_quantity) AS BIGINT) AS token_uncached_input_known_count,
+         CAST(COALESCE(SUM({alias}.token_cache_write_quantity), 0) AS BIGINT) AS token_cache_write_sum,
+         CAST(COUNT({alias}.token_cache_write_quantity) AS BIGINT) AS token_cache_write_known_count,
+         CAST(COALESCE(SUM({alias}.token_cache_read_quantity), 0) AS BIGINT) AS token_cache_read_sum,
+         CAST(COUNT({alias}.token_cache_read_quantity) AS BIGINT) AS token_cache_read_known_count,
+         CAST(COALESCE(SUM({alias}.token_output_quantity), 0) AS BIGINT) AS token_output_sum,
+         CAST(COUNT({alias}.token_output_quantity) AS BIGINT) AS token_output_known_count,
+         CAST(COALESCE(SUM({alias}.request_count_quantity), 0) AS BIGINT) AS request_meter_sum,
+         CAST(COUNT({alias}.request_count_quantity) AS BIGINT) AS request_meter_known_count,
+         CAST(COALESCE(SUM({alias}.image_input_count_quantity), 0) AS BIGINT) AS image_input_count_sum,
+         CAST(COUNT({alias}.image_input_count_quantity) AS BIGINT) AS image_input_count_known_count,
+         CAST(COALESCE(SUM({alias}.image_output_count_quantity), 0) AS BIGINT) AS image_output_count_sum,
+         CAST(COUNT({alias}.image_output_count_quantity) AS BIGINT) AS image_output_count_known_count,
+         CAST(COALESCE(SUM({alias}.reasoning_output_tokens_quantity), 0) AS BIGINT) AS reasoning_output_tokens_sum,
+         CAST(COUNT({alias}.reasoning_output_tokens_quantity) AS BIGINT) AS reasoning_output_tokens_known_count,
+         CAST(COALESCE(SUM({alias}.image_input_tokens_quantity), 0) AS BIGINT) AS image_input_tokens_sum,
+         CAST(COUNT({alias}.image_input_tokens_quantity) AS BIGINT) AS image_input_tokens_known_count,
+         CAST(COALESCE(SUM({alias}.image_output_tokens_quantity), 0) AS BIGINT) AS image_output_tokens_sum,
+         CAST(COUNT({alias}.image_output_tokens_quantity) AS BIGINT) AS image_output_tokens_known_count,
+         CAST(COUNT({alias}.request_record_id) AS BIGINT) AS usage_fact_count,
+         CAST(COALESCE(SUM(CASE WHEN {alias}.completeness = 1 THEN 1 ELSE 0 END), 0) AS BIGINT) AS usage_complete_count,
+         CAST(COALESCE(SUM(CASE WHEN {alias}.completeness = 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS usage_partial_count,
+         CAST(COALESCE(SUM(CASE WHEN {alias}.finality = 0 THEN 1 ELSE 0 END), 0) AS BIGINT) AS usage_non_final_count,
+         CAST(COALESCE(SUM(CASE WHEN {alias}.request_record_id IS NOT NULL AND (
+             {alias}.finality = 0
+             OR {alias}.token_uncached_input_source = 0
+             OR {alias}.token_cache_write_source = 0
+             OR {alias}.token_cache_read_source = 0
+             OR {alias}.token_output_source = 0
+         ) THEN 1 ELSE 0 END), 0) AS BIGINT) AS token_usage_gap_count"
+    )
 }
 
 pub async fn get_system_overview_stats(
@@ -417,21 +590,20 @@ pub async fn get_today_request_record_stats(
     timezone: Option<&str>,
 ) -> DbResult<TodayRequestRecordStats> {
     let start_of_today = start_of_today_timestamp_ms(timezone)?;
+    let usage_select = usage_aggregate_select_sql("uf");
     database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 match connection {
                     RuntimeConnection::Postgres(conn) => {
-                        let summary_query = sql_query(
+                        let summary_query = sql_query(format!(
                             "SELECT
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
-                                CAST(COALESCE(SUM(total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
-                                CAST(COALESCE(SUM(reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
-                                CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens
-                             FROM request_record
-                             WHERE received_at >= $1",
-                        )
+                                {usage_select}
+                             FROM request_record rr
+                             LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
+                             WHERE rr.received_at >= $1"
+                        ))
                         .bind::<BigInt, _>(start_of_today);
                         let row = diesel_async::RunQueryDsl::get_result::<TodayRequestSummaryRow>(
                             summary_query,
@@ -440,23 +612,18 @@ pub async fn get_today_request_record_stats(
                         .await?;
                         Ok(TodayRequestRecordStats {
                             requests_count: row.request_count,
-                            total_input_tokens: row.total_input_tokens,
-                            total_output_tokens: row.total_output_tokens,
-                            total_reasoning_tokens: row.total_reasoning_tokens,
-                            total_tokens: row.total_tokens,
+                            usage: row.usage.try_into_domain()?,
                         })
                     }
                     RuntimeConnection::Sqlite(conn) => {
-                        let summary_query = sql_query(
+                        let summary_query = sql_query(format!(
                             "SELECT
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
-                                CAST(COALESCE(SUM(total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
-                                CAST(COALESCE(SUM(reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
-                                CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens
-                             FROM request_record
-                             WHERE received_at >= ?",
-                        )
+                                {usage_select}
+                             FROM request_record rr
+                             LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
+                             WHERE rr.received_at >= ?"
+                        ))
                         .bind::<BigInt, _>(start_of_today);
                         let row = diesel_async::RunQueryDsl::get_result::<TodayRequestSummaryRow>(
                             summary_query,
@@ -465,10 +632,7 @@ pub async fn get_today_request_record_stats(
                         .await?;
                         Ok(TodayRequestRecordStats {
                             requests_count: row.request_count,
-                            total_input_tokens: row.total_input_tokens,
-                            total_output_tokens: row.total_output_tokens,
-                            total_reasoning_tokens: row.total_reasoning_tokens,
-                            total_tokens: row.total_tokens,
+                            usage: row.usage.try_into_domain()?,
                         })
                     }
                 }
@@ -488,10 +652,7 @@ pub async fn get_dashboard_today_stats(
         success_count: aggregate.success_count,
         error_count: aggregate.error_count,
         success_rate: calculate_success_rate(aggregate.request_count, aggregate.success_count),
-        total_input_tokens: aggregate.total_input_tokens,
-        total_output_tokens: aggregate.total_output_tokens,
-        total_reasoning_tokens: aggregate.total_reasoning_tokens,
-        total_tokens: aggregate.total_tokens,
+        usage: aggregate.usage.try_into_domain()?,
         avg_time_to_first_response_body_ms: aggregate.avg_time_to_first_response_body_ms,
         time_to_first_response_body_sample_count: aggregate
             .time_to_first_response_body_sample_count,
@@ -509,60 +670,59 @@ async fn load_dashboard_today_aggregate(
     database: &DatabaseRuntime,
     start_of_today: i64,
 ) -> DbResult<DashboardTodayAggregateRow> {
+    let usage_select = usage_aggregate_select_sql("uf");
     database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 let result = match connection {
                     RuntimeConnection::Postgres(conn) => {
-                        let query = sql_query(
+                        let query = sql_query(format!(
                             "SELECT
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(CASE WHEN CAST(status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS BIGINT) AS success_count,
-                                CAST(COALESCE(SUM(CASE WHEN CAST(status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS BIGINT) AS error_count,
-                                CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
-                                CAST(COALESCE(SUM(total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
-                                CAST(COALESCE(SUM(reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
-                                CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens,
+                                CAST(COALESCE(SUM(CASE WHEN CAST(rr.status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS BIGINT) AS success_count,
+                                CAST(COALESCE(SUM(CASE WHEN CAST(rr.status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS BIGINT) AS error_count,
+                                {usage_select},
                                 CAST(AVG(CASE
-                                    WHEN upstream_request_sent_after_ms IS NOT NULL
-                                    AND first_response_body_after_ms IS NOT NULL
-                                    AND first_response_body_after_ms >= upstream_request_sent_after_ms
-                                    THEN (first_response_body_after_ms - upstream_request_sent_after_ms)::DOUBLE PRECISION
+                                    WHEN rr.upstream_request_sent_after_ms IS NOT NULL
+                                    AND rr.first_response_body_after_ms IS NOT NULL
+                                    AND rr.first_response_body_after_ms >= rr.upstream_request_sent_after_ms
+                                    THEN (rr.first_response_body_after_ms - rr.upstream_request_sent_after_ms)::DOUBLE PRECISION
                                     ELSE NULL
                                 END) AS DOUBLE PRECISION) AS avg_time_to_first_response_body_ms,
                                 CAST(COUNT(CASE
-                                    WHEN upstream_request_sent_after_ms IS NOT NULL
-                                    AND first_response_body_after_ms IS NOT NULL
-                                    AND first_response_body_after_ms >= upstream_request_sent_after_ms
+                                    WHEN rr.upstream_request_sent_after_ms IS NOT NULL
+                                    AND rr.first_response_body_after_ms IS NOT NULL
+                                    AND rr.first_response_body_after_ms >= rr.upstream_request_sent_after_ms
                                     THEN 1 ELSE NULL
                                 END) AS BIGINT) AS time_to_first_response_body_sample_count,
                                 CAST(AVG(CASE
-                                    WHEN CAST(stream_mode AS TEXT) = 'STREAMING'
-                                    AND upstream_request_sent_after_ms IS NOT NULL
-                                    AND first_token_after_ms IS NOT NULL
-                                    AND first_token_after_ms >= upstream_request_sent_after_ms
-                                    THEN (first_token_after_ms - upstream_request_sent_after_ms)::DOUBLE PRECISION
+                                    WHEN CAST(rr.stream_mode AS TEXT) = 'STREAMING'
+                                    AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                    AND rr.first_token_after_ms IS NOT NULL
+                                    AND rr.first_token_after_ms >= rr.upstream_request_sent_after_ms
+                                    THEN (rr.first_token_after_ms - rr.upstream_request_sent_after_ms)::DOUBLE PRECISION
                                     ELSE NULL
                                 END) AS DOUBLE PRECISION) AS avg_ttft_ms,
                                 CAST(COUNT(CASE
-                                    WHEN CAST(stream_mode AS TEXT) = 'STREAMING'
-                                    AND upstream_request_sent_after_ms IS NOT NULL
-                                    AND first_token_after_ms IS NOT NULL
-                                    AND first_token_after_ms >= upstream_request_sent_after_ms
+                                    WHEN CAST(rr.stream_mode AS TEXT) = 'STREAMING'
+                                    AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                    AND rr.first_token_after_ms IS NOT NULL
+                                    AND rr.first_token_after_ms >= rr.upstream_request_sent_after_ms
                                     THEN 1 ELSE NULL
                                 END) AS BIGINT) AS ttft_sample_count,
                                 CAST(AVG(CASE
-                                    WHEN total_duration_ms >= 0
-                                    THEN total_duration_ms::DOUBLE PRECISION
+                                    WHEN rr.total_duration_ms >= 0
+                                    THEN rr.total_duration_ms::DOUBLE PRECISION
                                     ELSE NULL
                                 END) AS DOUBLE PRECISION) AS avg_total_latency_ms,
-                                CAST(COUNT(CASE WHEN total_duration_ms >= 0 THEN 1 ELSE NULL END) AS BIGINT) AS total_latency_sample_count,
-                                CAST(COUNT(DISTINCT CASE WHEN upstream_request_sent_after_ms IS NOT NULL THEN provider_id ELSE NULL END) AS BIGINT) AS active_provider_count,
-                                CAST(COUNT(DISTINCT CASE WHEN upstream_request_sent_after_ms IS NOT NULL THEN model_id ELSE NULL END) AS BIGINT) AS active_model_count,
-                                CAST(COUNT(DISTINCT api_key_id) AS BIGINT) AS active_api_key_count
-                             FROM request_record
-                             WHERE received_at >= $1",
-                        )
+                                CAST(COUNT(CASE WHEN rr.total_duration_ms >= 0 THEN 1 ELSE NULL END) AS BIGINT) AS total_latency_sample_count,
+                                CAST(COUNT(DISTINCT CASE WHEN rr.upstream_request_sent_after_ms IS NOT NULL THEN rr.provider_id ELSE NULL END) AS BIGINT) AS active_provider_count,
+                                CAST(COUNT(DISTINCT CASE WHEN rr.upstream_request_sent_after_ms IS NOT NULL THEN rr.model_id ELSE NULL END) AS BIGINT) AS active_model_count,
+                                CAST(COUNT(DISTINCT rr.api_key_id) AS BIGINT) AS active_api_key_count
+                             FROM request_record rr
+                             LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
+                             WHERE rr.received_at >= $1"
+                        ))
                         .bind::<BigInt, _>(start_of_today);
                         diesel_async::RunQueryDsl::get_result::<DashboardTodayAggregateRow>(
                             query,
@@ -571,55 +731,53 @@ async fn load_dashboard_today_aggregate(
                         .await
                     }
                     RuntimeConnection::Sqlite(conn) => {
-                        let query = sql_query(
+                        let query = sql_query(format!(
                             "SELECT
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(CASE WHEN CAST(status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS BIGINT) AS success_count,
-                                CAST(COALESCE(SUM(CASE WHEN CAST(status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS BIGINT) AS error_count,
-                                CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
-                                CAST(COALESCE(SUM(total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
-                                CAST(COALESCE(SUM(reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
-                                CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens,
+                                CAST(COALESCE(SUM(CASE WHEN CAST(rr.status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END), 0) AS BIGINT) AS success_count,
+                                CAST(COALESCE(SUM(CASE WHEN CAST(rr.status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END), 0) AS BIGINT) AS error_count,
+                                {usage_select},
                                 CAST(AVG(CASE
-                                    WHEN upstream_request_sent_after_ms IS NOT NULL
-                                    AND first_response_body_after_ms IS NOT NULL
-                                    AND first_response_body_after_ms >= upstream_request_sent_after_ms
-                                    THEN (first_response_body_after_ms - upstream_request_sent_after_ms)
+                                    WHEN rr.upstream_request_sent_after_ms IS NOT NULL
+                                    AND rr.first_response_body_after_ms IS NOT NULL
+                                    AND rr.first_response_body_after_ms >= rr.upstream_request_sent_after_ms
+                                    THEN (rr.first_response_body_after_ms - rr.upstream_request_sent_after_ms)
                                     ELSE NULL
                                 END) AS REAL) AS avg_time_to_first_response_body_ms,
                                 CAST(COUNT(CASE
-                                    WHEN upstream_request_sent_after_ms IS NOT NULL
-                                    AND first_response_body_after_ms IS NOT NULL
-                                    AND first_response_body_after_ms >= upstream_request_sent_after_ms
+                                    WHEN rr.upstream_request_sent_after_ms IS NOT NULL
+                                    AND rr.first_response_body_after_ms IS NOT NULL
+                                    AND rr.first_response_body_after_ms >= rr.upstream_request_sent_after_ms
                                     THEN 1 ELSE NULL
                                 END) AS BIGINT) AS time_to_first_response_body_sample_count,
                                 CAST(AVG(CASE
-                                    WHEN stream_mode = 'STREAMING'
-                                    AND upstream_request_sent_after_ms IS NOT NULL
-                                    AND first_token_after_ms IS NOT NULL
-                                    AND first_token_after_ms >= upstream_request_sent_after_ms
-                                    THEN (first_token_after_ms - upstream_request_sent_after_ms)
+                                    WHEN rr.stream_mode = 'STREAMING'
+                                    AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                    AND rr.first_token_after_ms IS NOT NULL
+                                    AND rr.first_token_after_ms >= rr.upstream_request_sent_after_ms
+                                    THEN (rr.first_token_after_ms - rr.upstream_request_sent_after_ms)
                                     ELSE NULL
                                 END) AS REAL) AS avg_ttft_ms,
                                 CAST(COUNT(CASE
-                                    WHEN stream_mode = 'STREAMING'
-                                    AND upstream_request_sent_after_ms IS NOT NULL
-                                    AND first_token_after_ms IS NOT NULL
-                                    AND first_token_after_ms >= upstream_request_sent_after_ms
+                                    WHEN rr.stream_mode = 'STREAMING'
+                                    AND rr.upstream_request_sent_after_ms IS NOT NULL
+                                    AND rr.first_token_after_ms IS NOT NULL
+                                    AND rr.first_token_after_ms >= rr.upstream_request_sent_after_ms
                                     THEN 1 ELSE NULL
                                 END) AS BIGINT) AS ttft_sample_count,
                                 CAST(AVG(CASE
-                                    WHEN total_duration_ms >= 0
-                                    THEN total_duration_ms
+                                    WHEN rr.total_duration_ms >= 0
+                                    THEN rr.total_duration_ms
                                     ELSE NULL
                                 END) AS REAL) AS avg_total_latency_ms,
-                                CAST(COUNT(CASE WHEN total_duration_ms >= 0 THEN 1 ELSE NULL END) AS BIGINT) AS total_latency_sample_count,
-                                CAST(COUNT(DISTINCT CASE WHEN upstream_request_sent_after_ms IS NOT NULL THEN provider_id ELSE NULL END) AS BIGINT) AS active_provider_count,
-                                CAST(COUNT(DISTINCT CASE WHEN upstream_request_sent_after_ms IS NOT NULL THEN model_id ELSE NULL END) AS BIGINT) AS active_model_count,
-                                CAST(COUNT(DISTINCT api_key_id) AS BIGINT) AS active_api_key_count
-                             FROM request_record
-                             WHERE received_at >= ?",
-                        )
+                                CAST(COUNT(CASE WHEN rr.total_duration_ms >= 0 THEN 1 ELSE NULL END) AS BIGINT) AS total_latency_sample_count,
+                                CAST(COUNT(DISTINCT CASE WHEN rr.upstream_request_sent_after_ms IS NOT NULL THEN rr.provider_id ELSE NULL END) AS BIGINT) AS active_provider_count,
+                                CAST(COUNT(DISTINCT CASE WHEN rr.upstream_request_sent_after_ms IS NOT NULL THEN rr.model_id ELSE NULL END) AS BIGINT) AS active_model_count,
+                                CAST(COUNT(DISTINCT rr.api_key_id) AS BIGINT) AS active_api_key_count
+                             FROM request_record rr
+                             LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
+                             WHERE rr.received_at >= ?"
+                        ))
                         .bind::<BigInt, _>(start_of_today);
                         diesel_async::RunQueryDsl::get_result::<DashboardTodayAggregateRow>(
                             query,
@@ -653,6 +811,7 @@ async fn load_dashboard_top_models_runtime(
     start_of_today: i64,
     limit: usize,
 ) -> DbResult<Vec<DashboardTopModelItem>> {
+    let usage_select = usage_aggregate_select_sql("uf");
     database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
@@ -666,8 +825,9 @@ async fn load_dashboard_top_models_runtime(
                                 COALESCE(m.model_name, rr.model_name) AS model_name,
                                 COALESCE(m.real_model_name, rr.real_model_name) AS real_model_name,
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(rr.total_tokens), 0) AS BIGINT) AS total_tokens
+                                {usage_select}
                              FROM request_record rr
+                             LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
                              LEFT JOIN provider p ON p.id = rr.provider_id
                              LEFT JOIN model m ON m.id = rr.model_id
                              WHERE rr.received_at >= $1
@@ -701,8 +861,9 @@ async fn load_dashboard_top_models_runtime(
                                 COALESCE(m.model_name, rr.model_name) AS model_name,
                                 COALESCE(m.real_model_name, rr.real_model_name) AS real_model_name,
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
-                                CAST(COALESCE(SUM(rr.total_tokens), 0) AS BIGINT) AS total_tokens
+                                {usage_select}
                              FROM request_record rr
+                             LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
                              LEFT JOIN provider p ON p.id = rr.provider_id
                              LEFT JOIN model m ON m.id = rr.model_id
                              WHERE rr.received_at >= ?
@@ -728,7 +889,7 @@ async fn load_dashboard_top_models_runtime(
                         })?
                     }
                 };
-                let mut result = aggregate_dashboard_top_model_rows(base_rows);
+                let mut result = aggregate_dashboard_top_model_rows(base_rows)?;
                 result.sort_by(|left, right| {
                     right
                         .request_count
@@ -745,7 +906,7 @@ async fn load_dashboard_top_models_runtime(
 
 fn aggregate_dashboard_top_model_rows(
     rows: Vec<DashboardTopModelBaseRow>,
-) -> Vec<DashboardTopModelItem> {
+) -> DbResult<Vec<DashboardTopModelItem>> {
     let mut aggregated = BTreeMap::<(i64, i64), DashboardTopModelItem>::new();
     for row in rows {
         let key = (row.provider_id, row.model_id);
@@ -758,13 +919,15 @@ fn aggregate_dashboard_top_model_rows(
                     model_name: row.model_name.unwrap_or_default(),
                     real_model_name: row.real_model_name,
                     request_count: row.request_count,
-                    total_tokens: row.total_tokens,
+                    usage: row.usage.try_into_domain()?,
                 });
             }
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 let aggregate = entry.get_mut();
                 aggregate.request_count += row.request_count;
-                aggregate.total_tokens += row.total_tokens;
+                aggregate
+                    .usage
+                    .checked_add_assign(&row.usage.try_into_domain()?)?;
                 if aggregate.provider_key.is_empty() {
                     aggregate.provider_key = row.provider_key.unwrap_or_default();
                 }
@@ -777,7 +940,7 @@ fn aggregate_dashboard_top_model_rows(
             }
         }
     }
-    aggregated.into_values().collect()
+    Ok(aggregated.into_values().collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -794,6 +957,7 @@ pub async fn get_usage_stats_aggregates(
 ) -> DbResult<Vec<UsageStatsQueryItem>> {
     let interval = interval.to_string();
     let (group_select_sql, group_by_sql, group_id_sql) = usage_group_sql(group_by);
+    let usage_select = usage_aggregate_select_sql("uf");
     let execution_filter_sql = if group_by != UsageStatsGroupBy::ApiKey
         || provider_id_filter.is_some()
         || model_id_filter.is_some()
@@ -813,10 +977,7 @@ pub async fn get_usage_stats_aggregates(
                             "SELECT
                                 {bucket_sql} AS time_bucket,
                                 {group_select_sql},
-                                CAST(COALESCE(SUM(rr.total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
-                                CAST(COALESCE(SUM(rr.total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
-                                CAST(COALESCE(SUM(rr.reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
-                                CAST(COALESCE(SUM(rr.total_tokens), 0) AS BIGINT) AS total_tokens,
+                                {usage_select},
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
                                 CAST(SUM(CASE WHEN CAST(rr.status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END) AS BIGINT) AS success_count,
                                 CAST(SUM(CASE WHEN CAST(rr.status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END) AS BIGINT) AS error_count,
@@ -851,6 +1012,7 @@ pub async fn get_usage_stats_aggregates(
                              LEFT JOIN provider p ON p.id = rr.provider_id
                              LEFT JOIN model m ON m.id = rr.model_id
                              LEFT JOIN api_key ak ON ak.id = rr.api_key_id
+                             LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
                              WHERE rr.received_at >= $1
                                AND rr.received_at < $2
                                AND {group_id_sql} IS NOT NULL
@@ -886,10 +1048,7 @@ pub async fn get_usage_stats_aggregates(
                             "SELECT
                                 {bucket_sql} AS time_bucket,
                                 {group_select_sql},
-                                CAST(COALESCE(SUM(rr.total_input_tokens), 0) AS BIGINT) AS total_input_tokens,
-                                CAST(COALESCE(SUM(rr.total_output_tokens), 0) AS BIGINT) AS total_output_tokens,
-                                CAST(COALESCE(SUM(rr.reasoning_tokens), 0) AS BIGINT) AS total_reasoning_tokens,
-                                CAST(COALESCE(SUM(rr.total_tokens), 0) AS BIGINT) AS total_tokens,
+                                {usage_select},
                                 CAST(COUNT(*) AS BIGINT) AS request_count,
                                 CAST(SUM(CASE WHEN CAST(rr.status AS TEXT) = 'SUCCESS' THEN 1 ELSE 0 END) AS BIGINT) AS success_count,
                                 CAST(SUM(CASE WHEN CAST(rr.status AS TEXT) IN ('ERROR', 'CANCELLED') THEN 1 ELSE 0 END) AS BIGINT) AS error_count,
@@ -924,6 +1083,7 @@ pub async fn get_usage_stats_aggregates(
                              LEFT JOIN provider p ON p.id = rr.provider_id
                              LEFT JOIN model m ON m.id = rr.model_id
                              LEFT JOIN api_key ak ON ak.id = rr.api_key_id
+                             LEFT JOIN usage_fact uf ON uf.request_record_id = rr.record_id
                              WHERE rr.received_at >= ?
                                AND rr.received_at < ?
                                AND {group_id_sql} IS NOT NULL
@@ -962,7 +1122,7 @@ pub async fn get_usage_stats_aggregates(
         })
         .await?;
 
-    let mut result = aggregate_usage_stats_base_rows(base_rows)
+    let mut result = aggregate_usage_stats_base_rows(base_rows)?
         .into_iter()
         .map(|row| {
             let time_to_first_response_body_sample_count =
@@ -981,7 +1141,7 @@ pub async fn get_usage_stats_aggregates(
             let avg_total_latency_ms = (row.total_latency_sample_count > 0).then(|| {
                 row.total_latency_sum_ms.unwrap_or(0.0) / row.total_latency_sample_count as f64
             });
-            UsageStatsQueryItem {
+            Ok(UsageStatsQueryItem {
                 time: row.time_bucket,
                 group_id: row.group_id,
                 provider_id: row.provider_id,
@@ -993,10 +1153,7 @@ pub async fn get_usage_stats_aggregates(
                 api_key_name: row.api_key_name,
                 group_label: row.group_label.unwrap_or_default(),
                 group_detail: row.group_detail,
-                total_input_tokens: row.total_input_tokens,
-                total_output_tokens: row.total_output_tokens,
-                total_reasoning_tokens: row.total_reasoning_tokens,
-                total_tokens: row.total_tokens,
+                usage: row.usage.try_into_domain()?,
                 request_count: row.request_count,
                 success_count: row.success_count,
                 error_count: row.error_count,
@@ -1007,9 +1164,9 @@ pub async fn get_usage_stats_aggregates(
                 ttft_sample_count: row.ttft_sample_count,
                 avg_total_latency_ms,
                 total_latency_sample_count: row.total_latency_sample_count,
-            }
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<DbResult<Vec<_>>>()?;
     result.sort_by(|left, right| {
         left.time
             .cmp(&right.time)
@@ -1019,7 +1176,9 @@ pub async fn get_usage_stats_aggregates(
     Ok(result)
 }
 
-fn aggregate_usage_stats_base_rows(rows: Vec<UsageStatsBaseRow>) -> Vec<UsageStatsBaseRow> {
+fn aggregate_usage_stats_base_rows(
+    rows: Vec<UsageStatsBaseRow>,
+) -> DbResult<Vec<UsageStatsBaseRow>> {
     let mut aggregated = BTreeMap::<(i64, i64), UsageStatsBaseRow>::new();
     for row in rows {
         let key = (row.time_bucket, row.group_id);
@@ -1038,10 +1197,7 @@ fn aggregate_usage_stats_base_rows(rows: Vec<UsageStatsBaseRow>) -> Vec<UsageSta
                 fill_missing(&mut aggregate.api_key_name, row.api_key_name);
                 fill_missing(&mut aggregate.group_label, row.group_label);
                 fill_missing(&mut aggregate.group_detail, row.group_detail);
-                aggregate.total_input_tokens += row.total_input_tokens;
-                aggregate.total_output_tokens += row.total_output_tokens;
-                aggregate.total_reasoning_tokens += row.total_reasoning_tokens;
-                aggregate.total_tokens += row.total_tokens;
+                aggregate.usage.checked_add_assign(row.usage)?;
                 aggregate.request_count += row.request_count;
                 aggregate.success_count += row.success_count;
                 aggregate.error_count += row.error_count;
@@ -1061,7 +1217,7 @@ fn aggregate_usage_stats_base_rows(rows: Vec<UsageStatsBaseRow>) -> Vec<UsageSta
             }
         }
     }
-    aggregated.into_values().collect()
+    Ok(aggregated.into_values().collect())
 }
 
 fn fill_missing<T>(target: &mut Option<T>, value: Option<T>) {
@@ -1266,11 +1422,10 @@ mod tests {
                 && source.contains(
                     "CAST(COUNT(DISTINCT provider_id) AS BIGINT) AS active_provider_count"
                 )
-                && source.contains(
-                    "CAST(COALESCE(SUM(total_input_tokens), 0) AS BIGINT) AS total_input_tokens"
-                )
                 && source
-                    .contains("CAST(COALESCE(SUM(total_tokens), 0) AS BIGINT) AS total_tokens"),
+                    .contains("CAST(COALESCE(SUM(uf.token_uncached_input_quantity), 0) AS BIGINT)")
+                && source.contains("usage_fact_count")
+                && source.contains("token_usage_gap_count"),
             "today summary should remain a database-side aggregate query",
         );
     }
@@ -1336,7 +1491,7 @@ mod tests {
                 model_id, model_name, real_model_name, model_kind,
                 source_id, source_profile_type, upstream_protocol, source_selection_reason,
                 provider_key_id, provider_key_prefix, provider_key_last4,
-                upstream_method, upstream_http_status,
+                upstream_method, upstream_http_status, upstream_outcome,
                 actual_response_mode, downstream_http_status,
                 status, terminal_stage, visibility,
                 error_code, error_http_status, error_summary,
@@ -1344,11 +1499,7 @@ mod tests {
                 received_at, completed_at, total_duration_ms,
                 upstream_request_sent_after_ms, upstream_response_headers_after_ms,
                 upstream_first_body_chunk_after_ms, first_response_body_after_ms,
-                first_token_after_ms, max_upstream_response_idle_ms,
-                total_input_tokens, total_output_tokens,
-                input_text_tokens, output_text_tokens,
-                input_image_tokens, output_image_tokens,
-                cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens
+                first_token_after_ms, max_upstream_response_idle_ms
             ) VALUES
             (
                 100, '018fa7d8-6a00-4c9a-8f7e-100000000000', 'stat-client',
@@ -1359,15 +1510,14 @@ mod tests {
                 30, 'gpt-test', 'gpt-test-real', 'CHAT',
                 15, 'OPENAI', 'OPENAI', 'protocol_match',
                 20, 'sk-prov', 'ider',
-                'POST', 200,
+                'POST', 200, 'SUCCEEDED',
                 'STREAMING', 200,
                 'SUCCESS', 'downstream_send', 'headers_committed',
                 NULL, NULL, NULL, NULL, NULL,
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 3000,
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 2500,
                 500,
-                100, 150, 200, 200, 250, 50,
-                10, 20, 10, 20, 0, 0, 0, 0, 5, 35
+                100, 150, 200, 200, 250, 50
             ),
             (
                 101, '018fa7d8-6a00-4c9a-8f7e-101000000000', 'stat-client',
@@ -1378,15 +1528,14 @@ mod tests {
                 30, 'gpt-test', 'gpt-test-real', 'CHAT',
                 15, 'OPENAI', 'OPENAI', 'protocol_match',
                 20, 'sk-prov', 'ider',
-                'POST', 503,
+                'POST', 503, 'FAILED',
                 'NON_STREAMING', 503,
                 'ERROR', 'upstream_response', 'not_visible',
                 'upstream_service_error', 503, 'Upstream service failed.', 0, 24,
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 2000,
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1450,
                 550,
-                250, 275, 300, NULL, NULL, 25,
-                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+                250, 275, 300, NULL, NULL, 25
             ),
             (
                 102, '018fa7d8-6a00-4c9a-8f7e-102000000000', NULL,
@@ -1397,15 +1546,40 @@ mod tests {
                 NULL, NULL, NULL, NULL,
                 NULL, NULL, NULL, NULL,
                 NULL, NULL, NULL,
-                NULL, NULL,
+                NULL, NULL, 'NOT_DISPATCHED',
                 'NON_STREAMING', 200,
                 'SUCCESS', 'downstream_send', 'headers_committed',
                 NULL, NULL, NULL, NULL, NULL,
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 1000,
                 CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) - 900,
                 100,
-                NULL, NULL, NULL, NULL, NULL, NULL,
-                NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+                NULL, NULL, NULL, NULL, NULL, NULL
+            );
+
+            INSERT INTO usage_fact (
+                request_record_id, schema_version, billability, completeness, finality,
+                token_uncached_input_quantity, token_uncached_input_source,
+                token_cache_write_quantity, token_cache_write_source,
+                token_cache_read_quantity, token_cache_read_source,
+                token_output_quantity, token_output_source,
+                request_count_quantity, request_count_source,
+                image_input_count_quantity, image_input_count_source,
+                image_output_count_quantity, image_output_count_source,
+                reasoning_output_tokens_quantity, reasoning_output_tokens_source,
+                image_input_tokens_quantity, image_input_tokens_source,
+                image_output_tokens_quantity, image_output_tokens_source
+            ) VALUES (
+                100, 1, 1, 1, 1,
+                10, 2,
+                NULL, NULL,
+                0, 2,
+                20, 1,
+                1, 2,
+                0, 2,
+                0, 2,
+                5, 1,
+                NULL, NULL,
+                NULL, NULL
             );";
 
     #[tokio::test]
@@ -1443,7 +1617,9 @@ mod tests {
         assert_eq!(today.request_count, 3);
         assert_eq!(today.success_count, 2);
         assert_eq!(today.error_count, 1);
-        assert_eq!(today.total_tokens, 35);
+        assert_eq!(today.usage.known_token_lower_bound, 30);
+        assert_eq!(today.usage.usage_fact_count, 1);
+        assert_eq!(today.usage.token_usage_gap_count, 0);
         assert_eq!(today.total_latency_sample_count, 3);
 
         let top_models = get_dashboard_top_models(&database, 10, None)
@@ -1453,7 +1629,8 @@ mod tests {
         assert_eq!(top_models[0].provider_id, 10);
         assert_eq!(top_models[0].model_id, 30);
         assert_eq!(top_models[0].request_count, 2);
-        assert_eq!(top_models[0].total_tokens, 35);
+        assert_eq!(top_models[0].usage.known_token_lower_bound, 30);
+        assert_eq!(top_models[0].usage.token_usage_gap_count, 0);
 
         let usage = get_usage_stats_aggregates(
             &database,
@@ -1473,7 +1650,8 @@ mod tests {
         assert_eq!(usage[0].request_count, 2);
         assert_eq!(usage[0].success_count, 1);
         assert_eq!(usage[0].error_count, 1);
-        assert_eq!(usage[0].total_tokens, 35);
+        assert_eq!(usage[0].usage.known_token_lower_bound, 30);
+        assert_eq!(usage[0].usage.usage_fact_count, 1);
     }
 
     #[tokio::test]
@@ -1504,7 +1682,7 @@ mod tests {
                     model_id, model_name, real_model_name, model_kind,
                     source_id, source_profile_type, upstream_protocol, source_selection_reason,
                     provider_key_id, provider_key_prefix, provider_key_last4,
-                    upstream_method, upstream_http_status,
+                    upstream_method, upstream_http_status, upstream_outcome,
                     actual_response_mode, downstream_http_status,
                     status, terminal_stage, visibility,
                     error_code, error_http_status, error_summary,
@@ -1512,11 +1690,7 @@ mod tests {
                     received_at, completed_at, total_duration_ms,
                     upstream_request_sent_after_ms, upstream_response_headers_after_ms,
                     upstream_first_body_chunk_after_ms, first_response_body_after_ms,
-                    first_token_after_ms, max_upstream_response_idle_ms,
-                    total_input_tokens, total_output_tokens,
-                    input_text_tokens, output_text_tokens,
-                    input_image_tokens, output_image_tokens,
-                    cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens
+                    first_token_after_ms, max_upstream_response_idle_ms
                  )
                  SELECT
                     103, '018fa7d8-6a00-4c9a-8f7e-103000000000', client_request_id,
@@ -1527,7 +1701,7 @@ mod tests {
                     model_id, 'gpt-current', 'gpt-current-real', model_kind,
                     source_id, source_profile_type, upstream_protocol, source_selection_reason,
                     provider_key_id, provider_key_prefix, provider_key_last4,
-                    upstream_method, upstream_http_status,
+                    upstream_method, upstream_http_status, upstream_outcome,
                     actual_response_mode, downstream_http_status,
                     status, terminal_stage, visibility,
                     error_code, error_http_status, error_summary,
@@ -1535,13 +1709,23 @@ mod tests {
                     received_at + 1, received_at + 601, 600,
                     upstream_request_sent_after_ms, upstream_response_headers_after_ms,
                     upstream_first_body_chunk_after_ms, first_response_body_after_ms,
-                    first_token_after_ms, max_upstream_response_idle_ms,
-                    total_input_tokens, total_output_tokens,
-                    input_text_tokens, output_text_tokens,
-                    input_image_tokens, output_image_tokens,
-                    cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens
+                    first_token_after_ms, max_upstream_response_idle_ms
                    FROM request_record
-                  WHERE record_id = 100;",
+                  WHERE record_id = 100;
+                 INSERT INTO usage_fact
+                 SELECT 103, schema_version, billability, completeness, finality,
+                        token_uncached_input_quantity, token_uncached_input_source,
+                        token_cache_write_quantity, token_cache_write_source,
+                        token_cache_read_quantity, token_cache_read_source,
+                        token_output_quantity, token_output_source,
+                        request_count_quantity, request_count_source,
+                        image_input_count_quantity, image_input_count_source,
+                        image_output_count_quantity, image_output_count_source,
+                        reasoning_output_tokens_quantity, reasoning_output_tokens_source,
+                        image_input_tokens_quantity, image_input_tokens_source,
+                        image_output_tokens_quantity, image_output_tokens_source
+                   FROM usage_fact
+                  WHERE request_record_id = 100;",
             )
             .await
             .expect("current entities and one historical snapshot should be renamed");
@@ -1556,7 +1740,7 @@ mod tests {
         assert_eq!(top_models[0].model_id, 30);
         assert_eq!(top_models[0].model_name, "gpt-current");
         assert_eq!(top_models[0].request_count, 3);
-        assert_eq!(top_models[0].total_tokens, 70);
+        assert_eq!(top_models[0].usage.known_token_lower_bound, 60);
 
         let provider_usage = get_usage_stats_aggregates(
             &database,
@@ -1575,7 +1759,7 @@ mod tests {
         assert_eq!(provider_usage[0].group_id, 10);
         assert_eq!(provider_usage[0].group_label, "openai-current");
         assert_eq!(provider_usage[0].request_count, 3);
-        assert_eq!(provider_usage[0].total_tokens, 70);
+        assert_eq!(provider_usage[0].usage.known_token_lower_bound, 60);
 
         let model_usage = get_usage_stats_aggregates(
             &database,

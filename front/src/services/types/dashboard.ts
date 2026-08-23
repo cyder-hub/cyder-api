@@ -1,5 +1,6 @@
 import type { RuntimeStateBackendStatus } from "./shared";
 import type { ProviderRuntimeLevel } from "./providerRuntime";
+import type { UsageAggregate } from "./usage";
 
 // ========== System / Dashboard Types ==========
 export interface SystemOverviewStats {
@@ -11,10 +12,7 @@ export interface SystemOverviewStats {
 
 export interface TodayRequestRecordStats {
   requests_count: number;
-  total_input_tokens: number;
-  total_output_tokens: number;
-  total_reasoning_tokens: number;
-  total_tokens: number;
+  usage: UsageAggregate;
 }
 
 export type DashboardRuntimeWindow = "15m" | "1h" | "6h" | "24h";
@@ -35,10 +33,7 @@ export interface DashboardTodayStats {
   success_count: number;
   error_count: number;
   success_rate: number | null;
-  total_input_tokens: number;
-  total_output_tokens: number;
-  total_reasoning_tokens: number;
-  total_tokens: number;
+  usage: UsageAggregate;
   avg_time_to_first_response_body_ms: number | null;
   time_to_first_response_body_sample_count: number;
   avg_ttft_ms: number | null;
@@ -86,6 +81,7 @@ export interface DashboardTopProviderItem {
   request_count: number;
   success_count: number;
   error_count: number;
+  usage: UsageAggregate;
   success_rate: number | null;
   avg_time_to_first_response_body_ms: number | null;
   time_to_first_response_body_sample_count: number;
@@ -102,7 +98,7 @@ export interface DashboardTopModelItem {
   model_name: string;
   real_model_name: string | null;
   request_count: number;
-  total_tokens: number;
+  usage: UsageAggregate;
 }
 
 export interface DashboardResponse {
@@ -144,10 +140,7 @@ export interface UsageStatItem {
   group_key: string;
   group_label: string;
   group_detail: string | null;
-  total_input_tokens: number;
-  total_output_tokens: number;
-  total_reasoning_tokens: number;
-  total_tokens: number;
+  usage: UsageAggregate;
   request_count: number;
   success_count: number;
   error_count: number;

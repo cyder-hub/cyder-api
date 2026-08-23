@@ -50,7 +50,7 @@ use crate::{
             ArtifactStreamFinalOutcomeV4, ArtifactStreamSession,
         },
         request_evidence::{
-            RequestEvidenceHandle, RequestEvidenceStreamingResponseCommit, TransformSegmentV2,
+            RequestEvidenceHandle, RequestEvidenceStreamingResponseCommit, TransformSegmentV3,
         },
         transform::{
             FatalStreamEncodeError, FatalStreamErrorFact, SourceStreamTermination,
@@ -60,6 +60,7 @@ use crate::{
         },
         upstream_response::{UpstreamContentEncoding, parse_content_encoding},
     },
+    usage::{UsageEvidenceSource, UsageMeter},
     utils::sse::{
         SseBodyLimitCounter, SseEvent, SseFrame, SseNormalFinishItem, SseParser, SseRawRecord,
     },
@@ -317,16 +318,59 @@ fn validate_stream_chunk(
 pub(super) async fn sync_stream_usage_to_evidence_context(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     transformer: &mut StreamTransformer,
+    usage_required: bool,
 ) {
-    let usage = transformer.cached_usage_info();
-    let usage_normalization = transformer.cached_usage_normalization();
-    if usage.is_none() && usage_normalization.is_none() {
+    if usage_required {
+        match transformer.materialized_output_image_count() {
+            Ok(Some(quantity)) => {
+                let context = evidence_context.lock().await;
+                match context.evidence.observe_usage_meter(
+                    UsageMeter::ImageOutputCount,
+                    quantity,
+                    UsageEvidenceSource::DerivedExact,
+                ) {
+                    Ok(true) => {}
+                    Ok(false) => crate::warn_event!(
+                        "usage.materialized_stream_observation_not_applied",
+                        reason = "missing_or_terminal_fact_draft",
+                    ),
+                    Err(error) => crate::error_event!(
+                        "usage.materialized_stream_observation_invalid",
+                        error = error.to_string(),
+                    ),
+                }
+            }
+            Ok(None) => {}
+            Err(error) => crate::error_event!(
+                "usage.materialized_stream_observation_invalid",
+                error = error.to_string(),
+            ),
+        }
+    }
+
+    let strict_wire_usage = transformer.observe_usage_fact(usage_required);
+    if matches!(&strict_wire_usage, Ok(None)) {
         return;
     }
 
-    let mut context = evidence_context.lock().await;
-    context.usage = usage;
-    context.usage_normalization = usage_normalization;
+    let context = evidence_context.lock().await;
+    match strict_wire_usage {
+        Ok(Some(observation)) => match context.evidence.apply_usage_observation(&observation) {
+            Ok(true) => {}
+            Ok(false) => crate::warn_event!(
+                "usage.stream_observation_not_applied",
+                reason = "missing_or_terminal_fact_draft",
+            ),
+            Err(error) => crate::error_event!(
+                "usage.stream_observation_invalid",
+                error = error.to_string(),
+            ),
+        },
+        Ok(None) => {}
+        Err(error) => {
+            crate::error_event!("usage.stream_producer_failed", error = error.to_string(),)
+        }
+    }
 }
 
 fn upstream_stream_error(
@@ -701,7 +745,7 @@ fn record_stream_transform_diagnostics(
     failure: Option<&TransformFailure>,
 ) -> bool {
     match context.evidence.record_transform_diagnostics(
-        TransformSegmentV2::StreamResponse,
+        TransformSegmentV3::StreamResponse,
         protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
         summary,
         failure,
@@ -733,7 +777,7 @@ async fn snapshot_and_record_stream_transform_summary_once(
     let summary = transformer.diagnostics_snapshot();
     let context = evidence_context.lock().await;
     record_stream_transform_diagnostics(&context, &summary, None);
-    log_transform_summary(TransformSegmentV2::StreamResponse, &context, &summary);
+    log_transform_summary(TransformSegmentV3::StreamResponse, &context, &summary);
 }
 
 fn aggregate_stream_transform_failure(
@@ -783,7 +827,7 @@ async fn snapshot_and_record_stream_transform_failure_once(
         Some(&aggregate_failure),
     );
     log_transform_failure(
-        TransformSegmentV2::StreamResponse,
+        TransformSegmentV3::StreamResponse,
         &context,
         &aggregate_failure,
     );
@@ -802,11 +846,13 @@ async fn finalize_guarded_stream_success(
 ) {
     await_cleanup_with_total_watchdog(cancellation, coordinator, async {
         let completed_at = Utc::now().timestamp_millis();
-        let usage = transformer.parse_usage_info();
-        let usage_normalization = transformer.parse_usage_normalization();
+        sync_stream_usage_to_evidence_context(evidence_context, &mut transformer, true).await;
         let transform_summary = transformer.diagnostics_snapshot();
         let context_snapshot = {
             let mut context = evidence_context.lock().await;
+            context
+                .evidence
+                .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded);
             finalize_streaming_evidence_context(
                 &mut context,
                 url,
@@ -815,22 +861,12 @@ async fn finalize_guarded_stream_success(
                 RequestEvidenceStatus::Success,
                 None,
             );
-            context.usage = usage;
-            context.usage_normalization = usage_normalization;
             record_stream_transform_diagnostics(&context, &transform_summary, None);
             log_transform_summary(
-                TransformSegmentV2::StreamResponse,
+                TransformSegmentV3::StreamResponse,
                 &context,
                 &transform_summary,
             );
-            crate::proxy::logging::log_usage_normalization_warnings(
-                &context,
-                model_str,
-                status_code,
-            );
-            if context.usage_normalization.is_none() {
-                crate::proxy::logging::log_upstream_usage_missing(&context, model_str, status_code);
-            }
             crate::debug_event!(
                 "proxy.request_succeeded_debug",
                 request_id = &context.request_id,
@@ -921,6 +957,12 @@ async fn run_guarded_stream_worker(
             _ = cancellation.cancelled() => {
                 upstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
                 downstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
+                sync_stream_usage_to_evidence_context(
+                    &evidence_context,
+                    &mut transformer,
+                    false,
+                )
+                .await;
                 snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
                 return;
             },
@@ -1134,6 +1176,31 @@ async fn run_guarded_stream_worker(
                             &failure,
                         )
                         .await;
+                        sync_stream_usage_to_evidence_context(
+                            &evidence_context,
+                            &mut transformer,
+                            false,
+                        )
+                        .await;
+                        if matches!(
+                            transformer.source_termination(),
+                            Some(SourceStreamTermination::Failed)
+                        ) || failure.semantic_unit == TransformSemanticUnit::StreamError
+                        {
+                            sync_stream_usage_to_evidence_context(
+                                &evidence_context,
+                                &mut transformer,
+                                true,
+                            )
+                            .await;
+                            evidence_context
+                                .lock()
+                                .await
+                                .evidence
+                                .record_upstream_outcome(
+                                    crate::schema::enum_def::UpstreamOutcome::Failed,
+                                );
+                        }
                         finalize_guarded_transform_failure(
                             &app_state,
                             &cancellation,
@@ -1155,8 +1222,29 @@ async fn run_guarded_stream_worker(
                 };
                 let meaningful_output_observed = transform_output.value.meaningful_output_observed;
                 let transformed_events = transform_output.value.events;
-                sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer).await;
+                sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, false)
+                    .await;
                 let source_termination = transformer.source_termination();
+                if let Some(source_termination) = source_termination {
+                    sync_stream_usage_to_evidence_context(
+                        &evidence_context,
+                        &mut transformer,
+                        true,
+                    )
+                    .await;
+                    evidence_context
+                        .lock()
+                        .await
+                        .evidence
+                        .record_upstream_outcome(match source_termination {
+                            SourceStreamTermination::Succeeded => {
+                                crate::schema::enum_def::UpstreamOutcome::Succeeded
+                            }
+                            SourceStreamTermination::Failed => {
+                                crate::schema::enum_def::UpstreamOutcome::Failed
+                            }
+                        });
+                }
                 if source_termination.is_some() && !upstream_limit_exceeded {
                     upstream_capture.finish_complete();
                 }
@@ -1165,10 +1253,6 @@ async fn run_guarded_stream_worker(
                     .is_some()
                     .then(|| transformed_event_count.checked_sub(1))
                     .flatten();
-                let terminal_event_index = (!upstream_limit_exceeded
-                    && source_termination.is_some())
-                .then(|| transformed_event_count.checked_sub(1))
-                .flatten();
                 for (event_index, transformed_event) in transformed_events.into_iter().enumerate() {
                     let downstream_openai_done =
                         is_downstream_openai_done_event(downstream_protocol, &transformed_event);
@@ -1210,7 +1294,7 @@ async fn run_guarded_stream_worker(
                         .await;
                         return;
                     }
-                    let delivery = if terminal_event_index == Some(event_index) {
+                    let delivery = if downstream_terminal {
                         send_terminal_body_event(
                             &sender,
                             transformed_chunk,
@@ -1335,6 +1419,19 @@ async fn run_guarded_stream_worker(
                                 &transformer,
                             )
                             .await;
+                            sync_stream_usage_to_evidence_context(
+                                &evidence_context,
+                                &mut transformer,
+                                true,
+                            )
+                            .await;
+                            evidence_context
+                                .lock()
+                                .await
+                                .evidence
+                                .record_upstream_outcome(
+                                    crate::schema::enum_def::UpstreamOutcome::Failed,
+                                );
                             coordinator.try_terminate_error(&proxy_error);
                             finalize_streaming_error_and_release(
                                 &app_state,
@@ -1403,6 +1500,7 @@ async fn run_guarded_stream_worker(
         return;
     }
     if let Err(failure) = transformer.validate_source_termination() {
+        sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, false).await;
         let proxy_error = transform_failure_to_proxy_error(&failure, response_visibility.current());
         snapshot_and_record_stream_transform_failure_once(
             &evidence_context,
@@ -1428,6 +1526,12 @@ async fn run_guarded_stream_worker(
         .await;
         return;
     }
+    sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, true).await;
+    evidence_context
+        .lock()
+        .await
+        .evidence
+        .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded);
     let eof_events = match transformer.finalize_source_eof_events() {
         Ok(success) => success.value,
         Err(failure) => {
@@ -1783,8 +1887,8 @@ mod tests {
             local::{LocalArtifactRoot, LocalArtifactRootPolicy},
         },
         request_evidence::{
-            ApiKeySnapshot, DiagnosticDetailV2, EvidenceWriter, RequestEvidenceFinish,
-            RequestEvidenceHandle, RequestEvidenceStart, TransformSegmentV2, normalize_url,
+            ApiKeySnapshot, DiagnosticDetailV3, EvidenceWriter, RequestEvidenceFinish,
+            RequestEvidenceHandle, RequestEvidenceStart, TransformSegmentV3, normalize_url,
             project_transform_segment,
         },
         transform::{
@@ -2125,14 +2229,14 @@ mod tests {
         );
         assert!(
             project_transform_segment(
-                TransformSegmentV2::StreamResponse,
+                TransformSegmentV3::StreamResponse,
                 false,
                 &aggregate.summary,
                 Some(&aggregate),
             )
             .expect("generated terminal failure should project")
             .iter()
-            .any(|detail| matches!(detail, DiagnosticDetailV2::TransformIssueGrouped(_)))
+            .any(|detail| matches!(detail, DiagnosticDetailV3::TransformIssueGrouped(_)))
         );
 
         let mut absorbed =
@@ -2184,7 +2288,7 @@ mod tests {
             Some(&1)
         );
         let details = project_transform_segment(
-            TransformSegmentV2::StreamResponse,
+            TransformSegmentV3::StreamResponse,
             false,
             &aggregate.summary,
             Some(&aggregate),
@@ -2193,7 +2297,7 @@ mod tests {
         assert_eq!(details.len(), 2, "frame count must not determine row count");
         assert!(details.iter().any(|detail| matches!(
             detail,
-            DiagnosticDetailV2::TransformIssueGrouped(issue)
+            DiagnosticDetailV3::TransformIssueGrouped(issue)
                 if issue.failure_origin == Some(aggregate.origin)
         )));
     }

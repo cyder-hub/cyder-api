@@ -37,6 +37,7 @@ pub mod test_support;
 #[cfg(test)]
 pub(crate) use test_support::TestDatabase;
 pub mod upstream_source;
+pub mod usage_fact;
 
 #[cfg(test)]
 mod migration_smoke_tests;

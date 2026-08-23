@@ -556,9 +556,9 @@ mod tests {
                 "PRAGMA foreign_keys = OFF;
                  INSERT INTO api_key_rollup_daily (
                      api_key_id, day_bucket, request_count,
-                     total_input_tokens, total_output_tokens, total_reasoning_tokens,
-                     total_tokens, created_at, updated_at
-                 ) VALUES (999999, 0, 0, 0, 0, 0, 0, 1, 1);",
+                     known_token_lower_bound, token_usage_gap_count,
+                     created_at, updated_at
+                 ) VALUES (999999, 0, 0, 0, 0, 1, 1);",
             )
             .expect("invalid foreign key fixture should insert");
         drop(fixture);

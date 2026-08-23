@@ -7,7 +7,7 @@ use crate::{
     schema::enum_def::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
         RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
-        UpstreamProfileType, UpstreamProtocol,
+        UpstreamOutcome, UpstreamProfileType, UpstreamProtocol,
     },
     service::source_selector::SourceSelectionReason,
 };
@@ -139,20 +139,6 @@ pub(crate) struct UpstreamSnapshot {
     pub(crate) method: Option<String>,
     pub(crate) request_url: Option<UrlSnapshot>,
     pub(crate) http_status: Option<u16>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UsageSummary {
-    pub(crate) total_input_tokens: i64,
-    pub(crate) total_output_tokens: i64,
-    pub(crate) input_text_tokens: i64,
-    pub(crate) output_text_tokens: i64,
-    pub(crate) input_image_tokens: i64,
-    pub(crate) output_image_tokens: i64,
-    pub(crate) cache_read_tokens: i64,
-    pub(crate) cache_write_tokens: i64,
-    pub(crate) reasoning_tokens: i64,
-    pub(crate) total_tokens: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,11 +376,11 @@ pub(crate) struct RequestRecordInput {
     pub(crate) resolved_patch_suffix: Option<String>,
     pub(crate) target: Option<TargetSnapshot>,
     pub(crate) upstream: Option<UpstreamSnapshot>,
+    pub(crate) upstream_outcome: UpstreamOutcome,
     pub(crate) actual_response_mode: ActualResponseMode,
     pub(crate) downstream_http_status: Option<u16>,
     pub(crate) outcome: TerminalOutcome,
     pub(crate) timing: RequestTiming,
-    pub(crate) usage_summary: Option<UsageSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -413,11 +399,11 @@ pub(crate) struct RequestRecord {
     pub(crate) resolved_patch_suffix: Option<String>,
     pub(crate) target: Option<TargetSnapshot>,
     pub(crate) upstream: Option<UpstreamSnapshot>,
+    pub(crate) upstream_outcome: UpstreamOutcome,
     pub(crate) actual_response_mode: ActualResponseMode,
     pub(crate) downstream_http_status: Option<u16>,
     pub(crate) outcome: TerminalOutcome,
     pub(crate) timing: RequestTiming,
-    pub(crate) usage_summary: Option<UsageSummary>,
     _sealed: (),
 }
 
@@ -473,17 +459,23 @@ impl RequestRecord {
         validate_target(input.target.as_ref())?;
         validate_upstream(input.target.as_ref(), input.upstream.as_mut())?;
         validate_actual_response(input.actual_response_mode, input.downstream_http_status)?;
-        validate_usage(input.usage_summary.as_ref())?;
+        let dispatched = has_upstream_timing(&input.timing);
+        if (input.upstream_outcome == UpstreamOutcome::NotDispatched) == dispatched {
+            return Err(invalid(
+                "upstream.outcome",
+                "NOT_DISPATCHED must match absence of upstream dispatch timing",
+            ));
+        }
 
         if input.operation == RequestOperation::ModelsList {
             if input.target.is_some()
                 || input.upstream.is_some()
                 || has_upstream_timing(&input.timing)
-                || input.usage_summary.is_some()
+                || input.upstream_outcome != UpstreamOutcome::NotDispatched
             {
                 return Err(invalid(
                     "request.operation",
-                    "MODELS_LIST cannot contain target, upstream, usage, or upstream timing facts",
+                    "MODELS_LIST cannot contain target, upstream, outcome, or upstream timing facts",
                 ));
             }
         }
@@ -547,12 +539,6 @@ impl RequestRecord {
                         "ERROR and CANCELLED require structured error facts",
                     ));
                 }
-                if input.usage_summary.is_some() {
-                    return Err(invalid(
-                        "usage_summary",
-                        "ERROR and CANCELLED cannot synthesize usage summaries",
-                    ));
-                }
             }
         }
 
@@ -578,11 +564,11 @@ impl RequestRecord {
             resolved_patch_suffix: input.resolved_patch_suffix,
             target: input.target,
             upstream: input.upstream,
+            upstream_outcome: input.upstream_outcome,
             actual_response_mode: input.actual_response_mode,
             downstream_http_status: input.downstream_http_status,
             outcome: input.outcome,
             timing: input.timing,
-            usage_summary: input.usage_summary,
             _sealed: (),
         })
     }
@@ -682,35 +668,6 @@ fn validate_upstream(
             "upstream.http_status",
             "must be a valid HTTP status",
         ));
-    }
-    Ok(())
-}
-
-fn validate_usage(usage: Option<&UsageSummary>) -> Result<(), RequestRecordValidationError> {
-    let Some(usage) = usage else {
-        return Ok(());
-    };
-    for (field, value) in [
-        ("usage_summary.total_input_tokens", usage.total_input_tokens),
-        (
-            "usage_summary.total_output_tokens",
-            usage.total_output_tokens,
-        ),
-        ("usage_summary.input_text_tokens", usage.input_text_tokens),
-        ("usage_summary.output_text_tokens", usage.output_text_tokens),
-        ("usage_summary.input_image_tokens", usage.input_image_tokens),
-        (
-            "usage_summary.output_image_tokens",
-            usage.output_image_tokens,
-        ),
-        ("usage_summary.cache_read_tokens", usage.cache_read_tokens),
-        ("usage_summary.cache_write_tokens", usage.cache_write_tokens),
-        ("usage_summary.reasoning_tokens", usage.reasoning_tokens),
-        ("usage_summary.total_tokens", usage.total_tokens),
-    ] {
-        if value < 0 {
-            return Err(invalid(field, "must be non-negative"));
-        }
     }
     Ok(())
 }
@@ -857,22 +814,11 @@ mod tests {
                 request_url: normalize_url("https://api.example.com/v1/chat/completions?key=x"),
                 http_status: Some(200),
             }),
+            upstream_outcome: UpstreamOutcome::Succeeded,
             actual_response_mode: ActualResponseMode::NonStreaming,
             downstream_http_status: Some(200),
             outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
             timing: timing(),
-            usage_summary: Some(UsageSummary {
-                total_input_tokens: 10,
-                total_output_tokens: 5,
-                input_text_tokens: 10,
-                output_text_tokens: 4,
-                input_image_tokens: 0,
-                output_image_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                reasoning_tokens: 1,
-                total_tokens: 15,
-            }),
         }
     }
 
@@ -960,7 +906,6 @@ mod tests {
             error_facts(ProxyErrorCode::UpstreamConnectError),
         )
         .expect("non-cancellation error should build");
-        error.usage_summary = None;
         assert_eq!(
             RequestRecord::try_new(error)
                 .expect("error should be valid")
@@ -976,7 +921,6 @@ mod tests {
             error_facts(ProxyErrorCode::ClientCancelledError),
         )
         .expect("cancellation should build");
-        cancelled.usage_summary = None;
         assert_eq!(
             RequestRecord::try_new(cancelled)
                 .expect("cancellation should be valid")
@@ -1012,7 +956,7 @@ mod tests {
         input.operation = RequestOperation::ModelsList;
         input.target = None;
         input.upstream = None;
-        input.usage_summary = None;
+        input.upstream_outcome = UpstreamOutcome::NotDispatched;
         input.requested_model_name = None;
         input.base_requested_model_name = None;
         input.timing = RequestTiming::try_new(RequestTimingInput {
@@ -1068,7 +1012,6 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        streaming_intent_finite_response.usage_summary = None;
         let record = RequestRecord::try_new(streaming_intent_finite_response)
             .expect("request intent and failure visibility must not define actual response mode");
         assert_eq!(record.stream_mode, RequestStreamMode::Streaming);
@@ -1144,7 +1087,7 @@ mod tests {
     }
 
     #[test]
-    fn failure_and_cancellation_reject_synthetic_usage() {
+    fn terminal_failure_preserves_the_explicit_upstream_outcome() {
         let mut input = success_input();
         input.outcome = TerminalOutcome::error(
             ExecutionStage::Transform,
@@ -1152,12 +1095,8 @@ mod tests {
             error_facts(ProxyErrorCode::ProtocolTransformError),
         )
         .expect("error outcome should build");
-        assert_eq!(
-            RequestRecord::try_new(input)
-                .expect_err("failure usage must remain unavailable")
-                .field,
-            "usage_summary"
-        );
+        let record = RequestRecord::try_new(input).expect("failure record should remain valid");
+        assert_eq!(record.upstream_outcome, UpstreamOutcome::Succeeded);
     }
 
     #[test]

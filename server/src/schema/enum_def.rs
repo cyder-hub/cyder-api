@@ -87,6 +87,36 @@ impl UpstreamProtocol {
     pub const ALL: [Self; 4] = [Self::Openai, Self::Responses, Self::Anthropic, Self::Gemini];
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum, Default)]
+#[db_enum(pg_type = "upstream_outcome_enum")]
+#[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UpstreamOutcome {
+    #[default]
+    NotDispatched,
+    Succeeded,
+    Failed,
+    Indeterminate,
+}
+
+impl UpstreamOutcome {
+    pub const ALL: [Self; 4] = [
+        Self::NotDispatched,
+        Self::Succeeded,
+        Self::Failed,
+        Self::Indeterminate,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotDispatched => "NOT_DISPATCHED",
+            Self::Succeeded => "SUCCEEDED",
+            Self::Failed => "FAILED",
+            Self::Indeterminate => "INDETERMINATE",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum)]
 #[db_enum(pg_type = "request_operation_enum")]
 #[db_enum(value_style = "SCREAMING_SNAKE_CASE")]

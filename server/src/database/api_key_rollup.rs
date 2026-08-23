@@ -1,3 +1,4 @@
+use chrono::{Datelike, TimeZone, Utc};
 use diesel::prelude::*;
 #[cfg(test)]
 use diesel::upsert::excluded;
@@ -17,10 +18,8 @@ db_object! {
         pub api_key_id: i64,
         pub day_bucket: i64,
         pub request_count: i64,
-        pub total_input_tokens: i64,
-        pub total_output_tokens: i64,
-        pub total_reasoning_tokens: i64,
-        pub total_tokens: i64,
+        pub known_token_lower_bound: i64,
+        pub token_usage_gap_count: i64,
         pub last_request_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -32,10 +31,8 @@ db_object! {
         pub api_key_id: i64,
         pub day_bucket: i64,
         pub request_count: i64,
-        pub total_input_tokens: i64,
-        pub total_output_tokens: i64,
-        pub total_reasoning_tokens: i64,
-        pub total_tokens: i64,
+        pub known_token_lower_bound: i64,
+        pub token_usage_gap_count: i64,
         pub last_request_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -47,10 +44,8 @@ db_object! {
         pub api_key_id: i64,
         pub month_bucket: i64,
         pub request_count: i64,
-        pub total_input_tokens: i64,
-        pub total_output_tokens: i64,
-        pub total_reasoning_tokens: i64,
-        pub total_tokens: i64,
+        pub known_token_lower_bound: i64,
+        pub token_usage_gap_count: i64,
         pub last_request_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -62,10 +57,8 @@ db_object! {
         pub api_key_id: i64,
         pub month_bucket: i64,
         pub request_count: i64,
-        pub total_input_tokens: i64,
-        pub total_output_tokens: i64,
-        pub total_reasoning_tokens: i64,
-        pub total_tokens: i64,
+        pub known_token_lower_bound: i64,
+        pub token_usage_gap_count: i64,
         pub last_request_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
@@ -104,6 +97,36 @@ impl ApiKeyRollupDaily {
             .await
     }
 
+    pub async fn list_for_day(
+        database: &DatabaseRuntime,
+        day_bucket: i64,
+    ) -> DbResult<Vec<ApiKeyRollupDaily>> {
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::load::<ApiKeyRollupDailyDb>(
+                            api_key_rollup_daily::table
+                                .filter(api_key_rollup_daily::dsl::day_bucket.eq(day_bucket))
+                                .order(api_key_rollup_daily::dsl::api_key_id.asc())
+                                .select(ApiKeyRollupDailyDb::as_select()),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|rows| {
+                            rows.into_iter().map(ApiKeyRollupDailyDb::from_db).collect()
+                        })
+                        .map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to load api key daily rollups for bucket {day_bucket}: {error}"
+                            )))
+                        })
+                    })
+                })
+            })
+            .await
+    }
+
     #[cfg(test)]
     pub async fn upsert(
         database: &DatabaseRuntime,
@@ -124,15 +147,11 @@ impl ApiKeyRollupDaily {
                             .set((
                                 api_key_rollup_daily::dsl::request_count
                                     .eq(excluded(api_key_rollup_daily::dsl::request_count)),
-                                api_key_rollup_daily::dsl::total_input_tokens
-                                    .eq(excluded(api_key_rollup_daily::dsl::total_input_tokens)),
-                                api_key_rollup_daily::dsl::total_output_tokens
-                                    .eq(excluded(api_key_rollup_daily::dsl::total_output_tokens)),
-                                api_key_rollup_daily::dsl::total_reasoning_tokens.eq(excluded(
-                                    api_key_rollup_daily::dsl::total_reasoning_tokens,
+                                api_key_rollup_daily::dsl::known_token_lower_bound.eq(excluded(
+                                    api_key_rollup_daily::dsl::known_token_lower_bound,
                                 )),
-                                api_key_rollup_daily::dsl::total_tokens
-                                    .eq(excluded(api_key_rollup_daily::dsl::total_tokens)),
+                                api_key_rollup_daily::dsl::token_usage_gap_count
+                                    .eq(excluded(api_key_rollup_daily::dsl::token_usage_gap_count)),
                                 api_key_rollup_daily::dsl::last_request_at
                                     .eq(excluded(api_key_rollup_daily::dsl::last_request_at)),
                                 api_key_rollup_daily::dsl::updated_at
@@ -192,6 +211,36 @@ impl ApiKeyRollupMonthly {
             .await
     }
 
+    pub async fn list_for_month(
+        database: &DatabaseRuntime,
+        month_bucket: i64,
+    ) -> DbResult<Vec<ApiKeyRollupMonthly>> {
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::load::<ApiKeyRollupMonthlyDb>(
+                            api_key_rollup_monthly::table
+                                .filter(api_key_rollup_monthly::dsl::month_bucket.eq(month_bucket))
+                                .order(api_key_rollup_monthly::dsl::api_key_id.asc())
+                                .select(ApiKeyRollupMonthlyDb::as_select()),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|rows| {
+                            rows.into_iter().map(ApiKeyRollupMonthlyDb::from_db).collect()
+                        })
+                        .map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to load api key monthly rollups for bucket {month_bucket}: {error}"
+                            )))
+                        })
+                    })
+                })
+            })
+            .await
+    }
+
     #[cfg(test)]
     pub async fn upsert(
         database: &DatabaseRuntime,
@@ -212,15 +261,12 @@ impl ApiKeyRollupMonthly {
                             .set((
                                 api_key_rollup_monthly::dsl::request_count
                                     .eq(excluded(api_key_rollup_monthly::dsl::request_count)),
-                                api_key_rollup_monthly::dsl::total_input_tokens
-                                    .eq(excluded(api_key_rollup_monthly::dsl::total_input_tokens)),
-                                api_key_rollup_monthly::dsl::total_output_tokens
-                                    .eq(excluded(api_key_rollup_monthly::dsl::total_output_tokens)),
-                                api_key_rollup_monthly::dsl::total_reasoning_tokens.eq(excluded(
-                                    api_key_rollup_monthly::dsl::total_reasoning_tokens,
+                                api_key_rollup_monthly::dsl::known_token_lower_bound.eq(excluded(
+                                    api_key_rollup_monthly::dsl::known_token_lower_bound,
                                 )),
-                                api_key_rollup_monthly::dsl::total_tokens
-                                    .eq(excluded(api_key_rollup_monthly::dsl::total_tokens)),
+                                api_key_rollup_monthly::dsl::token_usage_gap_count.eq(excluded(
+                                    api_key_rollup_monthly::dsl::token_usage_gap_count,
+                                )),
                                 api_key_rollup_monthly::dsl::last_request_at
                                     .eq(excluded(api_key_rollup_monthly::dsl::last_request_at)),
                                 api_key_rollup_monthly::dsl::updated_at
@@ -244,4 +290,19 @@ impl ApiKeyRollupMonthly {
             })
             .await
     }
+}
+
+pub(crate) fn day_bucket_start(timestamp_ms: i64) -> i64 {
+    timestamp_ms.div_euclid(86_400_000) * 86_400_000
+}
+
+pub(crate) fn month_bucket_start(timestamp_ms: i64) -> i64 {
+    let timestamp = Utc
+        .timestamp_millis_opt(timestamp_ms)
+        .single()
+        .unwrap_or_else(Utc::now);
+    Utc.with_ymd_and_hms(timestamp.year(), timestamp.month(), 1, 0, 0, 0)
+        .single()
+        .expect("month bucket should be valid")
+        .timestamp_millis()
 }

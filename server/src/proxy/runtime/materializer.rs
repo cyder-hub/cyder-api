@@ -43,6 +43,7 @@ use crate::{
         },
         upstream_response::apply_upstream_accept_encoding,
     },
+    usage::UsageProducerProfile,
 };
 
 #[cfg(test)]
@@ -55,6 +56,8 @@ pub(in crate::proxy) struct MaterializedRequest {
     pub final_body: Bytes,
     pub model_str: String,
     pub response_mode: ProxyResponseMode,
+    pub usage_profile: UsageProducerProfile,
+    pub input_image_count: i64,
 }
 
 pub(in crate::proxy) struct PreflightGenerationFailure {
@@ -403,6 +406,12 @@ pub(in crate::proxy) async fn materialize_generation_request(
     apply_upstream_accept_encoding(&mut prepared_request.final_headers, is_stream);
     let final_url = prepared_request.final_url;
     let final_body_value = prepared_request.final_body_value;
+    let input_image_count = materialized_input_image_count(upstream_protocol, &final_body_value)?;
+    let usage_profile = UsageProducerProfile::for_request(
+        upstream_protocol,
+        crate::schema::enum_def::RequestOperation::Generation,
+    )
+    .map_err(|error| usage_profile_error(error.to_string()))?;
     let final_body = Bytes::from(serde_json::to_vec(&final_body_value).map_err(|err| {
         protocol_transform_error(
             ExecutionStage::Materialize,
@@ -420,6 +429,8 @@ pub(in crate::proxy) async fn materialize_generation_request(
             downstream_protocol,
             upstream_protocol,
         },
+        usage_profile,
+        input_image_count,
     })
 }
 
@@ -654,6 +665,73 @@ mod tests {
     }
 
     #[test]
+    fn final_typed_wire_payload_counts_each_image_occurrence_without_deduplication() {
+        let repeated_url = "https://example.invalid/repeated.png";
+        let cases = [
+            (
+                UpstreamProtocol::Openai,
+                json!({"messages": [{"content": [
+                    {"type": "image_url", "image_url": {"url": repeated_url}},
+                    {"type": "text", "text": "ignore"},
+                    {"type": "image_url", "image_url": {"url": repeated_url}}
+                ]}]}),
+                2,
+            ),
+            (
+                UpstreamProtocol::Responses,
+                json!({"input": [{"content": [
+                    {"type": "input_image", "image_url": repeated_url},
+                    {"type": "input_text", "text": "ignore"},
+                    {"type": "input_image", "image_url": repeated_url}
+                ]}]}),
+                2,
+            ),
+            (
+                UpstreamProtocol::Anthropic,
+                json!({"messages": [{"content": [
+                    {"type": "image", "source": {"type": "url", "url": repeated_url}},
+                    {"type": "text", "text": "ignore"},
+                    {"type": "image", "source": {"type": "url", "url": repeated_url}}
+                ]}]}),
+                2,
+            ),
+            (
+                UpstreamProtocol::Gemini,
+                json!({"contents": [{"parts": [
+                    {"inlineData": {"mimeType": "image/png", "data": "a"}},
+                    {"inlineData": {"mimeType": "audio/wav", "data": "ignore"}},
+                    {"file_data": {"mime_type": "image/jpeg", "file_uri": repeated_url}}
+                ]}]}),
+                2,
+            ),
+        ];
+
+        for (protocol, body, expected) in cases {
+            assert_eq!(
+                materialized_input_image_count(protocol, &body).unwrap(),
+                expected,
+                "{protocol:?}",
+            );
+            assert_eq!(
+                materialized_input_image_count(protocol, &json!({})).unwrap(),
+                0,
+                "{protocol:?} empty payload",
+            );
+        }
+
+        let count_tokens = json!({
+            "generateContentRequest": {"contents": [{"parts": [
+                {"fileData": {"mimeType": "image/webp", "fileUri": repeated_url}},
+                {"fileData": {"mimeType": "image/webp", "fileUri": repeated_url}}
+            ]}]}
+        });
+        assert_eq!(
+            materialized_input_image_count(UpstreamProtocol::Gemini, &count_tokens).unwrap(),
+            2,
+        );
+    }
+
+    #[test]
     fn gemini_runtime_url_uses_shared_typed_operation_builder_for_both_profiles() {
         let cases = [
             (
@@ -752,6 +830,11 @@ pub(in crate::proxy) async fn materialize_utility_request(
         }
     };
     apply_upstream_accept_encoding(&mut final_headers, false);
+    let input_image_count =
+        materialized_input_image_count(target.upstream_protocol, &final_body_value)?;
+    let usage_profile =
+        UsageProducerProfile::for_request(target.upstream_protocol, operation.request_operation)
+            .map_err(|error| usage_profile_error(error.to_string()))?;
     let final_body = Bytes::from(serde_json::to_vec(&final_body_value).map_err(|err| {
         protocol_transform_error(
             ExecutionStage::Materialize,
@@ -771,5 +854,66 @@ pub(in crate::proxy) async fn materialize_utility_request(
             upstream_protocol: target.upstream_protocol,
             kind: operation.response_kind(),
         },
+        usage_profile,
+        input_image_count,
     })
+}
+
+fn usage_profile_error(reason: String) -> ProxyError {
+    ProxyError::gateway(
+        ProxyErrorCode::ProviderConfigurationError,
+        ExecutionStage::Materialize,
+        ResponseVisibility::NotVisible,
+        None,
+        reason,
+    )
+}
+
+fn materialized_input_image_count(
+    protocol: UpstreamProtocol,
+    body: &Value,
+) -> Result<i64, ProxyError> {
+    let count = match protocol {
+        UpstreamProtocol::Openai => count_typed_content_parts(body.get("messages"), |part| {
+            part.get("type").and_then(Value::as_str) == Some("image_url")
+        }),
+        UpstreamProtocol::Responses => count_typed_content_parts(body.get("input"), |part| {
+            part.get("type").and_then(Value::as_str) == Some("input_image")
+        }),
+        UpstreamProtocol::Anthropic => count_typed_content_parts(body.get("messages"), |part| {
+            part.get("type").and_then(Value::as_str) == Some("image")
+        }),
+        UpstreamProtocol::Gemini => {
+            let contents = body.get("contents").or_else(|| {
+                body.get("generateContentRequest")
+                    .and_then(|request| request.get("contents"))
+            });
+            count_typed_content_parts(contents, is_gemini_image_part)
+        }
+    };
+    i64::try_from(count).map_err(|_| usage_profile_error("input image count overflow".into()))
+}
+
+fn count_typed_content_parts(items: Option<&Value>, is_image: impl Fn(&Value) -> bool) -> usize {
+    items
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("content").or_else(|| item.get("parts")))
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter(|part| is_image(part))
+        .count()
+}
+
+fn is_gemini_image_part(part: &Value) -> bool {
+    ["inlineData", "inline_data", "fileData", "file_data"]
+        .into_iter()
+        .filter_map(|key| part.get(key))
+        .any(|data| {
+            data.get("mimeType")
+                .or_else(|| data.get("mime_type"))
+                .and_then(Value::as_str)
+                .is_some_and(|mime| mime.starts_with("image/"))
+        })
 }

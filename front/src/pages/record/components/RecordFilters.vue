@@ -177,16 +177,16 @@
             @update:model-value="update('total_duration_ms_max', $event)"
           />
           <FilterInput
-            :label="t('recordPage.filter.tokensMinLabel')"
-            :model-value="filters.total_tokens_min"
+            :label="t('recordPage.filter.knownTokensMinLabel')"
+            :model-value="filters.known_token_lower_bound_min"
             inputmode="numeric"
-            @update:model-value="update('total_tokens_min', $event)"
+            @update:model-value="update('known_token_lower_bound_min', $event)"
           />
           <FilterInput
-            :label="t('recordPage.filter.tokensMaxLabel')"
-            :model-value="filters.total_tokens_max"
+            :label="t('recordPage.filter.knownTokensMaxLabel')"
+            :model-value="filters.known_token_lower_bound_max"
             inputmode="numeric"
-            @update:model-value="update('total_tokens_max', $event)"
+            @update:model-value="update('known_token_lower_bound_max', $event)"
           />
         </div>
       </div>

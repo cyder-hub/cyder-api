@@ -6,20 +6,10 @@ use crate::service::transform::unified::*;
 
 impl From<OpenAiUsage> for UnifiedUsage {
     fn from(openai_usage: OpenAiUsage) -> Self {
-        let mut reasoning_tokens = openai_usage
+        let reasoning_tokens = openai_usage
             .completion_tokens_details
             .as_ref()
             .and_then(|d| d.reasoning_tokens);
-
-        if reasoning_tokens.is_none() {
-            let calculated_reasoning = openai_usage
-                .total_tokens
-                .saturating_sub(openai_usage.prompt_tokens)
-                .saturating_sub(openai_usage.completion_tokens);
-            if calculated_reasoning > 0 {
-                reasoning_tokens = Some(calculated_reasoning);
-            }
-        }
 
         let cached_tokens = openai_usage
             .prompt_tokens_details
@@ -60,6 +50,28 @@ impl From<UnifiedUsage> for OpenAiUsage {
             completion_tokens_details,
             prompt_tokens_details,
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_projection_tests {
+    use super::*;
+
+    #[test]
+    fn cross_wire_projection_never_infers_reasoning_from_reported_total() {
+        let usage = OpenAiUsage {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            total_tokens: 17,
+            completion_tokens_details: None,
+            prompt_tokens_details: None,
+        };
+
+        let projected = UnifiedUsage::from(usage);
+        assert_eq!(projected.reasoning_tokens, None);
+        assert_eq!(projected.cached_tokens, None);
+        assert_eq!(projected.output_tokens, 5);
+        assert_eq!(projected.total_tokens, 17);
     }
 }
 

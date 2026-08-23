@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
 
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
-use crate::service::transform::{StreamTransformer, TransformReasonCode, unified::*};
+use crate::service::transform::{
+    StreamTransformer, TransformAction, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+    TransformSemanticUnit, unified::*,
+};
 
 use super::*;
 
@@ -656,9 +659,9 @@ fn test_gemini_response_to_unified() {
         }],
         prompt_feedback: None,
         usage_metadata: Some(GeminiUsageMetadata {
-            prompt_token_count: 10,
-            candidates_token_count: 20,
-            total_token_count: 30,
+            prompt_token_count: Some(10),
+            candidates_token_count: Some(20),
+            total_token_count: Some(30),
             thoughts_token_count: None,
             cached_content_token_count: None,
             tool_use_prompt_token_count: None,
@@ -821,6 +824,7 @@ fn test_unified_response_to_gemini() {
             input_tokens: 10,
             output_tokens: 20,
             total_tokens: 30,
+            reasoning_tokens: Some(0),
             ..Default::default()
         }),
         created: Some(1234567890),
@@ -847,10 +851,52 @@ fn test_unified_response_to_gemini() {
 
     assert!(gemini_res.usage_metadata.is_some());
     let usage = gemini_res.usage_metadata.unwrap();
-    assert_eq!(usage.prompt_token_count, 10);
-    assert_eq!(usage.candidates_token_count, 20);
-    assert_eq!(usage.total_token_count, 30);
+    assert_eq!(usage.prompt_token_count, Some(10));
+    assert_eq!(usage.candidates_token_count, Some(20));
+    assert_eq!(usage.total_token_count, Some(30));
     assert!(gemini_res.synthetic_metadata.is_none());
+}
+
+#[test]
+fn inexact_non_stream_usage_is_omitted_with_an_internal_diagnostic() {
+    let transformed = crate::service::transform::transform_result_with_usage(
+        json!({
+            "id":"chatcmpl-gemini-usage-omission",
+            "object":"chat.completion",
+            "created":1,
+            "model":"openai-test",
+            "choices":[{
+                "index":0,
+                "message":{"role":"assistant","content":"ok"},
+                "finish_reason":"stop"
+            }],
+            "usage":{
+                "prompt_tokens":10,
+                "completion_tokens":5,
+                "total_tokens":15,
+                "prompt_tokens_details":{"cached_tokens":3}
+            }
+        }),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Gemini,
+    )
+    .expect("inexact usage must not discard model content");
+
+    assert_eq!(
+        transformed
+            .value
+            .value
+            .pointer("/candidates/0/content/parts/0/text"),
+        Some(&json!("ok")),
+    );
+    assert!(transformed.value.value.get("usageMetadata").is_none());
+    assert!(transformed.summary.facts.iter().any(|fact| {
+        fact.phase == TransformPhase::ResponseEncode
+            && fact.semantic_unit == TransformSemanticUnit::Usage
+            && fact.outcome == TransformOutcomeKind::ObservationDegraded
+            && fact.action == TransformAction::Drop
+            && fact.reason_code == TransformReasonCode::UpstreamUsageMissing
+    }));
 }
 
 #[test]
@@ -1266,6 +1312,41 @@ fn test_transform_unified_chunk_to_gemini_events_keeps_diagnostic_internal_for_i
     assert_eq!(
         summary.facts[0].semantic_unit,
         crate::service::transform::TransformSemanticUnit::ImageDelta
+    );
+}
+
+#[test]
+fn inexact_stream_usage_is_omitted_with_an_internal_diagnostic() {
+    let mut transformer =
+        StreamTransformer::new(UpstreamProtocol::Openai, DownstreamProtocol::Gemini);
+    let events = transform_unified_stream_events_to_gemini_events(
+        vec![UnifiedStreamEvent::Usage {
+            usage: UnifiedUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                total_tokens: 15,
+                reasoning_tokens: None,
+                ..Default::default()
+            },
+        }],
+        &mut transformer.stream_context(),
+    );
+
+    assert!(events.is_none());
+    let diagnostic = transformer
+        .session
+        .latest_diagnostic()
+        .expect("usage omission should retain a compatibility diagnostic");
+    assert_eq!(diagnostic.phase, TransformPhase::StreamEncode);
+    assert_eq!(diagnostic.semantic_unit, TransformSemanticUnit::Usage);
+    assert_eq!(
+        diagnostic.outcome,
+        TransformOutcomeKind::ObservationDegraded
+    );
+    assert_eq!(diagnostic.action, TransformAction::Drop);
+    assert_eq!(
+        diagnostic.reason_code,
+        TransformReasonCode::UpstreamUsageMissing
     );
 }
 

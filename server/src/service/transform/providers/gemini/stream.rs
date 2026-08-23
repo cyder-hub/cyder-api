@@ -5,12 +5,30 @@ use crate::schema::enum_def::DownstreamProtocol;
 use crate::service::transform::stream::StreamTransformContext;
 use crate::service::transform::stream::session::try_append_tool_arguments;
 use crate::service::transform::unified::*;
-use crate::service::transform::{TransformProtocol, TransformValueKind, apply_transform_policy};
+use crate::service::transform::{
+    TransformAction, TransformDiagnosticFact, TransformOutcomeKind, TransformPhase,
+    TransformProtocol, TransformReasonCode, TransformSemanticUnit, TransformValueKind,
+    apply_transform_policy,
+};
 use crate::utils::sse::SseEvent;
 
 use super::metadata::*;
 use super::payload::*;
 use super::usage::{gemini_usage_to_unified, unified_usage_to_gemini};
+
+fn record_gemini_usage_omission(context: &mut StreamTransformContext<'_>) {
+    let fact = TransformDiagnosticFact {
+        sequence: 0,
+        phase: TransformPhase::StreamEncode,
+        semantic_unit: TransformSemanticUnit::Usage,
+        outcome: TransformOutcomeKind::ObservationDegraded,
+        action: TransformAction::Drop,
+        reason_code: TransformReasonCode::UpstreamUsageMissing,
+        safe_summary: None,
+    };
+    context.record_diagnostic(fact.clone());
+    crate::service::transform::diagnostics::record_captured_transform_fact(fact);
+}
 
 impl From<UnifiedChunkResponse> for GeminiChunkResponse {
     fn from(unified_chunk: UnifiedChunkResponse) -> Self {
@@ -120,7 +138,10 @@ impl From<UnifiedChunkResponse> for GeminiChunkResponse {
             })
             .collect();
 
-        let usage_metadata = unified_chunk.usage.map(unified_usage_to_gemini);
+        let usage_metadata = unified_chunk
+            .usage
+            .as_ref()
+            .and_then(unified_usage_to_gemini);
 
         GeminiChunkResponse {
             response_id,
@@ -243,20 +264,26 @@ pub(crate) fn try_transform_unified_stream_events_to_gemini_events(
                     synthetic_metadata: None,
                 }
             }),
-            UnifiedStreamEvent::Usage { usage } => Some(GeminiChunkResponse {
-                response_id: context.native_gemini_response_id_clone(),
-                candidates: vec![GeminiCandidate {
-                    index: Some(0),
-                    content: None,
-                    finish_reason: None,
-                    safety_ratings: None,
-                    token_count: None,
-                    citation_metadata: None,
-                }],
-                prompt_feedback: None,
-                usage_metadata: Some(unified_usage_to_gemini(usage)),
-                synthetic_metadata: None,
-            }),
+            UnifiedStreamEvent::Usage { usage } => {
+                let usage_metadata = unified_usage_to_gemini(&usage);
+                if usage_metadata.is_none() {
+                    record_gemini_usage_omission(context);
+                }
+                usage_metadata.map(|usage_metadata| GeminiChunkResponse {
+                    response_id: context.native_gemini_response_id_clone(),
+                    candidates: vec![GeminiCandidate {
+                        index: Some(0),
+                        content: None,
+                        finish_reason: None,
+                        safety_ratings: None,
+                        token_count: None,
+                        citation_metadata: None,
+                    }],
+                    prompt_feedback: None,
+                    usage_metadata: Some(usage_metadata),
+                    synthetic_metadata: None,
+                })
+            }
             UnifiedStreamEvent::ReasoningStart { .. }
             | UnifiedStreamEvent::ReasoningStop { .. } => None,
             UnifiedStreamEvent::ReasoningDelta { text, .. } => Some(GeminiChunkResponse {
@@ -552,10 +579,7 @@ impl From<GeminiChunkResponse> for UnifiedChunkResponse {
             });
         }
 
-        let usage = usage_metadata.map(|usage| {
-            gemini_usage_to_unified(&usage)
-                .expect("Gemini stream usage must pass source audit before conversion")
-        });
+        let usage = usage_metadata.and_then(|usage| gemini_usage_to_unified(&usage).ok());
 
         let synthetic_id = response_id.is_none();
         let synthetic_model = true;

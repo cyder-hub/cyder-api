@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use reqwest::StatusCode;
 
 use crate::{
@@ -8,19 +6,14 @@ use crate::{
         request_context::{ProxyRequestContext, RequestId},
         runtime::transport::timing::TransportTimingState,
     },
-    schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol},
+    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
-        app_state::AppState,
-        cache::types::{CacheApiKey, CacheModel, CacheUpstreamSource},
+        cache::types::CacheApiKey,
         provider_http::normalize_provider_base_url,
-        request_evidence::{RequestEvidenceHandle, TransformSegmentV2, UsageSummary},
-        runtime::ApiKeyCompletionDelta,
+        request_evidence::{RequestEvidenceHandle, TransformSegmentV3},
         transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
     },
-    utils::{
-        ID_GENERATOR,
-        usage::{UsageInfo, UsageNormalization},
-    },
+    utils::ID_GENERATOR,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -37,14 +30,10 @@ pub(crate) struct RequestEvidenceContext {
     pub(crate) evidence: RequestEvidenceHandle,
     pub id: i64,
     pub request_id: RequestId,
-    pub api_key_id: i64,
-    pub source_id: i64,
-    pub source_profile_type: UpstreamProfileType,
     pub source_base_url: Option<String>,
     pub provider_api_key_id: Option<i64>,
     pub base_requested_model_name: String,
     pub resolved_patch_suffix: Option<String>,
-    pub model_kind: crate::schema::enum_def::ModelKind,
     pub downstream_protocol: DownstreamProtocol,
     pub upstream_protocol: UpstreamProtocol,
     pub request_received_at: i64,
@@ -53,8 +42,6 @@ pub(crate) struct RequestEvidenceContext {
     pub llm_status: Option<StatusCode>,
     pub is_stream: bool,
     pub(crate) transport_timing: Option<TransportTimingState>,
-    pub usage: Option<UsageInfo>,
-    pub usage_normalization: Option<UsageNormalization>,
     pub overall_status: RequestEvidenceStatus,
     pub final_error_code: Option<String>,
     pub final_error_message: Option<String>,
@@ -66,9 +53,7 @@ pub(crate) struct RequestEvidenceContext {
 impl RequestEvidenceContext {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        api_key: &CacheApiKey,
-        model: &CacheModel,
-        source: &CacheUpstreamSource,
+        _api_key: &CacheApiKey,
         provider_api_key_id: Option<i64>,
         requested_model_name: &str,
         request_context: &ProxyRequestContext,
@@ -81,14 +66,10 @@ impl RequestEvidenceContext {
                 .expect("authenticated request evidence should be attached"),
             id: ID_GENERATOR.generate_id(),
             request_id: request_context.request_id.clone(),
-            api_key_id: api_key.id,
-            source_id: source.id,
-            source_profile_type: source.profile_type,
             source_base_url: None,
             provider_api_key_id,
             base_requested_model_name: requested_model_name.to_string(),
             resolved_patch_suffix: None,
-            model_kind: model.model_kind,
             downstream_protocol,
             upstream_protocol,
             request_received_at: request_context.received_at_ms,
@@ -97,8 +78,6 @@ impl RequestEvidenceContext {
             llm_status: None,
             is_stream: false,
             transport_timing: None,
-            usage: None,
-            usage_normalization: None,
             overall_status: RequestEvidenceStatus::Pending,
             final_error_code: None,
             final_error_message: None,
@@ -163,7 +142,7 @@ impl<'a> From<&'a RequestEvidenceContext> for TransformLogIdentity<'a> {
 }
 
 fn transform_summary_log_fields(
-    segment: TransformSegmentV2,
+    segment: TransformSegmentV3,
     identity: TransformLogIdentity<'_>,
     summary: &TransformOutcomeSummary,
 ) -> TransformSummaryLogFields {
@@ -204,26 +183,6 @@ fn upstream_protocol_name(protocol: UpstreamProtocol) -> &'static str {
         UpstreamProtocol::Responses => "responses",
         UpstreamProtocol::Anthropic => "anthropic",
         UpstreamProtocol::Gemini => "gemini",
-    }
-}
-
-fn upstream_profile_type_name(profile_type: UpstreamProfileType) -> &'static str {
-    match profile_type {
-        UpstreamProfileType::Openai => "openai",
-        UpstreamProfileType::OpenaiCompatible => "openai_compatible",
-        UpstreamProfileType::Gemini => "gemini",
-        UpstreamProfileType::Vertex => "vertex",
-        UpstreamProfileType::Anthropic => "anthropic",
-        UpstreamProfileType::Responses => "responses",
-        UpstreamProfileType::GeminiOpenai => "gemini_openai",
-    }
-}
-
-fn model_kind_name(model_kind: ModelKind) -> &'static str {
-    match model_kind {
-        ModelKind::Chat => "chat",
-        ModelKind::Embedding => "embedding",
-        ModelKind::Rerank => "rerank",
     }
 }
 
@@ -336,7 +295,7 @@ fn transform_failure_event_fields(
 }
 
 pub(in crate::proxy) fn log_transform_summary(
-    segment: TransformSegmentV2,
+    segment: TransformSegmentV3,
     context: &RequestEvidenceContext,
     summary: &TransformOutcomeSummary,
 ) {
@@ -347,7 +306,7 @@ pub(in crate::proxy) fn log_transform_summary(
 }
 
 pub(in crate::proxy) fn log_transform_failure(
-    segment: TransformSegmentV2,
+    segment: TransformSegmentV3,
     context: &RequestEvidenceContext,
     failure: &TransformFailure,
 ) {
@@ -357,147 +316,8 @@ pub(in crate::proxy) fn log_transform_failure(
     crate::logging::log_structured_event(level, "proxy.transform_failure", &event_fields);
 }
 
-pub(in crate::proxy) fn log_upstream_usage_missing(
-    context: &RequestEvidenceContext,
-    model: &str,
-    status_code: StatusCode,
-) {
-    crate::warn_event!(
-        "proxy.upstream_usage_missing",
-        request_id = &context.request_id,
-        log_id = context.id,
-        source_id = context.source_id,
-        source_profile_type = upstream_profile_type_name(context.source_profile_type),
-        model_kind = model_kind_name(context.model_kind),
-        downstream_protocol = downstream_protocol_name(context.downstream_protocol),
-        upstream_protocol = upstream_protocol_name(context.upstream_protocol),
-        model = model,
-        status_code = status_code.as_u16(),
-    );
-}
-
-pub(in crate::proxy) fn log_usage_normalization_warnings(
-    context: &RequestEvidenceContext,
-    model: &str,
-    status_code: StatusCode,
-) {
-    let Some(normalization) = context
-        .usage_normalization
-        .as_ref()
-        .filter(|normalization| !normalization.warnings.is_empty())
-    else {
-        return;
-    };
-    crate::warn_event!(
-        "proxy.usage_normalization_warning",
-        request_id = &context.request_id,
-        log_id = context.id,
-        source_id = context.source_id,
-        source_profile_type = upstream_profile_type_name(context.source_profile_type),
-        model_kind = model_kind_name(context.model_kind),
-        upstream_protocol = upstream_protocol_name(context.upstream_protocol),
-        model = model,
-        status_code = status_code.as_u16(),
-        warning_count = normalization.warnings.len(),
-        reported_total_mismatch = normalization
-            .warnings
-            .iter()
-            .any(|warning| warning.starts_with("reported total_tokens ")),
-        component_total_conflict = normalization
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("subcomponents exceeded total tokens")),
-    );
-}
-
 fn safe_source_base_url_snapshot(base_url: &str) -> Option<String> {
     normalize_provider_base_url(base_url).ok()
-}
-
-fn total_tokens_for_context(context: &RequestEvidenceContext) -> i64 {
-    context
-        .usage_normalization
-        .as_ref()
-        .map(UsageNormalization::normalized_total_tokens)
-        .or_else(|| {
-            context
-                .usage
-                .as_ref()
-                .map(|usage| i64::from(usage.total_tokens))
-        })
-        .unwrap_or_default()
-}
-
-pub(super) fn completion_delta_from_evidence_context(
-    context: &RequestEvidenceContext,
-) -> ApiKeyCompletionDelta {
-    ApiKeyCompletionDelta {
-        api_key_id: context.api_key_id,
-        occurred_at: context.completed_at.unwrap_or(context.request_received_at),
-        total_tokens: total_tokens_for_context(context),
-    }
-}
-
-pub(super) async fn record_request_completion(
-    app_state: &Arc<AppState>,
-    context: RequestEvidenceContext,
-) {
-    if let Err(err) = app_state
-        .api_key_governance
-        .record_api_key_completion(&completion_delta_from_evidence_context(&context))
-        .await
-    {
-        crate::error_event!(
-            "logging.api_key_completion_record_failed",
-            request_id = &context.request_id,
-            log_id = context.id,
-            api_key_id = context.api_key_id,
-            error = err,
-        );
-    }
-}
-
-pub(super) fn request_evidence_usage_summary(
-    context: &RequestEvidenceContext,
-) -> Option<UsageSummary> {
-    if context.overall_status != RequestEvidenceStatus::Success {
-        return None;
-    }
-
-    context
-        .usage_normalization
-        .as_ref()
-        .and_then(usage_summary_from_normalization)
-}
-
-fn usage_summary_from_normalization(normalization: &UsageNormalization) -> Option<UsageSummary> {
-    let summary = UsageSummary {
-        total_input_tokens: normalization.total_input_tokens,
-        total_output_tokens: normalization.total_output_tokens,
-        input_text_tokens: normalization.input_text_tokens,
-        output_text_tokens: normalization.output_text_tokens,
-        input_image_tokens: normalization.input_image_tokens,
-        output_image_tokens: normalization.output_image_tokens,
-        cache_read_tokens: normalization.cache_read_tokens,
-        cache_write_tokens: normalization.cache_write_tokens,
-        reasoning_tokens: normalization.reasoning_tokens,
-        total_tokens: normalization.normalized_total_tokens(),
-    };
-    [
-        summary.total_input_tokens,
-        summary.total_output_tokens,
-        summary.input_text_tokens,
-        summary.output_text_tokens,
-        summary.input_image_tokens,
-        summary.output_image_tokens,
-        summary.cache_read_tokens,
-        summary.cache_write_tokens,
-        summary.reasoning_tokens,
-        summary.total_tokens,
-    ]
-    .into_iter()
-    .all(|value| value >= 0)
-    .then_some(summary)
 }
 
 #[cfg(test)]
@@ -527,7 +347,7 @@ mod tests {
     fn transform_summary_log_uses_authoritative_segment_and_protocol_fields() {
         let summary = TransformOutcomeSummary::default();
         let fields = transform_summary_log_fields(
-            TransformSegmentV2::NonStreamResponse,
+            TransformSegmentV3::NonStreamResponse,
             TransformLogIdentity {
                 request_id: "req-safe",
                 downstream_protocol: DownstreamProtocol::Openai,
@@ -567,7 +387,7 @@ mod tests {
         }
         let summary = collector.into_summary();
         let fields = transform_summary_log_fields(
-            TransformSegmentV2::NonStreamResponse,
+            TransformSegmentV3::NonStreamResponse,
             TransformLogIdentity {
                 request_id: "req-safe",
                 downstream_protocol: DownstreamProtocol::Openai,
@@ -702,7 +522,7 @@ mod tests {
             }))),
         );
         let fields = transform_summary_log_fields(
-            TransformSegmentV2::NonStreamResponse,
+            TransformSegmentV3::NonStreamResponse,
             TransformLogIdentity {
                 request_id: "req-safe",
                 downstream_protocol: DownstreamProtocol::Openai,

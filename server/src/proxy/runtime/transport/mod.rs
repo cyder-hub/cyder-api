@@ -33,6 +33,7 @@ use crate::{
     },
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{app_state::AppState, upstream_response::normalize_content_type},
+    usage::UsageProducerProfile,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -60,13 +61,6 @@ impl ProxyResponseMode {
                 upstream_protocol,
                 ..
             } => (downstream_protocol, upstream_protocol),
-        }
-    }
-
-    fn expects_usage(self) -> bool {
-        match self {
-            Self::Generation { .. } => true,
-            Self::Utility { kind, .. } => kind == UtilityResponseKind::Embeddings,
         }
     }
 }
@@ -115,6 +109,8 @@ pub(in crate::proxy) async fn send_materialized_request(
     use_proxy: bool,
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     response_mode: ProxyResponseMode,
+    usage_profile: UsageProducerProfile,
+    input_image_count: i64,
     response_visibility: ResponseVisibilityTracker,
 ) -> Result<ProxyRequestOutcome, ProxyRequestFailure> {
     cancellation.set_stage(ExecutionStage::Connect);
@@ -174,6 +170,32 @@ pub(in crate::proxy) async fn send_materialized_request(
         ExecutionStage::Connect,
         format!("Client disconnected during proxy request for log_id {log_id}."),
     );
+
+    let usage_started = {
+        let context = evidence_context.lock().await;
+        context
+            .evidence
+            .begin_usage_observation(usage_profile, input_image_count)
+    };
+    if usage_started != Ok(true) {
+        let proxy_error = ProxyError::gateway(
+            ProxyErrorCode::ServerError,
+            ExecutionStage::Connect,
+            ResponseVisibility::NotVisible,
+            None,
+            "failed to initialize the immutable UsageFact at dispatch",
+        );
+        cancellation.try_terminate_error(&proxy_error);
+        let completed_at = Utc::now().timestamp_millis();
+        let mut context = evidence_context.lock().await;
+        finalize_send_failure_evidence_context(&mut context, &url, completed_at, &proxy_error);
+        api_key_request_lease.release().await;
+        return Err(ProxyRequestFailure {
+            error: proxy_error,
+            evidence_context: context.clone(),
+            final_response_attempted: false,
+        });
+    }
 
     let request_sent_at = Utc::now().timestamp_millis();
     cancellation

@@ -8,7 +8,7 @@ use super::media::{
     is_valid_image_reference, mime_type_from_filename, mime_type_from_url, parse_base64_data_url,
     portable_gemini_inline_mime,
 };
-use super::providers::gemini::{GeminiTerminalKind, classify_gemini_terminal, decode_gemini_usage};
+use super::providers::gemini::{GeminiTerminalKind, classify_gemini_terminal};
 use super::structured::{is_valid_schema_name, schema_contains_property_ordering};
 use super::unified::{
     UnifiedContentPart, UnifiedItem, UnifiedReasoningEffort, UnifiedRequest, UnifiedResponse,
@@ -2378,12 +2378,6 @@ pub(in crate::service::transform) fn validate_upstream_response(
                         })
                 })
                 .transpose()?;
-            if let Some(usage) = data.get("usageMetadata").filter(|usage| !usage.is_null()) {
-                decode_gemini_usage(usage).map_err(|error| SourceSemanticError {
-                    semantic_unit: TransformSemanticUnit::Usage,
-                    reason_code: error.reason_code(),
-                })?;
-            }
             let candidates = object_array(data, "candidates");
             if !candidates.is_empty()
                 && (candidates.len() != 1

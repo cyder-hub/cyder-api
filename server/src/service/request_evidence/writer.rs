@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    EvidenceEnvelopeV8, EvidenceErrorCategory, EvidenceGapReason, EvidenceGapSample,
+    EvidenceEnvelopeV9, EvidenceErrorCategory, EvidenceGapReason, EvidenceGapSample,
     EvidenceSubmissionOutcome, EvidenceWriterLifecycle, EvidenceWriterSnapshot,
     RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence,
 };
@@ -39,6 +39,36 @@ pub(crate) trait RequestRecordPersistedSink: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestRecordPersistedSinkError {
     IngestFailed,
+}
+
+pub(crate) struct RequestRecordPersistedSinkFanout {
+    sinks: Vec<Arc<dyn RequestRecordPersistedSink>>,
+}
+
+impl RequestRecordPersistedSinkFanout {
+    pub(crate) fn new(sinks: Vec<Arc<dyn RequestRecordPersistedSink>>) -> Self {
+        Self { sinks }
+    }
+}
+
+#[async_trait::async_trait]
+impl RequestRecordPersistedSink for RequestRecordPersistedSinkFanout {
+    async fn on_request_record_persisted(
+        &self,
+        context: RequestRecordPersistedContext,
+    ) -> Result<(), RequestRecordPersistedSinkError> {
+        let mut result = Ok(());
+        for sink in &self.sinks {
+            if sink
+                .on_request_record_persisted(context.clone())
+                .await
+                .is_err()
+            {
+                result = Err(RequestRecordPersistedSinkError::IngestFailed);
+            }
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +122,8 @@ impl RequestRecordPersistedSink for TestRequestRecordPersistedSinkHub {
 pub(crate) struct RequestRecordPersistedContext {
     pub(crate) request_record_id: i64,
     pub(crate) request_id: String,
+    pub(crate) api_key_id: i64,
+    pub(crate) completed_at: i64,
     #[cfg(test)]
     pub(crate) final_error_stage: Option<crate::schema::enum_def::ExecutionStage>,
     #[cfg(test)]
@@ -102,7 +134,7 @@ pub(crate) struct RequestRecordPersistedContext {
 trait EvidencePersister: Send + Sync {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV8,
+        envelope: &EvidenceEnvelopeV9,
     ) -> Result<PersistOutcome, EvidencePersistenceError>;
 }
 
@@ -114,7 +146,7 @@ struct RepositoryEvidencePersister {
 impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV8,
+        envelope: &EvidenceEnvelopeV9,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         RequestRecordRepository::persist_envelope(self.database.as_ref(), envelope).await
     }
@@ -145,11 +177,11 @@ pub(crate) enum EvidenceAdmissionResult {
 
 pub(crate) struct EvidenceSubmission {
     sequence: SubmissionSequence,
-    envelope: EvidenceEnvelopeV8,
+    envelope: EvidenceEnvelopeV9,
 }
 
 impl EvidenceSubmission {
-    pub(crate) fn new(sequence: SubmissionSequence, envelope: EvidenceEnvelopeV8) -> Self {
+    pub(crate) fn new(sequence: SubmissionSequence, envelope: EvidenceEnvelopeV9) -> Self {
         Self { sequence, envelope }
     }
 }
@@ -1050,7 +1082,7 @@ impl Drop for AdmissionWaiterGuard {
 struct PendingAdmission {
     sequence: SubmissionSequence,
     request_id: RequestRecordId,
-    envelope: Option<EvidenceEnvelopeV8>,
+    envelope: Option<EvidenceEnvelopeV9>,
     reservation: Option<ByteReservation>,
     shared: Arc<WriterShared>,
     completed: bool,
@@ -1059,7 +1091,7 @@ struct PendingAdmission {
 impl PendingAdmission {
     fn new(
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV8,
+        envelope: EvidenceEnvelopeV9,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,
     ) -> Self {
@@ -1117,7 +1149,7 @@ enum SubmissionPhase {
 struct BufferedSubmission {
     sequence: SubmissionSequence,
     request_id: RequestRecordId,
-    envelope: Option<EvidenceEnvelopeV8>,
+    envelope: Option<EvidenceEnvelopeV9>,
     _reservation: ByteReservation,
     shared: Arc<WriterShared>,
     phase: SubmissionPhase,
@@ -1127,7 +1159,7 @@ struct BufferedSubmission {
 impl BufferedSubmission {
     fn new(
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV8,
+        envelope: EvidenceEnvelopeV9,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,
     ) -> Self {
@@ -1147,7 +1179,7 @@ impl BufferedSubmission {
         self.shared.mark_in_flight();
     }
 
-    fn take_envelope(&mut self) -> EvidenceEnvelopeV8 {
+    fn take_envelope(&mut self) -> EvidenceEnvelopeV9 {
         self.envelope
             .take()
             .expect("buffered evidence Envelope should be consumed once")
@@ -1418,7 +1450,7 @@ impl EvidenceWriter {
         let sequence = self.next_sequence();
         let request_id = record.request_id.clone();
         let envelope =
-            match EvidenceEnvelopeV8::try_new(request_id.clone(), record, Vec::new(), Vec::new()) {
+            match EvidenceEnvelopeV9::try_new(request_id.clone(), record, Vec::new(), Vec::new()) {
                 Ok(envelope) => envelope,
                 Err(error) => {
                     let reason = envelope_error_reason(&error);
@@ -1438,7 +1470,7 @@ impl EvidenceWriter {
     #[cfg(test)]
     pub(crate) async fn admit_envelope(
         &self,
-        envelope: EvidenceEnvelopeV8,
+        envelope: EvidenceEnvelopeV9,
     ) -> EvidenceAdmissionResult {
         let submission = EvidenceSubmission::new(self.next_sequence(), envelope);
         self.admit_submission(submission).await
@@ -1447,7 +1479,7 @@ impl EvidenceWriter {
     async fn admit(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV8,
+        envelope: EvidenceEnvelopeV9,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
         let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {
@@ -1522,7 +1554,7 @@ impl EvidenceWriter {
     fn admit_detached(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV8,
+        envelope: EvidenceEnvelopeV9,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
         let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {
@@ -1726,7 +1758,7 @@ impl EvidenceWriter {
                 result = &mut notification_worker => result,
                 () = &mut overdue => {
                     crate::warn_event!(
-                        "metrics.request_record_notification_drain_overdue",
+                        "request_evidence.persisted_sink_drain_overdue",
                         pending = self.snapshot().notification_pending,
                         operation_deadline_ms = self.drain_overdue_after.as_millis(),
                     );
@@ -1735,7 +1767,7 @@ impl EvidenceWriter {
             };
             if let Err(error) = result {
                 crate::error_event!(
-                    "metrics.request_record_notification_worker_join_failed",
+                    "request_evidence.persisted_sink_worker_join_failed",
                     panicked = error.is_panic(),
                     cancelled = error.is_cancelled(),
                 );
@@ -1907,6 +1939,8 @@ async fn process_submission(
                 let context = RequestRecordPersistedContext {
                     request_record_id,
                     request_id: request_id.clone(),
+                    api_key_id: envelope.request_record().api_key.id,
+                    completed_at: envelope.request_record().timing.completed_at,
                     #[cfg(test)]
                     final_error_stage: (envelope.request_record().outcome.status
                         != crate::schema::enum_def::RequestRecordStatus::Success)
@@ -2020,7 +2054,7 @@ fn dispatch_post_commit_notification(
             let (sequence, shared) = submission.complete_inserted(attempt_count);
             shared.complete_notification(sequence, NotificationOutcome::Deferred, false);
             crate::warn_event!(
-                "metrics.request_record_notification_deferred",
+                "request_evidence.persisted_sink_deferred",
                 reason = "queue_full",
             );
         }
@@ -2028,7 +2062,7 @@ fn dispatch_post_commit_notification(
             let (sequence, shared) = submission.complete_inserted(attempt_count);
             shared.complete_notification(sequence, NotificationOutcome::Deferred, false);
             crate::warn_event!(
-                "metrics.request_record_notification_deferred",
+                "request_evidence.persisted_sink_deferred",
                 reason = "worker_closed",
             );
         }
@@ -2053,14 +2087,14 @@ async fn run_notification_worker(
             Ok(Ok(())) => NotificationOutcome::Completed,
             Ok(Err(RequestRecordPersistedSinkError::IngestFailed)) => {
                 crate::warn_event!(
-                    "metrics.request_record_notification_failed",
+                    "request_evidence.persisted_sink_failed",
                     reason = "ingest_failed",
                 );
                 NotificationOutcome::Failed
             }
             Err(_) => {
                 crate::error_event!(
-                    "metrics.request_record_notification_panicked",
+                    "request_evidence.persisted_sink_panicked",
                     reason = "sink_panicked",
                 );
                 NotificationOutcome::Failed
@@ -2171,7 +2205,7 @@ mod tests {
                 ArtifactInitialManifestV4, ArtifactKindV4, FailedArtifactManifestInputV4,
             },
             request_evidence::{
-                ApiKeySnapshot, DiagnosticCollectorV2, ModelSnapshot, ProviderSnapshot,
+                ApiKeySnapshot, DiagnosticCollectorV3, ModelSnapshot, ProviderSnapshot,
                 RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput,
                 SourceSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
             },
@@ -2225,6 +2259,7 @@ mod tests {
                 request_url: normalize_url("https://example.com/v1/chat/completions"),
                 http_status: Some(200),
             }),
+            upstream_outcome: crate::schema::enum_def::UpstreamOutcome::Succeeded,
             actual_response_mode: ActualResponseMode::NonStreaming,
             downstream_http_status: Some(200),
             outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
@@ -2239,23 +2274,22 @@ mod tests {
                 max_upstream_response_idle_ms: Some(1),
             })
             .expect("timing should be valid"),
-            usage_summary: None,
         })
         .expect("record should be valid")
     }
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV8 {
-        EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV9 {
+        EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
             .expect("test RequestRecord should form a valid Envelope")
     }
 
-    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV8 {
-        let events = DiagnosticCollectorV2::full_contract_for_test(
+    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV9 {
+        let events = DiagnosticCollectorV3::full_contract_for_test(
             record.request_id.clone(),
             &"writer-target.".repeat(128),
         )
         .into_events();
-        EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, events, Vec::new())
+        EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, events, Vec::new())
             .expect("full diagnostic Envelope should be valid")
     }
 
@@ -2445,7 +2479,7 @@ mod tests {
     impl EvidencePersister for ScriptedPersister {
         async fn persist(
             &self,
-            envelope: &EvidenceEnvelopeV8,
+            envelope: &EvidenceEnvelopeV9,
         ) -> Result<PersistOutcome, EvidencePersistenceError> {
             self.calls.fetch_add(1, Ordering::AcqRel);
             self.observed_envelopes.lock().await.push((
@@ -2488,7 +2522,7 @@ mod tests {
     impl EvidencePersister for FirstCallBlockingPersister {
         async fn persist(
             &self,
-            _envelope: &EvidenceEnvelopeV8,
+            _envelope: &EvidenceEnvelopeV9,
         ) -> Result<PersistOutcome, EvidencePersistenceError> {
             if self.first.swap(false, Ordering::AcqRel) {
                 self.started.notify_one();
@@ -2663,7 +2697,7 @@ mod tests {
                 captured_at: 1_700_000_000_000,
             })
             .expect("failed Artifact retry fixture should be valid");
-        let frozen = EvidenceEnvelopeV8::try_new(
+        let frozen = EvidenceEnvelopeV9::try_new(
             request_id.clone(),
             record,
             Vec::new(),
@@ -3629,7 +3663,8 @@ mod tests {
         );
 
         assert!(writer.submit(record("6f1cc9e5-12f7-45eb-a020-71a0b742fef6")));
-        let _ = writer.flush().await;
+        let report = writer.flush().await.expect("writer flush should report");
+        assert_eq!(report.notification_completed, 1, "{report:?}");
         assert_eq!(
             crate::database::metrics::count_ingested_request_record_markers(&database)
                 .await

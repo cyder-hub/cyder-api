@@ -1,8 +1,11 @@
 use super::*;
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
-use crate::service::transform::{AnthropicSessionState, StreamTransformer, unified::*};
+use crate::service::transform::{
+    AnthropicSessionState, StreamTransformer, TransformAction, TransformOutcomeKind,
+    TransformPhase, TransformReasonCode, TransformSemanticUnit, unified::*,
+};
 use crate::utils::sse::SseEvent;
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn test_anthropic_request_to_unified() {
@@ -293,11 +296,12 @@ fn test_anthropic_response_to_unified() {
         model: "claude-3-opus-20240229".to_string(),
         stop_reason: Some("end_turn".to_string()),
         stop_sequence: None,
-        usage: AnthropicUsage {
-            input_tokens: 10,
-            output_tokens: 20,
-            ..Default::default()
-        },
+        usage: Some(AnthropicUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(20),
+            cache_read_input_tokens: Some(0),
+            cache_creation_input_tokens: Some(0),
+        }),
     };
 
     let unified_response: UnifiedResponse = anthropic_response.into();
@@ -346,6 +350,8 @@ fn test_unified_response_to_anthropic() {
             input_tokens: 10,
             output_tokens: 20,
             total_tokens: 30,
+            cached_tokens: Some(0),
+            cache_write_tokens: Some(0),
             ..Default::default()
         }),
         created: Some(12345),
@@ -365,8 +371,92 @@ fn test_unified_response_to_anthropic() {
         _ => panic!("Incorrect content block type"),
     }
     assert_eq!(anthropic_response.stop_reason, Some("end_turn".to_string()));
-    assert_eq!(anthropic_response.usage.input_tokens, 10);
-    assert_eq!(anthropic_response.usage.output_tokens, 20);
+    let usage = anthropic_response.usage.expect("exact Usage projection");
+    assert_eq!(usage.input_tokens, Some(10));
+    assert_eq!(usage.output_tokens, Some(20));
+}
+
+#[test]
+fn anthropic_projection_omits_usage_when_core_components_are_unknown() {
+    let unified_response = UnifiedResponse {
+        id: "msg_missing_usage".to_string(),
+        model: Some("claude-test".to_string()),
+        choices: vec![UnifiedChoice {
+            index: 0,
+            message: UnifiedMessage {
+                role: UnifiedRole::Assistant,
+                content: vec![UnifiedContentPart::Text {
+                    text: "ok".to_string(),
+                }],
+                ..Default::default()
+            },
+            items: Vec::new(),
+            finish_reason: Some("stop".to_string()),
+            logprobs: None,
+        }],
+        usage: Some(UnifiedUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+            total_tokens: 15,
+            cached_tokens: None,
+            cache_write_tokens: None,
+            ..Default::default()
+        }),
+        created: None,
+        object: None,
+        system_fingerprint: None,
+        provider_response_metadata: None,
+        synthetic_metadata: None,
+    };
+
+    let anthropic: AnthropicResponse = unified_response.into();
+    assert!(anthropic.usage.is_none());
+
+    let source = AnthropicResponse {
+        id: "msg_missing_cache".to_string(),
+        type_: "message".to_string(),
+        role: "assistant".to_string(),
+        content: vec![AnthropicContentBlock::Text {
+            text: "ok".to_string(),
+        }],
+        model: "claude-test".to_string(),
+        stop_reason: Some("end_turn".to_string()),
+        stop_sequence: None,
+        usage: Some(AnthropicUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(5),
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+        }),
+    };
+    let unified: UnifiedResponse = source.into();
+    assert!(unified.usage.is_none());
+
+    let transformed = crate::service::transform::transform_result_with_usage(
+        json!({
+            "id":"chatcmpl-missing-cache",
+            "object":"chat.completion",
+            "created":1,
+            "model":"openai-test",
+            "choices":[{
+                "index":0,
+                "message":{"role":"assistant","content":"ok"},
+                "finish_reason":"stop"
+            }],
+            "usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}
+        }),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Anthropic,
+    )
+    .expect("missing cache details must not discard model content");
+    assert!(transformed.value.value.get("usage").is_none());
+    assert!(transformed.summary.facts.iter().any(|fact| {
+        fact.phase == TransformPhase::ResponseEncode
+            && fact.semantic_unit == TransformSemanticUnit::Usage
+            && fact.outcome == TransformOutcomeKind::ObservationDegraded
+            && fact.action == TransformAction::Drop
+            && fact.reason_code == TransformReasonCode::UpstreamUsageMissing
+    }));
 }
 
 #[test]
@@ -447,10 +537,10 @@ fn test_anthropic_source_usage_is_emitted_once_with_merged_terminal_totals() {
                 stop_reason: None,
                 stop_sequence: None,
                 usage: Some(AnthropicUsage {
-                    input_tokens: 11,
-                    output_tokens: 0,
-                    cache_read_input_tokens: 3,
-                    cache_creation_input_tokens: 2,
+                    input_tokens: Some(11),
+                    output_tokens: Some(0),
+                    cache_read_input_tokens: Some(3),
+                    cache_creation_input_tokens: Some(2),
                 }),
             },
         },
@@ -851,6 +941,8 @@ fn test_transform_unified_stream_events_to_anthropic_events_delays_usage_until_t
                     input_tokens: 26,
                     output_tokens: 6,
                     total_tokens: 32,
+                    cached_tokens: Some(0),
+                    cache_write_tokens: Some(0),
                     ..Default::default()
                 },
             },
@@ -866,6 +958,8 @@ fn test_transform_unified_stream_events_to_anthropic_events_delays_usage_until_t
                     input_tokens: 26,
                     output_tokens: 22,
                     total_tokens: 48,
+                    cached_tokens: Some(0),
+                    cache_write_tokens: Some(0),
                     ..Default::default()
                 },
             },
@@ -886,10 +980,15 @@ fn test_transform_unified_stream_events_to_anthropic_events_delays_usage_until_t
     assert_eq!(events[4].event.as_deref(), Some("content_block_stop"));
     assert_eq!(events[5].event.as_deref(), Some("message_delta"));
     assert_eq!(events[6].event.as_deref(), Some("message_stop"));
-    assert!(
-        events[5]
-            .data
-            .contains("\"usage\":{\"input_tokens\":26,\"output_tokens\":22}")
+    let terminal: Value = serde_json::from_str(&events[5].data).unwrap();
+    assert_eq!(
+        terminal["usage"],
+        json!({
+            "input_tokens": 26,
+            "output_tokens": 22,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        })
     );
     assert!(state.session.anthropic_active_blocks_is_empty());
 }
@@ -1040,10 +1139,21 @@ fn test_openai_reasoning_stream_transforms_to_anthropic_thinking_then_text_block
     assert!(events[6].data.contains("\"text\":\"！\""));
     assert_eq!(events[7].event.as_deref(), Some("content_block_stop"));
     assert_eq!(events[8].event.as_deref(), Some("message_delta"));
-    assert!(
-        events[8]
-            .data
-            .contains("\"usage\":{\"input_tokens\":98,\"output_tokens\":134}")
+    assert!(!events[8].data.contains("\"usage\""));
+    let diagnostic = transformer
+        .session
+        .latest_diagnostic()
+        .expect("omitted terminal Usage should retain a compatibility diagnostic");
+    assert_eq!(diagnostic.phase, TransformPhase::StreamEncode);
+    assert_eq!(diagnostic.semantic_unit, TransformSemanticUnit::Usage);
+    assert_eq!(
+        diagnostic.outcome,
+        TransformOutcomeKind::ObservationDegraded
+    );
+    assert_eq!(diagnostic.action, TransformAction::Drop);
+    assert_eq!(
+        diagnostic.reason_code,
+        TransformReasonCode::UpstreamUsageMissing
     );
     assert_eq!(events[9].event.as_deref(), Some("message_stop"));
 }
@@ -1106,6 +1216,8 @@ fn test_transform_unified_chunk_to_anthropic_events_preserves_usage_in_start_and
             input_tokens: 2,
             output_tokens: 0,
             total_tokens: 2,
+            cached_tokens: Some(0),
+            cache_write_tokens: Some(0),
             ..Default::default()
         }),
         ..Default::default()
@@ -1116,10 +1228,15 @@ fn test_transform_unified_chunk_to_anthropic_events_preserves_usage_in_start_and
 
     assert_eq!(start_events.len(), 1);
     assert_eq!(start_events[0].event.as_deref(), Some("message_start"));
-    assert!(
-        start_events[0]
-            .data
-            .contains("\"usage\":{\"input_tokens\":2,\"output_tokens\":0}")
+    let start: Value = serde_json::from_str(&start_events[0].data).unwrap();
+    assert_eq!(
+        start["message"]["usage"],
+        json!({
+            "input_tokens": 2,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        })
     );
 
     let finish_chunk = UnifiedChunkResponse {
@@ -1134,6 +1251,8 @@ fn test_transform_unified_chunk_to_anthropic_events_preserves_usage_in_start_and
             input_tokens: 2,
             output_tokens: 8,
             total_tokens: 10,
+            cached_tokens: Some(0),
+            cache_write_tokens: Some(0),
             ..Default::default()
         }),
         ..Default::default()
@@ -1144,10 +1263,15 @@ fn test_transform_unified_chunk_to_anthropic_events_preserves_usage_in_start_and
 
     assert_eq!(finish_events.len(), 2);
     assert_eq!(finish_events[0].event.as_deref(), Some("message_delta"));
-    assert!(
-        finish_events[0]
-            .data
-            .contains("\"usage\":{\"input_tokens\":2,\"output_tokens\":8}")
+    let finish: Value = serde_json::from_str(&finish_events[0].data).unwrap();
+    assert_eq!(
+        finish["usage"],
+        json!({
+            "input_tokens": 2,
+            "output_tokens": 8,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        })
     );
     assert!(
         finish_events[0]
@@ -1176,11 +1300,12 @@ fn test_anthropic_response_with_tool_use_and_text_to_unified() {
         model: "claude-3-opus-20240229".to_string(),
         stop_reason: Some("tool_use".to_string()),
         stop_sequence: None,
-        usage: AnthropicUsage {
-            input_tokens: 10,
-            output_tokens: 20,
-            ..Default::default()
-        },
+        usage: Some(AnthropicUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(20),
+            cache_read_input_tokens: Some(0),
+            cache_creation_input_tokens: Some(0),
+        }),
     };
 
     let unified_response: UnifiedResponse = anthropic_response.into();
@@ -1273,11 +1398,12 @@ fn test_anthropic_response_to_unified_preserves_items() {
         model: "claude-3-opus-20240229".to_string(),
         stop_reason: Some("tool_use".to_string()),
         stop_sequence: None,
-        usage: AnthropicUsage {
-            input_tokens: 10,
-            output_tokens: 20,
-            ..Default::default()
-        },
+        usage: Some(AnthropicUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(20),
+            cache_read_input_tokens: Some(0),
+            cache_creation_input_tokens: Some(0),
+        }),
     };
 
     let unified_response: UnifiedResponse = anthropic_response.into();

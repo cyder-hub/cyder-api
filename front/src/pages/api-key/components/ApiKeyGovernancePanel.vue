@@ -203,18 +203,34 @@ const runtimeRejection = computed(() =>
         </div>
         <div class="bg-white px-3 py-3">
           <dt class="text-xs uppercase tracking-wide text-gray-500">
-            {{ t("apiKeyPage.runtime.dailyTokens") }}
+            {{ t("apiKeyPage.runtime.dailyKnownTokenLowerBound") }}
           </dt>
           <dd class="mt-1 text-sm text-gray-900">
-            {{ runtime.daily_token_count }}
+            {{ runtime.daily_known_token_lower_bound }}
           </dd>
         </div>
         <div class="bg-white px-3 py-3">
           <dt class="text-xs uppercase tracking-wide text-gray-500">
-            {{ t("apiKeyPage.runtime.monthlyTokens") }}
+            {{ t("apiKeyPage.runtime.dailyTokenUsageGaps") }}
           </dt>
           <dd class="mt-1 text-sm text-gray-900">
-            {{ runtime.monthly_token_count }}
+            {{ runtime.daily_token_usage_gap_count }}
+          </dd>
+        </div>
+        <div class="bg-white px-3 py-3">
+          <dt class="text-xs uppercase tracking-wide text-gray-500">
+            {{ t("apiKeyPage.runtime.monthlyKnownTokenLowerBound") }}
+          </dt>
+          <dd class="mt-1 text-sm text-gray-900">
+            {{ runtime.monthly_known_token_lower_bound }}
+          </dd>
+        </div>
+        <div class="bg-white px-3 py-3">
+          <dt class="text-xs uppercase tracking-wide text-gray-500">
+            {{ t("apiKeyPage.runtime.monthlyTokenUsageGaps") }}
+          </dt>
+          <dd class="mt-1 text-sm text-gray-900">
+            {{ runtime.monthly_token_usage_gap_count }}
           </dd>
         </div>
         <div class="bg-white px-3 py-3">

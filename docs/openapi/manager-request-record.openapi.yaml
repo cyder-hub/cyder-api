@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager RequestRecord Living Contract
-  version: 1.0.0-pre.5
-  description: Immutable RequestRecord overview, bounded typed diagnostic timeline, safe typed request/response Artifact v4 access, and a low-cardinality Artifact runtime projection for the single-manager gateway.
+  version: 1.0.0-pre.6
+  description: Immutable RequestRecord overview with trusted UsageFact evidence, bounded typed Diagnostic V3 timeline, safe typed request/response Artifact v4 access, and a low-cardinality Artifact runtime projection for the single-manager gateway.
 servers:
   - url: /
 security:
@@ -55,8 +55,8 @@ paths:
         - { name: received_at_to, in: query, schema: { type: integer, format: int64 } }
         - { name: total_duration_ms_min, in: query, schema: { type: integer, format: int64 } }
         - { name: total_duration_ms_max, in: query, schema: { type: integer, format: int64 } }
-        - { name: total_tokens_min, in: query, schema: { type: integer, format: int64 } }
-        - { name: total_tokens_max, in: query, schema: { type: integer, format: int64 } }
+        - { name: known_token_lower_bound_min, in: query, schema: { type: integer, format: int64, minimum: 0 } }
+        - { name: known_token_lower_bound_max, in: query, schema: { type: integer, format: int64, minimum: 0 } }
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
       responses:
@@ -442,7 +442,7 @@ components:
     RequestRecordListItem:
       type: object
       additionalProperties: false
-      required: [identity, request, target, outcome, timing, usage_summary]
+      required: [identity, request, target, outcome, timing, usage]
       properties:
         identity:
           type: object
@@ -485,13 +485,22 @@ components:
             received_at: { type: integer, format: int64 }
             completed_at: { type: integer, format: int64 }
             total_duration_ms: { type: integer, format: int64, minimum: 0 }
-        usage_summary:
-          oneOf:
-            - type: object
-              additionalProperties: false
-              required: [total_tokens]
-              properties: { total_tokens: { type: integer, format: int64, minimum: 0 } }
-            - { type: "null" }
+        usage: { $ref: "#/components/schemas/RequestRecordListUsage" }
+    RequestRecordListUsage:
+      type: object
+      additionalProperties: false
+      required: [fact_present, billability, completeness, finality, observed_total_tokens, known_token_lower_bound, token_usage_gap]
+      properties:
+        fact_present: { type: boolean }
+        billability:
+          oneOf: [{ $ref: "#/components/schemas/UsageBillability" }, { type: "null" }]
+        completeness:
+          oneOf: [{ $ref: "#/components/schemas/UsageCompleteness" }, { type: "null" }]
+        finality:
+          oneOf: [{ $ref: "#/components/schemas/UsageFinality" }, { type: "null" }]
+        observed_total_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
+        known_token_lower_bound: { type: [integer, "null"], format: int64, minimum: 0 }
+        token_usage_gap: { type: boolean }
     RequestRecordListPage:
       type: object
       additionalProperties: false
@@ -509,7 +518,7 @@ components:
     RequestRecordDetail:
       type: object
       additionalProperties: false
-      required: [identity, request, target, upstream, outcome, timing, usage_summary]
+      required: [identity, request, target, upstream, outcome, timing, usage_fact]
       properties:
         identity:
           type: object
@@ -576,23 +585,69 @@ components:
             first_response_body_after_ms: { $ref: "#/components/schemas/NullableInt64" }
             first_token_after_ms: { $ref: "#/components/schemas/NullableInt64" }
             max_upstream_response_idle_ms: { $ref: "#/components/schemas/NullableInt64" }
-        usage_summary:
-          oneOf: [{ $ref: "#/components/schemas/UsageSummary" }, { type: "null" }]
-    UsageSummary:
+        usage_fact:
+          oneOf: [{ $ref: "#/components/schemas/UsageFact" }, { type: "null" }]
+    UsageBillability: { type: string, enum: [BILLABLE, NOT_BILLABLE] }
+    UsageCompleteness: { type: string, enum: [COMPLETE, PARTIAL] }
+    UsageFinality: { type: string, enum: [FINAL, NON_FINAL] }
+    UsageEvidenceSource: { type: string, enum: [PROVIDER_REPORTED, DERIVED_EXACT, UNAVAILABLE] }
+    UsageEvidence:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [quantity, source]
+          properties:
+            quantity: { type: integer, format: int64, minimum: 0 }
+            source: { type: string, enum: [PROVIDER_REPORTED, DERIVED_EXACT] }
+        - type: object
+          additionalProperties: false
+          required: [quantity, source]
+          properties:
+            quantity: { type: "null" }
+            source: { type: string, const: UNAVAILABLE }
+    NullableUsageEvidence:
+      oneOf: [{ $ref: "#/components/schemas/UsageEvidence" }, { type: "null" }]
+    UsageMeters:
       type: object
       additionalProperties: false
-      required: [total_input_tokens, total_output_tokens, input_text_tokens, output_text_tokens, input_image_tokens, output_image_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens]
+      required: [token_uncached_input, token_cache_write, token_cache_read, token_output, request_count, image_input_count, image_output_count]
       properties:
-        total_input_tokens: { type: integer, format: int64, minimum: 0 }
-        total_output_tokens: { type: integer, format: int64, minimum: 0 }
-        input_text_tokens: { type: integer, format: int64, minimum: 0 }
-        output_text_tokens: { type: integer, format: int64, minimum: 0 }
-        input_image_tokens: { type: integer, format: int64, minimum: 0 }
-        output_image_tokens: { type: integer, format: int64, minimum: 0 }
-        cache_read_tokens: { type: integer, format: int64, minimum: 0 }
-        cache_write_tokens: { type: integer, format: int64, minimum: 0 }
-        reasoning_tokens: { type: integer, format: int64, minimum: 0 }
-        total_tokens: { type: integer, format: int64, minimum: 0 }
+        token_uncached_input: { $ref: "#/components/schemas/NullableUsageEvidence" }
+        token_cache_write: { $ref: "#/components/schemas/NullableUsageEvidence" }
+        token_cache_read: { $ref: "#/components/schemas/NullableUsageEvidence" }
+        token_output: { $ref: "#/components/schemas/NullableUsageEvidence" }
+        request_count: { $ref: "#/components/schemas/UsageEvidence" }
+        image_input_count: { $ref: "#/components/schemas/NullableUsageEvidence" }
+        image_output_count: { $ref: "#/components/schemas/NullableUsageEvidence" }
+    UsageDetails:
+      type: object
+      additionalProperties: false
+      required: [reasoning_output_tokens, image_input_tokens, image_output_tokens]
+      properties:
+        reasoning_output_tokens: { $ref: "#/components/schemas/NullableUsageEvidence" }
+        image_input_tokens: { $ref: "#/components/schemas/NullableUsageEvidence" }
+        image_output_tokens: { $ref: "#/components/schemas/NullableUsageEvidence" }
+    UsageDerived:
+      type: object
+      additionalProperties: false
+      required: [total_input_tokens, total_tokens, known_token_lower_bound, token_usage_gap]
+      properties:
+        total_input_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
+        total_tokens: { type: [integer, "null"], format: int64, minimum: 0 }
+        known_token_lower_bound: { type: integer, format: int64, minimum: 0 }
+        token_usage_gap: { type: boolean }
+    UsageFact:
+      type: object
+      additionalProperties: false
+      required: [schema_version, billability, completeness, finality, meters, details, derived]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        billability: { $ref: "#/components/schemas/UsageBillability" }
+        completeness: { $ref: "#/components/schemas/UsageCompleteness" }
+        finality: { $ref: "#/components/schemas/UsageFinality" }
+        meters: { $ref: "#/components/schemas/UsageMeters" }
+        details: { $ref: "#/components/schemas/UsageDetails" }
+        derived: { $ref: "#/components/schemas/UsageDerived" }
     RequestRecordDetailEnvelope:
       type: object
       additionalProperties: false
@@ -600,10 +655,10 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/RequestRecordDetail" }
-    DiagnosticScope: { type: string, enum: [SOURCE, API_KEY_ACL, API_KEY_GOVERNANCE, PROVIDER_KEY, REQUEST_PATCH, TRANSFORM, EVIDENCE] }
+    DiagnosticScope: { type: string, enum: [SOURCE, API_KEY_ACL, API_KEY_GOVERNANCE, PROVIDER_KEY, REQUEST_PATCH, TRANSFORM, EVIDENCE, USAGE] }
     DiagnosticEventKind:
       type: string
-      enum: [SOURCE_SELECTED, SOURCE_SELECTION_FAILED, ACL_ALLOWED, ACL_DENIED, GOVERNANCE_ADMITTED, GOVERNANCE_REJECTED, GOVERNANCE_FAILED, PROVIDER_KEY_SELECTED, PROVIDER_KEY_SELECTION_FAILED, PATCH_EVALUATED, PATCH_LAYER, PATCH_RULE_APPLIED, PATCH_RULE_OVERRIDDEN, PATCH_CONFLICT, TRANSFORM_SEGMENT_SUMMARIZED, TRANSFORM_ISSUE_GROUPED, COLLECTION_TRUNCATED]
+      enum: [SOURCE_SELECTED, SOURCE_SELECTION_FAILED, ACL_ALLOWED, ACL_DENIED, GOVERNANCE_ADMITTED, GOVERNANCE_REJECTED, GOVERNANCE_FAILED, PROVIDER_KEY_SELECTED, PROVIDER_KEY_SELECTION_FAILED, PATCH_EVALUATED, PATCH_LAYER, PATCH_RULE_APPLIED, PATCH_RULE_OVERRIDDEN, PATCH_CONFLICT, TRANSFORM_SEGMENT_SUMMARIZED, TRANSFORM_ISSUE_GROUPED, USAGE_OBSERVATION_DEGRADED, COLLECTION_TRUNCATED]
     DiagnosticEventCommon:
       type: object
       required: [sequence, scope, stage, event_schema_version, occurred_after_ms, summary, summary_truncated, summary_original_bytes]
@@ -611,7 +666,7 @@ components:
         sequence: { type: integer, minimum: 1, maximum: 128 }
         scope: { $ref: "#/components/schemas/DiagnosticScope" }
         stage: { $ref: "#/components/schemas/ExecutionStage" }
-        event_schema_version: { type: integer, const: 2 }
+        event_schema_version: { type: integer, const: 3 }
         occurred_after_ms: { type: integer, format: int64, minimum: 0 }
         summary: { type: string, maxLength: 512 }
         summary_truncated: { type: boolean }
@@ -634,6 +689,7 @@ components:
         - { $ref: "#/components/schemas/PatchConflictEvent" }
         - { $ref: "#/components/schemas/TransformSegmentSummarizedEvent" }
         - { $ref: "#/components/schemas/TransformIssueGroupedEvent" }
+        - { $ref: "#/components/schemas/UsageObservationDegradedEvent" }
         - { $ref: "#/components/schemas/CollectionTruncatedEvent" }
       discriminator:
         propertyName: kind
@@ -654,6 +710,7 @@ components:
           PATCH_CONFLICT: "#/components/schemas/PatchConflictEvent"
           TRANSFORM_SEGMENT_SUMMARIZED: "#/components/schemas/TransformSegmentSummarizedEvent"
           TRANSFORM_ISSUE_GROUPED: "#/components/schemas/TransformIssueGroupedEvent"
+          USAGE_OBSERVATION_DEGRADED: "#/components/schemas/UsageObservationDegradedEvent"
           COLLECTION_TRUNCATED: "#/components/schemas/CollectionTruncatedEvent"
     SourceSelectionMode: { type: string, enum: [INHERIT_ALL, EXPLICIT] }
     SourceSelectionReason: { type: string, enum: [PROTOCOL_MATCH, PROVIDER_DEFAULT_TRANSFORM, MODEL_DEFAULT_TRANSFORM] }
@@ -884,6 +941,24 @@ components:
         upstream_protocol: ANTHROPIC
         request_segment: { segment: REQUEST, status: OBSERVED }
         response_segment: { segment: STREAM_RESPONSE, status: EVIDENCE_INCOMPLETE }
+    UsageIssueReason:
+      type: string
+      enum: [EXPECTED_FIELD_MISSING, MALFORMED_VALUE, ARITHMETIC_OVERFLOW, COMPONENT_CONFLICT, SNAPSHOT_REGRESSION, TERMINAL_USAGE_NOT_OBSERVED]
+    UsageField:
+      type: string
+      enum: [token.uncached_input, token.cache_write, token.cache_read, token.output, request.count, image.input_count, image.output_count, reasoning_output_tokens, image_input_tokens, image_output_tokens]
+    UsageObservationDegradedDetail:
+      type: object
+      additionalProperties: false
+      required: [reason, affected_fields]
+      properties:
+        reason: { $ref: "#/components/schemas/UsageIssueReason" }
+        affected_fields:
+          type: array
+          minItems: 1
+          maxItems: 10
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/UsageField" }
     CollectionTruncatedDetail:
       type: object
       additionalProperties: false
@@ -913,6 +988,7 @@ components:
     PatchConflictEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/PatchConflictVariant" }] }
     TransformSegmentSummarizedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/TransformSegmentSummarizedVariant" }] }
     TransformIssueGroupedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/TransformIssueGroupedVariant" }] }
+    UsageObservationDegradedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/UsageObservationDegradedVariant" }] }
     CollectionTruncatedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/CollectionTruncatedVariant" }] }
     SourceSelectedVariant: { type: object, required: [kind, detail], properties: { kind: { const: SOURCE_SELECTED }, detail: { $ref: "#/components/schemas/SourceSelectedDetail" } } }
     SourceSelectionFailedVariant: { type: object, required: [kind, detail], properties: { kind: { const: SOURCE_SELECTION_FAILED }, detail: { $ref: "#/components/schemas/SourceSelectionFailedDetail" } } }
@@ -930,13 +1006,14 @@ components:
     PatchConflictVariant: { type: object, required: [kind, detail], properties: { kind: { const: PATCH_CONFLICT }, detail: { $ref: "#/components/schemas/PatchConflictDetail" } } }
     TransformSegmentSummarizedVariant: { type: object, required: [kind, detail], properties: { kind: { const: TRANSFORM_SEGMENT_SUMMARIZED }, detail: { $ref: "#/components/schemas/TransformSegmentSummaryDetail" } } }
     TransformIssueGroupedVariant: { type: object, required: [kind, detail], properties: { kind: { const: TRANSFORM_ISSUE_GROUPED }, detail: { $ref: "#/components/schemas/TransformIssueDetail" } } }
+    UsageObservationDegradedVariant: { type: object, required: [kind, detail], properties: { kind: { const: USAGE_OBSERVATION_DEGRADED }, detail: { $ref: "#/components/schemas/UsageObservationDegradedDetail" } } }
     CollectionTruncatedVariant: { type: object, required: [kind, detail], properties: { kind: { const: COLLECTION_TRUNCATED }, detail: { $ref: "#/components/schemas/CollectionTruncatedDetail" } } }
     RequestDiagnosticTimeline:
       type: object
       additionalProperties: false
       required: [diagnostics_schema_version, request_id, event_count, has_truncation, transform_context, events]
       properties:
-        diagnostics_schema_version: { type: integer, const: 2 }
+        diagnostics_schema_version: { type: integer, const: 3 }
         request_id: { $ref: "#/components/schemas/RequestId" }
         event_count: { type: integer, minimum: 0, maximum: 128 }
         has_truncation: { type: boolean }

@@ -23,4 +23,4 @@ pub(crate) use stream::{
     try_transform_unified_stream_events_to_gemini_events,
 };
 pub(crate) use target::validate_gemini_target_request;
-pub(crate) use usage::{decode_gemini_usage, gemini_usage_snapshot_regressed};
+pub(crate) use usage::{observe_gemini_usage, observe_gemini_usage_bytes, unified_usage_to_gemini};

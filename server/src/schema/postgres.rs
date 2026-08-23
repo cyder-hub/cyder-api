@@ -57,10 +57,8 @@ diesel::table! {
         api_key_id -> Int8,
         day_bucket -> Int8,
         request_count -> Int8,
-        total_input_tokens -> Int8,
-        total_output_tokens -> Int8,
-        total_reasoning_tokens -> Int8,
-        total_tokens -> Int8,
+        known_token_lower_bound -> Int8,
+        token_usage_gap_count -> Int8,
         last_request_at -> Nullable<Int8>,
         created_at -> Int8,
         updated_at -> Int8,
@@ -74,10 +72,8 @@ diesel::table! {
         api_key_id -> Int8,
         month_bucket -> Int8,
         request_count -> Int8,
-        total_input_tokens -> Int8,
-        total_output_tokens -> Int8,
-        total_reasoning_tokens -> Int8,
-        total_tokens -> Int8,
+        known_token_lower_bound -> Int8,
+        token_usage_gap_count -> Int8,
         last_request_at -> Nullable<Int8>,
         created_at -> Int8,
         updated_at -> Int8,
@@ -278,7 +274,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Int4, Int8, Text};
+    use diesel::sql_types::{Bool, Int4, Int8, Text};
 
     request_evidence_envelope_receipt (request_id) {
         request_id -> Text,
@@ -287,6 +283,7 @@ diesel::table! {
         content_sha256 -> Text,
         diagnostic_event_count -> Int4,
         artifact_count -> Int4,
+        usage_fact_present -> Bool,
         persisted_at -> Int8,
     }
 }
@@ -353,6 +350,16 @@ diesel::table! {
         observed_value -> Nullable<Int8>,
         retry_after_ms -> Nullable<Int8>,
         failure_kind -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Text};
+
+    request_diagnostic_usage (event_id) {
+        event_id -> Int8,
+        reason -> Text,
+        affected_fields -> Int8,
     }
 }
 
@@ -516,6 +523,7 @@ diesel::table! {
     use crate::schema::enum_def::TimeoutPhaseMapping;
     use crate::schema::enum_def::UpstreamProfileTypeMapping;
     use crate::schema::enum_def::UpstreamProtocolMapping;
+    use crate::schema::enum_def::UpstreamOutcomeMapping;
     use diesel::sql_types::{Bool, Int4, Int8, Nullable, Text};
 
     request_record (record_id) {
@@ -559,6 +567,7 @@ diesel::table! {
         upstream_request_url_truncated -> Nullable<Bool>,
         upstream_request_url_original_bytes -> Nullable<Int8>,
         upstream_http_status -> Nullable<Int4>,
+        upstream_outcome -> UpstreamOutcomeMapping,
         actual_response_mode -> ActualResponseModeMapping,
         downstream_http_status -> Nullable<Int4>,
         status -> RequestRecordStatusMapping,
@@ -581,16 +590,38 @@ diesel::table! {
         first_response_body_after_ms -> Nullable<Int8>,
         first_token_after_ms -> Nullable<Int8>,
         max_upstream_response_idle_ms -> Nullable<Int8>,
-        total_input_tokens -> Nullable<Int8>,
-        total_output_tokens -> Nullable<Int8>,
-        input_text_tokens -> Nullable<Int8>,
-        output_text_tokens -> Nullable<Int8>,
-        input_image_tokens -> Nullable<Int8>,
-        output_image_tokens -> Nullable<Int8>,
-        cache_read_tokens -> Nullable<Int8>,
-        cache_write_tokens -> Nullable<Int8>,
-        reasoning_tokens -> Nullable<Int8>,
-        total_tokens -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int2, Int8, Nullable};
+
+    usage_fact (request_record_id) {
+        request_record_id -> Int8,
+        schema_version -> Int2,
+        billability -> Int2,
+        completeness -> Int2,
+        finality -> Int2,
+        token_uncached_input_quantity -> Nullable<Int8>,
+        token_uncached_input_source -> Nullable<Int2>,
+        token_cache_write_quantity -> Nullable<Int8>,
+        token_cache_write_source -> Nullable<Int2>,
+        token_cache_read_quantity -> Nullable<Int8>,
+        token_cache_read_source -> Nullable<Int2>,
+        token_output_quantity -> Nullable<Int8>,
+        token_output_source -> Nullable<Int2>,
+        request_count_quantity -> Int8,
+        request_count_source -> Int2,
+        image_input_count_quantity -> Nullable<Int8>,
+        image_input_count_source -> Nullable<Int2>,
+        image_output_count_quantity -> Nullable<Int8>,
+        image_output_count_source -> Nullable<Int2>,
+        reasoning_output_tokens_quantity -> Nullable<Int8>,
+        reasoning_output_tokens_source -> Nullable<Int2>,
+        image_input_tokens_quantity -> Nullable<Int8>,
+        image_input_tokens_source -> Nullable<Int2>,
+        image_output_tokens_quantity -> Nullable<Int8>,
+        image_output_tokens_source -> Nullable<Int2>,
     }
 }
 
@@ -612,10 +643,31 @@ diesel::table! {
         ttft_count -> Int8,
         total_latency_sum_ms -> Int8,
         total_latency_count -> Int8,
-        input_tokens -> Int8,
-        output_tokens -> Int8,
-        reasoning_tokens -> Int8,
-        total_tokens -> Int8,
+        token_uncached_input_sum -> Int8,
+        token_uncached_input_known_count -> Int8,
+        token_cache_write_sum -> Int8,
+        token_cache_write_known_count -> Int8,
+        token_cache_read_sum -> Int8,
+        token_cache_read_known_count -> Int8,
+        token_output_sum -> Int8,
+        token_output_known_count -> Int8,
+        request_meter_sum -> Int8,
+        request_meter_known_count -> Int8,
+        image_input_count_sum -> Int8,
+        image_input_count_known_count -> Int8,
+        image_output_count_sum -> Int8,
+        image_output_count_known_count -> Int8,
+        reasoning_output_tokens_sum -> Int8,
+        reasoning_output_tokens_known_count -> Int8,
+        image_input_tokens_sum -> Int8,
+        image_input_tokens_known_count -> Int8,
+        image_output_tokens_sum -> Int8,
+        image_output_tokens_known_count -> Int8,
+        usage_fact_count -> Int8,
+        usage_complete_count -> Int8,
+        usage_partial_count -> Int8,
+        usage_non_final_count -> Int8,
+        token_usage_gap_count -> Int8,
         created_at -> Int8,
         updated_at -> Int8,
     }
@@ -669,6 +721,7 @@ diesel::joinable!(request_artifact -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic_acl -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_event -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic_governance -> request_diagnostic_event (event_id));
+diesel::joinable!(request_diagnostic_usage -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_patch_conflict -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_patch_evaluation -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_patch_layer -> request_diagnostic_event (event_id));
@@ -682,6 +735,7 @@ diesel::joinable!(request_patch_rule -> request_patch_variant (variant_id));
 diesel::joinable!(request_patch_variant -> model (model_id));
 diesel::joinable!(request_patch_variant -> upstream_source (source_id));
 diesel::joinable!(upstream_source -> provider (provider_id));
+diesel::joinable!(usage_fact -> request_record (request_record_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     api_key,
@@ -702,6 +756,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     request_diagnostic_acl,
     request_diagnostic_event,
     request_diagnostic_governance,
+    request_diagnostic_usage,
     request_diagnostic_patch_conflict,
     request_diagnostic_patch_evaluation,
     request_diagnostic_patch_layer,
@@ -716,4 +771,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     request_record,
     request_patch_rule,
     upstream_source,
+    usage_fact,
 );

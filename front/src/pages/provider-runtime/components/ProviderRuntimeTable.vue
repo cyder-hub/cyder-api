@@ -42,6 +42,7 @@ const { t: $t } = useAppI18n();
           <TableHead>{{ $t("providerRuntimePage.table.source") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.table.runtime") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.requests") }}</TableHead>
+          <TableHead>{{ $t("providerRuntimePage.metrics.usage") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.firstResponseBody") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.ttft") }}</TableHead>
           <TableHead>{{ $t("providerRuntimePage.metrics.totalLatency") }}</TableHead>
@@ -110,6 +111,23 @@ const { t: $t } = useAppI18n();
             <p class="mt-1 text-xs text-gray-500">
               {{ $t("providerRuntimePage.metrics.errors") }}
               {{ props.formatCount(item.error_count) }}
+            </p>
+          </TableCell>
+          <TableCell class="align-top">
+            <p class="font-mono text-sm text-gray-900">
+              {{
+                item.usage.token_uncached_input.known_count +
+                  item.usage.token_cache_write.known_count +
+                  item.usage.token_cache_read.known_count +
+                  item.usage.token_output.known_count >
+                0
+                  ? props.formatCount(item.usage.known_token_lower_bound)
+                  : $t("common.notAvailable")
+              }}
+            </p>
+            <p class="mt-1 text-xs text-gray-500">
+              {{ $t("providerRuntimePage.metrics.usageGaps") }}
+              {{ props.formatCount(item.usage.token_usage_gap_count) }}
             </p>
           </TableCell>
           <TableCell class="align-top">

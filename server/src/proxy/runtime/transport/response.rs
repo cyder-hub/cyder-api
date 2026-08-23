@@ -20,7 +20,6 @@ use crate::{
         },
         upstream_response::normalize_content_type,
     },
-    utils::usage::{UsageInfo, UsageNormalization},
 };
 
 pub(super) fn response_content_type(headers: &HeaderMap) -> Option<String> {
@@ -59,8 +58,6 @@ pub(crate) fn process_success_response_body(
 ) -> Result<
     (
         Bytes,
-        Option<UsageInfo>,
-        Option<UsageNormalization>,
         crate::service::transform::ResponseApplicationOutcome,
         TransformOutcomeSummary,
     ),
@@ -88,13 +85,7 @@ pub(crate) fn process_success_response_body(
                         .expect("serde_json::Value serialization is structurally infallible"),
                 )
             };
-            Ok((
-                body_bytes,
-                output.value.usage_info,
-                output.value.usage_normalization,
-                output.value.application_outcome,
-                output.summary,
-            ))
+            Ok((body_bytes, output.value.application_outcome, output.summary))
         }
         Err(_)
             if crate::service::transform::protocols_share_wire_format(
@@ -114,8 +105,6 @@ pub(crate) fn process_success_response_body(
             });
             Ok((
                 decompressed_body.clone(),
-                None,
-                None,
                 if upstream_protocol == UpstreamProtocol::Gemini {
                     crate::service::transform::ResponseApplicationOutcome::Indeterminate
                 } else {
@@ -223,6 +212,62 @@ mod tests {
     }
 
     #[test]
+    fn materialized_openai_response_counts_images_and_text_only_zero_exactly() {
+        let response = |content: Value| {
+            serde_json::json!({
+                "id": "chatcmpl-images",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "model",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"malformed": "independent from content observation"}
+            })
+        };
+
+        assert_eq!(
+            crate::service::transform::response::materialized_response_output_image_count(
+                &response(serde_json::json!("text only")),
+                UpstreamProtocol::Openai,
+            ),
+            Some(0),
+        );
+        assert_eq!(
+            crate::service::transform::response::materialized_response_output_image_count(
+                &response(serde_json::json!([
+                    {"type": "text", "text": "two images"},
+                    {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,Yg=="}}
+                ])),
+                UpstreamProtocol::Openai,
+            ),
+            Some(2),
+        );
+
+        let responses = serde_json::json!({
+            "id": "resp-images",
+            "object": "response",
+            "created_at": 1,
+            "status": "completed",
+            "model": "model",
+            "output": [
+                {"type": "message", "content": [{"type": "output_text", "text": "one image"}]},
+                {"type": "image_generation_call", "id": "ig_1", "status": "completed", "result": "aW1hZ2U="}
+            ]
+        });
+        assert_eq!(
+            crate::service::transform::response::materialized_response_output_image_count(
+                &responses,
+                UpstreamProtocol::Responses,
+            ),
+            Some(1),
+        );
+    }
+
+    #[test]
     fn downstream_success_builder_inherits_only_normalized_content_type() {
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -284,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn same_wire_observation_preserves_exact_bytes_and_extracts_usage() {
+    fn same_wire_observation_preserves_exact_bytes() {
         let body = Bytes::from_static(
             br#"{
   "id":"chatcmpl-observe","object":"chat.completion","created":1,"model":"m",
@@ -293,7 +338,7 @@ mod tests {
 }"#,
         );
 
-        let (output, usage, normalization, outcome, summary) = process_success_response_body(
+        let (output, outcome, summary) = process_success_response_body(
             &body,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Openai,
@@ -305,10 +350,6 @@ mod tests {
             outcome,
             crate::service::transform::ResponseApplicationOutcome::Success
         );
-        assert_eq!(usage.expect("usage").total_tokens, 8);
-        let normalization = normalization.expect("normalization");
-        assert_eq!(normalization.total_input_tokens, 3);
-        assert_eq!(normalization.total_output_tokens, 5);
         assert!(
             summary
                 .outcome_counts
@@ -322,7 +363,7 @@ mod tests {
             Bytes::from_static(br#"{"choices":"not-an-array"}"#),
             Bytes::from_static(b"{not-json}"),
         ] {
-            let (output, usage, normalization, outcome, summary) = process_success_response_body(
+            let (output, outcome, summary) = process_success_response_body(
                 &body,
                 DownstreamProtocol::Openai,
                 UpstreamProtocol::Openai,
@@ -334,8 +375,6 @@ mod tests {
                 outcome,
                 crate::service::transform::ResponseApplicationOutcome::Success
             );
-            assert!(usage.is_none());
-            assert!(normalization.is_none());
             assert!(summary.facts.iter().any(|fact| {
                 fact.outcome == TransformOutcomeKind::ObservationDegraded
                     && fact.action == TransformAction::PassThrough
@@ -392,7 +431,7 @@ mod tests {
             ),
         ] {
             let body = responses_body(status, reason, Some(usage.clone()));
-            let (output, usage_info, normalization, outcome, _) = process_success_response_body(
+            let (output, outcome, _) = process_success_response_body(
                 &body,
                 DownstreamProtocol::Responses,
                 UpstreamProtocol::Responses,
@@ -401,17 +440,6 @@ mod tests {
 
             assert_eq!(output, body, "{status}");
             assert_eq!(outcome, expected_outcome, "{status}");
-            let usage_info = usage_info.expect("targeted usage observation");
-            assert_eq!(usage_info.total_tokens, 999);
-            assert_eq!(usage_info.cached_tokens, 3);
-            assert_eq!(usage_info.reasoning_tokens, 2);
-            let normalization = normalization.expect("usage normalization");
-            assert_eq!(normalization.normalized_total_tokens(), 18);
-            assert_eq!(normalization.cache_read_tokens, 3);
-            assert_eq!(normalization.reasoning_tokens, 2);
-            assert_eq!(normalization.warnings.len(), 1);
-            assert!(normalization.warnings[0].contains("999"));
-            assert!(normalization.warnings[0].contains("18"));
         }
     }
 
@@ -442,7 +470,7 @@ mod tests {
                 }
             ));
 
-            let (output, usage, normalization, outcome, summary) = process_success_response_body(
+            let (output, outcome, summary) = process_success_response_body(
                 &body,
                 DownstreamProtocol::Responses,
                 UpstreamProtocol::Responses,
@@ -451,13 +479,6 @@ mod tests {
 
             assert_eq!(output, body, "{status}");
             assert_eq!(outcome, expected_outcome, "{status}");
-            assert_eq!(usage.expect("targeted usage").total_tokens, 18);
-            assert_eq!(
-                normalization
-                    .expect("targeted normalization")
-                    .normalized_total_tokens(),
-                18
-            );
             assert!(summary.facts.iter().any(|fact| {
                 fact.outcome == TransformOutcomeKind::ObservationDegraded
                     && fact.action == TransformAction::PassThrough
@@ -496,7 +517,7 @@ mod tests {
                     gemini_reason,
                 ),
             ] {
-                let (output, _, _, outcome, _) =
+                let (output, outcome, _) =
                     process_success_response_body(&body, protocol, UpstreamProtocol::Responses)
                         .expect("known incomplete reason should transform");
                 assert_eq!(
@@ -608,7 +629,7 @@ mod tests {
                     gemini_reason,
                 ),
             ] {
-                let (output, usage, normalization, outcome, _) =
+                let (output, outcome, _) =
                     process_success_response_body(&body, protocol, UpstreamProtocol::Anthropic)
                         .expect("known Anthropic terminal should transform");
                 assert_eq!(
@@ -620,13 +641,6 @@ mod tests {
                     output.pointer(pointer).and_then(Value::as_str),
                     Some(expected),
                     "{source_reason} -> {protocol:?}"
-                );
-                assert_eq!(usage.expect("usage").total_tokens, 18);
-                assert_eq!(
-                    normalization
-                        .expect("usage normalization")
-                        .normalized_total_tokens(),
-                    18
                 );
                 if protocol == DownstreamProtocol::Responses {
                     assert_eq!(
@@ -688,7 +702,7 @@ mod tests {
         ];
 
         for (case, body, degraded) in cases {
-            let (output, _, _, outcome, summary) = process_success_response_body(
+            let (output, outcome, summary) = process_success_response_body(
                 &body,
                 DownstreamProtocol::Anthropic,
                 UpstreamProtocol::Anthropic,
@@ -796,15 +810,13 @@ mod tests {
             .expect("overflow fixture serializes"),
         );
 
-        let (output, usage, normalization, outcome, summary) = process_success_response_body(
+        let (output, outcome, summary) = process_success_response_body(
             &body,
             DownstreamProtocol::Anthropic,
             UpstreamProtocol::Anthropic,
         )
         .expect("same-wire usage overflow must not rewrite or reject provider bytes");
         assert_eq!(output, body);
-        assert!(usage.is_none());
-        assert!(normalization.is_none());
         assert_eq!(
             outcome,
             crate::service::transform::ResponseApplicationOutcome::Success
@@ -814,15 +826,24 @@ mod tests {
                 && fact.action == TransformAction::PassThrough
         }));
 
-        let failure = process_success_response_body(
+        let (output, outcome, summary) = process_success_response_body(
             &body,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Anthropic,
         )
-        .expect_err("cross-wire usage overflow must fail closed");
-        assert_eq!(failure.origin, TransformFailureOrigin::UpstreamPayload);
-        assert_eq!(failure.semantic_unit, TransformSemanticUnit::Usage);
-        assert_eq!(failure.reason_code, TransformReasonCode::UsageOverflow);
+        .expect("cross-wire response should omit only unrepresentable usage");
+        assert_eq!(
+            outcome,
+            crate::service::transform::ResponseApplicationOutcome::Success
+        );
+        let output: Value = serde_json::from_slice(&output).expect("OpenAI response JSON");
+        assert!(output.get("usage").is_none());
+        assert!(summary.facts.iter().any(|fact| {
+            fact.semantic_unit == TransformSemanticUnit::Usage
+                && fact.outcome == TransformOutcomeKind::ObservationDegraded
+                && fact.action == TransformAction::Drop
+                && fact.reason_code == TransformReasonCode::UsageOverflow
+        }));
     }
 
     #[test]
@@ -851,7 +872,7 @@ mod tests {
                 (DownstreamProtocol::Responses, "/status", responses_status),
                 (DownstreamProtocol::Anthropic, "/stop_reason", anthropic),
             ] {
-                let (output, _, _, outcome, _) =
+                let (output, outcome, _) =
                     process_success_response_body(&body, target, UpstreamProtocol::Gemini)
                         .expect("confirmed Gemini terminal should transform");
                 assert_eq!(
@@ -899,7 +920,7 @@ mod tests {
                 (DownstreamProtocol::Responses, "/status", "incomplete"),
                 (DownstreamProtocol::Anthropic, "/stop_reason", "refusal"),
             ] {
-                let (output, _, _, outcome, _) =
+                let (output, outcome, _) =
                     process_success_response_body(&body, target, UpstreamProtocol::Gemini)
                         .expect("Gemini safety terminal should transform");
                 assert_eq!(
@@ -944,14 +965,13 @@ mod tests {
                 (DownstreamProtocol::Responses, "/status", "incomplete"),
                 (DownstreamProtocol::Anthropic, "/stop_reason", "refusal"),
             ] {
-                let (output, usage, _, outcome, _) =
+                let (output, outcome, _) =
                     process_success_response_body(&body, target, UpstreamProtocol::Gemini)
                         .expect("Gemini prompt block should transform");
                 assert_eq!(
                     outcome,
                     crate::service::transform::ResponseApplicationOutcome::Success
                 );
-                assert_eq!(usage.expect("prompt block usage").total_tokens, 3);
                 let output: Value = serde_json::from_slice(&output).expect("target JSON");
                 assert_eq!(
                     output.pointer(pointer).and_then(Value::as_str),
@@ -975,7 +995,7 @@ mod tests {
                 ]
             })),
         );
-        let (output, _, _, outcome, _) = process_success_response_body(
+        let (output, outcome, _) = process_success_response_body(
             &body,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Gemini,
@@ -1067,7 +1087,7 @@ mod tests {
         ];
 
         for (case, body, expected_outcome, degraded) in cases {
-            let (output, usage, normalization, outcome, summary) = process_success_response_body(
+            let (output, outcome, summary) = process_success_response_body(
                 &body,
                 DownstreamProtocol::Gemini,
                 UpstreamProtocol::Gemini,
@@ -1075,8 +1095,6 @@ mod tests {
             .expect("same-wire Gemini body should remain pass-through");
             assert_eq!(output, body, "{case}: exact bytes");
             assert_eq!(outcome, expected_outcome, "{case}: outcome");
-            assert!(usage.is_none(), "{case}: no usage");
-            assert!(normalization.is_none(), "{case}: no cost normalization");
             assert_eq!(
                 summary.facts.iter().any(|fact| {
                     fact.outcome == TransformOutcomeKind::ObservationDegraded
@@ -1186,30 +1204,30 @@ mod tests {
             DownstreamProtocol::Responses,
             DownstreamProtocol::Anthropic,
         ] {
-            let (_, usage, normalization, outcome, _) =
+            let (_, outcome, _) =
                 process_success_response_body(&body, target, UpstreamProtocol::Gemini)
                     .expect("valid Gemini usage should transform");
             assert_eq!(
                 outcome,
                 crate::service::transform::ResponseApplicationOutcome::Success
             );
-            let usage = usage.expect("usage info");
+            let source: Value = serde_json::from_slice(&body).expect("source JSON");
+            let usage = crate::service::transform::transform_result(
+                source,
+                UpstreamProtocol::Gemini,
+                target,
+            )
+            .expect("valid Gemini usage should project")
+            .value
+            .1
+            .expect("projection usage");
             assert_eq!(usage.input_tokens, 12, "{target:?}");
             assert_eq!(usage.output_tokens, 9, "{target:?}");
             assert_eq!(usage.total_tokens, 21, "{target:?}");
-            assert_eq!(usage.input_image_tokens, 0, "{target:?}");
-            assert_eq!(usage.output_image_tokens, 2, "{target:?}");
-            assert_eq!(usage.cached_tokens, 3, "{target:?}");
-            assert_eq!(usage.reasoning_tokens, 2, "{target:?}");
-            let normalization = normalization.expect("usage normalization");
-            assert_eq!(normalization.input_text_tokens, 9, "{target:?}");
-            assert_eq!(normalization.output_text_tokens, 5, "{target:?}");
-            assert_eq!(normalization.input_image_tokens, 0, "{target:?}");
-            assert_eq!(normalization.output_image_tokens, 2, "{target:?}");
-            assert_eq!(normalization.cache_read_tokens, 3, "{target:?}");
-            assert_eq!(normalization.reasoning_tokens, 2, "{target:?}");
-            assert_eq!(normalization.normalized_total_tokens(), 21, "{target:?}");
-            assert!(normalization.warnings.is_empty(), "{target:?}");
+            assert_eq!(usage.input_image_tokens, Some(3), "{target:?}");
+            assert_eq!(usage.output_image_tokens, Some(2), "{target:?}");
+            assert_eq!(usage.cached_tokens, Some(3), "{target:?}");
+            assert_eq!(usage.reasoning_tokens, Some(2), "{target:?}");
         }
     }
 
@@ -1218,7 +1236,7 @@ mod tests {
         let body = Bytes::from_static(
             br#"{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7,"thoughtsTokenCount":2,"toolUsePromptTokenCount":1,"totalTokenCount":999}}"#,
         );
-        let (output, usage, normalization, outcome, _) = process_success_response_body(
+        let (output, outcome, _) = process_success_response_body(
             &body,
             DownstreamProtocol::Gemini,
             UpstreamProtocol::Gemini,
@@ -1229,12 +1247,6 @@ mod tests {
             outcome,
             crate::service::transform::ResponseApplicationOutcome::Success
         );
-        assert_eq!(usage.expect("usage").total_tokens, 999);
-        let normalization = normalization.expect("normalization");
-        assert_eq!(normalization.normalized_total_tokens(), 21);
-        assert_eq!(normalization.warnings.len(), 1);
-        assert!(normalization.warnings[0].contains("999"));
-        assert!(normalization.warnings[0].contains("21"));
     }
 
     #[test]
@@ -1275,39 +1287,52 @@ mod tests {
                 }))
                 .expect("invalid usage fixture serializes"),
             );
-            let (output, parsed_usage, normalization, outcome, summary) =
-                process_success_response_body(
-                    &body,
-                    DownstreamProtocol::Gemini,
-                    UpstreamProtocol::Gemini,
-                )
-                .expect("same-wire invalid usage must remain raw");
+            let (output, outcome, summary) = process_success_response_body(
+                &body,
+                DownstreamProtocol::Gemini,
+                UpstreamProtocol::Gemini,
+            )
+            .expect("same-wire invalid usage must remain raw");
             assert_eq!(output, body, "{case}");
             assert_eq!(
                 outcome,
                 crate::service::transform::ResponseApplicationOutcome::Success,
                 "{case}"
             );
-            assert!(parsed_usage.is_none(), "{case}");
-            assert!(normalization.is_none(), "{case}");
-            assert!(summary.facts.iter().any(|fact| {
-                fact.outcome == TransformOutcomeKind::ObservationDegraded
-                    && fact.action == TransformAction::PassThrough
-                    && fact.reason_code == TransformReasonCode::ObservationParseFailed
-            }));
+            let projection_reason = match cross_wire_reason {
+                TransformReasonCode::SourceDecodeFailed => {
+                    TransformReasonCode::ObservationParseFailed
+                }
+                reason => reason,
+            };
+            assert!(
+                summary.facts.iter().any(|fact| {
+                    fact.outcome == TransformOutcomeKind::ObservationDegraded
+                        && fact.action == TransformAction::PassThrough
+                        && fact.reason_code == projection_reason
+                }),
+                "{case}: {summary:?}"
+            );
 
-            let failure = process_success_response_body(
+            let (output, outcome, summary) = process_success_response_body(
                 &body,
                 DownstreamProtocol::Openai,
                 UpstreamProtocol::Gemini,
             )
-            .expect_err("cross-wire invalid usage must fail");
+            .expect("cross-wire response should omit only invalid usage metadata");
             assert_eq!(
-                failure.semantic_unit,
-                TransformSemanticUnit::Usage,
+                outcome,
+                crate::service::transform::ResponseApplicationOutcome::Success,
                 "{case}"
             );
-            assert_eq!(failure.reason_code, cross_wire_reason, "{case}");
+            let output: Value = serde_json::from_slice(&output).expect("OpenAI response JSON");
+            assert!(output.get("usage").is_none(), "{case}");
+            assert!(summary.facts.iter().any(|fact| {
+                fact.semantic_unit == TransformSemanticUnit::Usage
+                    && fact.outcome == TransformOutcomeKind::ObservationDegraded
+                    && fact.action == TransformAction::Drop
+                    && fact.reason_code == projection_reason
+            }));
         }
     }
 }

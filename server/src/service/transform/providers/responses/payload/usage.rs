@@ -139,12 +139,14 @@ pub enum ReasoningSummary {
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct InputTokensDetails {
-    pub cached_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct OutputTokensDetails {
-    pub reasoning_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -152,10 +154,10 @@ pub struct Usage {
     pub input_tokens: u32,
     pub output_tokens: u32,
     pub total_tokens: u32,
-    #[serde(default)]
-    pub input_tokens_details: InputTokensDetails,
-    #[serde(default)]
-    pub output_tokens_details: OutputTokensDetails,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens_details: Option<InputTokensDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens_details: Option<OutputTokensDetails>,
 }
 
 impl From<Usage> for UnifiedUsage {
@@ -164,8 +166,12 @@ impl From<Usage> for UnifiedUsage {
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             total_tokens: usage.total_tokens,
-            cached_tokens: Some(usage.input_tokens_details.cached_tokens),
-            reasoning_tokens: Some(usage.output_tokens_details.reasoning_tokens),
+            cached_tokens: usage
+                .input_tokens_details
+                .and_then(|details| details.cached_tokens),
+            reasoning_tokens: usage
+                .output_tokens_details
+                .and_then(|details| details.reasoning_tokens),
             ..Default::default()
         }
     }
@@ -177,12 +183,43 @@ impl From<UnifiedUsage> for Usage {
             input_tokens: unified_usage.input_tokens,
             output_tokens: unified_usage.output_tokens,
             total_tokens: unified_usage.total_tokens,
-            input_tokens_details: InputTokensDetails {
-                cached_tokens: unified_usage.cached_tokens.unwrap_or(0),
-            },
-            output_tokens_details: OutputTokensDetails {
-                reasoning_tokens: unified_usage.reasoning_tokens.unwrap_or(0),
-            },
+            input_tokens_details: unified_usage.cached_tokens.map(|cached_tokens| {
+                InputTokensDetails {
+                    cached_tokens: Some(cached_tokens),
+                }
+            }),
+            output_tokens_details: unified_usage.reasoning_tokens.map(|reasoning_tokens| {
+                OutputTokensDetails {
+                    reasoning_tokens: Some(reasoning_tokens),
+                }
+            }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn missing_details_survive_typed_decode_and_cross_wire_projection() {
+        let usage: Usage = serde_json::from_value(json!({
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15
+        }))
+        .unwrap();
+        assert!(usage.input_tokens_details.is_none());
+        assert!(usage.output_tokens_details.is_none());
+
+        let unified = UnifiedUsage::from(usage);
+        assert_eq!(unified.cached_tokens, None);
+        assert_eq!(unified.reasoning_tokens, None);
+
+        let projected = serde_json::to_value(Usage::from(unified)).unwrap();
+        assert!(projected.get("input_tokens_details").is_none());
+        assert!(projected.get("output_tokens_details").is_none());
     }
 }

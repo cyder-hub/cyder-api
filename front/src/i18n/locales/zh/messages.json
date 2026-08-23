@@ -72,8 +72,9 @@
       "success": "成功",
       "errors": "失败",
       "successRate": "今日成功率",
-      "totalTokens": "今日总 Tokens",
-      "inputTokens": "输入",
+      "totalTokens": "已知 Token 下限",
+      "inputTokens": "已知输入下限",
+      "usageGaps": "Token 用量缺口",
       "avgLatency": "平均总耗时",
       "firstResponseBody": "平均首个响应 Body",
       "ttft": "平均首 Token 耗时",
@@ -131,7 +132,9 @@
     "metrics": {
       "requests": "请求",
       "successRate": "成功率",
-      "totalTokens": "总 Tokens",
+      "totalTokens": "已知 Token 下限",
+      "knownTokenLowerBound": "已知 Token 下限",
+      "usageGaps": "用量缺口",
       "errors": "错误",
       "lastError": "最近错误"
     },
@@ -200,10 +203,10 @@
         "last_1_year": "过去一年"
       },
       "metrics": {
-        "total_input_tokens": "输入 Tokens",
-        "total_output_tokens": "输出 Tokens",
-        "total_reasoning_tokens": "推理 Tokens",
-        "total_tokens": "总 Tokens",
+        "known_input_token_lower_bound": "已知输入 Token 下限",
+        "token_output_known_sum": "已知输出 Tokens",
+        "reasoning_output_tokens_known_sum": "已知推理输出 Tokens",
+        "known_token_lower_bound": "已知 Token 下限",
         "request_count": "请求数",
         "success_rate": "成功率",
         "avg_latency": "平均总耗时",
@@ -294,6 +297,9 @@
       "totalLatency": "总耗时",
       "sampleCoverage": "{count} 个延迟样本",
       "errors": "错误",
+      "usage": "用量",
+      "knownTokenLowerBound": "已知 Token 下限",
+      "usageGaps": "用量缺口",
       "models": "模型",
       "keys": "Key",
       "lastRequest": "最近请求",
@@ -370,8 +376,8 @@
       "receivedToLabel": "接收时间终点",
       "durationMinLabel": "最小总耗时",
       "durationMaxLabel": "最大总耗时",
-      "tokensMinLabel": "最小总 Tokens",
-      "tokensMaxLabel": "最大总 Tokens",
+      "knownTokensMinLabel": "已知 Token 下界最小值",
+      "knownTokensMaxLabel": "已知 Token 下界最大值",
       "helpText": "筛选条件采用精确值或固定类型；应用后会开启新的 keyset 游标链。",
       "applyButton": "应用筛选",
       "resetButton": "重置",
@@ -409,6 +415,69 @@
       "notApplicableOperation": "此操作不适用该信息。",
       "truncated": "由 {bytes} 字节截断"
     },
+    "usage": {
+      "title": "用量证据",
+      "description": "可信上游用量事实；未知证据不会显示为零。",
+      "openDiagnostics": "查看诊断",
+      "noFactTitle": "无 UsageFact",
+      "noFactNotApplicable": "此操作不生成用量事实。",
+      "noFactNoDispatch": "此请求没有记录受计量的上游调用。",
+      "tokenGap": "Token 缺口",
+      "incompleteNotice": "该事实为部分、非最终，或存在未知 Token 分量。已知值只是可信下界，并非完整总量。",
+      "reasoningIncluded": "推理和图片 Token 明细属于 canonical Token Meter 内的渠道信息，不会再次加入总量。",
+      "groups": {
+        "tokens": "Canonical Token Meter",
+        "activity": "请求与图片",
+        "details": "非加和渠道明细"
+      },
+      "summary": {
+        "observedTotal": "已观察总 Token",
+        "knownLowerBound": "已知 Token 下界",
+        "totalInput": "已观察输入 Token",
+        "schemaVersion": "事实版本"
+      },
+      "status": {
+        "BILLABLE": "可计费",
+        "NOT_BILLABLE": "不可计费",
+        "COMPLETE": "完整",
+        "PARTIAL": "部分",
+        "FINAL": "最终",
+        "NON_FINAL": "非最终"
+      },
+      "states": {
+        "NOT_APPLICABLE": "不适用",
+        "UNAVAILABLE": "未知",
+        "UNSAFE_INTEGER": "超出浏览器安全整数范围"
+      },
+      "sources": {
+        "PROVIDER_REPORTED": "上游报告",
+        "DERIVED_EXACT": "精确派生",
+        "UNAVAILABLE": "不可用"
+      },
+      "fields": {
+        "token": {
+          "uncached_input": "未缓存输入 Token",
+          "cache_write": "缓存写入 Token",
+          "cache_read": "缓存读取 Token",
+          "output": "输出 Token"
+        },
+        "request": {
+          "count": "上游请求次数"
+        },
+        "image": {
+          "input_count": "输入图片数",
+          "output_count": "输出图片数"
+        },
+        "reasoning_output_tokens": "推理输出 Token",
+        "image_input_tokens": "图片输入 Token",
+        "image_output_tokens": "图片输出 Token"
+      },
+      "list": {
+        "noFact": "无事实",
+        "knownLowerBound": "≥ {value}",
+        "gap": "有缺口"
+      }
+    },
     "diagnostics": {
       "fetchFailed": "获取请求诊断失败",
       "loading": "正在加载请求诊断...",
@@ -437,6 +506,7 @@
         "PATCH_CONFLICT": "Patch 冲突",
         "TRANSFORM_SEGMENT_SUMMARIZED": "转换段摘要",
         "TRANSFORM_ISSUE_GROUPED": "转换问题分组",
+        "USAGE_OBSERVATION_DEGRADED": "用量观察降级",
         "COLLECTION_TRUNCATED": "证据收集被截断"
       },
       "fields": {
@@ -521,7 +591,8 @@
         "reasonCode": "原因码",
         "occurrenceCount": "出现次数",
         "firstInternalSequence": "首次内部序号",
-        "failureOrigin": "失败来源"
+        "failureOrigin": "失败来源",
+        "affectedFields": "受影响的用量字段"
       },
       "enum": {
         "SOURCE": "Source",
@@ -531,6 +602,7 @@
         "REQUEST_PATCH": "Request Patch",
         "TRANSFORM": "协议转换",
         "EVIDENCE": "证据",
+        "USAGE": "用量",
         "receive": "接收",
         "authentication": "认证",
         "parse": "解析",
@@ -632,6 +704,12 @@
         "UPSTREAM_PAYLOAD": "上游载荷",
         "TARGET_ENCODING": "目标编码",
         "INTERNAL_INVARIANT": "内部不变量",
+        "EXPECTED_FIELD_MISSING": "缺少预期字段",
+        "MALFORMED_VALUE": "值格式错误",
+        "ARITHMETIC_OVERFLOW": "算术溢出",
+        "COMPONENT_CONFLICT": "分量冲突",
+        "SNAPSHOT_REGRESSION": "用量快照回退",
+        "TERMINAL_USAGE_NOT_OBSERVED": "未观察到终态用量",
         "REQUEST_ENVELOPE": "请求信封",
         "RESPONSE_ENVELOPE": "响应信封",
         "STREAM_FRAME": "流帧",
@@ -1663,8 +1741,10 @@
       "currentConcurrency": "当前并发",
       "currentMinuteRequests": "当前分钟请求数",
       "dailyRequests": "当日请求数",
-      "dailyTokens": "当日 Token 数",
-      "monthlyTokens": "当月 Token 数",
+      "dailyKnownTokenLowerBound": "当日已知 Token 下界",
+      "dailyTokenUsageGaps": "当日 Token 用量缺口数",
+      "monthlyKnownTokenLowerBound": "当月已知 Token 下界",
+      "monthlyTokenUsageGaps": "当月 Token 用量缺口数",
       "runtimeRejectionReason": "运行时拒绝原因"
     },
     "runtimeRejection": {

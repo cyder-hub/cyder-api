@@ -7,7 +7,7 @@ Unversioned downstream routes are compatibility aliases for the current `/v1` se
 
 ## Protocol boundaries
 
-- Matrix schema: v6
+- Matrix schema: v7
 - Downstream: OpenAI, Responses, Anthropic, Gemini
 - Upstream: OpenAI, Responses, Anthropic, Gemini
 
@@ -100,6 +100,30 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 - Models execution: `local_catalog`; countTokens allowed upstreams: Gemini.
 - Evidence: r3-19-profile-equivalence, r3-19-profile-registry, r3-19-source-check, r3-19-route-boundary, r3-19-count-tokens, r3-19-count-tokens-reject.
 
+## UsageFact contract
+
+- Owner `R7.2`; UsageFact schema v1; Evidence V9; Diagnostic V3.
+- Storage `request_record_shared_primary_key_wide_row`; fact source `upstream_wire_observation_only`; downstream usage projection is a separate compatibility surface.
+- Lifecycle: dispatch `exactly_one_fact_per_supported_upstream_dispatch`; no dispatch `no_fact`; complete response `final_last_trustworthy_observation`; complete HTTP error `final_last_trustworthy_observation`; abnormal EOF `non_final_last_trustworthy_observation`; client cancel `non_final_last_trustworthy_observation`.
+- Lifecycle evidence: r7-2-generation-usage-32-cells, r7-2-http-error-usage, r7-2-stream-eof-usage, r7-2-client-cancel-usage, r7-2-models-no-fact.
+
+### Closed Usage registry
+
+| Field | Kind | Applicable producer profiles | Evidence |
+| --- | --- | --- | --- |
+| `token.uncached_input` | `rating_meter` | OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION | r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer |
+| `token.cache_write` | `rating_meter` | ANTHROPIC_GENERATION | r7-2-anthropic-usage-producer |
+| `token.cache_read` | `rating_meter` | OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION | r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer |
+| `token.output` | `rating_meter` | OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION | r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer |
+| `request.count` | `rating_meter` | OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION, GEMINI_COUNT_TOKENS | r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-embedding-usage, r7-2-rerank-usage, r7-2-count-tokens-usage |
+| `image.input_count` | `rating_meter` | OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION, GEMINI_COUNT_TOKENS | r7-2-usage-domain-registry, r7-2-gemini-usage-producer |
+| `image.output_count` | `rating_meter` | OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION | r7-2-usage-domain-registry, r7-2-gemini-usage-producer |
+| `reasoning_output_tokens` | `non_additive_detail` | OPENAI_GENERATION, RESPONSES_GENERATION, GEMINI_GENERATION | r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-gemini-usage-producer |
+| `image_input_tokens` | `non_additive_detail` | GEMINI_GENERATION | r7-2-gemini-usage-producer |
+| `image_output_tokens` | `non_additive_detail` | GEMINI_GENERATION | r7-2-gemini-usage-producer |
+
+Contract evidence: r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-evidence-v9, r7-2-diagnostic-v3, r7-2-manager-usage-contract, r7-2-manager-openapi, r7-2-sqlite-migration, r7-2-postgres-migration.
+
 ## Public downstream routes
 
 | Protocol | Prefix | Versions | Endpoint | Method | Kind |
@@ -138,6 +162,43 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | Gemini | Anthropic | verified | verified | verified | verified | verified | verified | — | r3-18-cancellation, r3-18-gemini-base, r3-18-gemini-upstream-error, r3-18-materializer, r3-18-non-stream-fail-closed, r3-18-stream-eof, r3-18-stream-success-terminal, r3-18-stream-terminal-error |
 | Gemini | Gemini | verified | verified | verified | verified | verified | verified | — | r3-19-gemini-base |
 
+## Generation UsageFact matrix
+
+| Downstream | Upstream | Mode | Producer profile | UsageFact | Downstream usage projection | Evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| OpenAI | OpenAI | `non_stream` | `OPENAI_GENERATION` | verified | `native_preserved` | r7-2-generation-usage-32-cells |
+| OpenAI | OpenAI | `stream` | `OPENAI_GENERATION` | verified | `native_preserved` | r7-2-generation-usage-32-cells |
+| OpenAI | Responses | `non_stream` | `RESPONSES_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| OpenAI | Responses | `stream` | `RESPONSES_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| OpenAI | Anthropic | `non_stream` | `ANTHROPIC_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| OpenAI | Anthropic | `stream` | `ANTHROPIC_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| OpenAI | Gemini | `non_stream` | `GEMINI_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| OpenAI | Gemini | `stream` | `GEMINI_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Responses | OpenAI | `non_stream` | `OPENAI_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Responses | OpenAI | `stream` | `OPENAI_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Responses | Responses | `non_stream` | `RESPONSES_GENERATION` | verified | `native_preserved` | r7-2-generation-usage-32-cells |
+| Responses | Responses | `stream` | `RESPONSES_GENERATION` | verified | `native_preserved` | r7-2-generation-usage-32-cells |
+| Responses | Anthropic | `non_stream` | `ANTHROPIC_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Responses | Anthropic | `stream` | `ANTHROPIC_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Responses | Gemini | `non_stream` | `GEMINI_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Responses | Gemini | `stream` | `GEMINI_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Anthropic | OpenAI | `non_stream` | `OPENAI_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Anthropic | OpenAI | `stream` | `OPENAI_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Anthropic | Responses | `non_stream` | `RESPONSES_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Anthropic | Responses | `stream` | `RESPONSES_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Anthropic | Anthropic | `non_stream` | `ANTHROPIC_GENERATION` | verified | `native_preserved` | r7-2-generation-usage-32-cells |
+| Anthropic | Anthropic | `stream` | `ANTHROPIC_GENERATION` | verified | `native_preserved` | r7-2-generation-usage-32-cells |
+| Anthropic | Gemini | `non_stream` | `GEMINI_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Anthropic | Gemini | `stream` | `GEMINI_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Gemini | OpenAI | `non_stream` | `OPENAI_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Gemini | OpenAI | `stream` | `OPENAI_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Gemini | Responses | `non_stream` | `RESPONSES_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Gemini | Responses | `stream` | `RESPONSES_GENERATION` | verified | `present_exact` | r7-2-generation-usage-32-cells |
+| Gemini | Anthropic | `non_stream` | `ANTHROPIC_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Gemini | Anthropic | `stream` | `ANTHROPIC_GENERATION` | verified | `omitted_inexact` | r7-2-generation-usage-32-cells |
+| Gemini | Gemini | `non_stream` | `GEMINI_GENERATION` | verified | `native_preserved` | r7-2-generation-usage-32-cells |
+| Gemini | Gemini | `stream` | `GEMINI_GENERATION` | verified | `native_preserved` | r7-2-generation-usage-32-cells |
+
 ## Generation advanced dimensions
 
 | Downstream | Upstream | Tools | Reasoning | Multimodal | Structured output | Owner | Evidence |
@@ -161,12 +222,12 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 
 ## Utility contracts
 
-| Utility | Route suffix | Method | Exposed on | Not exposed on | Execution | Allowed upstreams | Incompatible upstream | Verification | Owner | Evidence |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| models | `/models` | GET | OpenAI, Responses, Anthropic, Gemini | — | local | — | not_applicable | verified | — | router-contract, router-method-contract, r3-11-model-catalog-selector, r3-17-models-boundary |
-| embeddings | `/embeddings` | POST | OpenAI | Responses, Anthropic, Gemini | upstream | OpenAI | pre_send_reject | verified | — | router-contract, router-method-contract, utility-pre-send-reject, r3-16-embeddings-direct, r3-16-embeddings-reject |
-| rerank | `/rerank` | POST | OpenAI | Responses, Anthropic, Gemini | upstream | OpenAI | pre_send_reject | verified | — | router-contract, router-method-contract, utility-pre-send-reject, r3-16-rerank-direct, r3-16-rerank-profile-guard |
-| countTokens | `/models/{model}:countTokens` | POST | Gemini | OpenAI, Responses, Anthropic | upstream | Gemini | pre_send_reject | verified | — | r3-19-count-tokens, r3-19-count-tokens-reject, r3-19-route-boundary |
+| Utility | Route suffix | Method | Exposed on | Not exposed on | Execution | Allowed upstreams | Incompatible upstream | UsageFact | Verification | Owner | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| models | `/models` | GET | OpenAI, Responses, Anthropic, Gemini | — | local | — | not_applicable | `absent_not_dispatched` | verified | — | router-contract, router-method-contract, r3-11-model-catalog-selector, r3-17-models-boundary, r7-2-models-no-fact |
+| embeddings | `/embeddings` | POST | OpenAI | Responses, Anthropic, Gemini | upstream | OpenAI | pre_send_reject | `dispatched_billable` | verified | — | router-contract, router-method-contract, utility-pre-send-reject, r3-16-embeddings-direct, r3-16-embeddings-reject, r7-2-embedding-usage |
+| rerank | `/rerank` | POST | OpenAI | Responses, Anthropic, Gemini | upstream | OpenAI | pre_send_reject | `dispatched_billable` | verified | — | router-contract, router-method-contract, utility-pre-send-reject, r3-16-rerank-direct, r3-16-rerank-profile-guard, r7-2-rerank-usage |
+| countTokens | `/models/{model}:countTokens` | POST | Gemini | OpenAI, Responses, Anthropic | upstream | Gemini | pre_send_reject | `dispatched_not_billable` | verified | — | r3-19-count-tokens, r3-19-count-tokens-reject, r3-19-route-boundary, r7-2-count-tokens-usage |
 
 ## Evidence registry
 
@@ -185,11 +246,11 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `direct-upstream-error` | test | `proxy::direct_execution_regression::direct_execution_regression_upstream_429_is_authentic_logged_and_never_retried` | Exercises authentic upstream error conversion, complete protocol bodies, safe logging, and the no-retry contract for all four OpenAI-target cells plus native Gemini. |
 | `direct-cancellation` | test | `proxy::direct_execution_regression::direct_execution_regression_client_cancellation_closes_upstream_and_logs_cancelled` | Exercises client cancellation, upstream connection closure, cancelled logging, and the no-retry contract for all four OpenAI-target cells plus native Gemini. |
 | `direct-call-count` | test | `proxy::direct_execution_regression::four_public_downstream_generation_paths_call_upstream_at_most_once` | Pins each of the four public downstream generation paths to one frozen OpenAI Source and exactly one real Chat Completions request. |
-| `r4-4-diagnostic-domain` | test | `service::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128` | Pins the sealed Event V2 collector to the exact 4 core + 1 Patch evaluation + 4 Patch layer + 50 Patch detail + 68 Transform + 1 truncation partition, deterministic priority, contiguous sequence, and the 128-event hard limit. |
-| `r4-4-relational-security` | test | `proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed` | Pins active Envelope V4 and Event V2 to eleven typed relational detail families, validates the historical R4.4 receipt boundary, cascade deletion, and a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts. |
+| `r4-4-diagnostic-domain` | test | `service::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128` | Pins the sealed Diagnostic V3 collector to deterministic priority, contiguous sequence, typed Usage degradation, bounded Patch and Transform detail, and the 128-event hard limit. |
+| `r4-4-relational-security` | test | `proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed` | Pins the active Evidence V9 and Diagnostic V3 relational model, validates the historical R4.4 receipt boundary and cascade deletion, and preserves a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts. |
 | `r4-4-sqlite-migration` | test | `database::r4_4_migration_tests::sqlite_r44_clean_populated_constraints_cascade_and_up_down_up_are_exact` | Executes SQLite clean and populated destructive upgrade, Up/Down/Up, typed constraints, cross-row invariants, immutability, cascade behavior, and rollback for the R4.4 schema. |
 | `r4-4-postgres-migration` | test | `database::r4_4_migration_tests::postgres_r44_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the equivalent R4.4 clean/populated/Up-Down-Up/negative/rollback contract against real PostgreSQL 17. |
-| `r4-4-envelope-transaction` | test | `database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract` | Executes Envelope V4 RequestRecord/Event V2/detail/request Artifact/receipt v4 atomicity, canonical digest and artifact-count idempotency, rollback, and first-writer-wins races. |
+| `r4-4-envelope-transaction` | test | `database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract` | Executes the current Evidence V9 RequestRecord/Diagnostic V3/UsageFact/Artifact/receipt transaction, including canonical idempotency, rollback, and first-writer-wins races while retaining the historical R4.4 relational guarantees. |
 | `r4-4-writer-runtime` | test | `service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract` | Exercises the sole bounded Evidence Writer across queue admission, PostgreSQL concurrency, retry/recovery, conflict, drain, post-commit Metrics, and typed-gap completion. |
 | `r4-3-four-protocol-success` | test | `proxy::direct_execution_regression::request_record_generation_routes_persist_typed_metadata_for_every_protocol_and_alias` | Executes every public generation protocol and alias with one RequestRecord, the ordered ACL/Source/Governance/Provider Key decision set, and exactly one upstream call. |
 | `r4-3-four-protocol-acl-deny` | test | `proxy::direct_execution_regression::typed_acl_denial_is_protocol_stable_and_never_selects_a_source` | Executes typed ACL denial through all four downstream envelopes with one ACL event, no Source/Governance/Provider Key event, and zero upstream calls. |
@@ -204,12 +265,12 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `r4-4-non-stream-transform-runtime` | test | `proxy::direct_execution_regression::cross_wire_non_stream_minor_loss_is_persisted_without_payload` | Executes a cross-Wire non-stream response with controlled loss, one upstream call, typed summary/grouped Issue accounting, and no payload persistence. |
 | `r4-4-stream-transform-runtime` | test | `proxy::direct_execution_regression::cross_wire_stream_response_idle_timeout_preserves_only_formed_transform_facts` | Exercises the stream terminal coordinator through response-idle timeout, proving one terminal snapshot, only formed typed Transform facts, and no duplicate projection. |
 | `r4-4-transform-log-security` | test | `cargo run -p cyder-api --bin log_lint` | Scans the three confirmed Transform structured events for SafeSummary, body/header/SSE/payload, bytes, hash, digest, fingerprint, size, and shape fields while preserving the explicit generic-log exclusion. |
-| `r4-4-manager-diagnostics` | test | `controller::request_record::tests::http_diagnostics_returns_bounded_ordered_typed_and_safe_union` | Executes diagnostics API schema v2 over all 17 Event V2 variants, 128 ordered events, Transform context, omission counts, and the payload/hash/raw-error-free response boundary. |
+| `r4-4-manager-diagnostics` | test | `controller::request_record::tests::http_diagnostics_returns_bounded_ordered_typed_and_safe_union` | Executes Diagnostic V3 over the complete typed union, 128 ordered events, Usage and Transform context, omission counts, and the payload/hash/raw-error-free response boundary. |
 | `r4-4-record-transform-workbench` | test | `node --test front/tests/record-diagnostics-state.test.mjs front/tests/record-diagnostics-view.test.mjs front/tests/record-workbench.test.mjs` | Executes four-tab routing, shared Timeline/Patch/Transform lazy state, stale-response guards, four Transform context states, typed Issue/omission presentation, responsive shell, and bilingual contracts. |
 | `r4-5-artifact-config` | test | `config::loader::tests::request_artifact_defaults_yaml_and_resolved_root_match_the_contract` | Pins the YAML-only Local request Artifact defaults, the data-directory-derived root, generated default config, tracked sample, and the bounded max-body cross-field contract. |
 | `r4-5-sqlite-migration` | test | `database::r4_5_migration_tests::sqlite_r45_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the SQLite R4.5 destructive boundary across clean and populated upgrade, typed request Artifact constraints, immutable initial facts, lifecycle updates, cascade cleanup, rollback, and Up/Down/Up. |
 | `r4-5-postgres-migration` | test | `database::r4_5_migration_tests::postgres_r45_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the equivalent R4.5 migration and constraint contract against real PostgreSQL 17. |
-| `r4-5-envelope-artifact-transaction` | test | `database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract` | Pins Envelope V4 RequestRecord, Event V2, zero-to-two typed request Artifact manifests, and receipt v4 to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction. |
+| `r4-5-envelope-artifact-transaction` | test | `database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract` | Pins the current Evidence V9, Diagnostic V3, UsageFact, and Artifact V4 envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while retaining the historical request Artifact guarantees. |
 | `r4-5-local-path-safety` | test | `service::artifact::local::root::tests::production_local_adapter_uses_only_safe_rustix_path_primitives` | Pins the Linux Local adapter to dirfd-relative nofollow, create-new, no-replace rename, fsync, exact permissions, managed-root marker, and fail-closed path primitives. |
 | `r4-5-writer-resource-boundary` | test | `service::artifact::writer::tests::item_and_plaintext_admission_are_immediate_bounded_and_raii_released` | Proves request Artifact item and plaintext admission is immediate, bounded, non-waiting, and releases every reservation after completion. |
 | `r4-5-reader-integrity` | test | `service::artifact::reader::tests::same_size_hash_corruption_withholds_tail_marks_corrupt_and_next_open_is_stable` | Proves streamed reads withhold the final integrity tail, detect same-size corruption, update lifecycle state, and make later reads fail before a successful response starts. |
@@ -223,7 +284,7 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `r4-6-artifact-config` | test | `config::loader::tests::request_artifact_plaintext_budget_covers_request_and_decoded_response_limits` | Pins the shared Artifact plaintext budget to at least the greater of the downstream request and decoded finite-response hard limits. |
 | `r4-6-sqlite-migration` | test | `database::r4_6_migration_tests::sqlite_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the SQLite R4.6 destructive boundary across clean/populated upgrade, four Artifact kinds, actual response facts, V5 receipt constraints, cascade, rollback, and Up/Down/Up. |
 | `r4-6-postgres-migration` | test | `database::r4_6_migration_tests::postgres_r46_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the equivalent R4.6 migration and constraint contract against real PostgreSQL 17. |
-| `r4-6-envelope-artifact-transaction` | test | `database::request_record::tests::postgres_v5_persist_envelope_matches_atomic_idempotent_race_contract` | Pins Envelope V5, actual response facts, Event V2, zero-to-four Artifact manifests, and receipt v5 to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races. |
+| `r4-6-envelope-artifact-transaction` | test | `database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract` | Pins the current Evidence V9, actual response facts, Diagnostic V3, UsageFact, and Artifact V4 manifests to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races. |
 | `r4-6-plaintext-reservation` | test | `service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting` | Proves the shared no-wait plaintext reservation transfers into response capture without double accounting and releases at terminal completion. |
 | `r4-6-four-wire-response-artifacts` | test | `proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell` | Executes all sixteen downstream-to-upstream generation wire cells with four canonical Artifacts and proves equal response hashes only for byte-identical same-wire output. |
 | `r4-6-actual-sse-boundary` | test | `proxy::direct_execution_regression::non_stream_request_with_actual_sse_records_streaming_without_response_artifacts` | Proves actual SSE, rather than request intent, records STREAMING status and produces no R4.6 response Artifact. |
@@ -231,13 +292,13 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `r4-6-actual-transform-context` | test | `controller::request_record::tests::http_diagnostics_ignores_stream_request_intent_for_finite_actual_response` | Pins Manager Transform diagnostics to actual finite response mode instead of the caller's streaming intent. |
 | `r4-6-manager-artifact-v2` | test | `controller::request_record::tests::artifact_metadata_is_canonical_bounded_and_never_exposes_locator_or_body` | Executes schema-v2 Manager metadata with actual response facts, zero-to-four canonical typed entries, and no object locator or Body disclosure. |
 | `r4-6-manager-content-precedence` | test | `controller::request_record::tests::artifact_content_maps_all_preflight_failures_to_numeric_safe_errors` | Executes four-kind content preflight across COMPLETE, FAILED, streaming-unavailable, finite-evidence inconsistency, not formed, missing, corrupt, and unavailable storage with numeric safe errors. |
-| `r4-6-manager-openapi` | test | `controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts` | Pins the living Manager OpenAPI to Artifact schema v2, four kind paths, actual response facts, safe filenames, and numeric errors 1301 through 1311. |
+| `r4-6-manager-openapi` | test | `controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts` | Pins the living Manager OpenAPI to UsageFact V1, Diagnostic V3, Artifact V4, four kind paths, actual response facts, safe filenames, and typed numeric errors. |
 | `r4-6-record-payload-workbench` | test | `node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs` | Executes the four-stage, two-pair Payload workbench with COMPLETE-only metadata hash comparison, actual-mode empty states, independent lazy actions, cancellation, and bounded Manager auth recovery. |
 | `r4-6-response-artifact-log-security` | test | `cargo run -p cyder-api --bin log_lint` | Scans backend structured logs for raw request/response payloads, request/response Body hashes, Artifact hashes, and object locators while allowing only low-cardinality operational response facts. |
 | `r4-7-artifact-config` | test | `config::loader::tests::proxy_request_response_limits_use_generated_and_runtime_defaults` | Pins the generated and runtime SSE parser defaults plus independent 64 MiB per-request upstream and downstream application-body hard limits. |
 | `r4-7-sqlite-migration` | test | `database::r4_7_migration_tests::sqlite_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the SQLite R4.7 destructive boundary across clean/populated upgrade, Artifact v3 PARTIAL constraints, receipt V6, governance preservation, cascade, rollback, and Up/Down/Up. |
 | `r4-7-postgres-migration` | test | `database::r4_7_migration_tests::postgres_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact` | Executes the equivalent R4.7 migration, lifecycle, and constraint contract against real PostgreSQL 17. |
-| `r4-7-envelope-artifact-transaction` | test | `database::request_record::tests::postgres_v6_persist_envelope_matches_atomic_idempotent_race_contract` | Pins Envelope V6, Event V2, zero-to-four Artifact v3 manifests including PARTIAL reasons, and receipt v6 to one atomic PostgreSQL transaction. |
+| `r4-7-envelope-artifact-transaction` | test | `database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract` | Pins the current Evidence V9, Diagnostic V3, UsageFact, and Artifact V4 manifests including PARTIAL reasons to one atomic PostgreSQL transaction. |
 | `r4-7-incremental-single-member` | test | `service::artifact::local::writer::tests::incremental_stream_is_byte_identical_to_one_shot_single_member_gzip` | Proves incremental stream writes move one encoder/hash state and produce the same deterministic ordinary single-member gzip as one-shot capture, without an index or sidecar. |
 | `r4-7-stream-writer-resource-boundary` | test | `service::artifact::writer::tests::stream_batches_are_ordered_single_member_and_idle_session_releases_worker` | Proves ordered short stream jobs share the bounded Writer queue, plaintext and disk reservations while idle sessions retain ownership without pinning a worker. |
 | `r4-7-raw-sse-records` | test | `utils::sse::tests::raw_record_order_and_bytes_are_invariant_across_chunk_boundaries` | Pins accepted upstream SSE raw-record bytes and order independently of transport chunk boundaries. |
@@ -286,10 +347,10 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `r3-17-gemini-base` | test | `proxy::direct_execution_regression::gemini_to_responses_base_cell_success_is_verified` | Executes Gemini downstream non-stream and stream text through one frozen Responses Source with native target materialization, terminal usage, and one RequestRecord. |
 | `r3-17-http-error` | test | `proxy::direct_execution_regression::responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_downstreams` | Exercises authentic bounded Responses Provider 429 errors through all four downstream envelopes with one call, one Error log, and lease release. |
 | `r3-17-cancellation` | test | `proxy::direct_execution_regression::responses_target_precommit_client_cancellation_returns_499_and_releases_once` | Exercises pre-commit client cancellation for all four downstreams, proving HTTP 499, upstream closure, one Cancelled log, and one lease release. |
-| `r3-17-terminal-usage` | test | `proxy::direct_execution_regression::responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_not` | Pins incomplete as a successful terminal with reported Usage while failed and illegal 2xx final states remain Error without Usage persistence. |
-| `r3-17-stream-terminal-error` | test | `proxy::direct_execution_regression::responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstreams` | Pins response.failed and error to one downstream-native stream terminal, one Error log, upstream closure, and no partial Usage persistence for every downstream. |
-| `r3-17-stream-eof` | test | `proxy::direct_execution_regression::responses_stream_eof_without_terminal_fails_closed_for_all_downstreams` | Pins Responses SSE EOF without a legal terminal to one downstream-native failure, one Error log, lease release, and no partial Usage persistence. |
-| `r3-17-body-limit` | test | `proxy::direct_execution_regression::responses_target_success_body_limits_fail_for_all_downstreams` | Exercises raw and gzip-decoded Responses success body limits for all downstreams, proving one 502 failure and no Usage persistence. |
+| `r3-17-terminal-usage` | test | `proxy::direct_execution_regression::responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_not` | Pins incomplete as a successful terminal while failed and illegal 2xx states remain Error; every dispatched case persists its final trustworthy UsageFact independently of proxy status. |
+| `r3-17-stream-terminal-error` | test | `proxy::direct_execution_regression::responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstreams` | Pins response.failed and error to one downstream-native stream terminal, one Error log, upstream closure, and retained final trustworthy UsageFact for every downstream. |
+| `r3-17-stream-eof` | test | `proxy::direct_execution_regression::responses_stream_eof_without_terminal_fails_closed_for_all_downstreams` | Pins Responses SSE EOF without a legal terminal to one downstream-native failure while retaining the last trustworthy observation as a non-final UsageFact. |
+| `r3-17-body-limit` | test | `proxy::direct_execution_regression::responses_target_success_body_limits_fail_for_all_downstreams` | Exercises raw and gzip-decoded Responses success body limits for all downstreams, proving one 502 failure and a non-final dispatched UsageFact rather than silent zero. |
 | `r3-17-route-boundary` | test | `proxy::direct_execution_regression::responses_stateful_resource_paths_are_unregistered_and_have_zero_side_effects` | Enumerates unversioned and v1 stateful Responses resources and single-item routes as protocol-native 404s before credentials, upstream access, or generation logging. |
 | `r3-17-models-boundary` | test | `proxy::direct_execution_regression::models_routes_apply_static_kind_and_source_operation_filters_without_exposing_kind` | Pins both Responses Models aliases to the local statically executable CHAT catalog without upstream discovery or internal model-kind exposure. |
 | `r3-17-openai-tools-cell` | test | `proxy::direct_execution_regression::openai_to_responses_tools_cell_is_full` | Executes the portable OpenAI function definition, selection, call, and result lifecycle through one Responses request with zero controlled loss. |
@@ -326,9 +387,9 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `r3-18-gemini-upstream-error` | test | `proxy::direct_execution_regression::gemini_to_anthropic_base_request_is_verified` | Pins the Gemini-to-Anthropic request, Source Patch, credential, authentic 429 envelope, error log, lease release, and one-call behavior. |
 | `r3-18-cancellation` | test | `proxy::direct_execution_regression::anthropic_target_precommit_client_cancellation_returns_499_and_releases_once` | Exercises pre-commit cancellation for all four downstreams with HTTP 499, upstream closure, one Cancelled log, and one lease release. |
 | `r3-18-stream-success-terminal` | test | `proxy::direct_execution_regression::anthropic_stream_message_stop_closes_hanging_upstream_for_all_downstreams` | Pins message_stop as the only successful terminal for all downstreams, closing a hanging upstream and persisting terminal Usage exactly once. |
-| `r3-18-stream-terminal-error` | test | `proxy::direct_execution_regression::anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire` | Pins raw same-wire Anthropic error SSE and exactly one cross-wire native error terminal, with no partial Usage persistence. |
-| `r3-18-stream-eof` | test | `proxy::direct_execution_regression::anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage` | Pins EOF without message_stop to one native downstream failure, one Error log, lease release, and cleared partial Usage. |
-| `r3-18-non-stream-fail-closed` | test | `proxy::direct_execution_regression::anthropic_unknown_non_stream_terminal_fails_closed_cross_wire` | Pins unknown cross-wire non-stream terminal semantics to a payload-free 502 with no Usage persistence and one upstream call. |
+| `r3-18-stream-terminal-error` | test | `proxy::direct_execution_regression::anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire` | Pins raw same-wire Anthropic error SSE and exactly one cross-wire native error terminal while retaining the final trustworthy UsageFact. |
+| `r3-18-stream-eof` | test | `proxy::direct_execution_regression::anthropic_stream_eof_emits_one_native_error_and_preserves_partial_usage` | Pins EOF without message_stop to one native downstream failure, one Error log, lease release, and the last trustworthy partial non-final UsageFact. |
+| `r3-18-non-stream-fail-closed` | test | `proxy::direct_execution_regression::anthropic_unknown_non_stream_terminal_fails_closed_cross_wire` | Pins unknown cross-wire non-stream terminal semantics to a payload-free 502 and one final partial UsageFact for the single upstream call. |
 | `r3-18-route-boundary` | test | `proxy::router::tests::anthropic_public_surface_exposes_only_messages_and_local_models` | Pins Anthropic public routes to Messages and local Models only, with Count, Batches, Files, wrong-version, and wrong-method zero-side-effect rejection. |
 | `r3-18-openai-tools-cell` | test | `proxy::direct_execution_regression::openai_to_anthropic_tools_cell_is_full` | Executes the portable OpenAI function lifecycle through one Anthropic request with zero controlled loss. |
 | `r3-18-responses-tools-cell` | test | `proxy::direct_execution_regression::responses_to_anthropic_tools_cell_is_full` | Executes the portable Responses function lifecycle through one Anthropic request with zero controlled loss. |
@@ -380,7 +441,7 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `r3-19-profile-registry` | test | `proxy::direct_execution_regression::r3_19_gemini_vertex_profile_evidence_registry_covers_all_four_operations` | Freezes Gemini and Vertex evidence for generate, stream, countTokens, and Source Check operations. |
 | `r3-19-source-check` | test | `controller::provider::tests::gemini_and_vertex_source_check_send_shared_minimal_contract_once` | Pins both Gemini-family Source Checks to one shared safe URL, body, query, header, and response contract. |
 | `r3-19-route-boundary` | test | `proxy::router::tests::r3_19_gemini_public_surface_aliases_methods_and_prohibited_products_are_closed` | Pins Gemini aliases, methods, local Models, generation, countTokens, and all prohibited product routes. |
-| `r3-19-count-tokens` | test | `proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage` | Executes both legal CountTokens shapes once through Gemini and Vertex without generation Usage persistence. |
+| `r3-19-count-tokens` | test | `proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage` | Executes both legal CountTokens shapes once through Gemini and Vertex with a not-billable dispatch Fact and no Generation token consumption. |
 | `r3-19-count-tokens-reject` | test | `proxy::direct_execution_regression::r3_19_count_tokens_invalid_shapes_and_incompatible_source_are_precredential_zero_call` | Pins invalid CountTokens shapes and non-Gemini targets to precredential zero-call rejection. |
 | `r3-16-reasoning-direct` | test | `proxy::direct_execution_regression::all_public_downstream_reasoning_controls_reach_the_openai_target` | Executes the representative reasoning main path from every public downstream through one frozen OpenAI Source. |
 | `r3-16-reasoning-responses-diagnostic` | test | `service::transform::facade::tests::responses_reasoning_effort_maps_to_openai_and_summary_is_safely_ignored` | Pins Responses effort mapping and the typed controlled-loss fact for ignored summary semantics. |
@@ -436,9 +497,30 @@ Evidence: r3-15-transform-quality-contract, r3-15-transform-payload-free-contrac
 | `r3-20-openai-compatible-chat` | test | `proxy::direct_execution_regression::ollama_openai_compatible_recipe_targets_v1_chat_with_placeholder_bearer` | Proves a regular OPENAI_COMPATIBLE Source reaches /v1/chat/completions once with a placeholder Bearer credential, usage, and RequestRecord. |
 | `r3-20-openai-compatible-stream` | test | `proxy::direct_execution_regression::ollama_openai_compatible_recipe_streams_v1_chat_once` | Proves the regular OPENAI_COMPATIBLE Source uses the existing OpenAI SSE and [DONE] lifecycle at /v1/chat/completions without a native stream dialect. |
 | `r3-20-openai-compatible-embeddings` | test | `proxy::direct_execution_regression::ollama_openai_compatible_recipe_targets_v1_embeddings_once` | Proves explicitly enabled Embeddings on a regular OPENAI_COMPATIBLE Source reaches /v1/embeddings once and records OpenAI usage. |
+| `r7-2-usage-domain-registry` | test | `usage::fact::tests::registry_is_closed_stable_and_separates_rating_from_details` | Pins the closed seven rating Meter plus three non-additive detail registry, stable ordering, and arbitrary-key rejection. |
+| `r7-2-openai-usage-producer` | test | `service::transform::providers::openai::usage::tests::exact_usage_maps_mutually_exclusive_tokens_and_explicit_details` | Pins strict OpenAI wire evidence, exact cache subtraction, explicit reasoning only, and no total-based fallback. |
+| `r7-2-responses-usage-producer` | test | `service::transform::providers::responses::usage::tests::exact_top_level_and_nested_terminal_usage_map_without_double_counting` | Pins Responses top-level and terminal snapshots to one exact canonical observation without double accumulation. |
+| `r7-2-anthropic-usage-producer` | test | `service::transform::providers::anthropic::usage::tests::non_stream_preserves_four_mutually_exclusive_components_and_zero` | Pins Anthropic uncached, cache-write, cache-read, and output as four independent reported components including known zero. |
+| `r7-2-gemini-usage-producer` | test | `service::transform::providers::gemini::usage::tests::strict_usage_maps_official_equation_and_complete_modality_details` | Pins Gemini's official total equation, exact derived components, reasoning subset, and complete modality evidence. |
+| `r7-2-generation-usage-32-cells` | test | `proxy::direct_execution_regression::generation_usage_fact_and_downstream_projection_matrix_covers_32_cells` | Executes four downstreams by four upstream wires in non-stream and stream mode, independently asserting one final UsageFact and the exact or deliberately omitted downstream usage projection. |
+| `r7-2-http-error-usage` | test | `proxy::direct_execution_regression::anthropic_complete_http_error_body_retains_final_usage_for_all_downstreams` | Proves a complete upstream HTTP error retains final reported usage independently of proxy failure status. |
+| `r7-2-stream-eof-usage` | test | `proxy::direct_execution_regression::responses_stream_eof_without_terminal_fails_closed_for_all_downstreams` | Proves abnormal stream EOF retains the last trustworthy observation as non-final across every downstream. |
+| `r7-2-client-cancel-usage` | test | `proxy::direct_execution_regression::responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams` | Proves client cancellation retains the last trustworthy non-final UsageFact and closes one upstream call. |
+| `r7-2-models-no-fact` | test | `proxy::direct_execution_regression::request_record_models_list_routes_persist_one_targetless_success_for_every_alias` | Proves local Models List aliases perform no upstream dispatch and persist no UsageFact. |
+| `r7-2-embedding-usage` | test | `proxy::direct_execution_regression::embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_response` | Proves dispatched Embeddings create a billable OpenAI UsageFact from explicit upstream evidence. |
+| `r7-2-rerank-usage` | test | `proxy::direct_execution_regression::compatible_rerank_is_a_single_call_transparent_transport_without_private_usage_parsing` | Proves dispatched Rerank creates one billable UsageFact only from its explicit supported meta token path. |
+| `r7-2-count-tokens-usage` | test | `proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage` | Proves CountTokens dispatch is not billable and never becomes Generation token consumption. |
+| `r7-2-evidence-v9` | test | `service::request_evidence::envelope::tests::canonical_v9_usage_fact_presence_quantity_source_and_status_are_digest_sensitive` | Pins UsageFact presence, quantity, source, and status into the sole Evidence V9 canonical digest. |
+| `r7-2-diagnostic-v3` | test | `service::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping` | Pins Diagnostic V3 Usage scope and typed observation-degraded details to one sealed mapping. |
+| `r7-2-manager-usage-contract` | test | `controller::request_record::tests::http_usage_fact_contract_and_known_lower_bound_filter_are_exact` | Executes fixed Manager UsageFact detail, list lower-bound summaries, nullable evidence, and destructive filter replacement. |
+| `r7-2-manager-openapi` | test | `controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts` | Pins the living Manager Request OpenAPI to UsageFact V1, Diagnostic V3, and the current Artifact contract. |
+| `r7-2-sqlite-migration` | test | `server/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows` | Executes SQLite clean startup and populated R7.1 destructive upgrade, final schema equivalence, business-row purge, migration metadata preservation, and manager re-bootstrap. |
+| `r7-2-postgres-migration` | test | `server/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows` | Executes the equivalent destructive clean and populated upgrade contract against a dedicated PostgreSQL 17 database. |
 
 ## Status semantics
 
 - Base: `verified`, `partial`, `unavailable`, `not_verified`.
 - Advanced: `full`, `controlled_loss`, `explicit_reject`, `not_verified`.
+- Usage projection: `native_preserved` retains same-wire syntax, `present_exact` emits only exactly representable cross-wire fields, and `omitted_inexact` deliberately emits no usage object.
+- UsageFact is upstream-wire evidence and is never reconstructed from a downstream projection.
 - `verified` requires direct execution through routing, materialization, transport, downstream output, and call-count assertions. Transform-only evidence is insufficient.

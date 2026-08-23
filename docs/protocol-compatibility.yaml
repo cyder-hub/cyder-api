@@ -1,4 +1,4 @@
-schema_version: 6
+schema_version: 7
 
 downstream_protocols:
   - OPENAI
@@ -106,11 +106,11 @@ evidence:
   - id: r4-4-diagnostic-domain
     kind: test
     reference: "service::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128"
-    summary: "Pins the sealed Event V2 collector to the exact 4 core + 1 Patch evaluation + 4 Patch layer + 50 Patch detail + 68 Transform + 1 truncation partition, deterministic priority, contiguous sequence, and the 128-event hard limit."
+    summary: "Pins the sealed Diagnostic V3 collector to deterministic priority, contiguous sequence, typed Usage degradation, bounded Patch and Transform detail, and the 128-event hard limit."
   - id: r4-4-relational-security
     kind: test
     reference: "proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed"
-    summary: "Pins active Envelope V4 and Event V2 to eleven typed relational detail families, validates the historical R4.4 receipt boundary, cascade deletion, and a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts."
+    summary: "Pins the active Evidence V9 and Diagnostic V3 relational model, validates the historical R4.4 receipt boundary and cascade deletion, and preserves a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts."
   - id: r4-4-sqlite-migration
     kind: test
     reference: "database::r4_4_migration_tests::sqlite_r44_clean_populated_constraints_cascade_and_up_down_up_are_exact"
@@ -121,8 +121,8 @@ evidence:
     summary: "Executes the equivalent R4.4 clean/populated/Up-Down-Up/negative/rollback contract against real PostgreSQL 17."
   - id: r4-4-envelope-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Executes Envelope V4 RequestRecord/Event V2/detail/request Artifact/receipt v4 atomicity, canonical digest and artifact-count idempotency, rollback, and first-writer-wins races."
+    reference: "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Executes the current Evidence V9 RequestRecord/Diagnostic V3/UsageFact/Artifact/receipt transaction, including canonical idempotency, rollback, and first-writer-wins races while retaining the historical R4.4 relational guarantees."
   - id: r4-4-writer-runtime
     kind: test
     reference: "service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract"
@@ -182,7 +182,7 @@ evidence:
   - id: r4-4-manager-diagnostics
     kind: test
     reference: "controller::request_record::tests::http_diagnostics_returns_bounded_ordered_typed_and_safe_union"
-    summary: "Executes diagnostics API schema v2 over all 17 Event V2 variants, 128 ordered events, Transform context, omission counts, and the payload/hash/raw-error-free response boundary."
+    summary: "Executes Diagnostic V3 over the complete typed union, 128 ordered events, Usage and Transform context, omission counts, and the payload/hash/raw-error-free response boundary."
   - id: r4-4-record-transform-workbench
     kind: test
     reference: "node --test front/tests/record-diagnostics-state.test.mjs front/tests/record-diagnostics-view.test.mjs front/tests/record-workbench.test.mjs"
@@ -201,8 +201,8 @@ evidence:
     summary: "Executes the equivalent R4.5 migration and constraint contract against real PostgreSQL 17."
   - id: r4-5-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v4_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins Envelope V4 RequestRecord, Event V2, zero-to-two typed request Artifact manifests, and receipt v4 to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction."
+    reference: "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V9, Diagnostic V3, UsageFact, and Artifact V4 envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while retaining the historical request Artifact guarantees."
   - id: r4-5-local-path-safety
     kind: test
     reference: "service::artifact::local::root::tests::production_local_adapter_uses_only_safe_rustix_path_primitives"
@@ -257,8 +257,8 @@ evidence:
     summary: "Executes the equivalent R4.6 migration and constraint contract against real PostgreSQL 17."
   - id: r4-6-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v5_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins Envelope V5, actual response facts, Event V2, zero-to-four Artifact manifests, and receipt v5 to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races."
+    reference: "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V9, actual response facts, Diagnostic V3, UsageFact, and Artifact V4 manifests to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races."
   - id: r4-6-plaintext-reservation
     kind: test
     reference: "service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting"
@@ -290,7 +290,7 @@ evidence:
   - id: r4-6-manager-openapi
     kind: test
     reference: "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts"
-    summary: "Pins the living Manager OpenAPI to Artifact schema v2, four kind paths, actual response facts, safe filenames, and numeric errors 1301 through 1311."
+    summary: "Pins the living Manager OpenAPI to UsageFact V1, Diagnostic V3, Artifact V4, four kind paths, actual response facts, safe filenames, and typed numeric errors."
   - id: r4-6-record-payload-workbench
     kind: test
     reference: "node --test front/tests/record-payload.test.mjs front/tests/auth-boundary.test.mjs front/tests/record-workbench.test.mjs"
@@ -313,8 +313,8 @@ evidence:
     summary: "Executes the equivalent R4.7 migration, lifecycle, and constraint contract against real PostgreSQL 17."
   - id: r4-7-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v6_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins Envelope V6, Event V2, zero-to-four Artifact v3 manifests including PARTIAL reasons, and receipt v6 to one atomic PostgreSQL transaction."
+    reference: "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V9, Diagnostic V3, UsageFact, and Artifact V4 manifests including PARTIAL reasons to one atomic PostgreSQL transaction."
   - id: r4-7-incremental-single-member
     kind: test
     reference: "service::artifact::local::writer::tests::incremental_stream_is_byte_identical_to_one_shot_single_member_gzip"
@@ -510,19 +510,19 @@ evidence:
   - id: r3-17-terminal-usage
     kind: test
     reference: "proxy::direct_execution_regression::responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_not"
-    summary: "Pins incomplete as a successful terminal with reported Usage while failed and illegal 2xx final states remain Error without Usage persistence."
+    summary: "Pins incomplete as a successful terminal while failed and illegal 2xx states remain Error; every dispatched case persists its final trustworthy UsageFact independently of proxy status."
   - id: r3-17-stream-terminal-error
     kind: test
     reference: "proxy::direct_execution_regression::responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstreams"
-    summary: "Pins response.failed and error to one downstream-native stream terminal, one Error log, upstream closure, and no partial Usage persistence for every downstream."
+    summary: "Pins response.failed and error to one downstream-native stream terminal, one Error log, upstream closure, and retained final trustworthy UsageFact for every downstream."
   - id: r3-17-stream-eof
     kind: test
     reference: "proxy::direct_execution_regression::responses_stream_eof_without_terminal_fails_closed_for_all_downstreams"
-    summary: "Pins Responses SSE EOF without a legal terminal to one downstream-native failure, one Error log, lease release, and no partial Usage persistence."
+    summary: "Pins Responses SSE EOF without a legal terminal to one downstream-native failure while retaining the last trustworthy observation as a non-final UsageFact."
   - id: r3-17-body-limit
     kind: test
     reference: "proxy::direct_execution_regression::responses_target_success_body_limits_fail_for_all_downstreams"
-    summary: "Exercises raw and gzip-decoded Responses success body limits for all downstreams, proving one 502 failure and no Usage persistence."
+    summary: "Exercises raw and gzip-decoded Responses success body limits for all downstreams, proving one 502 failure and a non-final dispatched UsageFact rather than silent zero."
   - id: r3-17-route-boundary
     kind: test
     reference: "proxy::direct_execution_regression::responses_stateful_resource_paths_are_unregistered_and_have_zero_side_effects"
@@ -670,15 +670,15 @@ evidence:
   - id: r3-18-stream-terminal-error
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire"
-    summary: "Pins raw same-wire Anthropic error SSE and exactly one cross-wire native error terminal, with no partial Usage persistence."
+    summary: "Pins raw same-wire Anthropic error SSE and exactly one cross-wire native error terminal while retaining the final trustworthy UsageFact."
   - id: r3-18-stream-eof
     kind: test
-    reference: "proxy::direct_execution_regression::anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage"
-    summary: "Pins EOF without message_stop to one native downstream failure, one Error log, lease release, and cleared partial Usage."
+    reference: "proxy::direct_execution_regression::anthropic_stream_eof_emits_one_native_error_and_preserves_partial_usage"
+    summary: "Pins EOF without message_stop to one native downstream failure, one Error log, lease release, and the last trustworthy partial non-final UsageFact."
   - id: r3-18-non-stream-fail-closed
     kind: test
     reference: "proxy::direct_execution_regression::anthropic_unknown_non_stream_terminal_fails_closed_cross_wire"
-    summary: "Pins unknown cross-wire non-stream terminal semantics to a payload-free 502 with no Usage persistence and one upstream call."
+    summary: "Pins unknown cross-wire non-stream terminal semantics to a payload-free 502 and one final partial UsageFact for the single upstream call."
   - id: r3-18-route-boundary
     kind: test
     reference: "proxy::router::tests::anthropic_public_surface_exposes_only_messages_and_local_models"
@@ -886,7 +886,7 @@ evidence:
   - id: r3-19-count-tokens
     kind: test
     reference: "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage"
-    summary: "Executes both legal CountTokens shapes once through Gemini and Vertex without generation Usage persistence."
+    summary: "Executes both legal CountTokens shapes once through Gemini and Vertex with a not-billable dispatch Fact and no Generation token consumption."
   - id: r3-19-count-tokens-reject
     kind: test
     reference: "proxy::direct_execution_regression::r3_19_count_tokens_invalid_shapes_and_incompatible_source_are_precredential_zero_call"
@@ -1107,6 +1107,82 @@ evidence:
     kind: test
     reference: "proxy::direct_execution_regression::ollama_openai_compatible_recipe_targets_v1_embeddings_once"
     summary: "Proves explicitly enabled Embeddings on a regular OPENAI_COMPATIBLE Source reaches /v1/embeddings once and records OpenAI usage."
+  - id: r7-2-usage-domain-registry
+    kind: test
+    reference: "usage::fact::tests::registry_is_closed_stable_and_separates_rating_from_details"
+    summary: "Pins the closed seven rating Meter plus three non-additive detail registry, stable ordering, and arbitrary-key rejection."
+  - id: r7-2-openai-usage-producer
+    kind: test
+    reference: "service::transform::providers::openai::usage::tests::exact_usage_maps_mutually_exclusive_tokens_and_explicit_details"
+    summary: "Pins strict OpenAI wire evidence, exact cache subtraction, explicit reasoning only, and no total-based fallback."
+  - id: r7-2-responses-usage-producer
+    kind: test
+    reference: "service::transform::providers::responses::usage::tests::exact_top_level_and_nested_terminal_usage_map_without_double_counting"
+    summary: "Pins Responses top-level and terminal snapshots to one exact canonical observation without double accumulation."
+  - id: r7-2-anthropic-usage-producer
+    kind: test
+    reference: "service::transform::providers::anthropic::usage::tests::non_stream_preserves_four_mutually_exclusive_components_and_zero"
+    summary: "Pins Anthropic uncached, cache-write, cache-read, and output as four independent reported components including known zero."
+  - id: r7-2-gemini-usage-producer
+    kind: test
+    reference: "service::transform::providers::gemini::usage::tests::strict_usage_maps_official_equation_and_complete_modality_details"
+    summary: "Pins Gemini's official total equation, exact derived components, reasoning subset, and complete modality evidence."
+  - id: r7-2-generation-usage-32-cells
+    kind: test
+    reference: "proxy::direct_execution_regression::generation_usage_fact_and_downstream_projection_matrix_covers_32_cells"
+    summary: "Executes four downstreams by four upstream wires in non-stream and stream mode, independently asserting one final UsageFact and the exact or deliberately omitted downstream usage projection."
+  - id: r7-2-http-error-usage
+    kind: test
+    reference: "proxy::direct_execution_regression::anthropic_complete_http_error_body_retains_final_usage_for_all_downstreams"
+    summary: "Proves a complete upstream HTTP error retains final reported usage independently of proxy failure status."
+  - id: r7-2-stream-eof-usage
+    kind: test
+    reference: "proxy::direct_execution_regression::responses_stream_eof_without_terminal_fails_closed_for_all_downstreams"
+    summary: "Proves abnormal stream EOF retains the last trustworthy observation as non-final across every downstream."
+  - id: r7-2-client-cancel-usage
+    kind: test
+    reference: "proxy::direct_execution_regression::responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams"
+    summary: "Proves client cancellation retains the last trustworthy non-final UsageFact and closes one upstream call."
+  - id: r7-2-models-no-fact
+    kind: test
+    reference: "proxy::direct_execution_regression::request_record_models_list_routes_persist_one_targetless_success_for_every_alias"
+    summary: "Proves local Models List aliases perform no upstream dispatch and persist no UsageFact."
+  - id: r7-2-embedding-usage
+    kind: test
+    reference: "proxy::direct_execution_regression::embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_response"
+    summary: "Proves dispatched Embeddings create a billable OpenAI UsageFact from explicit upstream evidence."
+  - id: r7-2-rerank-usage
+    kind: test
+    reference: "proxy::direct_execution_regression::compatible_rerank_is_a_single_call_transparent_transport_without_private_usage_parsing"
+    summary: "Proves dispatched Rerank creates one billable UsageFact only from its explicit supported meta token path."
+  - id: r7-2-count-tokens-usage
+    kind: test
+    reference: "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage"
+    summary: "Proves CountTokens dispatch is not billable and never becomes Generation token consumption."
+  - id: r7-2-evidence-v9
+    kind: test
+    reference: "service::request_evidence::envelope::tests::canonical_v9_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
+    summary: "Pins UsageFact presence, quantity, source, and status into the sole Evidence V9 canonical digest."
+  - id: r7-2-diagnostic-v3
+    kind: test
+    reference: "service::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping"
+    summary: "Pins Diagnostic V3 Usage scope and typed observation-degraded details to one sealed mapping."
+  - id: r7-2-manager-usage-contract
+    kind: test
+    reference: "controller::request_record::tests::http_usage_fact_contract_and_known_lower_bound_filter_are_exact"
+    summary: "Executes fixed Manager UsageFact detail, list lower-bound summaries, nullable evidence, and destructive filter replacement."
+  - id: r7-2-manager-openapi
+    kind: test
+    reference: "controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts"
+    summary: "Pins the living Manager Request OpenAPI to UsageFact V1, Diagnostic V3, and the current Artifact contract."
+  - id: r7-2-sqlite-migration
+    kind: test
+    reference: "server/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows"
+    summary: "Executes SQLite clean startup and populated R7.1 destructive upgrade, final schema equivalence, business-row purge, migration metadata preservation, and manager re-bootstrap."
+  - id: r7-2-postgres-migration
+    kind: test
+    reference: "server/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows"
+    summary: "Executes the equivalent destructive clean and populated upgrade contract against a dedicated PostgreSQL 17 database."
 
 transform_runtime_contract:
   owner: R3.15
@@ -1243,6 +1319,65 @@ gemini_wire_contract:
     models_execution: local_catalog
     count_tokens_allowed_upstreams: [GEMINI]
   evidence: [r3-19-profile-equivalence, r3-19-profile-registry, r3-19-source-check, r3-19-route-boundary, r3-19-count-tokens, r3-19-count-tokens-reject]
+
+usage_fact_contract:
+  owner: R7.2
+  schema_version: 1
+  evidence_schema_version: 9
+  diagnostic_schema_version: 3
+  storage: request_record_shared_primary_key_wide_row
+  fact_source: upstream_wire_observation_only
+  lifecycle:
+    dispatch: exactly_one_fact_per_supported_upstream_dispatch
+    no_dispatch: no_fact
+    complete_response: final_last_trustworthy_observation
+    complete_http_error: final_last_trustworthy_observation
+    abnormal_eof: non_final_last_trustworthy_observation
+    client_cancel: non_final_last_trustworthy_observation
+    fact_projection_boundary: fact_from_upstream_wire_projection_is_separate
+    evidence: [r7-2-generation-usage-32-cells, r7-2-http-error-usage, r7-2-stream-eof-usage, r7-2-client-cancel-usage, r7-2-models-no-fact]
+  fields:
+    - key: token.uncached_input
+      kind: rating_meter
+      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION]
+      evidence: [r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer]
+    - key: token.cache_write
+      kind: rating_meter
+      producers: [ANTHROPIC_GENERATION]
+      evidence: [r7-2-anthropic-usage-producer]
+    - key: token.cache_read
+      kind: rating_meter
+      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION]
+      evidence: [r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer]
+    - key: token.output
+      kind: rating_meter
+      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION]
+      evidence: [r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-anthropic-usage-producer, r7-2-gemini-usage-producer]
+    - key: request.count
+      kind: rating_meter
+      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION, GEMINI_COUNT_TOKENS]
+      evidence: [r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-embedding-usage, r7-2-rerank-usage, r7-2-count-tokens-usage]
+    - key: image.input_count
+      kind: rating_meter
+      producers: [OPENAI_GENERATION, OPENAI_EMBEDDING, OPENAI_RERANK, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION, GEMINI_COUNT_TOKENS]
+      evidence: [r7-2-usage-domain-registry, r7-2-gemini-usage-producer]
+    - key: image.output_count
+      kind: rating_meter
+      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, ANTHROPIC_GENERATION, GEMINI_GENERATION]
+      evidence: [r7-2-usage-domain-registry, r7-2-gemini-usage-producer]
+    - key: reasoning_output_tokens
+      kind: non_additive_detail
+      producers: [OPENAI_GENERATION, RESPONSES_GENERATION, GEMINI_GENERATION]
+      evidence: [r7-2-openai-usage-producer, r7-2-responses-usage-producer, r7-2-gemini-usage-producer]
+    - key: image_input_tokens
+      kind: non_additive_detail
+      producers: [GEMINI_GENERATION]
+      evidence: [r7-2-gemini-usage-producer]
+    - key: image_output_tokens
+      kind: non_additive_detail
+      producers: [GEMINI_GENERATION]
+      evidence: [r7-2-gemini-usage-producer]
+  evidence: [r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-evidence-v9, r7-2-diagnostic-v3, r7-2-manager-usage-contract, r7-2-manager-openapi, r7-2-sqlite-migration, r7-2-postgres-migration]
 
 routes:
   - downstream_protocol: OPENAI
@@ -1503,6 +1638,40 @@ generation_cells:
       reasoning: { status: full, evidence: [r3-19-gemini-reasoning-cell] }
       multimodal: { status: full, evidence: [r3-19-gemini-multimodal-cell] }
       structured_output: { status: full, evidence: [r3-19-gemini-structured-cell] }
+generation_usage_cells:
+  - { downstream: OPENAI, upstream: OPENAI, mode: non_stream, producer_profile: OPENAI_GENERATION, usage_fact: verified, downstream_projection: native_preserved, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: OPENAI, upstream: OPENAI, mode: stream, producer_profile: OPENAI_GENERATION, usage_fact: verified, downstream_projection: native_preserved, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: OPENAI, upstream: RESPONSES, mode: non_stream, producer_profile: RESPONSES_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: OPENAI, upstream: RESPONSES, mode: stream, producer_profile: RESPONSES_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: OPENAI, upstream: ANTHROPIC, mode: non_stream, producer_profile: ANTHROPIC_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: OPENAI, upstream: ANTHROPIC, mode: stream, producer_profile: ANTHROPIC_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: OPENAI, upstream: GEMINI, mode: non_stream, producer_profile: GEMINI_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: OPENAI, upstream: GEMINI, mode: stream, producer_profile: GEMINI_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: RESPONSES, upstream: OPENAI, mode: non_stream, producer_profile: OPENAI_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: RESPONSES, upstream: OPENAI, mode: stream, producer_profile: OPENAI_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: RESPONSES, upstream: RESPONSES, mode: non_stream, producer_profile: RESPONSES_GENERATION, usage_fact: verified, downstream_projection: native_preserved, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: RESPONSES, upstream: RESPONSES, mode: stream, producer_profile: RESPONSES_GENERATION, usage_fact: verified, downstream_projection: native_preserved, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: RESPONSES, upstream: ANTHROPIC, mode: non_stream, producer_profile: ANTHROPIC_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: RESPONSES, upstream: ANTHROPIC, mode: stream, producer_profile: ANTHROPIC_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: RESPONSES, upstream: GEMINI, mode: non_stream, producer_profile: GEMINI_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: RESPONSES, upstream: GEMINI, mode: stream, producer_profile: GEMINI_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: ANTHROPIC, upstream: OPENAI, mode: non_stream, producer_profile: OPENAI_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: ANTHROPIC, upstream: OPENAI, mode: stream, producer_profile: OPENAI_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: ANTHROPIC, upstream: RESPONSES, mode: non_stream, producer_profile: RESPONSES_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: ANTHROPIC, upstream: RESPONSES, mode: stream, producer_profile: RESPONSES_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: ANTHROPIC, upstream: ANTHROPIC, mode: non_stream, producer_profile: ANTHROPIC_GENERATION, usage_fact: verified, downstream_projection: native_preserved, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: ANTHROPIC, upstream: ANTHROPIC, mode: stream, producer_profile: ANTHROPIC_GENERATION, usage_fact: verified, downstream_projection: native_preserved, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: ANTHROPIC, upstream: GEMINI, mode: non_stream, producer_profile: GEMINI_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: ANTHROPIC, upstream: GEMINI, mode: stream, producer_profile: GEMINI_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: GEMINI, upstream: OPENAI, mode: non_stream, producer_profile: OPENAI_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: GEMINI, upstream: OPENAI, mode: stream, producer_profile: OPENAI_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: GEMINI, upstream: RESPONSES, mode: non_stream, producer_profile: RESPONSES_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: GEMINI, upstream: RESPONSES, mode: stream, producer_profile: RESPONSES_GENERATION, usage_fact: verified, downstream_projection: present_exact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: GEMINI, upstream: ANTHROPIC, mode: non_stream, producer_profile: ANTHROPIC_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: GEMINI, upstream: ANTHROPIC, mode: stream, producer_profile: ANTHROPIC_GENERATION, usage_fact: verified, downstream_projection: omitted_inexact, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: GEMINI, upstream: GEMINI, mode: non_stream, producer_profile: GEMINI_GENERATION, usage_fact: verified, downstream_projection: native_preserved, evidence: [r7-2-generation-usage-32-cells] }
+  - { downstream: GEMINI, upstream: GEMINI, mode: stream, producer_profile: GEMINI_GENERATION, usage_fact: verified, downstream_projection: native_preserved, evidence: [r7-2-generation-usage-32-cells] }
+
 utilities:
   - name: models
     route_suffix: /models
@@ -1512,9 +1681,10 @@ utilities:
     execution: local
     allowed_upstreams: []
     incompatible_upstream_behavior: not_applicable
+    usage_fact_behavior: absent_not_dispatched
     verification:
       status: verified
-      evidence: [router-contract, router-method-contract, r3-11-model-catalog-selector, r3-17-models-boundary]
+      evidence: [router-contract, router-method-contract, r3-11-model-catalog-selector, r3-17-models-boundary, r7-2-models-no-fact]
   - name: embeddings
     route_suffix: /embeddings
     method: POST
@@ -1523,9 +1693,10 @@ utilities:
     execution: upstream
     allowed_upstreams: [OPENAI]
     incompatible_upstream_behavior: pre_send_reject
+    usage_fact_behavior: dispatched_billable
     verification:
       status: verified
-      evidence: [router-contract, router-method-contract, utility-pre-send-reject, r3-16-embeddings-direct, r3-16-embeddings-reject]
+      evidence: [router-contract, router-method-contract, utility-pre-send-reject, r3-16-embeddings-direct, r3-16-embeddings-reject, r7-2-embedding-usage]
   - name: rerank
     route_suffix: /rerank
     method: POST
@@ -1534,9 +1705,10 @@ utilities:
     execution: upstream
     allowed_upstreams: [OPENAI]
     incompatible_upstream_behavior: pre_send_reject
+    usage_fact_behavior: dispatched_billable
     verification:
       status: verified
-      evidence: [router-contract, router-method-contract, utility-pre-send-reject, r3-16-rerank-direct, r3-16-rerank-profile-guard]
+      evidence: [router-contract, router-method-contract, utility-pre-send-reject, r3-16-rerank-direct, r3-16-rerank-profile-guard, r7-2-rerank-usage]
   - name: countTokens
     route_suffix: "/models/{model}:countTokens"
     method: POST
@@ -1545,6 +1717,7 @@ utilities:
     execution: upstream
     allowed_upstreams: [GEMINI]
     incompatible_upstream_behavior: pre_send_reject
+    usage_fact_behavior: dispatched_not_billable
     verification:
       status: verified
-      evidence: [r3-19-count-tokens, r3-19-count-tokens-reject, r3-19-route-boundary]
+      evidence: [r3-19-count-tokens, r3-19-count-tokens-reject, r3-19-route-boundary, r7-2-count-tokens-usage]

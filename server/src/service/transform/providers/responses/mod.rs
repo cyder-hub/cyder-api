@@ -4,6 +4,7 @@ mod request;
 mod response;
 mod response_mapping;
 mod stream;
+mod usage;
 
 #[cfg(test)]
 mod tests;
@@ -18,3 +19,4 @@ pub(crate) use stream::{
     transform_unified_chunk_to_responses_events,
     transform_unified_stream_events_to_responses_events,
 };
+pub(crate) use usage::{observe_responses_usage, observe_responses_usage_bytes};

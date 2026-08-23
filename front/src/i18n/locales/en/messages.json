@@ -72,8 +72,9 @@
       "success": "Success",
       "errors": "Errors",
       "successRate": "Success Rate",
-      "totalTokens": "Total Tokens",
-      "inputTokens": "Input",
+      "totalTokens": "Known Token Lower Bound",
+      "inputTokens": "Known input lower bound",
+      "usageGaps": "Token usage gaps",
       "avgLatency": "Average total latency",
       "firstResponseBody": "Average first response body",
       "ttft": "Average time to first token",
@@ -131,7 +132,9 @@
     "metrics": {
       "requests": "Requests",
       "successRate": "Success rate",
-      "totalTokens": "Total tokens",
+      "totalTokens": "Known token lower bound",
+      "knownTokenLowerBound": "Known token lower bound",
+      "usageGaps": "Usage gaps",
       "errors": "Errors",
       "lastError": "Last error"
     },
@@ -200,10 +203,10 @@
         "last_1_year": "Last year"
       },
       "metrics": {
-        "total_input_tokens": "Prompt Tokens",
-        "total_output_tokens": "Completion Tokens",
-        "total_reasoning_tokens": "Reasoning Tokens",
-        "total_tokens": "Total Tokens",
+        "known_input_token_lower_bound": "Known Input Token Lower Bound",
+        "token_output_known_sum": "Known Output Tokens",
+        "reasoning_output_tokens_known_sum": "Known Reasoning Output Tokens",
+        "known_token_lower_bound": "Known Token Lower Bound",
         "request_count": "Request Count",
         "success_rate": "Success Rate",
         "avg_latency": "Average Total Latency",
@@ -294,6 +297,9 @@
       "totalLatency": "Total latency",
       "sampleCoverage": "{count} latency samples",
       "errors": "Errors",
+      "usage": "Usage",
+      "knownTokenLowerBound": "Known token lower bound",
+      "usageGaps": "Usage gaps",
       "models": "Models",
       "keys": "Keys",
       "lastRequest": "Last request",
@@ -370,8 +376,8 @@
       "receivedToLabel": "Received to",
       "durationMinLabel": "Duration min",
       "durationMaxLabel": "Duration max",
-      "tokensMinLabel": "Total tokens min",
-      "tokensMaxLabel": "Total tokens max",
+      "knownTokensMinLabel": "Known token lower bound min",
+      "knownTokensMaxLabel": "Known token lower bound max",
       "helpText": "Filters are exact or typed. Applying them starts a new keyset cursor chain.",
       "applyButton": "Apply Filter",
       "resetButton": "Reset",
@@ -409,6 +415,69 @@
       "notApplicableOperation": "Not applicable to this operation.",
       "truncated": "truncated from {bytes} bytes"
     },
+    "usage": {
+      "title": "Usage evidence",
+      "description": "Trusted upstream usage facts. Unknown evidence is never displayed as zero.",
+      "openDiagnostics": "Open diagnostics",
+      "noFactTitle": "No UsageFact",
+      "noFactNotApplicable": "This operation does not create a usage fact.",
+      "noFactNoDispatch": "No metered upstream dispatch was recorded for this request.",
+      "tokenGap": "Token gap",
+      "incompleteNotice": "This fact is partial, non-final, or has an unknown token component. Known values are a trusted lower bound, not a complete total.",
+      "reasoningIncluded": "Reasoning and image token details are channels inside the canonical token meters; they are not added to totals again.",
+      "groups": {
+        "tokens": "Canonical token meters",
+        "activity": "Requests and images",
+        "details": "Non-additive channel details"
+      },
+      "summary": {
+        "observedTotal": "Observed total tokens",
+        "knownLowerBound": "Known token lower bound",
+        "totalInput": "Observed input tokens",
+        "schemaVersion": "Fact schema"
+      },
+      "status": {
+        "BILLABLE": "Billable",
+        "NOT_BILLABLE": "Not billable",
+        "COMPLETE": "Complete",
+        "PARTIAL": "Partial",
+        "FINAL": "Final",
+        "NON_FINAL": "Non-final"
+      },
+      "states": {
+        "NOT_APPLICABLE": "N/A",
+        "UNAVAILABLE": "Unknown",
+        "UNSAFE_INTEGER": "Outside browser safe integer range"
+      },
+      "sources": {
+        "PROVIDER_REPORTED": "Provider",
+        "DERIVED_EXACT": "Exact derived",
+        "UNAVAILABLE": "Unavailable"
+      },
+      "fields": {
+        "token": {
+          "uncached_input": "Uncached input tokens",
+          "cache_write": "Cache write tokens",
+          "cache_read": "Cache read tokens",
+          "output": "Output tokens"
+        },
+        "request": {
+          "count": "Upstream request count"
+        },
+        "image": {
+          "input_count": "Input image count",
+          "output_count": "Output image count"
+        },
+        "reasoning_output_tokens": "Reasoning output tokens",
+        "image_input_tokens": "Image input tokens",
+        "image_output_tokens": "Image output tokens"
+      },
+      "list": {
+        "noFact": "No fact",
+        "knownLowerBound": "≥ {value}",
+        "gap": "gap"
+      }
+    },
     "diagnostics": {
       "fetchFailed": "Failed to fetch request diagnostics",
       "loading": "Loading request diagnostics...",
@@ -437,6 +506,7 @@
         "PATCH_CONFLICT": "Patch conflict",
         "TRANSFORM_SEGMENT_SUMMARIZED": "Transform segment summarized",
         "TRANSFORM_ISSUE_GROUPED": "Transform issue grouped",
+        "USAGE_OBSERVATION_DEGRADED": "Usage observation degraded",
         "COLLECTION_TRUNCATED": "Evidence collection truncated"
       },
       "fields": {
@@ -521,7 +591,8 @@
         "reasonCode": "Reason code",
         "occurrenceCount": "Occurrences",
         "firstInternalSequence": "First internal sequence",
-        "failureOrigin": "Failure origin"
+        "failureOrigin": "Failure origin",
+        "affectedFields": "Affected usage fields"
       },
       "enum": {
         "SOURCE": "Source",
@@ -531,6 +602,7 @@
         "REQUEST_PATCH": "Request Patch",
         "TRANSFORM": "Transform",
         "EVIDENCE": "Evidence",
+        "USAGE": "Usage",
         "receive": "Receive",
         "authentication": "Authentication",
         "parse": "Parse",
@@ -632,6 +704,12 @@
         "UPSTREAM_PAYLOAD": "Upstream payload",
         "TARGET_ENCODING": "Target encoding",
         "INTERNAL_INVARIANT": "Internal invariant",
+        "EXPECTED_FIELD_MISSING": "Expected field missing",
+        "MALFORMED_VALUE": "Malformed value",
+        "ARITHMETIC_OVERFLOW": "Arithmetic overflow",
+        "COMPONENT_CONFLICT": "Component conflict",
+        "SNAPSHOT_REGRESSION": "Usage snapshot regression",
+        "TERMINAL_USAGE_NOT_OBSERVED": "Terminal usage not observed",
         "REQUEST_ENVELOPE": "Request envelope",
         "RESPONSE_ENVELOPE": "Response envelope",
         "STREAM_FRAME": "Stream frame",
@@ -1668,8 +1746,10 @@
       "currentConcurrency": "Current Concurrency",
       "currentMinuteRequests": "Current Minute Requests",
       "dailyRequests": "Daily Requests",
-      "dailyTokens": "Daily Tokens",
-      "monthlyTokens": "Monthly Tokens",
+      "dailyKnownTokenLowerBound": "Daily Known Token Lower Bound",
+      "dailyTokenUsageGaps": "Daily Token Usage Gaps",
+      "monthlyKnownTokenLowerBound": "Monthly Known Token Lower Bound",
+      "monthlyTokenUsageGaps": "Monthly Token Usage Gaps",
       "runtimeRejectionReason": "Runtime Rejection Reason"
     },
     "runtimeRejection": {

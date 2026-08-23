@@ -41,25 +41,70 @@ fn checked_anthropic_unified_usage(
 
 pub(crate) fn anthropic_usage_to_unified(usage: &AnthropicUsage) -> Option<UnifiedUsage> {
     checked_anthropic_unified_usage(
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.cache_read_input_tokens,
-        usage.cache_creation_input_tokens,
+        u32::try_from(usage.input_tokens?).ok()?,
+        u32::try_from(usage.output_tokens?).ok()?,
+        u32::try_from(usage.cache_read_input_tokens?).ok()?,
+        u32::try_from(usage.cache_creation_input_tokens?).ok()?,
     )
+}
+
+pub(crate) fn anthropic_usage_from_unified(usage: &UnifiedUsage) -> Option<AnthropicUsage> {
+    let cache_read_input_tokens = usage.cached_tokens?;
+    let cache_creation_input_tokens = usage.cache_write_tokens?;
+    let input_tokens = usage
+        .input_tokens
+        .checked_sub(cache_read_input_tokens)?
+        .checked_sub(cache_creation_input_tokens)?;
+    Some(AnthropicUsage {
+        input_tokens: Some(u64::from(input_tokens)),
+        output_tokens: Some(u64::from(usage.output_tokens)),
+        cache_read_input_tokens: Some(u64::from(cache_read_input_tokens)),
+        cache_creation_input_tokens: Some(u64::from(cache_creation_input_tokens)),
+    })
 }
 
 pub(crate) fn anthropic_stream_usage_to_unified(
     usage: &AnthropicStreamUsage,
 ) -> Option<UnifiedUsage> {
-    let mut unified = checked_anthropic_unified_usage(
-        usage.input_tokens.unwrap_or(0),
-        usage.output_tokens.unwrap_or(0),
-        usage.cache_read_input_tokens.unwrap_or(0),
-        usage.cache_creation_input_tokens.unwrap_or(0),
-    )?;
-    unified.cached_tokens = usage.cache_read_input_tokens;
-    unified.cache_write_tokens = usage.cache_creation_input_tokens;
-    Some(unified)
+    checked_anthropic_unified_usage(
+        u32::try_from(usage.input_tokens?).ok()?,
+        u32::try_from(usage.output_tokens?).ok()?,
+        u32::try_from(usage.cache_read_input_tokens?).ok()?,
+        u32::try_from(usage.cache_creation_input_tokens?).ok()?,
+    )
+}
+
+pub(crate) fn merge_anthropic_stream_usage_with_start(
+    usage: &AnthropicStreamUsage,
+    start: Option<&UnifiedUsage>,
+) -> Option<UnifiedUsage> {
+    if let Some(direct) = anthropic_stream_usage_to_unified(usage) {
+        return Some(direct);
+    }
+    let start = start?;
+    let output_tokens = u32::try_from(usage.output_tokens?).ok()?;
+    let cache_read = start.cached_tokens?;
+    let cache_write = start.cache_write_tokens?;
+    let uncached_input = start
+        .input_tokens
+        .checked_sub(cache_read)?
+        .checked_sub(cache_write)?;
+    if usage
+        .input_tokens
+        .is_some_and(|value| value != u64::from(uncached_input))
+        || usage
+            .cache_read_input_tokens
+            .is_some_and(|value| value != u64::from(cache_read))
+        || usage
+            .cache_creation_input_tokens
+            .is_some_and(|value| value != u64::from(cache_write))
+    {
+        return None;
+    }
+    let mut merged = start.clone();
+    merged.output_tokens = output_tokens;
+    merged.total_tokens = merged.input_tokens.checked_add(output_tokens)?;
+    Some(merged)
 }
 
 impl From<AnthropicResponse> for UnifiedResponse {
@@ -125,10 +170,10 @@ impl From<AnthropicResponse> for UnifiedResponse {
             logprobs: None,
         };
 
-        let usage = Some(
-            anthropic_usage_to_unified(&anthropic_res.usage)
-                .expect("Anthropic usage must be checked before response conversion"),
-        );
+        let usage = anthropic_res
+            .usage
+            .as_ref()
+            .and_then(anthropic_usage_to_unified);
 
         UnifiedResponse {
             id: anthropic_res.id,
@@ -279,21 +324,10 @@ impl From<UnifiedResponse> for AnthropicResponse {
             crate::service::transform::unified::map_openai_finish_reason_to_anthropic(&reason)
         });
 
-        let usage = unified_res.usage.map_or_else(AnthropicUsage::default, |u| {
-            let cache_read_input_tokens = u.cached_tokens.unwrap_or(0);
-            let cache_creation_input_tokens = u.cache_write_tokens.unwrap_or(0);
-            let input_tokens = u
-                .input_tokens
-                .checked_sub(cache_read_input_tokens)
-                .and_then(|value| value.checked_sub(cache_creation_input_tokens))
-                .unwrap_or(u.input_tokens);
-            AnthropicUsage {
-                input_tokens,
-                output_tokens: u.output_tokens,
-                cache_read_input_tokens,
-                cache_creation_input_tokens,
-            }
-        });
+        let usage = unified_res
+            .usage
+            .as_ref()
+            .and_then(anthropic_usage_from_unified);
 
         AnthropicResponse {
             id: unified_res.id,

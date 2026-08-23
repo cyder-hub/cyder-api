@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import type {
   DashboardOperationsSection,
   DashboardProviderSignalItem,
+  UsageAggregate,
 } from "@/services/types";
 import type {
   DashboardFormatCount,
@@ -39,6 +40,17 @@ const emit = defineEmits<{
 }>();
 
 const { t: $t } = useI18n();
+
+function formatKnownTokenLowerBound(usage: UsageAggregate) {
+  const knownCount =
+    usage.token_uncached_input.known_count +
+    usage.token_cache_write.known_count +
+    usage.token_cache_read.known_count +
+    usage.token_output.known_count;
+  return knownCount > 0
+    ? props.formatCount(usage.known_token_lower_bound)
+    : $t("common.notAvailable");
+}
 </script>
 
 <template>
@@ -175,6 +187,12 @@ const { t: $t } = useI18n();
                   · {{ $t("dashboard.metrics.successRate") }}
                   {{ props.formatPercentage(item.success_rate) }}
                 </p>
+                <p class="mt-1 text-xs text-gray-500">
+                  {{ $t("dashboard.metrics.knownTokenLowerBound") }}
+                  {{ formatKnownTokenLowerBound(item.usage) }}
+                  · {{ $t("dashboard.metrics.usageGaps") }}
+                  {{ props.formatCount(item.usage.token_usage_gap_count) }}
+                </p>
               </div>
               <div class="text-right">
                 <div class="mt-1 space-y-0.5 text-xs text-gray-400">
@@ -228,7 +246,9 @@ const { t: $t } = useI18n();
                   {{ $t("dashboard.metrics.requests") }}
                   {{ props.formatCount(item.request_count) }}
                   · {{ $t("dashboard.metrics.totalTokens") }}
-                  {{ props.formatCount(item.total_tokens) }}
+                  {{ formatKnownTokenLowerBound(item.usage) }}
+                  · {{ $t("dashboard.metrics.usageGaps") }}
+                  {{ props.formatCount(item.usage.token_usage_gap_count) }}
                 </p>
               </div>
             </div>

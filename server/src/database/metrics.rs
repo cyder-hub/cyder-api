@@ -13,6 +13,9 @@ use super::{
 };
 use crate::controller::BaseError;
 use crate::db_object;
+use crate::usage::{
+    UsageCompleteness, UsageDetail, UsageFact, UsageFinality, UsageMeter, UsageValue,
+};
 
 db_object! {
     #[derive(Insertable, Queryable, Selectable, Debug, Clone, Serialize, Deserialize)]
@@ -42,10 +45,31 @@ db_object! {
         pub ttft_count: i64,
         pub total_latency_sum_ms: i64,
         pub total_latency_count: i64,
-        pub input_tokens: i64,
-        pub output_tokens: i64,
-        pub reasoning_tokens: i64,
-        pub total_tokens: i64,
+        pub token_uncached_input_sum: i64,
+        pub token_uncached_input_known_count: i64,
+        pub token_cache_write_sum: i64,
+        pub token_cache_write_known_count: i64,
+        pub token_cache_read_sum: i64,
+        pub token_cache_read_known_count: i64,
+        pub token_output_sum: i64,
+        pub token_output_known_count: i64,
+        pub request_meter_sum: i64,
+        pub request_meter_known_count: i64,
+        pub image_input_count_sum: i64,
+        pub image_input_count_known_count: i64,
+        pub image_output_count_sum: i64,
+        pub image_output_count_known_count: i64,
+        pub reasoning_output_tokens_sum: i64,
+        pub reasoning_output_tokens_known_count: i64,
+        pub image_input_tokens_sum: i64,
+        pub image_input_tokens_known_count: i64,
+        pub image_output_tokens_sum: i64,
+        pub image_output_tokens_known_count: i64,
+        pub usage_fact_count: i64,
+        pub usage_complete_count: i64,
+        pub usage_partial_count: i64,
+        pub usage_non_final_count: i64,
+        pub token_usage_gap_count: i64,
         pub created_at: i64,
         pub updated_at: i64,
     }
@@ -80,10 +104,31 @@ pub struct MetricRequestWindowAggregate {
     pub ttft_count: i64,
     pub total_latency_sum_ms: i64,
     pub total_latency_count: i64,
-    pub input_tokens: i64,
-    pub output_tokens: i64,
-    pub reasoning_tokens: i64,
-    pub total_tokens: i64,
+    pub token_uncached_input_sum: i64,
+    pub token_uncached_input_known_count: i64,
+    pub token_cache_write_sum: i64,
+    pub token_cache_write_known_count: i64,
+    pub token_cache_read_sum: i64,
+    pub token_cache_read_known_count: i64,
+    pub token_output_sum: i64,
+    pub token_output_known_count: i64,
+    pub request_meter_sum: i64,
+    pub request_meter_known_count: i64,
+    pub image_input_count_sum: i64,
+    pub image_input_count_known_count: i64,
+    pub image_output_count_sum: i64,
+    pub image_output_count_known_count: i64,
+    pub reasoning_output_tokens_sum: i64,
+    pub reasoning_output_tokens_known_count: i64,
+    pub image_input_tokens_sum: i64,
+    pub image_input_tokens_known_count: i64,
+    pub image_output_tokens_sum: i64,
+    pub image_output_tokens_known_count: i64,
+    pub usage_fact_count: i64,
+    pub usage_complete_count: i64,
+    pub usage_partial_count: i64,
+    pub usage_non_final_count: i64,
+    pub token_usage_gap_count: i64,
     pub last_request_at: Option<i64>,
     pub last_success_at: Option<i64>,
     pub last_error_at: Option<i64>,
@@ -93,6 +138,276 @@ pub struct MetricRequestWindowAggregate {
 pub struct MetricHttpStatusCount {
     pub status_code: i32,
     pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricKnownUsageAggregate {
+    pub known_sum: i64,
+    pub known_count: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricUsageAggregate {
+    pub token_uncached_input: MetricKnownUsageAggregate,
+    pub token_cache_write: MetricKnownUsageAggregate,
+    pub token_cache_read: MetricKnownUsageAggregate,
+    pub token_output: MetricKnownUsageAggregate,
+    pub request_count: MetricKnownUsageAggregate,
+    pub image_input_count: MetricKnownUsageAggregate,
+    pub image_output_count: MetricKnownUsageAggregate,
+    pub reasoning_output_tokens: MetricKnownUsageAggregate,
+    pub image_input_tokens: MetricKnownUsageAggregate,
+    pub image_output_tokens: MetricKnownUsageAggregate,
+    pub usage_fact_count: i64,
+    pub usage_complete_count: i64,
+    pub usage_partial_count: i64,
+    pub usage_non_final_count: i64,
+    pub token_usage_gap_count: i64,
+    pub known_input_token_lower_bound: i64,
+    pub known_token_lower_bound: i64,
+}
+
+macro_rules! metric_usage_aggregate_from_row {
+    ($row:expr) => {{
+        let known_input_token_lower_bound = checked_usage_sum(
+            [
+                $row.token_uncached_input_sum,
+                $row.token_cache_write_sum,
+                $row.token_cache_read_sum,
+            ],
+            "known input token lower bound",
+        )?;
+        let known_token_lower_bound = checked_usage_sum(
+            [known_input_token_lower_bound, $row.token_output_sum],
+            "known token lower bound",
+        )?;
+        Ok(MetricUsageAggregate {
+            token_uncached_input: MetricKnownUsageAggregate {
+                known_sum: $row.token_uncached_input_sum,
+                known_count: $row.token_uncached_input_known_count,
+            },
+            token_cache_write: MetricKnownUsageAggregate {
+                known_sum: $row.token_cache_write_sum,
+                known_count: $row.token_cache_write_known_count,
+            },
+            token_cache_read: MetricKnownUsageAggregate {
+                known_sum: $row.token_cache_read_sum,
+                known_count: $row.token_cache_read_known_count,
+            },
+            token_output: MetricKnownUsageAggregate {
+                known_sum: $row.token_output_sum,
+                known_count: $row.token_output_known_count,
+            },
+            request_count: MetricKnownUsageAggregate {
+                known_sum: $row.request_meter_sum,
+                known_count: $row.request_meter_known_count,
+            },
+            image_input_count: MetricKnownUsageAggregate {
+                known_sum: $row.image_input_count_sum,
+                known_count: $row.image_input_count_known_count,
+            },
+            image_output_count: MetricKnownUsageAggregate {
+                known_sum: $row.image_output_count_sum,
+                known_count: $row.image_output_count_known_count,
+            },
+            reasoning_output_tokens: MetricKnownUsageAggregate {
+                known_sum: $row.reasoning_output_tokens_sum,
+                known_count: $row.reasoning_output_tokens_known_count,
+            },
+            image_input_tokens: MetricKnownUsageAggregate {
+                known_sum: $row.image_input_tokens_sum,
+                known_count: $row.image_input_tokens_known_count,
+            },
+            image_output_tokens: MetricKnownUsageAggregate {
+                known_sum: $row.image_output_tokens_sum,
+                known_count: $row.image_output_tokens_known_count,
+            },
+            usage_fact_count: $row.usage_fact_count,
+            usage_complete_count: $row.usage_complete_count,
+            usage_partial_count: $row.usage_partial_count,
+            usage_non_final_count: $row.usage_non_final_count,
+            token_usage_gap_count: $row.token_usage_gap_count,
+            known_input_token_lower_bound,
+            known_token_lower_bound,
+        })
+    }};
+}
+
+impl MetricRequestRollupMinute {
+    pub fn usage_aggregate(&self) -> DbResult<MetricUsageAggregate> {
+        metric_usage_aggregate_from_row!(self)
+    }
+}
+
+impl MetricRequestWindowAggregate {
+    pub fn usage_aggregate(&self) -> DbResult<MetricUsageAggregate> {
+        metric_usage_aggregate_from_row!(self)
+    }
+}
+
+impl MetricKnownUsageAggregate {
+    fn checked_add_assign(&mut self, other: &Self, field: &'static str) -> DbResult<()> {
+        self.known_sum = self.known_sum.checked_add(other.known_sum).ok_or_else(|| {
+            BaseError::DatabaseFatal(Some(format!("metrics {field} known sum overflow")))
+        })?;
+        self.known_count = self
+            .known_count
+            .checked_add(other.known_count)
+            .ok_or_else(|| {
+                BaseError::DatabaseFatal(Some(format!("metrics {field} known count overflow")))
+            })?;
+        Ok(())
+    }
+}
+
+impl MetricUsageAggregate {
+    pub fn from_usage_fact(usage_fact: Option<&UsageFact>) -> DbResult<Self> {
+        let known = |value: Option<UsageValue>| match value {
+            Some(UsageValue::Known { quantity, .. }) => MetricKnownUsageAggregate {
+                known_sum: quantity.get(),
+                known_count: 1,
+            },
+            Some(UsageValue::NotApplicable | UsageValue::Unavailable) | None => {
+                MetricKnownUsageAggregate::default()
+            }
+        };
+        let derived = usage_fact
+            .map(UsageFact::derived_totals)
+            .transpose()
+            .map_err(|error| {
+                BaseError::DatabaseFatal(Some(format!(
+                    "failed to derive UsageFact aggregate: {error}"
+                )))
+            })?;
+        Ok(Self {
+            token_uncached_input: known(
+                usage_fact.map(|fact| fact.meters().get(UsageMeter::TokenUncachedInput)),
+            ),
+            token_cache_write: known(
+                usage_fact.map(|fact| fact.meters().get(UsageMeter::TokenCacheWrite)),
+            ),
+            token_cache_read: known(
+                usage_fact.map(|fact| fact.meters().get(UsageMeter::TokenCacheRead)),
+            ),
+            token_output: known(usage_fact.map(|fact| fact.meters().get(UsageMeter::TokenOutput))),
+            request_count: known(
+                usage_fact.map(|fact| fact.meters().get(UsageMeter::RequestCount)),
+            ),
+            image_input_count: known(
+                usage_fact.map(|fact| fact.meters().get(UsageMeter::ImageInputCount)),
+            ),
+            image_output_count: known(
+                usage_fact.map(|fact| fact.meters().get(UsageMeter::ImageOutputCount)),
+            ),
+            reasoning_output_tokens: known(
+                usage_fact.map(|fact| fact.details().get(UsageDetail::ReasoningOutputTokens)),
+            ),
+            image_input_tokens: known(
+                usage_fact.map(|fact| fact.details().get(UsageDetail::ImageInputTokens)),
+            ),
+            image_output_tokens: known(
+                usage_fact.map(|fact| fact.details().get(UsageDetail::ImageOutputTokens)),
+            ),
+            usage_fact_count: i64::from(usage_fact.is_some()),
+            usage_complete_count: i64::from(matches!(
+                usage_fact.map(UsageFact::completeness),
+                Some(UsageCompleteness::Complete)
+            )),
+            usage_partial_count: i64::from(matches!(
+                usage_fact.map(UsageFact::completeness),
+                Some(UsageCompleteness::Partial)
+            )),
+            usage_non_final_count: i64::from(matches!(
+                usage_fact.map(UsageFact::finality),
+                Some(UsageFinality::NonFinal)
+            )),
+            token_usage_gap_count: i64::from(
+                derived
+                    .as_ref()
+                    .is_some_and(|totals| totals.token_usage_gap),
+            ),
+            known_input_token_lower_bound: derived
+                .as_ref()
+                .and_then(|totals| totals.total_input_tokens)
+                .map_or_else(
+                    || {
+                        checked_usage_sum(
+                            [
+                                known(
+                                    usage_fact.map(|fact| {
+                                        fact.meters().get(UsageMeter::TokenUncachedInput)
+                                    }),
+                                )
+                                .known_sum,
+                                known(
+                                    usage_fact
+                                        .map(|fact| fact.meters().get(UsageMeter::TokenCacheWrite)),
+                                )
+                                .known_sum,
+                                known(
+                                    usage_fact
+                                        .map(|fact| fact.meters().get(UsageMeter::TokenCacheRead)),
+                                )
+                                .known_sum,
+                            ],
+                            "known input token lower bound",
+                        )
+                    },
+                    Ok,
+                )?,
+            known_token_lower_bound: derived
+                .as_ref()
+                .map_or(0, |totals| totals.known_token_lower_bound),
+        })
+    }
+
+    pub fn checked_add_assign(&mut self, other: &Self) -> DbResult<()> {
+        self.token_uncached_input
+            .checked_add_assign(&other.token_uncached_input, "token.uncached_input")?;
+        self.token_cache_write
+            .checked_add_assign(&other.token_cache_write, "token.cache_write")?;
+        self.token_cache_read
+            .checked_add_assign(&other.token_cache_read, "token.cache_read")?;
+        self.token_output
+            .checked_add_assign(&other.token_output, "token.output")?;
+        self.request_count
+            .checked_add_assign(&other.request_count, "request.count")?;
+        self.image_input_count
+            .checked_add_assign(&other.image_input_count, "image.input_count")?;
+        self.image_output_count
+            .checked_add_assign(&other.image_output_count, "image.output_count")?;
+        self.reasoning_output_tokens
+            .checked_add_assign(&other.reasoning_output_tokens, "reasoning_output_tokens")?;
+        self.image_input_tokens
+            .checked_add_assign(&other.image_input_tokens, "image_input_tokens")?;
+        self.image_output_tokens
+            .checked_add_assign(&other.image_output_tokens, "image_output_tokens")?;
+        macro_rules! add_counter {
+            ($field:ident) => {
+                self.$field = self.$field.checked_add(other.$field).ok_or_else(|| {
+                    BaseError::DatabaseFatal(Some(format!(
+                        "metrics {} overflow",
+                        stringify!($field)
+                    )))
+                })?;
+            };
+        }
+        add_counter!(usage_fact_count);
+        add_counter!(usage_complete_count);
+        add_counter!(usage_partial_count);
+        add_counter!(usage_non_final_count);
+        add_counter!(token_usage_gap_count);
+        add_counter!(known_input_token_lower_bound);
+        add_counter!(known_token_lower_bound);
+        Ok(())
+    }
+}
+
+fn checked_usage_sum<const N: usize>(values: [i64; N], label: &'static str) -> DbResult<i64> {
+    values.into_iter().try_fold(0_i64, |sum, value| {
+        sum.checked_add(value)
+            .ok_or_else(|| BaseError::DatabaseFatal(Some(format!("metrics {label} overflow"))))
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,18 +480,104 @@ macro_rules! upsert_request_rollup_delta_async_in_tx {
                 metric_request_rollup_minute::dsl::total_latency_count
                     .eq(metric_request_rollup_minute::dsl::total_latency_count
                         + excluded(metric_request_rollup_minute::dsl::total_latency_count)),
-                metric_request_rollup_minute::dsl::input_tokens
-                    .eq(metric_request_rollup_minute::dsl::input_tokens
-                        + excluded(metric_request_rollup_minute::dsl::input_tokens)),
-                metric_request_rollup_minute::dsl::output_tokens
-                    .eq(metric_request_rollup_minute::dsl::output_tokens
-                        + excluded(metric_request_rollup_minute::dsl::output_tokens)),
-                metric_request_rollup_minute::dsl::reasoning_tokens
-                    .eq(metric_request_rollup_minute::dsl::reasoning_tokens
-                        + excluded(metric_request_rollup_minute::dsl::reasoning_tokens)),
-                metric_request_rollup_minute::dsl::total_tokens
-                    .eq(metric_request_rollup_minute::dsl::total_tokens
-                        + excluded(metric_request_rollup_minute::dsl::total_tokens)),
+                metric_request_rollup_minute::dsl::token_uncached_input_sum
+                    .eq(metric_request_rollup_minute::dsl::token_uncached_input_sum
+                        + excluded(metric_request_rollup_minute::dsl::token_uncached_input_sum)),
+                metric_request_rollup_minute::dsl::token_uncached_input_known_count.eq(
+                    metric_request_rollup_minute::dsl::token_uncached_input_known_count
+                        + excluded(
+                            metric_request_rollup_minute::dsl::token_uncached_input_known_count,
+                        ),
+                ),
+                metric_request_rollup_minute::dsl::token_cache_write_sum
+                    .eq(metric_request_rollup_minute::dsl::token_cache_write_sum
+                        + excluded(metric_request_rollup_minute::dsl::token_cache_write_sum)),
+                metric_request_rollup_minute::dsl::token_cache_write_known_count.eq(
+                    metric_request_rollup_minute::dsl::token_cache_write_known_count
+                        + excluded(
+                            metric_request_rollup_minute::dsl::token_cache_write_known_count,
+                        ),
+                ),
+                metric_request_rollup_minute::dsl::token_cache_read_sum
+                    .eq(metric_request_rollup_minute::dsl::token_cache_read_sum
+                        + excluded(metric_request_rollup_minute::dsl::token_cache_read_sum)),
+                metric_request_rollup_minute::dsl::token_cache_read_known_count.eq(
+                    metric_request_rollup_minute::dsl::token_cache_read_known_count
+                        + excluded(metric_request_rollup_minute::dsl::token_cache_read_known_count),
+                ),
+                metric_request_rollup_minute::dsl::token_output_sum
+                    .eq(metric_request_rollup_minute::dsl::token_output_sum
+                        + excluded(metric_request_rollup_minute::dsl::token_output_sum)),
+                metric_request_rollup_minute::dsl::token_output_known_count
+                    .eq(metric_request_rollup_minute::dsl::token_output_known_count
+                        + excluded(metric_request_rollup_minute::dsl::token_output_known_count)),
+                metric_request_rollup_minute::dsl::request_meter_sum
+                    .eq(metric_request_rollup_minute::dsl::request_meter_sum
+                        + excluded(metric_request_rollup_minute::dsl::request_meter_sum)),
+                metric_request_rollup_minute::dsl::request_meter_known_count
+                    .eq(metric_request_rollup_minute::dsl::request_meter_known_count
+                        + excluded(metric_request_rollup_minute::dsl::request_meter_known_count)),
+                metric_request_rollup_minute::dsl::image_input_count_sum
+                    .eq(metric_request_rollup_minute::dsl::image_input_count_sum
+                        + excluded(metric_request_rollup_minute::dsl::image_input_count_sum)),
+                metric_request_rollup_minute::dsl::image_input_count_known_count.eq(
+                    metric_request_rollup_minute::dsl::image_input_count_known_count
+                        + excluded(
+                            metric_request_rollup_minute::dsl::image_input_count_known_count,
+                        ),
+                ),
+                metric_request_rollup_minute::dsl::image_output_count_sum
+                    .eq(metric_request_rollup_minute::dsl::image_output_count_sum
+                        + excluded(metric_request_rollup_minute::dsl::image_output_count_sum)),
+                metric_request_rollup_minute::dsl::image_output_count_known_count.eq(
+                    metric_request_rollup_minute::dsl::image_output_count_known_count
+                        + excluded(
+                            metric_request_rollup_minute::dsl::image_output_count_known_count,
+                        ),
+                ),
+                metric_request_rollup_minute::dsl::reasoning_output_tokens_sum.eq(
+                    metric_request_rollup_minute::dsl::reasoning_output_tokens_sum
+                        + excluded(metric_request_rollup_minute::dsl::reasoning_output_tokens_sum),
+                ),
+                metric_request_rollup_minute::dsl::reasoning_output_tokens_known_count.eq(
+                    metric_request_rollup_minute::dsl::reasoning_output_tokens_known_count
+                        + excluded(
+                            metric_request_rollup_minute::dsl::reasoning_output_tokens_known_count,
+                        ),
+                ),
+                metric_request_rollup_minute::dsl::image_input_tokens_sum
+                    .eq(metric_request_rollup_minute::dsl::image_input_tokens_sum
+                        + excluded(metric_request_rollup_minute::dsl::image_input_tokens_sum)),
+                metric_request_rollup_minute::dsl::image_input_tokens_known_count.eq(
+                    metric_request_rollup_minute::dsl::image_input_tokens_known_count
+                        + excluded(
+                            metric_request_rollup_minute::dsl::image_input_tokens_known_count,
+                        ),
+                ),
+                metric_request_rollup_minute::dsl::image_output_tokens_sum
+                    .eq(metric_request_rollup_minute::dsl::image_output_tokens_sum
+                        + excluded(metric_request_rollup_minute::dsl::image_output_tokens_sum)),
+                metric_request_rollup_minute::dsl::image_output_tokens_known_count.eq(
+                    metric_request_rollup_minute::dsl::image_output_tokens_known_count
+                        + excluded(
+                            metric_request_rollup_minute::dsl::image_output_tokens_known_count,
+                        ),
+                ),
+                metric_request_rollup_minute::dsl::usage_fact_count
+                    .eq(metric_request_rollup_minute::dsl::usage_fact_count
+                        + excluded(metric_request_rollup_minute::dsl::usage_fact_count)),
+                metric_request_rollup_minute::dsl::usage_complete_count
+                    .eq(metric_request_rollup_minute::dsl::usage_complete_count
+                        + excluded(metric_request_rollup_minute::dsl::usage_complete_count)),
+                metric_request_rollup_minute::dsl::usage_partial_count
+                    .eq(metric_request_rollup_minute::dsl::usage_partial_count
+                        + excluded(metric_request_rollup_minute::dsl::usage_partial_count)),
+                metric_request_rollup_minute::dsl::usage_non_final_count
+                    .eq(metric_request_rollup_minute::dsl::usage_non_final_count
+                        + excluded(metric_request_rollup_minute::dsl::usage_non_final_count)),
+                metric_request_rollup_minute::dsl::token_usage_gap_count
+                    .eq(metric_request_rollup_minute::dsl::token_usage_gap_count
+                        + excluded(metric_request_rollup_minute::dsl::token_usage_gap_count)),
                 metric_request_rollup_minute::dsl::updated_at
                     .eq(excluded(metric_request_rollup_minute::dsl::updated_at)),
             ));
@@ -820,10 +1221,31 @@ fn aggregate_request_rows(
         entry.ttft_count += row.ttft_count;
         entry.total_latency_sum_ms += row.total_latency_sum_ms;
         entry.total_latency_count += row.total_latency_count;
-        entry.input_tokens += row.input_tokens;
-        entry.output_tokens += row.output_tokens;
-        entry.reasoning_tokens += row.reasoning_tokens;
-        entry.total_tokens += row.total_tokens;
+        entry.token_uncached_input_sum += row.token_uncached_input_sum;
+        entry.token_uncached_input_known_count += row.token_uncached_input_known_count;
+        entry.token_cache_write_sum += row.token_cache_write_sum;
+        entry.token_cache_write_known_count += row.token_cache_write_known_count;
+        entry.token_cache_read_sum += row.token_cache_read_sum;
+        entry.token_cache_read_known_count += row.token_cache_read_known_count;
+        entry.token_output_sum += row.token_output_sum;
+        entry.token_output_known_count += row.token_output_known_count;
+        entry.request_meter_sum += row.request_meter_sum;
+        entry.request_meter_known_count += row.request_meter_known_count;
+        entry.image_input_count_sum += row.image_input_count_sum;
+        entry.image_input_count_known_count += row.image_input_count_known_count;
+        entry.image_output_count_sum += row.image_output_count_sum;
+        entry.image_output_count_known_count += row.image_output_count_known_count;
+        entry.reasoning_output_tokens_sum += row.reasoning_output_tokens_sum;
+        entry.reasoning_output_tokens_known_count += row.reasoning_output_tokens_known_count;
+        entry.image_input_tokens_sum += row.image_input_tokens_sum;
+        entry.image_input_tokens_known_count += row.image_input_tokens_known_count;
+        entry.image_output_tokens_sum += row.image_output_tokens_sum;
+        entry.image_output_tokens_known_count += row.image_output_tokens_known_count;
+        entry.usage_fact_count += row.usage_fact_count;
+        entry.usage_complete_count += row.usage_complete_count;
+        entry.usage_partial_count += row.usage_partial_count;
+        entry.usage_non_final_count += row.usage_non_final_count;
+        entry.token_usage_gap_count += row.token_usage_gap_count;
         if row.request_count > 0 {
             update_latest_ms(&mut entry.last_request_at, row.bucket_start_ms);
         }
@@ -846,6 +1268,50 @@ fn update_latest_ms(target: &mut Option<i64>, candidate: i64) {
 mod tests {
     use super::*;
     use crate::database::TestDatabase;
+    use crate::usage::{
+        UsageEvidenceSource, UsageFinality, UsageObservation, UsageProducerProfile,
+    };
+
+    #[test]
+    fn partial_usage_aggregate_preserves_known_zero_and_gap_evidence() {
+        let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
+        observation
+            .observe_meter(
+                UsageMeter::TokenUncachedInput,
+                7,
+                UsageEvidenceSource::ProviderReported,
+            )
+            .expect("known input should be valid");
+        observation
+            .observe_meter(
+                UsageMeter::TokenOutput,
+                0,
+                UsageEvidenceSource::ProviderReported,
+            )
+            .expect("known zero output should be valid");
+        let fact = UsageFact::freeze(observation, UsageFinality::NonFinal)
+            .expect("partial usage should freeze")
+            .fact;
+
+        let aggregate = MetricUsageAggregate::from_usage_fact(Some(&fact))
+            .expect("partial usage should aggregate");
+        assert_eq!(aggregate.token_uncached_input.known_sum, 7);
+        assert_eq!(aggregate.token_uncached_input.known_count, 1);
+        assert_eq!(aggregate.token_output.known_sum, 0);
+        assert_eq!(aggregate.token_output.known_count, 1);
+        assert_eq!(aggregate.token_cache_read.known_count, 0);
+        assert_eq!(aggregate.usage_fact_count, 1);
+        assert_eq!(aggregate.usage_partial_count, 1);
+        assert_eq!(aggregate.usage_non_final_count, 1);
+        assert_eq!(aggregate.token_usage_gap_count, 1);
+        assert_eq!(aggregate.known_input_token_lower_bound, 7);
+        assert_eq!(aggregate.known_token_lower_bound, 7);
+
+        assert_eq!(
+            MetricUsageAggregate::from_usage_fact(None).expect("missing usage should aggregate"),
+            MetricUsageAggregate::default(),
+        );
+    }
 
     async fn insert_marker_parents(database: &TestDatabase, ids: &[i64]) {
         for id in ids {
@@ -856,14 +1322,14 @@ mod tests {
                         record_id, request_id,
                         api_key_id, api_key_name, api_key_prefix, api_key_last4,
                         operation, downstream_protocol, stream_mode, downstream_method,
-                        actual_response_mode, downstream_http_status,
+                        upstream_outcome, actual_response_mode, downstream_http_status,
                         status, terminal_stage, visibility,
                         received_at, completed_at, total_duration_ms
                      ) VALUES (
                         {id}, '{request_id}',
                         1, 'metrics key', 'cyde', 'last',
                         'MODELS_LIST', 'OPENAI', 'NON_STREAMING', 'GET',
-                        'NON_STREAMING', 200,
+                        'NOT_DISPATCHED', 'NON_STREAMING', 200,
                         'SUCCESS', 'downstream_send', 'headers_committed',
                         1000, 1001, 1
                      );"
@@ -882,7 +1348,7 @@ mod tests {
             bucket_start_ms,
             scope_type: scope_type.to_string(),
             scope_id: scope_id.to_string(),
-            scope_label: Some(format!("{scope_type}:{scope_id}")),
+            scope_label: (scope_type != "global").then(|| format!("{scope_type}:{scope_id}")),
             request_count: 1,
             success_count: 1,
             error_count: 0,
@@ -893,10 +1359,31 @@ mod tests {
             ttft_count: 1,
             total_latency_sum_ms: 250,
             total_latency_count: 1,
-            input_tokens: 10,
-            output_tokens: 20,
-            reasoning_tokens: 3,
-            total_tokens: 33,
+            token_uncached_input_sum: 10,
+            token_uncached_input_known_count: 1,
+            token_cache_write_sum: 0,
+            token_cache_write_known_count: 1,
+            token_cache_read_sum: 0,
+            token_cache_read_known_count: 1,
+            token_output_sum: 20,
+            token_output_known_count: 1,
+            request_meter_sum: 1,
+            request_meter_known_count: 1,
+            image_input_count_sum: 0,
+            image_input_count_known_count: 1,
+            image_output_count_sum: 0,
+            image_output_count_known_count: 0,
+            reasoning_output_tokens_sum: 3,
+            reasoning_output_tokens_known_count: 1,
+            image_input_tokens_sum: 0,
+            image_input_tokens_known_count: 0,
+            image_output_tokens_sum: 0,
+            image_output_tokens_known_count: 0,
+            usage_fact_count: 1,
+            usage_complete_count: 1,
+            usage_partial_count: 0,
+            usage_non_final_count: 0,
+            token_usage_gap_count: 0,
             created_at: 1,
             updated_at: 1,
         }
@@ -939,7 +1426,7 @@ mod tests {
         insert_marker_parents(&context, &[1, 2]).await;
         let mut second = request_delta(60_000, "provider", "7");
         second.success_count = 0;
-        second.error_count = 1;
+        second.error_count = 0;
         second.cancelled_count = 1;
         second.updated_at = 2;
 
@@ -969,13 +1456,15 @@ mod tests {
         assert_eq!(aggregates.len(), 1);
         assert_eq!(aggregates[0].request_count, 2);
         assert_eq!(aggregates[0].success_count, 1);
-        assert_eq!(aggregates[0].error_count, 1);
+        assert_eq!(aggregates[0].error_count, 0);
         assert_eq!(aggregates[0].cancelled_count, 1);
         assert_eq!(aggregates[0].time_to_first_response_body_sum_ms, 200);
         assert_eq!(aggregates[0].ttft_sum_ms, 160);
         assert_eq!(aggregates[0].ttft_count, 2);
         assert_eq!(aggregates[0].total_latency_count, 2);
-        assert_eq!(aggregates[0].total_tokens, 66);
+        assert_eq!(aggregates[0].token_uncached_input_sum, 20);
+        assert_eq!(aggregates[0].token_output_sum, 40);
+        assert_eq!(aggregates[0].usage_fact_count, 2);
     }
 
     #[tokio::test]

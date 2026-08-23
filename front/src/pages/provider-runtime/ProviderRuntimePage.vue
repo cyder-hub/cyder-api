@@ -274,6 +274,17 @@ function formatCount(value: number | null | undefined) {
   return formatNumberValue(value, undefined, locale.value);
 }
 
+function formatKnownTokenLowerBound(item: ProviderRuntimeItem) {
+  const knownCount =
+    item.usage.token_uncached_input.known_count +
+    item.usage.token_cache_write.known_count +
+    item.usage.token_cache_read.known_count +
+    item.usage.token_output.known_count;
+  return knownCount > 0
+    ? formatCount(item.usage.known_token_lower_bound)
+    : $t("common.notAvailable");
+}
+
 function formatDateTime(value: number | null | undefined) {
   return formatTimestamp(value, locale.value) || "-";
 }
@@ -321,6 +332,14 @@ function buildPrimaryMetrics(item: ProviderRuntimeItem) {
     {
       label: $t("providerRuntimePage.metrics.errors"),
       value: formatCount(item.error_count),
+    },
+    {
+      label: $t("providerRuntimePage.metrics.knownTokenLowerBound"),
+      value: formatKnownTokenLowerBound(item),
+    },
+    {
+      label: $t("providerRuntimePage.metrics.usageGaps"),
+      value: formatCount(item.usage.token_usage_gap_count),
     },
     {
       label: $t("providerRuntimePage.metrics.proxy"),

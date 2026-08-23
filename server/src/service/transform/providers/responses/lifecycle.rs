@@ -187,17 +187,7 @@ pub(super) fn build_formal_responses_response(
 ) -> ResponsesResponse {
     let stream_id = state.get_or_generate_stream_id();
     let stream_model = state.get_or_default_stream_model();
-    let usage = state.usage_cache_clone().map(|usage| Usage {
-        input_tokens: usage.input_tokens as u32,
-        output_tokens: usage.output_tokens as u32,
-        total_tokens: usage.total_tokens as u32,
-        input_tokens_details: InputTokensDetails {
-            cached_tokens: usage.cached_tokens as u32,
-        },
-        output_tokens_details: OutputTokensDetails {
-            reasoning_tokens: usage.reasoning_tokens as u32,
-        },
-    });
+    let usage = state.unified_usage_cache_clone().map(Usage::from);
 
     let mut metadata = json!({});
     if let Some(finish_reason) = state.finish_reason_cache_clone() {

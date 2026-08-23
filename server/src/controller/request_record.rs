@@ -42,17 +42,21 @@ use crate::{
             ArtifactStorageFormatV1,
         },
         request_evidence::{
-            DiagnosticDetailV2, DiagnosticEventKindV2, DiagnosticScopeV2, MAX_DIAGNOSTIC_EVENTS_V2,
-            RequestRecordId, TransformSegmentV2,
+            DiagnosticDetailV3, DiagnosticEventKindV3, DiagnosticScopeV3, MAX_DIAGNOSTIC_EVENTS_V3,
+            RequestRecordId, TransformSegmentV3,
         },
         transform::protocols_share_wire_format,
+    },
+    usage::{
+        UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFact,
+        UsageFinality, UsageMeter, UsageValue,
     },
     utils::HttpResult,
 };
 
 use super::error::BaseError;
 
-pub(crate) const DIAGNOSTICS_API_SCHEMA_VERSION_V2: u16 = 2;
+pub(crate) const DIAGNOSTICS_API_SCHEMA_VERSION_V3: u16 = 3;
 
 const X_CONTENT_TYPE_OPTIONS: &str = "x-content-type-options";
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -413,8 +417,8 @@ struct RequestRecordQueryParams {
     received_at_to: Option<i64>,
     total_duration_ms_min: Option<i64>,
     total_duration_ms_max: Option<i64>,
-    total_tokens_min: Option<i64>,
-    total_tokens_max: Option<i64>,
+    known_token_lower_bound_min: Option<i64>,
+    known_token_lower_bound_max: Option<i64>,
     cursor: Option<String>,
     limit: Option<i64>,
 }
@@ -452,8 +456,8 @@ impl TryFrom<RequestRecordQueryParams> for RequestRecordListQuery {
                 received_at_to: value.received_at_to,
                 total_duration_ms_min: value.total_duration_ms_min,
                 total_duration_ms_max: value.total_duration_ms_max,
-                total_tokens_min: value.total_tokens_min,
-                total_tokens_max: value.total_tokens_max,
+                known_token_lower_bound_min: value.known_token_lower_bound_min,
+                known_token_lower_bound_max: value.known_token_lower_bound_max,
             },
             cursor: value.cursor,
             limit: value.limit,
@@ -584,8 +588,14 @@ struct RequestRecordListTimingResponse {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct UsageHeadlineResponse {
-    total_tokens: i64,
+struct RequestRecordListUsageResponse {
+    fact_present: bool,
+    billability: Option<UsageBillability>,
+    completeness: Option<UsageCompleteness>,
+    finality: Option<UsageFinality>,
+    observed_total_tokens: Option<i64>,
+    known_token_lower_bound: Option<i64>,
+    token_usage_gap: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -595,7 +605,7 @@ struct RequestRecordListItemResponse {
     target: Option<TargetSnapshotSummaryResponse>,
     outcome: RequestRecordListOutcomeResponse,
     timing: RequestRecordListTimingResponse,
-    usage_summary: Option<UsageHeadlineResponse>,
+    usage: RequestRecordListUsageResponse,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -673,17 +683,46 @@ struct RequestRecordTimingResponse {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct UsageSummaryResponse {
-    total_input_tokens: i64,
-    total_output_tokens: i64,
-    input_text_tokens: i64,
-    output_text_tokens: i64,
-    input_image_tokens: i64,
-    output_image_tokens: i64,
-    cache_read_tokens: i64,
-    cache_write_tokens: i64,
-    reasoning_tokens: i64,
-    total_tokens: i64,
+struct UsageEvidenceResponse {
+    quantity: Option<i64>,
+    source: UsageEvidenceSource,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct UsageMetersResponse {
+    token_uncached_input: Option<UsageEvidenceResponse>,
+    token_cache_write: Option<UsageEvidenceResponse>,
+    token_cache_read: Option<UsageEvidenceResponse>,
+    token_output: Option<UsageEvidenceResponse>,
+    request_count: UsageEvidenceResponse,
+    image_input_count: Option<UsageEvidenceResponse>,
+    image_output_count: Option<UsageEvidenceResponse>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct UsageDetailsResponse {
+    reasoning_output_tokens: Option<UsageEvidenceResponse>,
+    image_input_tokens: Option<UsageEvidenceResponse>,
+    image_output_tokens: Option<UsageEvidenceResponse>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct UsageDerivedResponse {
+    total_input_tokens: Option<i64>,
+    total_tokens: Option<i64>,
+    known_token_lower_bound: i64,
+    token_usage_gap: bool,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct UsageFactResponse {
+    schema_version: u16,
+    billability: UsageBillability,
+    completeness: UsageCompleteness,
+    finality: UsageFinality,
+    meters: UsageMetersResponse,
+    details: UsageDetailsResponse,
+    derived: UsageDerivedResponse,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -694,7 +733,7 @@ struct RequestRecordDetailResponse {
     upstream: Option<RequestRecordUpstreamResponse>,
     outcome: RequestRecordOutcomeResponse,
     timing: RequestRecordTimingResponse,
-    usage_summary: Option<UsageSummaryResponse>,
+    usage_fact: Option<UsageFactResponse>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -718,13 +757,13 @@ enum TransformSegmentStatusResponse {
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestTransformSegmentContextResponse {
-    segment: TransformSegmentV2,
+    segment: TransformSegmentV3,
     status: TransformSegmentStatusResponse,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct ResponseTransformSegmentContextResponse {
-    segment: Option<TransformSegmentV2>,
+    segment: Option<TransformSegmentV3>,
     status: TransformSegmentStatusResponse,
 }
 
@@ -757,19 +796,19 @@ impl TransformEventPresence {
         let mut stream_has_summary = false;
         for event in events {
             let (segment, is_summary, is_issue) = match &event.detail {
-                DiagnosticDetailV2::TransformSegmentSummarized(detail) => {
+                DiagnosticDetailV3::TransformSegmentSummarized(detail) => {
                     (detail.segment, true, false)
                 }
-                DiagnosticDetailV2::TransformIssueGrouped(detail) => (detail.segment, false, true),
+                DiagnosticDetailV3::TransformIssueGrouped(detail) => (detail.segment, false, true),
                 _ => continue,
             };
             let (evidence, has_summary) = match segment {
-                TransformSegmentV2::Request => (&mut presence.request, &mut request_has_summary),
-                TransformSegmentV2::NonStreamResponse => (
+                TransformSegmentV3::Request => (&mut presence.request, &mut request_has_summary),
+                TransformSegmentV3::NonStreamResponse => (
                     &mut presence.non_stream_response,
                     &mut non_stream_has_summary,
                 ),
-                TransformSegmentV2::StreamResponse => {
+                TransformSegmentV3::StreamResponse => {
                     (&mut presence.stream_response, &mut stream_has_summary)
                 }
             };
@@ -799,7 +838,7 @@ impl TransformContextResponse {
             downstream_protocol: record.downstream_protocol,
             upstream_protocol: record.upstream_protocol,
             request_segment: RequestTransformSegmentContextResponse {
-                segment: TransformSegmentV2::Request,
+                segment: TransformSegmentV3::Request,
                 status: request_status,
             },
             response_segment,
@@ -817,7 +856,7 @@ fn response_transform_context(
                 return Err(inconsistent_diagnostics());
             }
             (
-                Some(TransformSegmentV2::NonStreamResponse),
+                Some(TransformSegmentV3::NonStreamResponse),
                 presence.non_stream_response,
             )
         }
@@ -826,7 +865,7 @@ fn response_transform_context(
                 return Err(inconsistent_diagnostics());
             }
             (
-                Some(TransformSegmentV2::StreamResponse),
+                Some(TransformSegmentV3::StreamResponse),
                 presence.stream_response,
             )
         }
@@ -841,11 +880,11 @@ fn response_transform_context(
                 });
             }
             (true, false) => (
-                Some(TransformSegmentV2::NonStreamResponse),
+                Some(TransformSegmentV3::NonStreamResponse),
                 presence.non_stream_response,
             ),
             (false, true) => (
-                Some(TransformSegmentV2::StreamResponse),
+                Some(TransformSegmentV3::StreamResponse),
                 presence.stream_response,
             ),
             (true, true) => return Err(inconsistent_diagnostics()),
@@ -926,9 +965,9 @@ fn inconsistent_diagnostics() -> BaseError {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestDiagnosticEventResponse {
     sequence: u16,
-    scope: DiagnosticScopeV2,
+    scope: DiagnosticScopeV3,
     stage: ExecutionStage,
-    kind: DiagnosticEventKindV2,
+    kind: DiagnosticEventKindV3,
     event_schema_version: u16,
     occurred_after_ms: i64,
     summary: String,
@@ -938,10 +977,16 @@ struct RequestDiagnosticEventResponse {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct RequestDiagnosticDetailResponse(DiagnosticDetailV2);
+struct RequestDiagnosticDetailResponse(DiagnosticDetailV3);
 
 #[derive(Serialize)]
 struct EmptyDiagnosticDetailResponse {}
+
+#[derive(Serialize)]
+struct UsageObservationDegradedDetailResponse {
+    reason: crate::usage::UsageIssueReason,
+    affected_fields: Vec<&'static str>,
+}
 
 #[derive(Serialize)]
 struct PatchEvaluatedDetailResponse<'a> {
@@ -1008,18 +1053,18 @@ impl Serialize for RequestDiagnosticDetailResponse {
         S: Serializer,
     {
         match &self.0 {
-            DiagnosticDetailV2::SourceSelected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::SourceSelectionFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::AclAllowed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::AclDenied(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::GovernanceAdmitted => {
+            DiagnosticDetailV3::SourceSelected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::SourceSelectionFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::AclAllowed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::AclDenied(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::GovernanceAdmitted => {
                 EmptyDiagnosticDetailResponse {}.serialize(serializer)
             }
-            DiagnosticDetailV2::GovernanceRejected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::GovernanceFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::ProviderKeySelected(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::ProviderKeySelectionFailed(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::PatchEvaluated(detail) => PatchEvaluatedDetailResponse {
+            DiagnosticDetailV3::GovernanceRejected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::GovernanceFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::ProviderKeySelected(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::ProviderKeySelectionFailed(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::PatchEvaluated(detail) => PatchEvaluatedDetailResponse {
                 source_id: detail.source_id,
                 model_id: detail.model_id,
                 suffix: detail.suffix.as_ref().map(|suffix| suffix.value()),
@@ -1033,8 +1078,8 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 failure: detail.failure,
             }
             .serialize(serializer),
-            DiagnosticDetailV2::PatchLayer(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::PatchRuleApplied(detail) => PatchRuleAppliedDetailResponse {
+            DiagnosticDetailV3::PatchLayer(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::PatchRuleApplied(detail) => PatchRuleAppliedDetailResponse {
                 variant_id: detail.variant_id,
                 rule_id: detail.rule_id,
                 origin: detail.origin,
@@ -1046,7 +1091,7 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 application_order: detail.application_order,
             }
             .serialize(serializer),
-            DiagnosticDetailV2::PatchRuleOverridden(detail) => PatchRuleOverriddenDetailResponse {
+            DiagnosticDetailV3::PatchRuleOverridden(detail) => PatchRuleOverriddenDetailResponse {
                 variant_id: detail.variant_id,
                 rule_id: detail.rule_id,
                 origin: detail.origin,
@@ -1058,7 +1103,7 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 effective_rule_id: detail.effective_rule_id,
             }
             .serialize(serializer),
-            DiagnosticDetailV2::PatchConflict(detail) => PatchConflictDetailResponse {
+            DiagnosticDetailV3::PatchConflict(detail) => PatchConflictDetailResponse {
                 lower_variant_id: detail.lower_variant_id,
                 lower_rule_id: detail.lower_rule_id,
                 lower_origin: detail.lower_origin,
@@ -1075,9 +1120,20 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 target_relation: detail.target_relation,
             }
             .serialize(serializer),
-            DiagnosticDetailV2::TransformSegmentSummarized(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::TransformIssueGrouped(detail) => detail.serialize(serializer),
-            DiagnosticDetailV2::CollectionTruncated(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::TransformSegmentSummarized(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::TransformIssueGrouped(detail) => detail.serialize(serializer),
+            DiagnosticDetailV3::UsageObservationDegraded(detail) => {
+                UsageObservationDegradedDetailResponse {
+                    reason: detail.reason,
+                    affected_fields: detail
+                        .affected_fields
+                        .fields()
+                        .map(|field| field.as_str())
+                        .collect(),
+                }
+                .serialize(serializer)
+            }
+            DiagnosticDetailV3::CollectionTruncated(detail) => detail.serialize(serializer),
         }
     }
 }
@@ -1086,7 +1142,7 @@ impl TryFrom<RequestDiagnosticTimeline> for RequestDiagnosticTimelineResponse {
     type Error = BaseError;
 
     fn try_from(timeline: RequestDiagnosticTimeline) -> Result<Self, Self::Error> {
-        if timeline.events.len() > MAX_DIAGNOSTIC_EVENTS_V2 {
+        if timeline.events.len() > MAX_DIAGNOSTIC_EVENTS_V3 {
             return Err(BaseError::InternalServerError(Some(
                 "Request diagnostics exceed the public event limit".to_string(),
             )));
@@ -1099,7 +1155,7 @@ impl TryFrom<RequestDiagnosticTimeline> for RequestDiagnosticTimelineResponse {
         let transform_context =
             TransformContextResponse::try_new(&timeline.record_context, &timeline.events)?;
         Ok(Self {
-            diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V2,
+            diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V3,
             request_id: timeline.request_id,
             event_count,
             has_truncation: timeline.has_truncation,
@@ -1127,10 +1183,112 @@ impl From<ReconstructedRequestDiagnosticEvent> for RequestDiagnosticEventRespons
     }
 }
 
-impl TryFrom<RequestRecordListRow> for RequestRecordListItemResponse {
+fn usage_evidence_response(value: UsageValue) -> Option<UsageEvidenceResponse> {
+    match value {
+        UsageValue::NotApplicable => None,
+        UsageValue::Unavailable => Some(UsageEvidenceResponse {
+            quantity: None,
+            source: UsageEvidenceSource::Unavailable,
+        }),
+        UsageValue::Known { quantity, source } => Some(UsageEvidenceResponse {
+            quantity: Some(quantity.get()),
+            source,
+        }),
+    }
+}
+
+fn usage_fact_response(fact: &UsageFact) -> Result<UsageFactResponse, BaseError> {
+    let derived = fact.derived_totals().map_err(|error| {
+        BaseError::InternalServerError(Some(format!(
+            "persisted UsageFact derived totals are invalid: {error}"
+        )))
+    })?;
+    let request_count = usage_evidence_response(fact.meters().get(UsageMeter::RequestCount))
+        .ok_or_else(|| {
+            BaseError::InternalServerError(Some(
+                "persisted UsageFact request.count is not applicable".to_string(),
+            ))
+        })?;
+    Ok(UsageFactResponse {
+        schema_version: fact.schema_version(),
+        billability: fact.billability(),
+        completeness: fact.completeness(),
+        finality: fact.finality(),
+        meters: UsageMetersResponse {
+            token_uncached_input: usage_evidence_response(
+                fact.meters().get(UsageMeter::TokenUncachedInput),
+            ),
+            token_cache_write: usage_evidence_response(
+                fact.meters().get(UsageMeter::TokenCacheWrite),
+            ),
+            token_cache_read: usage_evidence_response(
+                fact.meters().get(UsageMeter::TokenCacheRead),
+            ),
+            token_output: usage_evidence_response(fact.meters().get(UsageMeter::TokenOutput)),
+            request_count,
+            image_input_count: usage_evidence_response(
+                fact.meters().get(UsageMeter::ImageInputCount),
+            ),
+            image_output_count: usage_evidence_response(
+                fact.meters().get(UsageMeter::ImageOutputCount),
+            ),
+        },
+        details: UsageDetailsResponse {
+            reasoning_output_tokens: usage_evidence_response(
+                fact.details().get(UsageDetail::ReasoningOutputTokens),
+            ),
+            image_input_tokens: usage_evidence_response(
+                fact.details().get(UsageDetail::ImageInputTokens),
+            ),
+            image_output_tokens: usage_evidence_response(
+                fact.details().get(UsageDetail::ImageOutputTokens),
+            ),
+        },
+        derived: UsageDerivedResponse {
+            total_input_tokens: derived.total_input_tokens,
+            total_tokens: derived.total_tokens,
+            known_token_lower_bound: derived.known_token_lower_bound,
+            token_usage_gap: derived.token_usage_gap,
+        },
+    })
+}
+
+fn list_usage_response(
+    usage_fact: Option<&UsageFact>,
+) -> Result<RequestRecordListUsageResponse, BaseError> {
+    let Some(fact) = usage_fact else {
+        return Ok(RequestRecordListUsageResponse {
+            fact_present: false,
+            billability: None,
+            completeness: None,
+            finality: None,
+            observed_total_tokens: None,
+            known_token_lower_bound: None,
+            token_usage_gap: false,
+        });
+    };
+    let derived = fact.derived_totals().map_err(|error| {
+        BaseError::InternalServerError(Some(format!(
+            "persisted UsageFact list summary is invalid: {error}"
+        )))
+    })?;
+    Ok(RequestRecordListUsageResponse {
+        fact_present: true,
+        billability: Some(fact.billability()),
+        completeness: Some(fact.completeness()),
+        finality: Some(fact.finality()),
+        observed_total_tokens: derived.total_tokens,
+        known_token_lower_bound: Some(derived.known_token_lower_bound),
+        token_usage_gap: derived.token_usage_gap,
+    })
+}
+
+impl TryFrom<(RequestRecordListRow, Option<UsageFact>)> for RequestRecordListItemResponse {
     type Error = BaseError;
 
-    fn try_from(row: RequestRecordListRow) -> Result<Self, Self::Error> {
+    fn try_from(
+        (row, usage_fact): (RequestRecordListRow, Option<UsageFact>),
+    ) -> Result<Self, Self::Error> {
         Ok(Self {
             identity: RequestRecordListIdentityResponse {
                 request_id: row.request_id,
@@ -1185,18 +1343,17 @@ impl TryFrom<RequestRecordListRow> for RequestRecordListItemResponse {
                 completed_at: row.completed_at,
                 total_duration_ms: row.total_duration_ms,
             },
-            usage_summary: row
-                .total_tokens
-                .map(|total_tokens| UsageHeadlineResponse { total_tokens }),
+            usage: list_usage_response(usage_fact.as_ref())?,
         })
     }
 }
 
-impl TryFrom<RequestRecordRow> for RequestRecordDetailResponse {
+impl TryFrom<(RequestRecordRow, Option<UsageFact>)> for RequestRecordDetailResponse {
     type Error = BaseError;
 
-    fn try_from(row: RequestRecordRow) -> Result<Self, Self::Error> {
-        let usage_summary = optional_usage_summary(&row)?;
+    fn try_from(
+        (row, usage_fact): (RequestRecordRow, Option<UsageFact>),
+    ) -> Result<Self, Self::Error> {
         let target = target_response(
             row.provider_id,
             row.provider_key,
@@ -1319,7 +1476,7 @@ impl TryFrom<RequestRecordRow> for RequestRecordDetailResponse {
                 first_token_after_ms: row.first_token_after_ms,
                 max_upstream_response_idle_ms: row.max_upstream_response_idle_ms,
             },
-            usage_summary,
+            usage_fact: usage_fact.as_ref().map(usage_fact_response).transpose()?,
         })
     }
 }
@@ -1514,49 +1671,6 @@ fn optional_error(
     }
 }
 
-fn optional_usage_summary(
-    row: &RequestRecordRow,
-) -> Result<Option<UsageSummaryResponse>, BaseError> {
-    match (
-        row.total_input_tokens,
-        row.total_output_tokens,
-        row.input_text_tokens,
-        row.output_text_tokens,
-        row.input_image_tokens,
-        row.output_image_tokens,
-        row.cache_read_tokens,
-        row.cache_write_tokens,
-        row.reasoning_tokens,
-        row.total_tokens,
-    ) {
-        (None, None, None, None, None, None, None, None, None, None) => Ok(None),
-        (
-            Some(total_input_tokens),
-            Some(total_output_tokens),
-            Some(input_text_tokens),
-            Some(output_text_tokens),
-            Some(input_image_tokens),
-            Some(output_image_tokens),
-            Some(cache_read_tokens),
-            Some(cache_write_tokens),
-            Some(reasoning_tokens),
-            Some(total_tokens),
-        ) => Ok(Some(UsageSummaryResponse {
-            total_input_tokens,
-            total_output_tokens,
-            input_text_tokens,
-            output_text_tokens,
-            input_image_tokens,
-            output_image_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-            total_tokens,
-        })),
-        _ => Err(inconsistent_record("usage summary")),
-    }
-}
-
 fn inconsistent_record(group: &'static str) -> BaseError {
     BaseError::InternalServerError(Some(format!(
         "RequestRecord contains an incomplete {group}"
@@ -1714,10 +1828,14 @@ async fn list_request_records(
     Query(params): Query<RequestRecordQueryParams>,
 ) -> Result<HttpResult<RequestRecordListResponse>, BaseError> {
     let page = RequestRecordRepository::list(&app_state.database, params.try_into()?).await?;
+    let mut usage_facts = page.usage_facts;
     let items = page
         .items
         .into_iter()
-        .map(RequestRecordListItemResponse::try_from)
+        .map(|row| {
+            let usage_fact = usage_facts.remove(&row.record_id());
+            RequestRecordListItemResponse::try_from((row, usage_fact))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(HttpResult::new(RequestRecordListResponse {
         items,
@@ -1731,8 +1849,11 @@ async fn get_request_record(
 ) -> Result<HttpResult<RequestRecordDetailResponse>, BaseError> {
     let request_id = RequestRecordId::parse(&request_id)
         .map_err(|error| BaseError::ParamInvalid(Some(error.to_string())))?;
-    let row = RequestRecordRepository::get_by_request_id(&app_state.database, request_id.as_str())
-        .await?;
+    let row = RequestRecordRepository::get_with_usage_fact_by_request_id(
+        &app_state.database,
+        request_id.as_str(),
+    )
+    .await?;
     Ok(HttpResult::new(row.try_into()?))
 }
 
@@ -1798,7 +1919,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::{
-        DIAGNOSTICS_API_SCHEMA_VERSION_V2, RequestArtifactApiError,
+        DIAGNOSTICS_API_SCHEMA_VERSION_V3, RequestArtifactApiError,
         RequestDiagnosticDetailResponse, RequestRecordListQuery, RequestRecordQueryParams,
         TransformContextResponse, TransformEventPresence, TransformSegmentEvidence,
         TransformSegmentStatusResponse, create_request_record_router, negotiate_artifact_encoding,
@@ -1829,11 +1950,74 @@ mod tests {
                 ArtifactStreamFinalOutcomeV4, FailedArtifactManifestInputV4,
             },
             request_evidence::{
-                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, DiagnosticCollectorV2, EvidenceEnvelopeV8,
-                MAX_DIAGNOSTIC_EVENTS_V2, RequestRecordId, TransformSegmentV2,
+                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticCollectorV3, EvidenceEnvelopeV9,
+                MAX_DIAGNOSTIC_EVENTS_V3, RequestRecordId, TransformSegmentV3,
             },
         },
+        usage::{
+            UsageDetail, UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter,
+            UsageObservation, UsageProducerProfile,
+        },
     };
+
+    fn complete_openai_usage_fact() -> UsageFact {
+        let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
+        for (meter, quantity, source) in [
+            (
+                UsageMeter::TokenUncachedInput,
+                7,
+                UsageEvidenceSource::DerivedExact,
+            ),
+            (
+                UsageMeter::TokenCacheRead,
+                3,
+                UsageEvidenceSource::ProviderReported,
+            ),
+            (
+                UsageMeter::TokenOutput,
+                5,
+                UsageEvidenceSource::ProviderReported,
+            ),
+            (
+                UsageMeter::ImageInputCount,
+                0,
+                UsageEvidenceSource::DerivedExact,
+            ),
+            (
+                UsageMeter::ImageOutputCount,
+                0,
+                UsageEvidenceSource::DerivedExact,
+            ),
+        ] {
+            observation
+                .observe_meter(meter, quantity, source)
+                .expect("UsageFact meter fixture should be valid");
+        }
+        observation
+            .observe_detail(
+                UsageDetail::ReasoningOutputTokens,
+                2,
+                UsageEvidenceSource::ProviderReported,
+            )
+            .expect("UsageFact detail fixture should be valid");
+        UsageFact::freeze(observation, UsageFinality::Final)
+            .expect("UsageFact fixture should freeze")
+            .fact
+    }
+
+    fn partial_openai_usage_fact() -> UsageFact {
+        let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
+        observation
+            .observe_meter(
+                UsageMeter::TokenUncachedInput,
+                7,
+                UsageEvidenceSource::ProviderReported,
+            )
+            .expect("partial UsageFact meter fixture should be valid");
+        UsageFact::freeze(observation, UsageFinality::NonFinal)
+            .expect("partial UsageFact fixture should freeze")
+            .fact
+    }
 
     async fn send(app_state: &Arc<AppState>, uri: &str) -> axum::response::Response {
         create_request_record_router()
@@ -1916,7 +2100,7 @@ mod tests {
         }
         manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
         let record = success_record_fixture(request_id, 1_700_000_009_000);
-        let envelope = EvidenceEnvelopeV8::try_new(
+        let envelope = EvidenceEnvelopeV9::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -1958,7 +2142,7 @@ mod tests {
         record.stream_mode = RequestStreamMode::Streaming;
         record.actual_response_mode = ActualResponseMode::Streaming;
         record.outcome.visibility = ResponseVisibility::BodyStarted;
-        let envelope = EvidenceEnvelopeV8::try_new(
+        let envelope = EvidenceEnvelopeV9::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -2644,7 +2828,7 @@ mod tests {
                 captured_at: 1_700_000_020_101,
             })
             .unwrap();
-        let failed_envelope = EvidenceEnvelopeV8::try_new(
+        let failed_envelope = EvidenceEnvelopeV9::try_new(
             failed_record.request_id.clone(),
             failed_record,
             Vec::new(),
@@ -2833,8 +3017,8 @@ mod tests {
             "received_at_to": 20,
             "total_duration_ms_min": 30,
             "total_duration_ms_max": 40,
-            "total_tokens_min": 50,
-            "total_tokens_max": 60,
+            "known_token_lower_bound_min": 50,
+            "known_token_lower_bound_max": 60,
             "cursor": "opaque",
             "limit": 90
         }))
@@ -2877,7 +3061,10 @@ mod tests {
             (Some(30), Some(40))
         );
         assert_eq!(
-            (filters.total_tokens_min, filters.total_tokens_max),
+            (
+                filters.known_token_lower_bound_min,
+                filters.known_token_lower_bound_max,
+            ),
             (Some(50), Some(60))
         );
         assert_eq!(query.cursor.as_deref(), Some("opaque"));
@@ -2889,6 +3076,8 @@ mod tests {
             json!({"search": "request"}),
             json!({"estimated_cost_nanos_min": 70}),
             json!({"estimated_cost_nanos_max": 80}),
+            json!({"total_tokens_min": 50}),
+            json!({"total_tokens_max": 60}),
             json!({"unknown": true}),
         ] {
             assert!(serde_json::from_value::<RequestRecordQueryParams>(retired).is_err());
@@ -2943,6 +3132,19 @@ mod tests {
         assert!(item["outcome"].get("error_summary").is_none());
         assert_eq!(item["outcome"]["actual_response_mode"], "NON_STREAMING");
         assert_eq!(item["outcome"]["downstream_http_status"], 200);
+        assert_eq!(
+            item["usage"],
+            json!({
+                "fact_present": true,
+                "billability": "BILLABLE",
+                "completeness": "PARTIAL",
+                "finality": "NON_FINAL",
+                "observed_total_tokens": null,
+                "known_token_lower_bound": 0,
+                "token_usage_gap": true,
+            })
+        );
+        assert!(item.get("usage_summary").is_none());
         assert!(item.get("cost_summary").is_none());
 
         assert_eq!(
@@ -2992,6 +3194,190 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_usage_fact_contract_and_known_lower_bound_filter_are_exact() {
+        let database =
+            TestDatabase::new_sqlite_default("request-record-controller-usage-fact.sqlite").await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let request_id = "4a1cc9e5-12f7-45eb-a020-71a0b742fef4";
+        let record = success_record_fixture(request_id, 1_700_000_000_400);
+        let envelope = EvidenceEnvelopeV9::try_new_with_usage_fact(
+            record.request_id.clone(),
+            record,
+            Some(complete_openai_usage_fact()),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("UsageFact controller fixture should form a valid Envelope");
+        RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
+            .await
+            .expect("UsageFact controller fixture should persist");
+
+        let list = send(
+            &app_state,
+            "/request-records?known_token_lower_bound_min=15&known_token_lower_bound_max=15",
+        )
+        .await;
+        assert_eq!(list.status(), StatusCode::OK);
+        let list = json_body(list).await;
+        let items = list["data"]["items"]
+            .as_array()
+            .expect("UsageFact list items should be an array");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["identity"]["request_id"], request_id);
+        assert_eq!(
+            items[0]["usage"],
+            json!({
+                "fact_present": true,
+                "billability": "BILLABLE",
+                "completeness": "COMPLETE",
+                "finality": "FINAL",
+                "observed_total_tokens": 15,
+                "known_token_lower_bound": 15,
+                "token_usage_gap": false,
+            })
+        );
+        assert!(items[0].get("usage_summary").is_none());
+
+        let detail = send(&app_state, &format!("/request-records/{request_id}")).await;
+        assert_eq!(detail.status(), StatusCode::OK);
+        let detail = json_body(detail).await;
+        assert_eq!(
+            detail["data"]["usage_fact"],
+            json!({
+                "schema_version": 1,
+                "billability": "BILLABLE",
+                "completeness": "COMPLETE",
+                "finality": "FINAL",
+                "meters": {
+                    "token_uncached_input": {"quantity": 7, "source": "DERIVED_EXACT"},
+                    "token_cache_write": null,
+                    "token_cache_read": {"quantity": 3, "source": "PROVIDER_REPORTED"},
+                    "token_output": {"quantity": 5, "source": "PROVIDER_REPORTED"},
+                    "request_count": {"quantity": 1, "source": "DERIVED_EXACT"},
+                    "image_input_count": {"quantity": 0, "source": "DERIVED_EXACT"},
+                    "image_output_count": {"quantity": 0, "source": "DERIVED_EXACT"},
+                },
+                "details": {
+                    "reasoning_output_tokens": {"quantity": 2, "source": "PROVIDER_REPORTED"},
+                    "image_input_tokens": null,
+                    "image_output_tokens": null,
+                },
+                "derived": {
+                    "total_input_tokens": 10,
+                    "total_tokens": 15,
+                    "known_token_lower_bound": 15,
+                    "token_usage_gap": false,
+                },
+            })
+        );
+        assert!(detail["data"].get("usage_summary").is_none());
+
+        let partial_request_id = "4b1cc9e5-12f7-45eb-a020-71a0b742fef4";
+        let partial_record = success_record_fixture(partial_request_id, 1_700_000_000_401);
+        let partial_envelope = EvidenceEnvelopeV9::try_new_with_usage_fact(
+            partial_record.request_id.clone(),
+            partial_record,
+            Some(partial_openai_usage_fact()),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("partial UsageFact controller fixture should form a valid Envelope");
+        RequestRecordRepository::persist_envelope(&app_state.database, &partial_envelope)
+            .await
+            .expect("partial UsageFact controller fixture should persist");
+        let partial = json_body(
+            send(
+                &app_state,
+                &format!("/request-records/{partial_request_id}"),
+            )
+            .await,
+        )
+        .await;
+        let partial = &partial["data"]["usage_fact"];
+        assert_eq!(partial["completeness"], "PARTIAL");
+        assert_eq!(partial["finality"], "NON_FINAL");
+        assert_eq!(partial["meters"]["token_cache_write"], Value::Null);
+        assert_eq!(
+            partial["meters"]["token_cache_read"],
+            json!({"quantity": null, "source": "UNAVAILABLE"})
+        );
+        assert_eq!(
+            partial["details"]["reasoning_output_tokens"],
+            json!({"quantity": null, "source": "UNAVAILABLE"})
+        );
+        assert_eq!(
+            partial["derived"],
+            json!({
+                "total_input_tokens": null,
+                "total_tokens": null,
+                "known_token_lower_bound": 7,
+                "token_usage_gap": true,
+            })
+        );
+
+        let no_fact_request_id = "4c1cc9e5-12f7-45eb-a020-71a0b742fef4";
+        RequestRecordRepository::insert(
+            &app_state.database,
+            &models_list_record_fixture(no_fact_request_id, 1_700_000_000_402),
+        )
+        .await
+        .expect("no-Fact list fixture should insert");
+        let no_fact = json_body(
+            send(
+                &app_state,
+                &format!("/request-records?request_id={no_fact_request_id}"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(
+            no_fact["data"]["items"][0]["usage"],
+            json!({
+                "fact_present": false,
+                "billability": null,
+                "completeness": null,
+                "finality": null,
+                "observed_total_tokens": null,
+                "known_token_lower_bound": null,
+                "token_usage_gap": false,
+            })
+        );
+
+        assert_eq!(
+            send(
+                &app_state,
+                "/request-records?known_token_lower_bound_min=16"
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert!(
+            json_body(
+                send(
+                    &app_state,
+                    "/request-records?known_token_lower_bound_min=16"
+                )
+                .await
+            )
+            .await["data"]["items"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        for uri in [
+            "/request-records?known_token_lower_bound_min=16&known_token_lower_bound_max=15",
+            "/request-records?total_tokens_min=15",
+            "/request-records?total_tokens_max=15",
+        ] {
+            assert_eq!(
+                send(&app_state, uri).await.status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
         let database =
             TestDatabase::new_sqlite_default("request-record-controller-detail.sqlite").await;
@@ -3021,7 +3407,7 @@ mod tests {
                 "target".to_string(),
                 "timing".to_string(),
                 "upstream".to_string(),
-                "usage_summary".to_string(),
+                "usage_fact".to_string(),
             ])
         );
         assert_eq!(data["identity"]["request_id"], request_id);
@@ -3042,7 +3428,10 @@ mod tests {
         assert_eq!(data["timing"]["total_duration_ms"], 50);
         assert_eq!(data["outcome"]["actual_response_mode"], "NON_STREAMING");
         assert_eq!(data["outcome"]["downstream_http_status"], 200);
-        assert_eq!(data["usage_summary"]["total_tokens"], 35);
+        assert_eq!(data["usage_fact"]["billability"], "BILLABLE");
+        assert_eq!(data["usage_fact"]["completeness"], "PARTIAL");
+        assert_eq!(data["usage_fact"]["finality"], "NON_FINAL");
+        assert!(data.get("usage_summary").is_none());
 
         let models_request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef8";
         RequestRecordRepository::insert(
@@ -3057,7 +3446,8 @@ mod tests {
         assert_eq!(models["data"]["request"]["operation"], "MODELS_LIST");
         assert!(models["data"]["target"].is_null());
         assert!(models["data"]["upstream"].is_null());
-        assert!(models["data"]["usage_summary"].is_null());
+        assert!(models["data"]["usage_fact"].is_null());
+        assert!(models["data"].get("usage_summary").is_none());
         assert!(models["data"].get("cost_summary").is_none());
         assert!(models["data"]["timing"]["upstream_request_sent_after_ms"].is_null());
 
@@ -3128,7 +3518,7 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = json_body(response).await;
-        assert_eq!(body["data"]["diagnostics_schema_version"], 2);
+        assert_eq!(body["data"]["diagnostics_schema_version"], 3);
         assert_eq!(body["data"]["request_id"], request_id);
         assert_eq!(body["data"]["event_count"], 0);
         assert_eq!(body["data"]["has_truncation"], false);
@@ -3223,14 +3613,14 @@ mod tests {
         let app_state = create_test_app_state(database.clone()).await;
         let request_id = "cf1cc9e5-12f7-45eb-a020-71a0b742fefc";
         let record = success_record_fixture(request_id, 1_700_000_001_100);
-        let diagnostics = DiagnosticCollectorV2::full_contract_for_test(
+        let diagnostics = DiagnosticCollectorV3::full_contract_for_test(
             record.request_id.clone(),
             &"诊断目标.".repeat(256),
         )
         .into_events();
-        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V2);
+        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V3);
         let envelope =
-            EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("diagnostic controller fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3244,7 +3634,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = json_body(response).await;
         let data = &body["data"];
-        assert_eq!(data["diagnostics_schema_version"], 2);
+        assert_eq!(data["diagnostics_schema_version"], 3);
         assert_eq!(data["event_count"], 128);
         assert_eq!(data["has_truncation"], true);
         let events = data["events"]
@@ -3253,7 +3643,7 @@ mod tests {
         assert_eq!(events.len(), 128);
         for (index, event) in events.iter().enumerate() {
             assert_eq!(event["sequence"], index + 1);
-            assert_eq!(event["event_schema_version"], 2);
+            assert_eq!(event["event_schema_version"], 3);
             assert!(event["detail"].is_object());
             assert!(event.get("event_id").is_none());
             assert!(event.get("detail_kind").is_none());
@@ -3273,6 +3663,7 @@ mod tests {
             "PATCH_RULE_OVERRIDDEN",
             "GOVERNANCE_ADMITTED",
             "PROVIDER_KEY_SELECTED",
+            "USAGE_OBSERVATION_DEGRADED",
             "TRANSFORM_SEGMENT_SUMMARIZED",
             "TRANSFORM_ISSUE_GROUPED",
             "COLLECTION_TRUNCATED",
@@ -3331,6 +3722,24 @@ mod tests {
         assert!(patch_rule["detail"]["target_truncated"].is_boolean());
         assert!(patch_rule["detail"]["target_original_bytes"].is_number());
         assert!(patch_rule["detail"].get("value").is_none());
+        let usage_events = events
+            .iter()
+            .filter(|event| event["kind"] == "USAGE_OBSERVATION_DEGRADED")
+            .collect::<Vec<_>>();
+        assert_eq!(usage_events.len(), 6);
+        for event in usage_events {
+            assert_eq!(event["scope"], "USAGE");
+            assert!(event["detail"]["reason"].is_string());
+            assert_eq!(
+                event["detail"]["affected_fields"]
+                    .as_array()
+                    .expect("affected Usage fields should be an array")
+                    .len(),
+                1,
+            );
+            assert!(event["detail"].get("quantity").is_none());
+            assert!(event["detail"].get("raw_value").is_none());
+        }
         let truncation = events.last().expect("truncation should be last");
         assert_eq!(truncation["kind"], "COLLECTION_TRUNCATED");
         assert_eq!(truncation["detail"]["limit"], 128);
@@ -3371,14 +3780,14 @@ mod tests {
     }
 
     #[test]
-    fn diagnostics_api_and_event_schema_versions_are_independent_v2_constants() {
-        assert_eq!(DIAGNOSTICS_API_SCHEMA_VERSION_V2, 2);
-        assert_eq!(DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2, 2);
+    fn diagnostics_api_and_event_schema_versions_are_independent_v3_constants() {
+        assert_eq!(DIAGNOSTICS_API_SCHEMA_VERSION_V3, 3);
+        assert_eq!(DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, 3);
         let source = include_str!("request_record.rs");
-        assert!(source.contains("diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V2"));
+        assert!(source.contains("diagnostics_schema_version: DIAGNOSTICS_API_SCHEMA_VERSION_V3"));
         let forbidden_reuse = [
             "diagnostics_schema_version: ",
-            "DIAGNOSTIC_EVENT_SCHEMA_VERSION_V2",
+            "DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3",
         ]
         .concat();
         assert!(!source.contains(&forbidden_reuse));
@@ -3469,7 +3878,7 @@ mod tests {
             .expect("cross-wire context should remain queryable when evidence is missing");
         assert_eq!(
             cross_context.response_segment.segment,
-            Some(TransformSegmentV2::StreamResponse)
+            Some(TransformSegmentV3::StreamResponse)
         );
         let ambiguous_cross_response = record(
             DownstreamProtocol::Openai,
@@ -3576,7 +3985,7 @@ mod tests {
         .expect("actual finite response should select finite Transform evidence");
         assert_eq!(
             non_stream.segment,
-            Some(TransformSegmentV2::NonStreamResponse)
+            Some(TransformSegmentV3::NonStreamResponse)
         );
         assert_eq!(non_stream.status, TransformSegmentStatusResponse::Observed);
 
@@ -3585,7 +3994,7 @@ mod tests {
             presence(none, observed),
         )
         .expect("actual SSE should select stream Transform evidence");
-        assert_eq!(stream.segment, Some(TransformSegmentV2::StreamResponse));
+        assert_eq!(stream.segment, Some(TransformSegmentV3::StreamResponse));
         assert_eq!(stream.status, TransformSegmentStatusResponse::Observed);
 
         let not_formed = response_transform_context(
@@ -3599,8 +4008,8 @@ mod tests {
             TransformSegmentStatusResponse::NotReached
         );
         for (non_stream_evidence, stream_evidence, expected_segment) in [
-            (observed, none, Some(TransformSegmentV2::NonStreamResponse)),
-            (none, observed, Some(TransformSegmentV2::StreamResponse)),
+            (observed, none, Some(TransformSegmentV3::NonStreamResponse)),
+            (none, observed, Some(TransformSegmentV3::StreamResponse)),
         ] {
             let inferred = response_transform_context(
                 &record(ActualResponseMode::NotFormed),
@@ -3652,10 +4061,10 @@ mod tests {
             ActualResponseMode::NonStreaming
         );
         let diagnostics =
-            DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
+            DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
         let envelope =
-            EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("actual-mode diagnostics fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3687,10 +4096,10 @@ mod tests {
         let request_id = "df1cc9e5-12f7-45eb-a020-71a0b742fefd";
         let record = success_record_fixture(request_id, 1_700_000_001_200);
         let diagnostics =
-            DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), "safe-target")
+            DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
         let envelope =
-            EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
+            EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
                 .expect("inconsistent fixture should start valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
@@ -3729,7 +4138,7 @@ mod tests {
         ))
         .expect("manager RequestRecord OpenAPI should parse");
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.5"));
+        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.6"));
         assert_eq!(
             document["x-cyder-diagnostics-event-limit"].as_u64(),
             Some(128)
@@ -3937,7 +4346,15 @@ mod tests {
                 .iter()
                 .filter_map(|parameter| parameter["name"].as_str())
                 .collect::<std::collections::BTreeSet<_>>();
-        for retired in ["estimated_cost_nanos_min", "estimated_cost_nanos_max"] {
+        for required in ["known_token_lower_bound_min", "known_token_lower_bound_max"] {
+            assert!(list_parameters.contains(required));
+        }
+        for retired in [
+            "estimated_cost_nanos_min",
+            "estimated_cost_nanos_max",
+            "total_tokens_min",
+            "total_tokens_max",
+        ] {
             assert!(!list_parameters.contains(retired));
         }
         for schema_name in ["RequestRecordListItem", "RequestRecordDetail"] {
@@ -3948,6 +4365,58 @@ mod tests {
             );
         }
         assert!(schemas.get("CostSummary").is_none());
+        assert!(schemas.get("UsageSummary").is_none());
+        assert_eq!(
+            schemas["RequestRecordListItem"]["properties"]["usage"]["$ref"].as_str(),
+            Some("#/components/schemas/RequestRecordListUsage")
+        );
+        assert!(
+            schemas["RequestRecordListItem"]["properties"]
+                .get("usage_summary")
+                .is_none()
+        );
+        assert!(
+            schemas["RequestRecordDetail"]["properties"]
+                .get("usage_summary")
+                .is_none()
+        );
+        assert_eq!(
+            schemas["UsageFact"]["properties"]["schema_version"]["const"],
+            1
+        );
+        for (schema_name, fields) in [
+            (
+                "UsageMeters",
+                &[
+                    "token_uncached_input",
+                    "token_cache_write",
+                    "token_cache_read",
+                    "token_output",
+                    "request_count",
+                    "image_input_count",
+                    "image_output_count",
+                ][..],
+            ),
+            (
+                "UsageDetails",
+                &[
+                    "reasoning_output_tokens",
+                    "image_input_tokens",
+                    "image_output_tokens",
+                ][..],
+            ),
+        ] {
+            assert_eq!(schemas[schema_name]["additionalProperties"], false);
+            assert_eq!(
+                schemas[schema_name]["properties"]
+                    .as_mapping()
+                    .unwrap()
+                    .keys()
+                    .filter_map(serde_yaml::Value::as_str)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                fields.iter().copied().collect()
+            );
+        }
         let serialized_document = serde_yaml::to_string(&document).unwrap();
         for retired in [
             "estimated_cost",
@@ -3955,11 +4424,14 @@ mod tests {
             "cost_snapshot",
             "DAILY_BUDGET",
             "MONTHLY_BUDGET",
+            "usage_summary",
+            "total_tokens_min",
+            "total_tokens_max",
         ] {
             assert!(!serialized_document.contains(retired));
         }
         let diagnostic_union = &schemas["RequestDiagnosticEvent"];
-        assert_eq!(diagnostic_union["oneOf"].as_sequence().unwrap().len(), 17);
+        assert_eq!(diagnostic_union["oneOf"].as_sequence().unwrap().len(), 18);
         assert_eq!(
             diagnostic_union["discriminator"]["propertyName"].as_str(),
             Some("kind")
@@ -3969,7 +4441,7 @@ mod tests {
                 .as_mapping()
                 .unwrap()
                 .len(),
-            17
+            18
         );
         let expected_kinds = [
             "SOURCE_SELECTED",
@@ -3988,6 +4460,7 @@ mod tests {
             "PATCH_CONFLICT",
             "TRANSFORM_SEGMENT_SUMMARIZED",
             "TRANSFORM_ISSUE_GROUPED",
+            "USAGE_OBSERVATION_DEGRADED",
             "COLLECTION_TRUNCATED",
         ];
         let documented_kinds = schemas["DiagnosticEventKind"]["enum"]
@@ -4017,6 +4490,7 @@ mod tests {
                 "REQUEST_PATCH",
                 "TRANSFORM",
                 "EVIDENCE",
+                "USAGE",
             ]
             .into_iter()
             .collect()
@@ -4135,6 +4609,12 @@ mod tests {
                 "TransformIssueDetail",
             ),
             (
+                "USAGE_OBSERVATION_DEGRADED",
+                "UsageObservationDegradedEvent",
+                "UsageObservationDegradedVariant",
+                "UsageObservationDegradedDetail",
+            ),
+            (
                 "COLLECTION_TRUNCATED",
                 "CollectionTruncatedEvent",
                 "CollectionTruncatedVariant",
@@ -4162,11 +4642,21 @@ mod tests {
         let timeline = &schemas["RequestDiagnosticTimeline"];
         assert_eq!(
             timeline["properties"]["diagnostics_schema_version"]["const"],
-            2
+            3
         );
         assert_eq!(
             schemas["DiagnosticEventCommon"]["properties"]["event_schema_version"]["const"],
-            2
+            3
+        );
+        assert_eq!(
+            schemas["UsageObservationDegradedDetail"]["properties"]["affected_fields"]
+                ["items"]["$ref"]
+                .as_str(),
+            Some("#/components/schemas/UsageField")
+        );
+        assert_eq!(
+            schemas["UsageField"]["enum"].as_sequence().unwrap().len(),
+            10
         );
         assert_eq!(timeline["properties"]["event_count"]["maximum"], 128);
         assert_eq!(timeline["properties"]["events"]["maxItems"], 128);
@@ -4240,6 +4730,7 @@ mod tests {
             "PatchConflictDetail",
             "TransformSegmentSummaryDetail",
             "TransformIssueDetail",
+            "UsageObservationDegradedDetail",
             "RequestTransformSegmentContext",
             "ResponseTransformSegmentContext",
             "TransformContext",
@@ -4301,9 +4792,9 @@ mod tests {
         };
 
         let text = || DiagnosticTextV1::new("safe.target");
-        let cases: Vec<(DiagnosticDetailV2, &[&str])> = vec![
+        let cases: Vec<(DiagnosticDetailV3, &[&str])> = vec![
             (
-                DiagnosticDetailV2::SourceSelected(SourceSelectedDetailV1 {
+                DiagnosticDetailV3::SourceSelected(SourceSelectedDetailV1 {
                     mode: SourceSelectionModeV1::InheritAll,
                     downstream_protocol: DownstreamProtocol::Openai,
                     reason: SourceSelectionReasonV1::ProtocolMatch,
@@ -4323,7 +4814,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::SourceSelectionFailed(SourceSelectionFailedDetailV1 {
+                DiagnosticDetailV3::SourceSelectionFailed(SourceSelectionFailedDetailV1 {
                     mode: SourceSelectionModeV1::Explicit,
                     downstream_protocol: DownstreamProtocol::Gemini,
                     failure: SourceSelectionFailureV1::NoProtocolMatch,
@@ -4341,20 +4832,20 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
+                DiagnosticDetailV3::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
                 &["origin", "effect", "rule_id", "rule_scope"],
             ),
             (
-                DiagnosticDetailV2::AclDenied(AclDecisionDetailV1::rule(
+                DiagnosticDetailV3::AclDenied(AclDecisionDetailV1::rule(
                     1,
                     AclRuleScopeV1::Model,
                     AclEffectV1::Deny,
                 )),
                 &["origin", "effect", "rule_id", "rule_scope"],
             ),
-            (DiagnosticDetailV2::GovernanceAdmitted, &[]),
+            (DiagnosticDetailV3::GovernanceAdmitted, &[]),
             (
-                DiagnosticDetailV2::GovernanceRejected(GovernanceRejectedDetailV1 {
+                DiagnosticDetailV3::GovernanceRejected(GovernanceRejectedDetailV1 {
                     dimension: GovernanceDimensionV1::Rpm,
                     limit: 10,
                     observed: 11,
@@ -4363,13 +4854,13 @@ mod tests {
                 &["dimension", "limit", "observed", "retry_after_ms"],
             ),
             (
-                DiagnosticDetailV2::GovernanceFailed(GovernanceFailedDetailV1 {
+                DiagnosticDetailV3::GovernanceFailed(GovernanceFailedDetailV1 {
                     failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
                 }),
                 &["failure"],
             ),
             (
-                DiagnosticDetailV2::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                DiagnosticDetailV3::ProviderKeySelected(ProviderKeySelectedDetailV1 {
                     strategy: ProviderKeySelectionStrategyV1::Queue,
                     eligible_count: 1,
                     provider_key_id: 2,
@@ -4377,7 +4868,7 @@ mod tests {
                 &["strategy", "eligible_count", "provider_key_id"],
             ),
             (
-                DiagnosticDetailV2::ProviderKeySelectionFailed(
+                DiagnosticDetailV3::ProviderKeySelectionFailed(
                     ProviderKeySelectionFailedDetailV1 {
                         strategy: ProviderKeySelectionStrategyV1::Random,
                         eligible_count: 0,
@@ -4387,7 +4878,7 @@ mod tests {
                 &["strategy", "eligible_count", "failure"],
             ),
             (
-                DiagnosticDetailV2::PatchEvaluated(PatchEvaluatedDetailV1 {
+                DiagnosticDetailV3::PatchEvaluated(PatchEvaluatedDetailV1 {
                     source_id: 1,
                     model_id: Some(2),
                     suffix: Some(text()),
@@ -4413,7 +4904,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::PatchLayer(PatchLayerDetailV1 {
+                DiagnosticDetailV3::PatchLayer(PatchLayerDetailV1 {
                     variant_id: 1,
                     origin: PatchVariantOriginV1::ModelSuffix,
                     status: PatchLayerStatusV1::Masked,
@@ -4431,7 +4922,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::PatchRuleApplied(PatchRuleAppliedDetailV1 {
+                DiagnosticDetailV3::PatchRuleApplied(PatchRuleAppliedDetailV1 {
                     variant_id: 1,
                     rule_id: 2,
                     origin: PatchVariantOriginV1::SourceBase,
@@ -4453,7 +4944,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::PatchRuleOverridden(PatchRuleOverriddenDetailV1 {
+                DiagnosticDetailV3::PatchRuleOverridden(PatchRuleOverriddenDetailV1 {
                     variant_id: 1,
                     rule_id: 2,
                     origin: PatchVariantOriginV1::ModelBase,
@@ -4475,7 +4966,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::PatchConflict(PatchConflictDetailV1 {
+                DiagnosticDetailV3::PatchConflict(PatchConflictDetailV1 {
                     lower_variant_id: 1,
                     lower_rule_id: 2,
                     lower_origin: PatchVariantOriginV1::SourceBase,
@@ -4505,8 +4996,8 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::TransformSegmentSummarized(TransformSegmentSummaryDetailV2 {
-                    segment: TransformSegmentV2::Request,
+                DiagnosticDetailV3::TransformSegmentSummarized(TransformSegmentSummaryDetailV3 {
+                    segment: TransformSegmentV3::Request,
                     total_fact_count: 35,
                     internal_retained_count: 32,
                     internal_dropped_count: 3,
@@ -4547,8 +5038,8 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::TransformIssueGrouped(TransformIssueDetailV2 {
-                    segment: TransformSegmentV2::NonStreamResponse,
+                DiagnosticDetailV3::TransformIssueGrouped(TransformIssueDetailV3 {
+                    segment: TransformSegmentV3::NonStreamResponse,
                     phase: TransformPhase::ResponseDecode,
                     semantic_unit: TransformSemanticUnit::ResponseEnvelope,
                     outcome: TransformOutcomeKind::FatalError,
@@ -4571,7 +5062,7 @@ mod tests {
                 ],
             ),
             (
-                DiagnosticDetailV2::CollectionTruncated(CollectionTruncatedDetailV1 {
+                DiagnosticDetailV3::CollectionTruncated(CollectionTruncatedDetailV1 {
                     limit: 128,
                     observed: 129,
                     recorded: 127,

@@ -10,7 +10,7 @@ use crate::{
         app_state::{AppState, AppStoreError},
         cache::types::{CacheApiKey, CacheModel, CacheProvider},
         request_evidence::{
-            DiagnosticDetailV2, GovernanceDimensionV1, GovernanceFailedDetailV1,
+            DiagnosticDetailV3, GovernanceDimensionV1, GovernanceFailedDetailV1,
             GovernanceFailureKindV1, GovernanceRejectedDetailV1, RequestEvidenceHandle,
         },
         runtime::{ApiKeyGovernanceAdmissionError, ApiKeyRequestLease},
@@ -230,7 +230,7 @@ pub async fn admit_api_key_request_with_evidence(
         .await
     {
         Ok(guard) => {
-            record_governance_diagnostic(evidence, DiagnosticDetailV2::GovernanceAdmitted);
+            record_governance_diagnostic(evidence, DiagnosticDetailV3::GovernanceAdmitted);
             Ok(guard)
         }
         Err(error) => {
@@ -244,10 +244,10 @@ fn duration_millis_saturated(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> DiagnosticDetailV2 {
+fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> DiagnosticDetailV3 {
     let rejected = match error {
         ApiKeyGovernanceAdmissionError::Internal(_) => {
-            return DiagnosticDetailV2::GovernanceFailed(GovernanceFailedDetailV1 {
+            return DiagnosticDetailV3::GovernanceFailed(GovernanceFailedDetailV1 {
                 failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
             });
         }
@@ -300,10 +300,10 @@ fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> Diagn
             retry_after_ms: Some(duration_millis_saturated(*retry_after)),
         },
     };
-    DiagnosticDetailV2::GovernanceRejected(rejected)
+    DiagnosticDetailV3::GovernanceRejected(rejected)
 }
 
-fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV2) {
+fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV3) {
     let kind = detail.kind().as_str();
     match evidence.record_diagnostic(ExecutionStage::Governance, detail) {
         Ok(true) => {}
@@ -564,7 +564,7 @@ mod tests {
     use crate::service::{
         cache::types::CacheApiKey,
         request_evidence::{
-            DiagnosticCollectorV2, DiagnosticDetailV2, GovernanceDimensionV1, RequestRecordId,
+            DiagnosticCollectorV3, DiagnosticDetailV3, GovernanceDimensionV1, RequestRecordId,
         },
         runtime::ApiKeyGovernanceAdmissionError,
     };
@@ -712,7 +712,7 @@ mod tests {
 
         for (error, dimension, limit, observed, retry_after_ms) in cases {
             let mapped = governance_diagnostic_detail(&error);
-            let mut collector = DiagnosticCollectorV2::new(
+            let mut collector = DiagnosticCollectorV3::new(
                 RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
                     .expect("test request ID should be valid"),
             );
@@ -721,7 +721,7 @@ mod tests {
                     .try_record(ExecutionStage::Governance, 0, mapped.clone())
                     .expect("mapped governance detail should satisfy the sealed contract")
             );
-            let DiagnosticDetailV2::GovernanceRejected(detail) = mapped else {
+            let DiagnosticDetailV3::GovernanceRejected(detail) = mapped else {
                 panic!("admission rejection must map to GovernanceRejected")
             };
             assert_eq!(detail.dimension, dimension);
@@ -737,7 +737,7 @@ mod tests {
         let detail = governance_diagnostic_detail(&ApiKeyGovernanceAdmissionError::Internal(
             PRIVATE_MESSAGE.to_string(),
         ));
-        let mut collector = DiagnosticCollectorV2::new(
+        let mut collector = DiagnosticCollectorV3::new(
             RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
                 .expect("test request ID should be valid"),
         );
@@ -747,7 +747,7 @@ mod tests {
                 .expect("mapped governance failure should satisfy the sealed contract")
         );
 
-        assert!(matches!(detail, DiagnosticDetailV2::GovernanceFailed(_)));
+        assert!(matches!(detail, DiagnosticDetailV3::GovernanceFailed(_)));
         let serialized =
             serde_json::to_string(&detail).expect("diagnostic detail should serialize");
         assert!(!serialized.contains(PRIVATE_MESSAGE));

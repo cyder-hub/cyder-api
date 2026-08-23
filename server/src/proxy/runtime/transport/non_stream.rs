@@ -16,7 +16,7 @@ use crate::{
         classify_transform_failure, classify_upstream_status_captured,
         logging::{
             RequestEvidenceContext, RequestEvidenceStatus, log_transform_failure,
-            log_transform_summary, log_upstream_usage_missing, log_usage_normalization_warnings,
+            log_transform_summary,
         },
         response_materializer::{
             DownstreamArtifactApplicability, MaterializedHttpResponse, materialize_ready_response,
@@ -25,7 +25,7 @@ use crate::{
             api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{apply_final_error_fact, finalize_non_streaming_evidence_context},
         },
-        util::{json_top_level_field_count_from_bytes, parse_utility_usage_normalization},
+        util::json_top_level_field_count_from_bytes,
         utility::{UtilityResponseKind, observe_gemini_count_tokens_response},
     },
     service::{
@@ -34,18 +34,26 @@ use crate::{
             ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
             ArtifactPlaintextReservation, ArtifactStore, FailedArtifactManifestInputV4,
         },
-        request_evidence::{RequestEvidenceHandle, RequestRecordId, TransformSegmentV2},
+        request_evidence::{RequestEvidenceHandle, RequestRecordId, TransformSegmentV3},
         transform::{
             ResponseApplicationOutcome, TransformAction, TransformDiagnosticCollector,
             TransformDiagnosticFact, TransformFailure, TransformOutcomeKind,
             TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformSafeSummary,
-            TransformSemanticUnit, diagnostics::upstream_usage_missing_summary,
-            protocols_share_wire_format,
+            TransformSemanticUnit, protocols_share_wire_format,
+            providers::anthropic::observe_anthropic_response_usage_bytes,
+            providers::gemini::observe_gemini_usage_bytes,
+            providers::openai::{
+                observe_openai_embedding_usage_bytes, observe_openai_rerank_usage_bytes,
+                observe_openai_response_usage_bytes,
+            },
+            providers::responses::observe_responses_usage_bytes,
+            response::materialized_response_output_image_count,
         },
         upstream_response::{
             UpstreamResponseArtifactBody, normalize_content_type, parse_content_encoding,
         },
     },
+    usage::{UsageEvidenceSource, UsageMeter},
 };
 use tokio::sync::Mutex as TokioMutex;
 
@@ -126,13 +134,134 @@ fn record_upstream_response_capture(
     }
 }
 
+fn observe_wire_usage(
+    evidence: &RequestEvidenceHandle,
+    response_mode: ProxyResponseMode,
+    body: &[u8],
+    usage_required: bool,
+) {
+    let observation = match response_mode {
+        ProxyResponseMode::Generation {
+            upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Openai,
+            ..
+        } => observe_openai_response_usage_bytes(body, usage_required),
+        ProxyResponseMode::Generation {
+            upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Responses,
+            ..
+        } => observe_responses_usage_bytes(body, usage_required),
+        ProxyResponseMode::Generation {
+            upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Anthropic,
+            ..
+        } => observe_anthropic_response_usage_bytes(body, usage_required),
+        ProxyResponseMode::Generation {
+            upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Gemini,
+            ..
+        } => observe_gemini_usage_bytes(body, usage_required),
+        ProxyResponseMode::Utility {
+            kind: UtilityResponseKind::Embeddings,
+            ..
+        } => observe_openai_embedding_usage_bytes(body).map(Some),
+        ProxyResponseMode::Utility {
+            kind: UtilityResponseKind::Rerank,
+            ..
+        } => observe_openai_rerank_usage_bytes(body).map(Some),
+        ProxyResponseMode::Utility {
+            kind: UtilityResponseKind::GeminiCountTokens,
+            ..
+        } => Ok(None),
+    };
+
+    match observation {
+        Ok(Some(observation)) => match evidence.apply_usage_observation(&observation) {
+            Ok(true) => {}
+            Ok(false) => crate::warn_event!(
+                "usage.wire_observation_not_applied",
+                reason = "missing_or_terminal_fact_draft",
+            ),
+            Err(error) => {
+                crate::error_event!("usage.wire_observation_invalid", error = error.to_string(),)
+            }
+        },
+        Ok(None) => {}
+        Err(error) => {
+            crate::error_event!("usage.wire_producer_failed", error = error.to_string(),)
+        }
+    }
+}
+
+fn observe_materialized_output_image_count(
+    evidence: &RequestEvidenceHandle,
+    output_image_count: Option<i64>,
+) {
+    let Some(output_image_count) = output_image_count else {
+        return;
+    };
+    match evidence.observe_usage_meter(
+        UsageMeter::ImageOutputCount,
+        output_image_count,
+        UsageEvidenceSource::DerivedExact,
+    ) {
+        Ok(true) => {}
+        Ok(false) => crate::warn_event!(
+            "usage.materialized_response_observation_not_applied",
+            reason = "missing_or_terminal_fact_draft",
+        ),
+        Err(error) => crate::error_event!(
+            "usage.materialized_response_observation_invalid",
+            error = error.to_string(),
+        ),
+    }
+}
+
+fn observe_explicit_wire_outcome(
+    evidence: &RequestEvidenceHandle,
+    response_mode: ProxyResponseMode,
+    body: &[u8],
+) {
+    let ProxyResponseMode::Generation {
+        upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Responses,
+        ..
+    } = response_mode
+    else {
+        return;
+    };
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return;
+    };
+    let status = body
+        .get("status")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| {
+            body.get("response")
+                .and_then(|response| response.get("status"))
+                .and_then(serde_json::Value::as_str)
+        });
+    let outcome = match status {
+        Some("completed" | "incomplete") => {
+            Some(crate::schema::enum_def::UpstreamOutcome::Succeeded)
+        }
+        Some("failed" | "cancelled") => Some(crate::schema::enum_def::UpstreamOutcome::Failed),
+        _ if matches!(
+            body.get("type").and_then(serde_json::Value::as_str),
+            Some("error" | "response.error")
+        ) =>
+        {
+            Some(crate::schema::enum_def::UpstreamOutcome::Failed)
+        }
+        _ => None,
+    };
+    if let Some(outcome) = outcome {
+        evidence.record_upstream_outcome(outcome);
+    }
+}
+
 fn record_non_stream_response_transform_diagnostics(
     context: &RequestEvidenceContext,
     summary: &TransformOutcomeSummary,
     failure: Option<&TransformFailure>,
 ) -> bool {
     match context.evidence.record_transform_diagnostics(
-        TransformSegmentV2::NonStreamResponse,
+        TransformSegmentV3::NonStreamResponse,
         protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
         summary,
         failure,
@@ -262,6 +391,16 @@ pub(super) async fn handle_non_streaming_response(
             decoded_response_body_bytes = complete_body.decoded_bytes,
             content_encoding = complete_body.encoding.as_str(),
         );
+        let output_image_count = match response_mode {
+            ProxyResponseMode::Generation {
+                upstream_protocol, ..
+            } => serde_json::from_slice::<serde_json::Value>(&decompressed_body)
+                .ok()
+                .and_then(|body| {
+                    materialized_response_output_image_count(&body, upstream_protocol)
+                }),
+            ProxyResponseMode::Utility { .. } => None,
+        };
         {
             let context = evidence_context.lock().await;
             record_upstream_response_capture(
@@ -274,6 +413,10 @@ pub(super) async fn handle_non_streaming_response(
                     None,
                 ),
             );
+            observe_wire_usage(&context.evidence, response_mode, &decompressed_body, true);
+            observe_materialized_output_image_count(&context.evidence, output_image_count);
+            observe_explicit_wire_outcome(&context.evidence, response_mode, &decompressed_body);
+            context.evidence.mark_usage_final();
         }
         let is_generation_response = matches!(response_mode, ProxyResponseMode::Generation { .. });
         let mut utility_observation_degraded = false;
@@ -288,13 +431,6 @@ pub(super) async fn handle_non_streaming_response(
             ),
             ProxyResponseMode::Utility { kind, .. } => {
                 let parsed = serde_json::from_slice::<serde_json::Value>(&decompressed_body).ok();
-                let usage_normalization = (kind == UtilityResponseKind::Embeddings)
-                    .then(|| {
-                        parsed
-                            .as_ref()
-                            .and_then(|value| parse_utility_usage_normalization(value))
-                    })
-                    .flatten();
                 if kind == UtilityResponseKind::GeminiCountTokens {
                     match parsed
                         .as_ref()
@@ -331,20 +467,12 @@ pub(super) async fn handle_non_streaming_response(
                 }
                 Ok((
                     decompressed_body.clone(),
-                    None,
-                    usage_normalization,
                     ResponseApplicationOutcome::Success,
                     Default::default(),
                 ))
             }
         };
-        let (
-            final_body,
-            parsed_usage_info,
-            parsed_usage_normalization,
-            application_outcome,
-            mut transform_summary,
-        ) = match transformed {
+        let (final_body, application_outcome, mut transform_summary) = match transformed {
             Ok(output) => output,
             Err(failure) => {
                 let proxy_error =
@@ -361,7 +489,7 @@ pub(super) async fn handle_non_streaming_response(
                     &failure.summary,
                     Some(&failure),
                 );
-                log_transform_failure(TransformSegmentV2::NonStreamResponse, &context, &failure);
+                log_transform_failure(TransformSegmentV3::NonStreamResponse, &context, &failure);
                 api_key_request_lease.release().await;
                 return Err(ProxyRequestFailure {
                     error: proxy_error,
@@ -371,12 +499,6 @@ pub(super) async fn handle_non_streaming_response(
             }
         };
 
-        let usage_missing = application_outcome == ResponseApplicationOutcome::Success
-            && response_mode.expects_usage()
-            && parsed_usage_normalization.is_none();
-        if usage_missing && !is_generation_response {
-            transform_summary = upstream_usage_missing_summary(TransformPhase::ResponseObserve);
-        }
         if utility_observation_degraded {
             let mut collector = TransformDiagnosticCollector::default();
             collector.record(TransformDiagnosticFact {
@@ -393,26 +515,31 @@ pub(super) async fn handle_non_streaming_response(
 
         let mut context = evidence_context.lock().await;
         record_non_stream_response_transform_diagnostics(&context, &transform_summary, None);
+        match application_outcome {
+            ResponseApplicationOutcome::Success => {
+                context
+                    .evidence
+                    .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded);
+            }
+            ResponseApplicationOutcome::Failed => {
+                context
+                    .evidence
+                    .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Failed);
+            }
+            ResponseApplicationOutcome::Indeterminate => {}
+        }
         let overall_status = match application_outcome {
             ResponseApplicationOutcome::Success => RequestEvidenceStatus::Success,
             ResponseApplicationOutcome::Failed | ResponseApplicationOutcome::Indeterminate => {
                 RequestEvidenceStatus::Error
             }
         };
-        let (logged_usage, logged_usage_normalization) =
-            if overall_status == RequestEvidenceStatus::Success {
-                (parsed_usage_info, parsed_usage_normalization)
-            } else {
-                (None, None)
-            };
         finalize_non_streaming_evidence_context(
             &mut context,
             url,
             status_code,
             completed_at,
             overall_status.clone(),
-            logged_usage,
-            logged_usage_normalization,
         );
         if matches!(
             application_outcome,
@@ -438,17 +565,13 @@ pub(super) async fn handle_non_streaming_response(
                 &proxy_error,
             );
         }
-        if is_generation_response || usage_missing || utility_observation_degraded {
+        if is_generation_response || utility_observation_degraded {
             log_transform_summary(
-                TransformSegmentV2::NonStreamResponse,
+                TransformSegmentV3::NonStreamResponse,
                 &context,
                 &transform_summary,
             );
         }
-        if usage_missing {
-            log_upstream_usage_missing(&context, &model_str, status_code);
-        }
-        log_usage_normalization_warnings(&context, &model_str, status_code);
         if matches!(application_outcome, ResponseApplicationOutcome::Success) {
             crate::debug_event!(
                 "proxy.request_succeeded_debug",
@@ -502,6 +625,15 @@ pub(super) async fn handle_non_streaming_response(
         };
         let disclosure_truncated = captured_body.truncated;
         let hard_limit = captured_body.hard_limit_reached.map(|limit| limit.as_str());
+        let complete_usage_body = match &captured_body.artifact {
+            UpstreamResponseArtifactBody::Complete { bytes, .. } => Some(bytes.clone()),
+            UpstreamResponseArtifactBody::Failed { .. }
+                if !captured_body.truncated && captured_body.hard_limit_reached.is_none() =>
+            {
+                Some(captured_body.captured.clone())
+            }
+            UpstreamResponseArtifactBody::Failed { .. } => None,
+        };
         let decompressed_body = captured_body.captured;
         let artifact_capture = match captured_body.artifact {
             UpstreamResponseArtifactBody::Complete {
@@ -526,6 +658,21 @@ pub(super) async fn handle_non_streaming_response(
         };
         let mut context = evidence_context.lock().await;
         record_upstream_response_capture(&context.evidence, artifact_capture);
+        let complete_body_observed = complete_usage_body.is_some();
+        if let Some(usage_body) = complete_usage_body {
+            observe_wire_usage(&context.evidence, response_mode, &usage_body, true);
+        }
+        if complete_body_observed {
+            context
+                .evidence
+                .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Failed);
+        } else {
+            context
+                .evidence
+                .record_upstream_outcome_preserving_usage_finality(
+                    crate::schema::enum_def::UpstreamOutcome::Failed,
+                );
+        }
         crate::error_event!(
             "proxy.upstream_error_body",
             request_id = &context.request_id,
@@ -547,8 +694,6 @@ pub(super) async fn handle_non_streaming_response(
             status_code,
             completed_at,
             RequestEvidenceStatus::Error,
-            None,
-            None,
         );
         let proxy_error = classify_upstream_status_captured(
             status_code,

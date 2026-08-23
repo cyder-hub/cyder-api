@@ -1,3 +1,4 @@
+use crate::database::metrics::MetricUsageAggregate;
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::service::metrics::dashboard::MetricsDashboardTodayStats;
 use crate::service::metrics::provider_runtime::{
@@ -75,7 +76,7 @@ fn default_group_by() -> UsageGroupBy {
 }
 
 fn default_metric() -> UsageMetric {
-    UsageMetric::TotalTokens
+    UsageMetric::KnownTokenLowerBound
 }
 
 fn default_top_n() -> usize {
@@ -143,10 +144,10 @@ impl UsageGroupBy {
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum UsageMetric {
-    TotalInputTokens,
-    TotalOutputTokens,
-    TotalReasoningTokens,
-    TotalTokens,
+    KnownInputTokenLowerBound,
+    TokenOutputKnownSum,
+    ReasoningOutputTokensKnownSum,
+    KnownTokenLowerBound,
     RequestCount,
     SuccessRate,
     AvgLatency,
@@ -167,10 +168,7 @@ pub struct UsageStatItem {
     group_key: String,
     group_label: String,
     group_detail: Option<String>,
-    total_input_tokens: i64,
-    total_output_tokens: i64,
-    total_reasoning_tokens: i64,
-    total_tokens: i64,
+    usage: MetricUsageAggregate,
     request_count: i64,
     success_count: i64,
     error_count: i64,
@@ -217,10 +215,7 @@ pub struct DashboardTodayStats {
     success_count: i64,
     error_count: i64,
     success_rate: Option<f64>,
-    total_input_tokens: i64,
-    total_output_tokens: i64,
-    total_reasoning_tokens: i64,
-    total_tokens: i64,
+    usage: MetricUsageAggregate,
     avg_time_to_first_response_body_ms: Option<f64>,
     time_to_first_response_body_sample_count: i64,
     avg_ttft_ms: Option<f64>,
@@ -239,10 +234,7 @@ impl From<MetricsDashboardTodayStats> for DashboardTodayStats {
             success_count: value.success_count,
             error_count: value.error_count,
             success_rate: value.success_rate,
-            total_input_tokens: value.total_input_tokens,
-            total_output_tokens: value.total_output_tokens,
-            total_reasoning_tokens: value.total_reasoning_tokens,
-            total_tokens: value.total_tokens,
+            usage: value.usage,
             avg_time_to_first_response_body_ms: value.avg_time_to_first_response_body_ms,
             time_to_first_response_body_sample_count: value
                 .time_to_first_response_body_sample_count,
@@ -336,6 +328,7 @@ pub struct DashboardTopProviderItem {
     request_count: i64,
     success_count: i64,
     error_count: i64,
+    usage: MetricUsageAggregate,
     success_rate: Option<f64>,
     avg_time_to_first_response_body_ms: Option<f64>,
     time_to_first_response_body_sample_count: i64,
@@ -371,6 +364,7 @@ impl From<DashboardTopProviderReadItem> for DashboardTopProviderItem {
             request_count: value.request_count,
             success_count: value.success_count,
             error_count: value.error_count,
+            usage: value.usage,
             success_rate: value.success_rate,
             avg_time_to_first_response_body_ms: value.avg_time_to_first_response_body_ms,
             time_to_first_response_body_sample_count: value
@@ -412,10 +406,7 @@ fn usage_stat_item_from_query_item(item: UsageStatsQueryItem) -> UsageStatItem {
         group_key: item.group_id.to_string(),
         group_label: item.group_label,
         group_detail: item.group_detail,
-        total_input_tokens: item.total_input_tokens,
-        total_output_tokens: item.total_output_tokens,
-        total_reasoning_tokens: item.total_reasoning_tokens,
-        total_tokens: item.total_tokens,
+        usage: item.usage,
         request_count: item.request_count,
         success_count: item.success_count,
         error_count: item.error_count,
@@ -432,10 +423,12 @@ fn usage_stat_item_from_query_item(item: UsageStatsQueryItem) -> UsageStatItem {
 
 fn metric_rank_value(item: &UsageStatItem, metric: UsageMetric) -> f64 {
     match metric {
-        UsageMetric::TotalInputTokens => item.total_input_tokens as f64,
-        UsageMetric::TotalOutputTokens => item.total_output_tokens as f64,
-        UsageMetric::TotalReasoningTokens => item.total_reasoning_tokens as f64,
-        UsageMetric::TotalTokens => item.total_tokens as f64,
+        UsageMetric::KnownInputTokenLowerBound => item.usage.known_input_token_lower_bound as f64,
+        UsageMetric::TokenOutputKnownSum => item.usage.token_output.known_sum as f64,
+        UsageMetric::ReasoningOutputTokensKnownSum => {
+            item.usage.reasoning_output_tokens.known_sum as f64
+        }
+        UsageMetric::KnownTokenLowerBound => item.usage.known_token_lower_bound as f64,
         UsageMetric::RequestCount => item.request_count as f64,
         UsageMetric::SuccessRate => item.success_rate.unwrap_or(0.0),
         UsageMetric::AvgLatency => item.avg_total_latency_ms.unwrap_or(0.0),
@@ -447,11 +440,11 @@ fn metric_rank_value(item: &UsageStatItem, metric: UsageMetric) -> f64 {
     }
 }
 
-fn merge_usage_stat_item(target: &mut UsageStatItem, item: &UsageStatItem) {
-    target.total_input_tokens += item.total_input_tokens;
-    target.total_output_tokens += item.total_output_tokens;
-    target.total_reasoning_tokens += item.total_reasoning_tokens;
-    target.total_tokens += item.total_tokens;
+fn merge_usage_stat_item(
+    target: &mut UsageStatItem,
+    item: &UsageStatItem,
+) -> Result<(), BaseError> {
+    target.usage.checked_add_assign(&item.usage)?;
     target.request_count += item.request_count;
     target.success_count += item.success_count;
     target.error_count += item.error_count;
@@ -500,6 +493,7 @@ fn merge_usage_stat_item(target: &mut UsageStatItem, item: &UsageStatItem) {
     } else {
         None
     };
+    Ok(())
 }
 
 fn top_group_keys(items: &[UsageStatItem], metric: UsageMetric, top_n: usize) -> Vec<String> {
@@ -675,9 +669,9 @@ async fn build_dashboard_operations_section(
 ) -> Result<DashboardOperationsSection, BaseError> {
     Ok(DashboardOperationsSection {
         operational_signals: DashboardOperationalSignals::from(
-            operational_signals_from_runtime_items(runtime_items),
+            operational_signals_from_runtime_items(runtime_items)?,
         ),
-        top_providers: top_providers_from_runtime_items(runtime_items)
+        top_providers: top_providers_from_runtime_items(runtime_items)?
             .into_iter()
             .map(Into::into)
             .collect(),
@@ -783,10 +777,7 @@ async fn system_usage_stats(
                 api_key_name: item.api_key_name.clone(),
                 group_label: item.group_label.clone(),
                 group_detail: item.group_detail.clone(),
-                total_input_tokens: item.total_input_tokens,
-                total_output_tokens: item.total_output_tokens,
-                total_reasoning_tokens: item.total_reasoning_tokens,
-                total_tokens: item.total_tokens,
+                usage: item.usage.clone(),
                 request_count: item.request_count,
                 success_count: item.success_count,
                 error_count: item.error_count,
@@ -826,7 +817,7 @@ async fn system_usage_stats(
                     is_other: true,
                     ..Default::default()
                 });
-            merge_usage_stat_item(entry, &item);
+            merge_usage_stat_item(entry, &item)?;
         }
     }
 
@@ -867,6 +858,7 @@ mod tests {
         DashboardOverviewStats, DashboardRuntimeSummary, DbDashboardOverviewStats, UsageGroupBy,
         UsageMetric, UsageStatItem, runtime_summary_from_items, top_group_keys,
     };
+    use crate::database::metrics::MetricUsageAggregate;
     use crate::schema::enum_def::UpstreamProfileType;
     use crate::service::metrics::provider_runtime::{
         ProviderRuntimeItem, ProviderRuntimeLevel, ProviderRuntimeStatusCodeStat,
@@ -902,6 +894,7 @@ mod tests {
             request_count,
             success_count: request_count.saturating_sub(error_count),
             error_count,
+            usage: MetricUsageAggregate::default(),
             success_rate: if request_count > 0 {
                 Some((request_count - error_count) as f64 / request_count as f64)
             } else {
@@ -969,7 +962,7 @@ mod tests {
             sample_runtime_item(3, ProviderRuntimeLevel::Healthy, 20, 2),
         ];
 
-        let top = top_providers_from_runtime_items(&items);
+        let top = top_providers_from_runtime_items(&items).expect("top providers");
 
         let ids = top.iter().map(|item| item.provider_id).collect::<Vec<_>>();
         assert_eq!(ids, vec![2, 3, 1]);
@@ -981,7 +974,8 @@ mod tests {
         let recovering = sample_runtime_item(2, ProviderRuntimeLevel::Degraded, 8, 2);
         let steady = sample_runtime_item(3, ProviderRuntimeLevel::Healthy, 30, 1);
 
-        let signals = operational_signals_from_runtime_items(&[degraded, recovering, steady]);
+        let signals = operational_signals_from_runtime_items(&[degraded, recovering, steady])
+            .expect("signals");
 
         assert_eq!(
             signals

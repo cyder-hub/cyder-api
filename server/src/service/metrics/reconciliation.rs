@@ -13,7 +13,7 @@ mod tests {
         request_evidence::{
             ApiKeySnapshot, ErrorFacts, ModelSnapshot, ProviderSnapshot, RequestRecord,
             RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSnapshot,
-            TargetSnapshot, TerminalOutcome, UpstreamSnapshot, UsageSummary, normalize_url,
+            TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
         },
         source_selector::SourceSelectionReason,
     };
@@ -42,18 +42,6 @@ mod tests {
             .expect("error outcome should be valid"),
             RequestRecordStatus::Cancelled => unreachable!("fixture does not need cancellation"),
         };
-        let usage_summary = (status == RequestRecordStatus::Success).then_some(UsageSummary {
-            total_input_tokens: 10,
-            total_output_tokens: 20,
-            input_text_tokens: 10,
-            output_text_tokens: 20,
-            input_image_tokens: 0,
-            output_image_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 5,
-            total_tokens: 35,
-        });
         RequestRecord::try_new(RequestRecordInput {
             request_id: RequestRecordId::parse(request_id).expect("request id should be valid"),
             client_request_id: None,
@@ -102,6 +90,11 @@ mod tests {
                     500
                 }),
             }),
+            upstream_outcome: if status == RequestRecordStatus::Success {
+                crate::schema::enum_def::UpstreamOutcome::Succeeded
+            } else {
+                crate::schema::enum_def::UpstreamOutcome::Failed
+            },
             actual_response_mode: if status == RequestRecordStatus::Success {
                 ActualResponseMode::Streaming
             } else {
@@ -124,7 +117,6 @@ mod tests {
                 max_upstream_response_idle_ms: Some(10),
             })
             .expect("timing should be valid"),
-            usage_summary,
         })
         .expect("RequestRecord should be valid")
     }
@@ -150,6 +142,7 @@ mod tests {
             resolved_patch_suffix: None,
             target: None,
             upstream: None,
+            upstream_outcome: crate::schema::enum_def::UpstreamOutcome::NotDispatched,
             actual_response_mode: ActualResponseMode::NonStreaming,
             downstream_http_status: Some(200),
             outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
@@ -164,7 +157,6 @@ mod tests {
                 max_upstream_response_idle_ms: None,
             })
             .expect("Models List timing should be valid"),
-            usage_summary: None,
         })
         .expect("Models List RequestRecord should be valid")
     }
@@ -210,6 +202,7 @@ mod tests {
                 }),
             }),
             upstream: None,
+            upstream_outcome: crate::schema::enum_def::UpstreamOutcome::NotDispatched,
             actual_response_mode: ActualResponseMode::NonStreaming,
             downstream_http_status: Some(400),
             outcome: TerminalOutcome::error(
@@ -236,7 +229,6 @@ mod tests {
                 max_upstream_response_idle_ms: None,
             })
             .expect("pre-send timing should be valid"),
-            usage_summary: None,
         })
         .expect("pre-send RequestRecord should be valid")
     }
@@ -375,7 +367,8 @@ mod tests {
         assert_eq!(global[0].request_count, 2);
         assert_eq!(global[0].success_count, 1);
         assert_eq!(global[0].error_count, 1);
-        assert_eq!(global[0].total_tokens, 35);
+        assert_eq!(global[0].usage_fact_count, 2);
+        assert_eq!(global[0].token_usage_gap_count, 2);
         assert_eq!(global[0].total_latency_sum_ms, 200);
         assert_eq!(global[0].total_latency_count, 2);
 

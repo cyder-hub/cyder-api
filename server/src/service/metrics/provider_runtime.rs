@@ -6,7 +6,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::controller::BaseError;
-use crate::database::metrics::{MetricRequestWindowAggregate, list_http_status_rollup_minutes};
+use crate::database::metrics::{
+    MetricRequestWindowAggregate, MetricUsageAggregate, list_http_status_rollup_minutes,
+};
 use crate::database::model::Model;
 use crate::database::provider::{Provider, ProviderApiKeyRepository};
 use crate::database::provider_runtime::{
@@ -160,6 +162,7 @@ pub struct ProviderRuntimeItem {
     pub request_count: i64,
     pub success_count: i64,
     pub error_count: i64,
+    pub usage: MetricUsageAggregate,
     pub success_rate: Option<f64>,
     pub avg_time_to_first_response_body_ms: Option<f64>,
     pub time_to_first_response_body_sample_count: i64,
@@ -344,6 +347,10 @@ impl MetricsService {
                 request_count: request.map_or(0, |item| item.request_count),
                 success_count: request.map_or(0, |item| item.success_count),
                 error_count: request.map_or(0, |item| item.error_count + item.cancelled_count),
+                usage: match request {
+                    Some(item) => item.usage_aggregate()?,
+                    None => MetricUsageAggregate::default(),
+                },
                 avg_time_to_first_response_body_ms: provider_runtime_time_to_first_response_body(
                     request,
                 ),
@@ -461,6 +468,7 @@ impl MetricsService {
                             request_count: 0,
                             success_count: 0,
                             error_count: 0,
+                            usage: MetricUsageAggregate::default(),
                             avg_time_to_first_response_body_ms: None,
                             time_to_first_response_body_sample_count: 0,
                             avg_ttft_ms: None,
@@ -504,6 +512,7 @@ impl MetricsService {
                     request_count: runtime_aggregate.request_count,
                     success_count: runtime_aggregate.success_count,
                     error_count: runtime_aggregate.error_count,
+                    usage: runtime_aggregate.usage.clone(),
                     success_rate: calculate_success_rate(
                         runtime_aggregate.request_count,
                         runtime_aggregate.success_count,

@@ -176,10 +176,9 @@ impl From<AnthropicEvent> for UnifiedChunkResponse {
                         ),
                     );
                 }
-                let usage = usage.or(delta.usage).map(|usage| {
-                    super::response::anthropic_stream_usage_to_unified(&usage)
-                        .expect("Anthropic stream usage must be source-validated")
-                });
+                let usage = usage
+                    .or(delta.usage)
+                    .and_then(|usage| super::response::anthropic_stream_usage_to_unified(&usage));
 
                 return UnifiedChunkResponse {
                     id,
@@ -221,10 +220,10 @@ fn anthropic_event_to_unified_stream_events_inner(
                 role: UnifiedRole::Assistant,
             }];
 
-            session.source_usage = message.usage.as_ref().map(|usage| {
-                super::response::anthropic_usage_to_unified(usage)
-                    .expect("Anthropic message_start usage must be source-validated")
-            });
+            session.source_usage = message
+                .usage
+                .as_ref()
+                .and_then(super::response::anthropic_usage_to_unified);
 
             if let Some(content_blocks) = message.content {
                 for (index, block) in content_blocks.into_iter().enumerate() {
@@ -548,25 +547,13 @@ fn anthropic_event_to_unified_stream_events_inner(
                 });
             }
             if let Some(usage) = usage.or(delta.usage) {
-                let mut usage = super::response::anthropic_stream_usage_to_unified(&usage)
-                    .expect("Anthropic message_delta usage must be source-validated");
-                if let Some(start_usage) = session.source_usage.as_ref() {
-                    if usage.input_tokens == 0 {
-                        usage.input_tokens = start_usage.input_tokens;
-                    }
-                    if usage.cached_tokens.is_none() {
-                        usage.cached_tokens = start_usage.cached_tokens;
-                    }
-                    if usage.cache_write_tokens.is_none() {
-                        usage.cache_write_tokens = start_usage.cache_write_tokens;
-                    }
-                    usage.total_tokens = usage
-                        .input_tokens
-                        .checked_add(usage.output_tokens)
-                        .expect("source-validated Anthropic stream usage must remain in range");
+                if let Some(usage) = super::response::merge_anthropic_stream_usage_with_start(
+                    &usage,
+                    session.source_usage.as_ref(),
+                ) {
+                    session.source_usage = Some(usage.clone());
+                    events.push(UnifiedStreamEvent::Usage { usage });
                 }
-                session.source_usage = Some(usage.clone());
-                events.push(UnifiedStreamEvent::Usage { usage });
             }
             events
         }

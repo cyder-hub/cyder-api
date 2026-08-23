@@ -499,6 +499,7 @@ async fn r3_22_postgres_async_boundary() {
             request_url: normalize_url("https://example.test/v1/chat/completions"),
             http_status: Some(200),
         }),
+        upstream_outcome: crate::schema::enum_def::UpstreamOutcome::Succeeded,
         actual_response_mode: ActualResponseMode::NonStreaming,
         downstream_http_status: Some(200),
         outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
@@ -513,7 +514,6 @@ async fn r3_22_postgres_async_boundary() {
             max_upstream_response_idle_ms: Some(1),
         })
         .expect("timing should be valid"),
-        usage_summary: None,
     })
     .expect("PostgreSQL boundary RequestRecord should be valid");
     assert!(app_state.evidence_writer.submit(request_record));

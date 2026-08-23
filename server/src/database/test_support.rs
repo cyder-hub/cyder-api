@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use diesel::{
-    Connection, PgConnection, QueryableByName, RunQueryDsl, connection::SimpleConnection,
-    sql_types::Text,
+    Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
+    connection::SimpleConnection,
+    sql_types::{Integer, Text},
 };
 use tempfile::TempDir;
 
@@ -33,6 +34,21 @@ struct PostgresIdentityRow {
     user_name: String,
     #[diesel(sql_type = Text)]
     server_version_num: String,
+}
+
+#[derive(QueryableByName)]
+struct SqliteQueryPlanRow {
+    #[diesel(sql_type = Integer)]
+    #[diesel(column_name = id)]
+    _id: i32,
+    #[diesel(sql_type = Integer)]
+    #[diesel(column_name = parent)]
+    _parent: i32,
+    #[diesel(sql_type = Integer)]
+    #[diesel(column_name = notused)]
+    _not_used: i32,
+    #[diesel(sql_type = Text)]
+    detail: String,
 }
 
 #[derive(Clone)]
@@ -240,6 +256,17 @@ impl TestDatabase {
                 })
             })
             .await
+    }
+
+    pub(crate) fn sqlite_query_plan(&self, query: &str) -> Vec<String> {
+        let mut connection = SqliteConnection::establish(&self.inner.db_url)
+            .expect("SQLite query-plan connection should establish");
+        diesel::sql_query(format!("EXPLAIN QUERY PLAN {query}"))
+            .load::<SqliteQueryPlanRow>(&mut connection)
+            .expect("SQLite query plan should load")
+            .into_iter()
+            .map(|row| row.detail)
+            .collect()
     }
 }
 

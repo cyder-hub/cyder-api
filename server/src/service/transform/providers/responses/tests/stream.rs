@@ -52,13 +52,7 @@ fn test_unified_chunk_to_responses_uses_formal_stream_events() {
         json!({
             "input_tokens": 3,
             "output_tokens": 5,
-            "total_tokens": 8,
-            "input_tokens_details": {
-                "cached_tokens": 0
-            },
-            "output_tokens_details": {
-                "reasoning_tokens": 0
-            }
+            "total_tokens": 8
         })
     );
 }
@@ -102,10 +96,12 @@ fn test_responses_chunk_to_unified_stream_events_preserves_response_incomplete()
                     input_tokens: 3,
                     output_tokens: 5,
                     total_tokens: 8,
-                    input_tokens_details: InputTokensDetails { cached_tokens: 0 },
-                    output_tokens_details: OutputTokensDetails {
-                        reasoning_tokens: 0,
-                    },
+                    input_tokens_details: Some(InputTokensDetails {
+                        cached_tokens: Some(0),
+                    }),
+                    output_tokens_details: Some(OutputTokensDetails {
+                        reasoning_tokens: Some(0),
+                    }),
                 }),
                 max_output_tokens: None,
                 max_tool_calls: None,

@@ -78,7 +78,7 @@ type TooltipAxisParam = CallbackDataParams & {
 
 const { t, locale } = useI18n();
 const timeRange = ref<TimeRange>("last_24_hours");
-const selectedMetric = ref<UsageMetric>("total_tokens");
+const selectedMetric = ref<UsageMetric>("known_token_lower_bound");
 const selectedGroupBy = ref<UsageGroupBy>("model");
 const selectedTopN = ref("6");
 const chartType = ref<"line" | "bar">("line");
@@ -242,7 +242,10 @@ const chartTypeOptions = computed(() => [
 ]);
 
 const metricOptions = computed(() => [
-  { value: "total_tokens", label: t("dashboard.usageStats.metrics.total_tokens") },
+  {
+    value: "known_token_lower_bound",
+    label: t("dashboard.usageStats.metrics.known_token_lower_bound"),
+  },
   { value: "request_count", label: t("dashboard.usageStats.metrics.request_count") },
   { value: "success_rate", label: t("dashboard.usageStats.metrics.success_rate") },
   { value: "error_count", label: t("dashboard.usageStats.metrics.error_count") },
@@ -256,16 +259,16 @@ const metricOptions = computed(() => [
     label: t("dashboard.usageStats.metrics.avg_ttft"),
   },
   {
-    value: "total_input_tokens",
-    label: t("dashboard.usageStats.metrics.total_input_tokens"),
+    value: "known_input_token_lower_bound",
+    label: t("dashboard.usageStats.metrics.known_input_token_lower_bound"),
   },
   {
-    value: "total_output_tokens",
-    label: t("dashboard.usageStats.metrics.total_output_tokens"),
+    value: "token_output_known_sum",
+    label: t("dashboard.usageStats.metrics.token_output_known_sum"),
   },
   {
-    value: "total_reasoning_tokens",
-    label: t("dashboard.usageStats.metrics.total_reasoning_tokens"),
+    value: "reasoning_output_tokens_known_sum",
+    label: t("dashboard.usageStats.metrics.reasoning_output_tokens_known_sum"),
   },
 ]);
 
@@ -386,10 +389,11 @@ const totalMetricSumText = computed(() => {
     );
   }
 
-  const total = items.reduce(
-    (sum, item) => sum + (metricValueFromItem(item, selectedMetric.value) ?? 0),
-    0,
-  );
+  const values = items
+    .map((item) => metricValueFromItem(item, selectedMetric.value))
+    .filter((value): value is number => value != null);
+  if (!values.length) return t("common.noSamples");
+  const total = values.reduce((sum, value) => sum + value, 0);
   return formatMetric(total, selectedMetric.value);
 });
 
@@ -411,6 +415,7 @@ const groupSummaryRows = computed<GroupSummaryRow[]>(() => {
       ttftSampleCount: number;
       ttftWeighted: number;
       metrics: Record<string, number>;
+      metricSamples: Record<string, number>;
     }
   >();
 
@@ -430,6 +435,7 @@ const groupSummaryRows = computed<GroupSummaryRow[]>(() => {
         ttftSampleCount: 0,
         ttftWeighted: 0,
         metrics: {},
+        metricSamples: {},
       };
 
       current.requestCount += item.request_count;
@@ -444,14 +450,18 @@ const groupSummaryRows = computed<GroupSummaryRow[]>(() => {
         item.time_to_first_response_body_sample_count;
       current.ttftSampleCount += item.ttft_sample_count;
       current.ttftWeighted += (item.avg_ttft_ms ?? 0) * item.ttft_sample_count;
-      current.metrics.total_input_tokens =
-        (current.metrics.total_input_tokens || 0) + item.total_input_tokens;
-      current.metrics.total_output_tokens =
-        (current.metrics.total_output_tokens || 0) + item.total_output_tokens;
-      current.metrics.total_reasoning_tokens =
-        (current.metrics.total_reasoning_tokens || 0) + item.total_reasoning_tokens;
-      current.metrics.total_tokens =
-        (current.metrics.total_tokens || 0) + item.total_tokens;
+      for (const metric of [
+        "known_input_token_lower_bound",
+        "token_output_known_sum",
+        "reasoning_output_tokens_known_sum",
+        "known_token_lower_bound",
+      ] as const) {
+        const value = usageMetricValue(item, metric);
+        if (value != null) {
+          current.metrics[metric] = (current.metrics[metric] || 0) + value;
+          current.metricSamples[metric] = (current.metricSamples[metric] || 0) + 1;
+        }
+      }
       current.metrics.request_count =
         (current.metrics.request_count || 0) + item.request_count;
       current.metrics.error_count =
@@ -498,13 +508,17 @@ const groupSummaryRows = computed<GroupSummaryRow[]>(() => {
         };
       }
 
+      const sampleCount = group.metricSamples[selectedMetric.value] || 0;
       const value = group.metrics[selectedMetric.value] || 0;
       return {
         key,
         label: group.label,
         detail: group.detail,
-        valueText: formatMetric(value, selectedMetric.value),
-        sortValue: value,
+        valueText:
+          sampleCount > 0
+            ? formatMetric(value, selectedMetric.value)
+            : t("common.noSamples"),
+        sortValue: sampleCount > 0 ? value : -1,
       };
     })
     .sort((a, b) => b.sortValue - a.sortValue)

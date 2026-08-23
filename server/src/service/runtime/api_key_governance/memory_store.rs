@@ -8,12 +8,12 @@ use crate::service::cache::types::CacheApiKey;
 use chrono::Utc;
 
 use super::types::{
-    ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
-    ApiKeyRequestLease, ApiKeyRollupBaseline, ApiKeyRuntimeState, ApiKeyRuntimeStore,
+    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
+    ApiKeyRollupBaseline, ApiKeyRuntimeState, ApiKeyRuntimeStore,
 };
 
 pub const DEFAULT_API_KEY_REQUEST_LEASE_TTL: Duration = Duration::from_secs(900);
-const API_KEY_RUNTIME_NAMESPACE_VERSION: u8 = 3;
+const API_KEY_RUNTIME_NAMESPACE_VERSION: u8 = 4;
 
 type MemoryApiKeyRuntimeKey = (u8, i64);
 
@@ -78,9 +78,11 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
                 current_minute_request_count: 0,
                 day_bucket: None,
                 daily_request_count: 0,
-                daily_token_count: 0,
+                daily_known_token_lower_bound: 0,
+                daily_token_usage_gap_count: 0,
                 month_bucket: None,
-                monthly_token_count: 0,
+                monthly_known_token_lower_bound: 0,
+                monthly_token_usage_gap_count: 0,
             },
         })
     }
@@ -151,17 +153,16 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
         Ok(())
     }
 
-    async fn apply_completion(
+    async fn reconcile_rollup_baseline(
         &self,
-        delta: &ApiKeyCompletionDelta,
+        api_key_id: i64,
         baseline: &ApiKeyRollupBaseline,
     ) -> Result<(), AppStoreError> {
         let mut guard = self.inner.lock().map_err(|e| {
             AppStoreError::LockError(format!("api key governance lock poisoned: {e}"))
         })?;
-        let state = guard.entry(runtime_key(delta.api_key_id)).or_default();
+        let state = guard.entry(runtime_key(api_key_id)).or_default();
         state.apply_rollup_baseline(baseline);
-        state.apply_completion(delta);
         Ok(())
     }
 }
@@ -169,9 +170,8 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
 #[cfg(test)]
 mod tests {
     use super::super::types::{
-        ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline,
-        ApiKeyRuntimeState, ApiKeyRuntimeStore, day_bucket_start, minute_bucket_start,
-        month_bucket_start,
+        ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline, ApiKeyRuntimeState,
+        ApiKeyRuntimeStore, day_bucket_start, minute_bucket_start, month_bucket_start,
     };
     use super::MemoryApiKeyRuntimeStore;
     use crate::schema::enum_def::Action;
@@ -454,9 +454,9 @@ mod tests {
             current_minute_request_count: 2,
             day_bucket: Some(day_bucket),
             daily_request_count: 3,
-            daily_token_count: 100,
+            daily_known_token_lower_bound: 100,
             month_bucket: Some(month_bucket),
-            monthly_token_count: 200,
+            monthly_known_token_lower_bound: 200,
             ..ApiKeyRuntimeState::default()
         };
         let baseline = ApiKeyRollupBaseline {
@@ -503,7 +503,7 @@ mod tests {
             Err(ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded { .. })
         ));
 
-        state.daily_token_count = 0;
+        state.daily_known_token_lower_bound = 0;
         let result = state.try_begin_request(
             &api_key,
             now_ms,
@@ -516,7 +516,7 @@ mod tests {
             Err(ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded { .. })
         ));
 
-        state.monthly_token_count = 0;
+        state.monthly_known_token_lower_bound = 0;
         state
             .try_begin_request(
                 &api_key,
@@ -529,16 +529,22 @@ mod tests {
     }
 
     #[test]
-    fn api_key_runtime_state_records_completion_tokens() {
+    fn api_key_runtime_state_reconciles_monotonic_known_usage_and_gap() {
         let mut state = ApiKeyRuntimeState::default();
-        state.apply_completion(&ApiKeyCompletionDelta {
-            api_key_id: 42,
-            occurred_at: 1_744_000_000_000,
-            total_tokens: 33,
+        state.apply_rollup_baseline(&ApiKeyRollupBaseline {
+            day_bucket: 1_744_000_000_000,
+            daily_request_count: 1,
+            daily_known_token_lower_bound: 33,
+            daily_token_usage_gap_count: 1,
+            month_bucket: 1_743_984_000_000,
+            monthly_known_token_lower_bound: 33,
+            monthly_token_usage_gap_count: 1,
         });
 
-        assert_eq!(state.daily_token_count, 33);
-        assert_eq!(state.monthly_token_count, 33);
+        assert_eq!(state.daily_known_token_lower_bound, 33);
+        assert_eq!(state.daily_token_usage_gap_count, 1);
+        assert_eq!(state.monthly_known_token_lower_bound, 33);
+        assert_eq!(state.monthly_token_usage_gap_count, 1);
     }
 
     #[test]
@@ -547,9 +553,11 @@ mod tests {
         let baseline = ApiKeyRollupBaseline {
             day_bucket: 1_744_000_000_000,
             daily_request_count: 5,
-            daily_token_count: 144,
+            daily_known_token_lower_bound: 144,
+            daily_token_usage_gap_count: 2,
             month_bucket: 1_743_984_000_000,
-            monthly_token_count: 233,
+            monthly_known_token_lower_bound: 233,
+            monthly_token_usage_gap_count: 3,
         };
 
         state.apply_rollup_baseline(&baseline);
@@ -557,8 +565,10 @@ mod tests {
         let snapshot = state.snapshot(42);
         assert_eq!(snapshot.day_bucket, Some(baseline.day_bucket));
         assert_eq!(snapshot.daily_request_count, 5);
-        assert_eq!(snapshot.daily_token_count, 144);
+        assert_eq!(snapshot.daily_known_token_lower_bound, 144);
+        assert_eq!(snapshot.daily_token_usage_gap_count, 2);
         assert_eq!(snapshot.month_bucket, Some(baseline.month_bucket));
-        assert_eq!(snapshot.monthly_token_count, 233);
+        assert_eq!(snapshot.monthly_known_token_lower_bound, 233);
+        assert_eq!(snapshot.monthly_token_usage_gap_count, 3);
     }
 }

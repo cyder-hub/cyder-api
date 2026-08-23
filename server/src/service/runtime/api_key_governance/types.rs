@@ -15,16 +15,11 @@ pub struct ApiKeyGovernanceSnapshot {
     pub current_minute_request_count: u32,
     pub day_bucket: Option<i64>,
     pub daily_request_count: i64,
-    pub daily_token_count: i64,
+    pub daily_known_token_lower_bound: i64,
+    pub daily_token_usage_gap_count: i64,
     pub month_bucket: Option<i64>,
-    pub monthly_token_count: i64,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ApiKeyCompletionDelta {
-    pub api_key_id: i64,
-    pub occurred_at: i64,
-    pub total_tokens: i64,
+    pub monthly_known_token_lower_bound: i64,
+    pub monthly_token_usage_gap_count: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,9 +71,11 @@ pub(crate) struct ApiKeyRuntimeState {
     pub(crate) current_minute_request_count: u32,
     pub(crate) day_bucket: Option<i64>,
     pub(crate) daily_request_count: i64,
-    pub(crate) daily_token_count: i64,
+    pub(crate) daily_known_token_lower_bound: i64,
+    pub(crate) daily_token_usage_gap_count: i64,
     pub(crate) month_bucket: Option<i64>,
-    pub(crate) monthly_token_count: i64,
+    pub(crate) monthly_known_token_lower_bound: i64,
+    pub(crate) monthly_token_usage_gap_count: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -90,9 +87,11 @@ pub(crate) struct ApiKeyActiveRequestLease {
 pub(crate) struct ApiKeyRollupBaseline {
     pub(crate) day_bucket: i64,
     pub(crate) daily_request_count: i64,
-    pub(crate) daily_token_count: i64,
+    pub(crate) daily_known_token_lower_bound: i64,
+    pub(crate) daily_token_usage_gap_count: i64,
     pub(crate) month_bucket: i64,
-    pub(crate) monthly_token_count: i64,
+    pub(crate) monthly_known_token_lower_bound: i64,
+    pub(crate) monthly_token_usage_gap_count: i64,
 }
 
 impl ApiKeyRuntimeState {
@@ -104,30 +103,53 @@ impl ApiKeyRuntimeState {
             current_minute_request_count: self.current_minute_request_count,
             day_bucket: self.day_bucket,
             daily_request_count: self.daily_request_count,
-            daily_token_count: self.daily_token_count,
+            daily_known_token_lower_bound: self.daily_known_token_lower_bound,
+            daily_token_usage_gap_count: self.daily_token_usage_gap_count,
             month_bucket: self.month_bucket,
-            monthly_token_count: self.monthly_token_count,
+            monthly_known_token_lower_bound: self.monthly_known_token_lower_bound,
+            monthly_token_usage_gap_count: self.monthly_token_usage_gap_count,
         }
     }
 
     pub(crate) fn is_active(&self) -> bool {
-        self.current_concurrency > 0
+        self.day_bucket.is_some()
+            || self.month_bucket.is_some()
+            || self.current_concurrency > 0
             || self.current_minute_request_count > 0
             || self.daily_request_count > 0
-            || self.daily_token_count > 0
-            || self.monthly_token_count > 0
+            || self.daily_known_token_lower_bound > 0
+            || self.daily_token_usage_gap_count > 0
+            || self.monthly_known_token_lower_bound > 0
+            || self.monthly_token_usage_gap_count > 0
     }
 
     pub(crate) fn apply_rollup_baseline(&mut self, baseline: &ApiKeyRollupBaseline) {
         if self.day_bucket != Some(baseline.day_bucket) {
             self.day_bucket = Some(baseline.day_bucket);
             self.daily_request_count = baseline.daily_request_count;
-            self.daily_token_count = baseline.daily_token_count;
+            self.daily_known_token_lower_bound = baseline.daily_known_token_lower_bound;
+            self.daily_token_usage_gap_count = baseline.daily_token_usage_gap_count;
+        } else {
+            self.daily_request_count = self.daily_request_count.max(baseline.daily_request_count);
+            self.daily_known_token_lower_bound = self
+                .daily_known_token_lower_bound
+                .max(baseline.daily_known_token_lower_bound);
+            self.daily_token_usage_gap_count = self
+                .daily_token_usage_gap_count
+                .max(baseline.daily_token_usage_gap_count);
         }
 
         if self.month_bucket != Some(baseline.month_bucket) {
             self.month_bucket = Some(baseline.month_bucket);
-            self.monthly_token_count = baseline.monthly_token_count;
+            self.monthly_known_token_lower_bound = baseline.monthly_known_token_lower_bound;
+            self.monthly_token_usage_gap_count = baseline.monthly_token_usage_gap_count;
+        } else {
+            self.monthly_known_token_lower_bound = self
+                .monthly_known_token_lower_bound
+                .max(baseline.monthly_known_token_lower_bound);
+            self.monthly_token_usage_gap_count = self
+                .monthly_token_usage_gap_count
+                .max(baseline.monthly_token_usage_gap_count);
         }
     }
 
@@ -168,20 +190,20 @@ impl ApiKeyRuntimeState {
         }
 
         if let Some(limit) = api_key.quota_daily_tokens {
-            if self.daily_token_count >= limit {
+            if self.daily_known_token_lower_bound >= limit {
                 return Err(ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
                     limit,
-                    current: self.daily_token_count,
+                    current: self.daily_known_token_lower_bound,
                     retry_after: retry_after_to_next_day(now_ms),
                 });
             }
         }
 
         if let Some(limit) = api_key.quota_monthly_tokens {
-            if self.monthly_token_count >= limit {
+            if self.monthly_known_token_lower_bound >= limit {
                 return Err(ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
                     limit,
-                    current: self.monthly_token_count,
+                    current: self.monthly_known_token_lower_bound,
                     retry_after: retry_after_to_next_month(now_ms),
                 });
             }
@@ -255,11 +277,6 @@ impl ApiKeyRuntimeState {
         self.record_request_admission();
         Ok(request_lease)
     }
-
-    pub(crate) fn apply_completion(&mut self, delta: &ApiKeyCompletionDelta) {
-        self.daily_token_count = self.daily_token_count.saturating_add(delta.total_tokens);
-        self.monthly_token_count = self.monthly_token_count.saturating_add(delta.total_tokens);
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -296,9 +313,9 @@ pub(crate) trait ApiKeyRuntimeStore: Send + Sync {
         baseline: &ApiKeyRollupBaseline,
     ) -> Result<Option<ApiKeyRequestLease>, ApiKeyGovernanceAdmissionError>;
     async fn release_request_lease(&self, lease: &ApiKeyRequestLease) -> Result<(), AppStoreError>;
-    async fn apply_completion(
+    async fn reconcile_rollup_baseline(
         &self,
-        delta: &ApiKeyCompletionDelta,
+        api_key_id: i64,
         baseline: &ApiKeyRollupBaseline,
     ) -> Result<(), AppStoreError>;
 }

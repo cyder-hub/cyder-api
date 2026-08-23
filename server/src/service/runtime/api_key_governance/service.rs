@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::Utc;
 
@@ -6,12 +6,14 @@ use crate::database::api_key_rollup::{ApiKeyRollupDaily, ApiKeyRollupMonthly};
 use crate::database::runtime::DatabaseRuntime;
 use crate::service::app_state::AppStoreError;
 use crate::service::cache::types::CacheApiKey;
+use crate::service::request_evidence::{
+    RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
+};
 
 use super::memory_store::MemoryApiKeyRuntimeStore;
 use super::types::{
-    ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
-    ApiKeyRequestLease, ApiKeyRollupBaseline, ApiKeyRuntimeStore, day_bucket_start,
-    month_bucket_start,
+    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
+    ApiKeyRollupBaseline, ApiKeyRuntimeStore, day_bucket_start, month_bucket_start,
 };
 
 pub(crate) trait ApiKeyGovernanceClock: Send + Sync {
@@ -113,15 +115,47 @@ impl ApiKeyGovernanceService {
         for row in daily_rows {
             baseline.daily_request_count = baseline
                 .daily_request_count
-                .saturating_add(row.request_count);
-            baseline.daily_token_count =
-                baseline.daily_token_count.saturating_add(row.total_tokens);
+                .checked_add(row.request_count)
+                .ok_or_else(|| {
+                    AppStoreError::DatabaseError(format!(
+                        "api key {api_key_id} daily request rollup overflow"
+                    ))
+                })?;
+            baseline.daily_known_token_lower_bound = baseline
+                .daily_known_token_lower_bound
+                .checked_add(row.known_token_lower_bound)
+                .ok_or_else(|| {
+                    AppStoreError::DatabaseError(format!(
+                        "api key {api_key_id} daily known token rollup overflow"
+                    ))
+                })?;
+            baseline.daily_token_usage_gap_count = baseline
+                .daily_token_usage_gap_count
+                .checked_add(row.token_usage_gap_count)
+                .ok_or_else(|| {
+                    AppStoreError::DatabaseError(format!(
+                        "api key {api_key_id} daily token gap rollup overflow"
+                    ))
+                })?;
         }
 
         for row in monthly_rows {
-            baseline.monthly_token_count = baseline
-                .monthly_token_count
-                .saturating_add(row.total_tokens);
+            baseline.monthly_known_token_lower_bound = baseline
+                .monthly_known_token_lower_bound
+                .checked_add(row.known_token_lower_bound)
+                .ok_or_else(|| {
+                    AppStoreError::DatabaseError(format!(
+                        "api key {api_key_id} monthly known token rollup overflow"
+                    ))
+                })?;
+            baseline.monthly_token_usage_gap_count = baseline
+                .monthly_token_usage_gap_count
+                .checked_add(row.token_usage_gap_count)
+                .ok_or_else(|| {
+                    AppStoreError::DatabaseError(format!(
+                        "api key {api_key_id} monthly token gap rollup overflow"
+                    ))
+                })?;
         }
 
         Ok(baseline)
@@ -152,12 +186,15 @@ impl ApiKeyGovernanceService {
         &self,
         api_key_id: i64,
     ) -> Result<ApiKeyGovernanceSnapshot, AppStoreError> {
+        self.sync_api_key_rollup(api_key_id, self.clock.now_ms())
+            .await?;
         self.store.snapshot(api_key_id).await
     }
 
     pub async fn list_api_key_governance_snapshots(
         &self,
     ) -> Result<Vec<ApiKeyGovernanceSnapshot>, AppStoreError> {
+        self.reconcile_current_rollups().await?;
         self.store.snapshots().await
     }
 
@@ -201,14 +238,89 @@ impl ApiKeyGovernanceService {
         self.store.release_request_lease(&lease).await
     }
 
-    pub async fn record_api_key_completion(
+    pub(crate) async fn sync_api_key_rollup(
         &self,
-        delta: &ApiKeyCompletionDelta,
+        api_key_id: i64,
+        occurred_at: i64,
     ) -> Result<(), AppStoreError> {
         let baseline = self
-            .rollup_baseline_for_store(delta.api_key_id, delta.occurred_at)
+            .load_api_key_rollup_baseline(api_key_id, occurred_at)
             .await?;
-        self.store.apply_completion(delta, &baseline).await
+        self.store
+            .reconcile_rollup_baseline(api_key_id, &baseline)
+            .await
+    }
+
+    pub(crate) async fn reconcile_current_rollups(&self) -> Result<usize, AppStoreError> {
+        let now_ms = self.clock.now_ms();
+        let day_bucket = day_bucket_start(now_ms);
+        let month_bucket = month_bucket_start(now_ms);
+        let daily_rows = ApiKeyRollupDaily::list_for_day(&self.database, day_bucket)
+            .await
+            .map_err(|error| {
+                AppStoreError::DatabaseError(format!(
+                    "failed to list current api key daily rollups: {error:?}"
+                ))
+            })?;
+        let monthly_rows = ApiKeyRollupMonthly::list_for_month(&self.database, month_bucket)
+            .await
+            .map_err(|error| {
+                AppStoreError::DatabaseError(format!(
+                    "failed to list current api key monthly rollups: {error:?}"
+                ))
+            })?;
+        let mut baselines = BTreeMap::<i64, ApiKeyRollupBaseline>::new();
+        for row in daily_rows {
+            let baseline = baselines
+                .entry(row.api_key_id)
+                .or_insert(ApiKeyRollupBaseline {
+                    day_bucket,
+                    month_bucket,
+                    ..ApiKeyRollupBaseline::default()
+                });
+            baseline.daily_request_count = row.request_count;
+            baseline.daily_known_token_lower_bound = row.known_token_lower_bound;
+            baseline.daily_token_usage_gap_count = row.token_usage_gap_count;
+        }
+        for row in monthly_rows {
+            let baseline = baselines
+                .entry(row.api_key_id)
+                .or_insert(ApiKeyRollupBaseline {
+                    day_bucket,
+                    month_bucket,
+                    ..ApiKeyRollupBaseline::default()
+                });
+            baseline.monthly_known_token_lower_bound = row.known_token_lower_bound;
+            baseline.monthly_token_usage_gap_count = row.token_usage_gap_count;
+        }
+        let reconciled = baselines.len();
+        for (api_key_id, baseline) in baselines {
+            self.store
+                .reconcile_rollup_baseline(api_key_id, &baseline)
+                .await?;
+        }
+        Ok(reconciled)
+    }
+}
+
+#[async_trait::async_trait]
+impl RequestRecordPersistedSink for ApiKeyGovernanceService {
+    async fn on_request_record_persisted(
+        &self,
+        context: RequestRecordPersistedContext,
+    ) -> Result<(), RequestRecordPersistedSinkError> {
+        self.sync_api_key_rollup(context.api_key_id, context.completed_at)
+            .await
+            .map_err(|error| {
+                crate::warn_event!(
+                    "api_key_governance.rollup_sync_failed",
+                    request_id = &context.request_id,
+                    request_record_id = context.request_record_id,
+                    api_key_id = context.api_key_id,
+                    error = error,
+                );
+                RequestRecordPersistedSinkError::IngestFailed
+            })
     }
 }
 
@@ -216,10 +328,7 @@ impl ApiKeyGovernanceService {
 mod tests {
     use super::super::{
         memory_store::MemoryApiKeyRuntimeStore,
-        types::{
-            ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, day_bucket_start,
-            month_bucket_start,
-        },
+        types::{ApiKeyGovernanceAdmissionError, day_bucket_start, month_bucket_start},
     };
     use super::{ApiKeyGovernanceService, FixedApiKeyGovernanceClock};
     use crate::database::TestDatabase;
@@ -317,10 +426,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_loads_rollup_baseline_without_app_state() {
+    async fn service_restores_known_lower_bound_and_gap_from_durable_rollups() {
         let test_db_context =
             TestDatabase::new_sqlite_default("api-key-governance-service-baseline.sqlite").await;
-        let service = ApiKeyGovernanceService::new_memory(test_db_context.runtime());
 
         (async {
             let created = ApiKey::create(
@@ -352,10 +460,8 @@ mod tests {
                     api_key_id: api_key.id,
                     day_bucket,
                     request_count: 5,
-                    total_input_tokens: 0,
-                    total_output_tokens: 0,
-                    total_reasoning_tokens: 0,
-                    total_tokens: 50,
+                    known_token_lower_bound: 50,
+                    token_usage_gap_count: 2,
                     last_request_at: Some(now_ms),
                     created_at: now_ms,
                     updated_at: now_ms,
@@ -369,10 +475,8 @@ mod tests {
                     api_key_id: api_key.id,
                     month_bucket,
                     request_count: 5,
-                    total_input_tokens: 0,
-                    total_output_tokens: 0,
-                    total_reasoning_tokens: 0,
-                    total_tokens: 80,
+                    known_token_lower_bound: 80,
+                    token_usage_gap_count: 3,
                     last_request_at: Some(now_ms),
                     created_at: now_ms,
                     updated_at: now_ms,
@@ -381,14 +485,13 @@ mod tests {
             .await
             .expect("monthly rollup should insert");
 
-            service
-                .record_api_key_completion(&ApiKeyCompletionDelta {
-                    api_key_id: api_key.id,
-                    occurred_at: now_ms,
-                    total_tokens: 3,
-                })
-                .await
-                .expect("completion should load baseline and record usage");
+            // A fresh empty runtime store models process restart: only the durable
+            // RequestRecord/UsageFact settlement rollup is available for recovery.
+            let service = ApiKeyGovernanceService::new_with_clock(
+                test_db_context.runtime(),
+                Arc::new(MemoryApiKeyRuntimeStore::default()),
+                Arc::new(FixedApiKeyGovernanceClock::new(now_ms)),
+            );
 
             let snapshot = service
                 .get_api_key_governance_snapshot(api_key.id)
@@ -396,31 +499,32 @@ mod tests {
                 .expect("snapshot should load");
             assert_eq!(snapshot.day_bucket, Some(day_bucket));
             assert_eq!(snapshot.daily_request_count, 5);
-            assert_eq!(snapshot.daily_token_count, 53);
+            assert_eq!(snapshot.daily_known_token_lower_bound, 50);
+            assert_eq!(snapshot.daily_token_usage_gap_count, 2);
             assert_eq!(snapshot.month_bucket, Some(month_bucket));
-            assert_eq!(snapshot.monthly_token_count, 83);
+            assert_eq!(snapshot.monthly_known_token_lower_bound, 80);
+            assert_eq!(snapshot.monthly_token_usage_gap_count, 3);
         })
         .await;
     }
 
     #[tokio::test]
-    async fn warm_bucket_continues_but_cross_bucket_baseline_failure_is_closed() {
+    async fn warm_admission_continues_but_explicit_rollup_sync_failure_is_reported() {
+        const FIRST_BUCKET_MS: i64 = 1_744_000_000_000;
         let test_db_context =
             TestDatabase::new_sqlite_default("api-key-governance-cross-bucket-failure.sqlite")
                 .await;
-        let service = ApiKeyGovernanceService::new_memory(test_db_context.runtime());
-        const FIRST_BUCKET_MS: i64 = 1_744_000_000_000;
+        let service = ApiKeyGovernanceService::new_with_clock(
+            test_db_context.runtime(),
+            Arc::new(MemoryApiKeyRuntimeStore::default()),
+            Arc::new(FixedApiKeyGovernanceClock::new(FIRST_BUCKET_MS)),
+        );
 
         (async {
-            let first = ApiKeyCompletionDelta {
-                api_key_id: 51,
-                occurred_at: FIRST_BUCKET_MS,
-                total_tokens: 1,
-            };
             service
-                .record_api_key_completion(&first)
+                .sync_api_key_rollup(51, FIRST_BUCKET_MS)
                 .await
-                .expect("first completion should initialize the bucket baseline");
+                .expect("first sync should initialize the bucket baseline");
 
             test_db_context
                 .execute_sqlite_batch(
@@ -430,20 +534,14 @@ mod tests {
                 .expect("daily rollup table should become unavailable");
 
             service
-                .record_api_key_completion(&ApiKeyCompletionDelta {
-                    total_tokens: 2,
-                    ..first.clone()
-                })
+                .try_begin_api_key_request(&cache_api_key(51))
                 .await
-                .expect("warm current bucket should not require database baseline reload");
+                .expect("warm current bucket admission should not require a baseline reload");
 
             let error = service
-                .record_api_key_completion(&ApiKeyCompletionDelta {
-                    occurred_at: FIRST_BUCKET_MS + 86_400_000,
-                    ..first
-                })
+                .sync_api_key_rollup(51, FIRST_BUCKET_MS + 86_400_000)
                 .await
-                .expect_err("new bucket must fail closed when baseline cannot load");
+                .expect_err("explicit rollup reconciliation must report unavailable storage");
             assert!(matches!(error, AppStoreError::DatabaseError(_)));
 
             test_db_context

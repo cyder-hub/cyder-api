@@ -29,7 +29,7 @@ const common = (
   scope,
   stage,
   kind,
-  event_schema_version: 2,
+  event_schema_version: 3,
   occurred_after_ms: occurredAfterMs,
   summary: `summary-${kind}`,
   summary_truncated: false,
@@ -177,7 +177,11 @@ const events = [
     first_internal_sequence: 7,
     failure_origin: null,
   }, 15, "transform"),
-  common(17, "COLLECTION_TRUNCATED", "EVIDENCE", {
+  common(17, "USAGE_OBSERVATION_DEGRADED", "USAGE", {
+    reason: "EXPECTED_FIELD_MISSING",
+    affected_fields: ["token.cache_read", "reasoning_output_tokens"],
+  }),
+  common(18, "COLLECTION_TRUNCATED", "EVIDENCE", {
     limit: 128,
     observed: 300,
     recorded: 127,
@@ -188,8 +192,8 @@ const events = [
   }),
 ];
 
-test("all 17 v2 kinds have exhaustive typed field presentations", () => {
-  assert.equal(events.length, 17);
+test("all 18 v3 kinds have exhaustive typed field presentations", () => {
+  assert.equal(events.length, 18);
   assert.deepEqual(
     events.map((event) => event.kind),
     [
@@ -209,6 +213,7 @@ test("all 17 v2 kinds have exhaustive typed field presentations", () => {
       "PATCH_CONFLICT",
       "TRANSFORM_SEGMENT_SUMMARIZED",
       "TRANSFORM_ISSUE_GROUPED",
+      "USAGE_OBSERVATION_DEGRADED",
       "COLLECTION_TRUNCATED",
     ],
   );
@@ -237,7 +242,7 @@ test("Patch projection is typed, includes truncation, and preserves event order"
   const projected = patchDiagnosticEvents(events);
   assert.deepEqual(
     projected.map((event) => event.sequence),
-    [10, 11, 12, 13, 14, 17],
+    [10, 11, 12, 13, 14, 18],
   );
   assert.deepEqual(
     patchEventsByKind(projected, ["PATCH_RULE_APPLIED", "PATCH_CONFLICT"]).map(
@@ -260,7 +265,7 @@ test("Transform projection preserves sequence, segments, and typed omission tota
 
 test("Transform segment views consume all API context states without recreating wire rules", () => {
   const timeline = (transformContext, timelineEvents = []) => ({
-    diagnostics_schema_version: 2,
+    diagnostics_schema_version: 3,
     request_id: "request-transform",
     event_count: timelineEvents.length,
     has_truncation: false,
@@ -355,11 +360,12 @@ test("Transform segment views consume all API context states without recreating 
 });
 
 test("Drawer integrates complete responsive panels without raw JSON rendering", async () => {
-  const [page, drawer, overview, timeline, patch, transform, card, presentation] =
+  const [page, drawer, overview, usage, timeline, patch, transform, card, presentation] =
     await Promise.all([
       readSource("src/pages/record/RecordPage.vue"),
       readSource("src/pages/record/components/RecordDetailDrawer.vue"),
       readSource("src/pages/record/components/RecordOverviewPanel.vue"),
+      readSource("src/pages/record/components/RecordUsagePanel.vue"),
       readSource("src/pages/record/components/RecordTimelinePanel.vue"),
       readSource("src/pages/record/components/RecordPatchPanel.vue"),
       readSource("src/pages/record/components/RecordTransformPanel.vue"),
@@ -390,9 +396,12 @@ test("Drawer integrates complete responsive panels without raw JSON rendering", 
   assert.match(drawer, /RecordTransformPanel/);
   assert.match(drawer, /RecordPayloadPanel/);
 
-  for (const section of ["identity", "request", "target", "upstream", "outcome", "timing", "usage"]) {
+  for (const section of ["identity", "request", "target", "upstream", "outcome", "timing"]) {
     assert.match(overview, new RegExp(`sections\\.${section}`));
   }
+  assert.match(overview, /RecordUsagePanel/);
+  assert.match(usage, /recordPage\.usage\.title/);
+  assert.match(usage, /open-diagnostics/);
   assert.match(overview, /copyValue/);
   assert.match(overview, /missingReason/);
   assert.match(timeline, /lifecycle\.synthesized/);

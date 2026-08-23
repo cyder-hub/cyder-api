@@ -3,6 +3,7 @@ use std::sync::Arc;
 use chrono::Utc;
 
 use crate::controller::BaseError;
+use crate::database::metrics::MetricUsageAggregate;
 use crate::database::metrics::query_request_window_aggregates;
 use crate::database::stat::{
     DashboardOverviewStats as DbDashboardOverviewStats,
@@ -20,10 +21,7 @@ pub struct MetricsDashboardTodayStats {
     pub success_count: i64,
     pub error_count: i64,
     pub success_rate: Option<f64>,
-    pub total_input_tokens: i64,
-    pub total_output_tokens: i64,
-    pub total_reasoning_tokens: i64,
-    pub total_tokens: i64,
+    pub usage: MetricUsageAggregate,
     pub avg_time_to_first_response_body_ms: Option<f64>,
     pub time_to_first_response_body_sample_count: i64,
     pub avg_ttft_ms: Option<f64>,
@@ -50,10 +48,7 @@ impl From<DbDashboardTodayStats> for MetricsDashboardTodayStats {
             success_count: value.success_count,
             error_count: value.error_count,
             success_rate: value.success_rate,
-            total_input_tokens: value.total_input_tokens,
-            total_output_tokens: value.total_output_tokens,
-            total_reasoning_tokens: value.total_reasoning_tokens,
-            total_tokens: value.total_tokens,
+            usage: value.usage,
             avg_time_to_first_response_body_ms: value.avg_time_to_first_response_body_ms,
             time_to_first_response_body_sample_count: value
                 .time_to_first_response_body_sample_count,
@@ -124,10 +119,7 @@ impl MetricsService {
             success_count: global.success_count,
             error_count: global.error_count + global.cancelled_count,
             success_rate: calculate_success_rate(global.request_count, global.success_count),
-            total_input_tokens: global.input_tokens,
-            total_output_tokens: global.output_tokens,
-            total_reasoning_tokens: global.reasoning_tokens,
-            total_tokens: global.total_tokens,
+            usage: global.usage_aggregate()?,
             avg_time_to_first_response_body_ms: average_or_none(
                 global.time_to_first_response_body_sum_ms,
                 global.time_to_first_response_body_count,

@@ -1,30 +1,18 @@
 use serde_json::{Value, json};
 
 use super::payload::*;
+use super::response::anthropic_usage_from_unified;
 
 use crate::schema::enum_def::DownstreamProtocol;
 use crate::service::transform::capability::TransformValueKind;
 use crate::service::transform::stream::StreamTransformContext;
 use crate::service::transform::stream::session::try_append_tool_arguments;
 use crate::service::transform::{
-    AnthropicActiveBlockKind, AnthropicActiveBlockState, TransformProtocol,
-    record_stream_diagnostic, unified::*,
+    AnthropicActiveBlockKind, AnthropicActiveBlockState, TransformAction, TransformDiagnosticFact,
+    TransformOutcomeKind, TransformPhase, TransformProtocol, TransformReasonCode,
+    TransformSemanticUnit, record_stream_diagnostic, unified::*,
 };
 use crate::utils::sse::SseEvent;
-
-fn anthropic_usage_from_info(usage: &crate::utils::usage::UsageInfo) -> AnthropicUsage {
-    let total_input = u32::try_from(usage.input_tokens).unwrap_or_default();
-    let cache_read_input_tokens = u32::try_from(usage.cached_tokens).unwrap_or_default();
-    let cache_creation_input_tokens = u32::try_from(usage.cache_write_tokens).unwrap_or_default();
-    AnthropicUsage {
-        input_tokens: total_input
-            .saturating_sub(cache_read_input_tokens)
-            .saturating_sub(cache_creation_input_tokens),
-        output_tokens: u32::try_from(usage.output_tokens).unwrap_or_default(),
-        cache_read_input_tokens,
-        cache_creation_input_tokens,
-    }
-}
 
 fn build_anthropic_stream_diagnostic(
     context: &mut StreamTransformContext<'_>,
@@ -36,6 +24,20 @@ fn build_anthropic_stream_diagnostic(
         TransformProtocol::Downstream(DownstreamProtocol::Anthropic),
         kind,
     )
+}
+
+fn record_anthropic_usage_omission(context: &mut StreamTransformContext<'_>) {
+    let fact = TransformDiagnosticFact {
+        sequence: 0,
+        phase: TransformPhase::StreamEncode,
+        semantic_unit: TransformSemanticUnit::Usage,
+        outcome: TransformOutcomeKind::ObservationDegraded,
+        action: TransformAction::Drop,
+        reason_code: TransformReasonCode::UpstreamUsageMissing,
+        safe_summary: None,
+    };
+    context.record_diagnostic(fact.clone());
+    crate::service::transform::diagnostics::record_captured_transform_fact(fact);
 }
 
 fn anthropic_start_block_event(
@@ -125,8 +127,12 @@ pub(crate) fn try_transform_unified_stream_events_to_anthropic_events(
                             .filter(|model| !model.is_empty())
                             .unwrap_or_else(|| context.get_or_default_stream_model()),
                     });
-                    if let Some(usage) = context.usage_cache() {
-                        message["usage"] = json!(anthropic_usage_from_info(usage));
+                    if let Some(usage) = context
+                        .unified_usage_cache_clone()
+                        .as_ref()
+                        .and_then(anthropic_usage_from_unified)
+                    {
+                        message["usage"] = json!(usage);
                     }
                     let event = json!({
                         "type": "message_start",
@@ -355,8 +361,12 @@ pub(crate) fn try_transform_unified_stream_events_to_anthropic_events(
                             "stop_sequence": null,
                         }
                     });
-                    if let Some(usage) = context.usage_cache() {
-                        event["usage"] = json!(anthropic_usage_from_info(usage));
+                    if let Some(unified_usage) = context.unified_usage_cache_clone().as_ref() {
+                        if let Some(usage) = anthropic_usage_from_unified(unified_usage) {
+                            event["usage"] = json!(usage);
+                        } else {
+                            record_anthropic_usage_omission(context);
+                        }
                     }
                     events.push(SseEvent {
                         event: Some("message_delta".to_string()),

@@ -228,10 +228,7 @@ impl From<GeminiResponse> for UnifiedResponse {
             });
         }
 
-        let usage = usage_metadata.map(|usage| {
-            gemini_usage_to_unified(&usage)
-                .expect("Gemini response usage must pass source audit before conversion")
-        });
+        let usage = usage_metadata.and_then(|usage| gemini_usage_to_unified(&usage).ok());
 
         let synthetic_id = response_id.is_none();
         let synthetic_model = true;
@@ -506,7 +503,7 @@ impl From<UnifiedResponse> for GeminiResponse {
             })
             .collect();
 
-        let usage_metadata = unified_res.usage.map(unified_usage_to_gemini);
+        let usage_metadata = unified_res.usage.as_ref().and_then(unified_usage_to_gemini);
 
         GeminiResponse {
             response_id,

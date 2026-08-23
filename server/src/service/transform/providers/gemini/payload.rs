@@ -245,7 +245,11 @@ pub(crate) struct GeminiChunkResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) prompt_feedback: Option<GeminiPromptFeedback>,
     #[serde(rename = "usageMetadata")]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_gemini_usage_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) usage_metadata: Option<GeminiUsageMetadata>,
     #[serde(skip)]
     pub(crate) synthetic_metadata: Option<UnifiedSyntheticMetadata>,
@@ -287,34 +291,77 @@ pub(crate) enum Modality {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModalityTokenCount {
     pub(crate) modality: Modality,
-    pub(crate) token_count: u32,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) token_count: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GeminiUsageMetadata {
-    pub(crate) prompt_token_count: u32,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub(crate) candidates_token_count: u32,
-    pub(crate) total_token_count: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) thoughts_token_count: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cached_content_token_count: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) tool_use_prompt_token_count: Option<u32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) prompt_token_count: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) candidates_token_count: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) total_token_count: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) thoughts_token_count: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) cached_content_token_count: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) tool_use_prompt_token_count: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_modality_details_lossy",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub(crate) prompt_tokens_details: Vec<ModalityTokenCount>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_modality_details_lossy",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub(crate) cache_tokens_details: Vec<ModalityTokenCount>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_modality_details_lossy",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub(crate) candidates_tokens_details: Vec<ModalityTokenCount>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_modality_details_lossy",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub(crate) tool_use_prompt_tokens_details: Vec<ModalityTokenCount>,
-}
-
-const fn is_zero(value: &u32) -> bool {
-    *value == 0
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -362,8 +409,43 @@ pub(crate) struct GeminiResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) prompt_feedback: Option<GeminiPromptFeedback>,
     #[serde(rename = "usageMetadata")]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_gemini_usage_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(crate) usage_metadata: Option<GeminiUsageMetadata>,
     #[serde(skip)]
     pub(crate) synthetic_metadata: Option<UnifiedSyntheticMetadata>,
+}
+
+fn deserialize_optional_u64_lossy<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|value| value.as_u64()))
+}
+
+fn deserialize_optional_gemini_usage_lossy<'de, D>(
+    deserializer: D,
+) -> Result<Option<GeminiUsageMetadata>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
+
+fn deserialize_modality_details_lossy<'de, D>(
+    deserializer: D,
+) -> Result<Vec<ModalityTokenCount>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
 }

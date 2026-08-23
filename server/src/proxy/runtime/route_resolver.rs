@@ -11,7 +11,7 @@ use crate::{
         },
         provider_http::normalize_provider_base_url,
         request_evidence::{
-            AclDecisionDetailV1, AclEffectV1, AclRuleScopeV1, DiagnosticDetailV2, ModelSnapshot,
+            AclDecisionDetailV1, AclEffectV1, AclRuleScopeV1, DiagnosticDetailV3, ModelSnapshot,
             ProviderSnapshot, RequestEvidenceHandle, SourceSelectedDetailV1,
             SourceSelectionFailedDetailV1, SourceSelectionFailureV1, SourceSelectionModeV1,
             SourceSelectionReasonV1, SourceSnapshot, normalize_url,
@@ -288,7 +288,7 @@ fn diagnostic_failure(failure: SourceSelectionFailure) -> SourceSelectionFailure
 fn record_diagnostic(
     evidence: &RequestEvidenceHandle,
     stage: crate::schema::enum_def::ExecutionStage,
-    detail: DiagnosticDetailV2,
+    detail: DiagnosticDetailV3,
 ) {
     let kind = detail.kind().as_str();
     match evidence.record_diagnostic(stage, detail) {
@@ -339,7 +339,7 @@ fn record_resolved_target(evidence: &RequestEvidenceHandle, resolved: &ResolvedC
     }
 }
 
-fn diagnostic_acl_detail(decision: &AclDecision) -> DiagnosticDetailV2 {
+fn diagnostic_acl_detail(decision: &AclDecision) -> DiagnosticDetailV3 {
     let effect = match decision.effect {
         Action::Allow => AclEffectV1::Allow,
         Action::Deny => AclEffectV1::Deny,
@@ -356,9 +356,9 @@ fn diagnostic_acl_detail(decision: &AclDecision) -> DiagnosticDetailV2 {
         AclDecisionOrigin::Default => AclDecisionDetailV1::default(effect),
     };
     if decision.is_allowed() {
-        DiagnosticDetailV2::AclAllowed(detail)
+        DiagnosticDetailV3::AclAllowed(detail)
     } else {
-        DiagnosticDetailV2::AclDenied(detail)
+        DiagnosticDetailV3::AclDenied(detail)
     }
 }
 
@@ -379,7 +379,7 @@ fn record_source_selected(
     record_diagnostic(
         evidence,
         crate::schema::enum_def::ExecutionStage::Capability,
-        DiagnosticDetailV2::SourceSelected(SourceSelectedDetailV1 {
+        DiagnosticDetailV3::SourceSelected(SourceSelectedDetailV1 {
             mode: diagnostic_mode(selection.mode),
             downstream_protocol,
             reason: diagnostic_reason(selection.reason),
@@ -433,7 +433,7 @@ fn record_source_failed(
     record_diagnostic(
         evidence,
         crate::schema::enum_def::ExecutionStage::Capability,
-        DiagnosticDetailV2::SourceSelectionFailed(SourceSelectionFailedDetailV1 {
+        DiagnosticDetailV3::SourceSelectionFailed(SourceSelectionFailedDetailV1 {
             mode: diagnostic_mode(mode),
             downstream_protocol,
             failure: diagnostic_failure(error.failure),
@@ -573,7 +573,7 @@ mod tests {
             let detail = diagnostic_acl_detail(&decision);
             assert_eq!(detail.kind().as_str(), expected_kind);
             let detail = match detail {
-                DiagnosticDetailV2::AclAllowed(detail) | DiagnosticDetailV2::AclDenied(detail) => {
+                DiagnosticDetailV3::AclAllowed(detail) | DiagnosticDetailV3::AclDenied(detail) => {
                     detail
                 }
                 _ => unreachable!("ACL decision must map to an ACL detail"),

@@ -54,6 +54,23 @@ test("typed filters map to the fixed API surface without search or offset paging
   assert.equal("page" in params, false);
 });
 
+test("int64 usage bounds survive route parsing and API serialization exactly", () => {
+  const parsed = parseRecordRouteState({
+    known_token_lower_bound_min: "9007199254740993",
+    known_token_lower_bound_max: "9223372036854775807",
+  });
+  const params = buildRecordListParams(parsed.filters);
+
+  assert.equal(params.known_token_lower_bound_min, "9007199254740993");
+  assert.equal(params.known_token_lower_bound_max, "9223372036854775807");
+  assert.equal(
+    parseRecordRouteState({
+      known_token_lower_bound_min: "9223372036854775808",
+    }).filters.known_token_lower_bound_min,
+    "",
+  );
+});
+
 test("row open, browser Back, and direct deep-link close preserve list query state", () => {
   const query = {
     status: "ERROR",

@@ -323,6 +323,21 @@ fn decode_gemini_response(data: Value) -> TransformResult<UnifiedResponse> {
 
 fn encode_gemini_response(unified: UnifiedResponse) -> TransformResult<Value> {
     audit_target_response(DownstreamProtocol::Gemini, &unified);
+    if unified
+        .usage
+        .as_ref()
+        .is_some_and(|usage| gemini::unified_usage_to_gemini(usage).is_none())
+    {
+        record_captured_transform_fact(super::TransformDiagnosticFact {
+            sequence: 0,
+            phase: TransformPhase::ResponseEncode,
+            semantic_unit: TransformSemanticUnit::Usage,
+            outcome: TransformOutcomeKind::ObservationDegraded,
+            action: TransformAction::Drop,
+            reason_code: TransformReasonCode::UpstreamUsageMissing,
+            safe_summary: None,
+        });
+    }
     encode_json(
         gemini::GeminiResponse::from(unified),
         TransformPhase::ResponseEncode,
@@ -342,15 +357,6 @@ fn decode_anthropic_response(data: Value) -> TransformResult<UnifiedResponse> {
             Some(safe_summary.clone()),
         )
     })?;
-    if anthropic::anthropic_usage_to_unified(&response.usage).is_none() {
-        return Err(transform_failure(
-            TransformFailureOrigin::UpstreamPayload,
-            TransformPhase::ResponseDecode,
-            TransformSemanticUnit::Usage,
-            TransformReasonCode::UsageOverflow,
-            Some(safe_summary),
-        ));
-    }
     Ok(transform_success(
         response.into(),
         TransformPhase::ResponseDecode,
@@ -363,6 +369,21 @@ fn decode_anthropic_response(data: Value) -> TransformResult<UnifiedResponse> {
 
 fn encode_anthropic_response(unified: UnifiedResponse) -> TransformResult<Value> {
     audit_target_response(DownstreamProtocol::Anthropic, &unified);
+    if unified
+        .usage
+        .as_ref()
+        .is_some_and(|usage| anthropic::anthropic_usage_from_unified(usage).is_none())
+    {
+        record_captured_transform_fact(super::TransformDiagnosticFact {
+            sequence: 0,
+            phase: TransformPhase::ResponseEncode,
+            semantic_unit: TransformSemanticUnit::Usage,
+            outcome: TransformOutcomeKind::ObservationDegraded,
+            action: TransformAction::Drop,
+            reason_code: TransformReasonCode::UpstreamUsageMissing,
+            safe_summary: None,
+        });
+    }
     encode_json(
         anthropic::AnthropicResponse::from(unified),
         TransformPhase::ResponseEncode,

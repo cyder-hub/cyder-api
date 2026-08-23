@@ -137,7 +137,12 @@ pub struct AnthropicResponse {
     pub model: String,
     pub stop_reason: Option<String>,
     pub stop_sequence: Option<String>,
-    pub usage: AnthropicUsage,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_anthropic_usage_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub usage: Option<AnthropicUsage>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -161,28 +166,58 @@ pub enum AnthropicContentBlock {
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct AnthropicUsage {
-    pub input_tokens: u32,
-    pub output_tokens: u32,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub cache_read_input_tokens: u32,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub cache_creation_input_tokens: u32,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub input_tokens: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub output_tokens: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct AnthropicStreamUsage {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache_read_input_tokens: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache_creation_input_tokens: Option<u32>,
-}
-
-const fn is_zero(value: &u32) -> bool {
-    *value == 0
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub input_tokens: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub output_tokens: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_u64_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_creation_input_tokens: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -204,7 +239,11 @@ pub enum AnthropicEvent {
     },
     MessageDelta {
         delta: MessageDelta,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "deserialize_optional_stream_usage_lossy",
+            skip_serializing_if = "Option::is_none"
+        )]
         usage: Option<AnthropicStreamUsage>,
     },
     MessageStop,
@@ -229,7 +268,11 @@ pub struct AnthropicStreamMessage {
     pub stop_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_sequence: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_anthropic_usage_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub usage: Option<AnthropicUsage>,
 }
 
@@ -248,6 +291,37 @@ pub struct MessageDelta {
     pub stop_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_sequence: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_stream_usage_lossy",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub usage: Option<AnthropicStreamUsage>,
+}
+
+fn deserialize_optional_u64_lossy<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?.and_then(|value| value.as_u64()))
+}
+
+fn deserialize_optional_anthropic_usage_lossy<'de, D>(
+    deserializer: D,
+) -> Result<Option<AnthropicUsage>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?
+        .and_then(|value| serde_json::from_value(value).ok()))
+}
+
+fn deserialize_optional_stream_usage_lossy<'de, D>(
+    deserializer: D,
+) -> Result<Option<AnthropicStreamUsage>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Value>::deserialize(deserializer)?
+        .and_then(|value| serde_json::from_value(value).ok()))
 }

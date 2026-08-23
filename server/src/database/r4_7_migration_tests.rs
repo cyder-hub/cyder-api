@@ -16,8 +16,7 @@ use super::{
     POSTGRES_ARCHIVED_UPGRADE_VERSIONS, POSTGRES_CLEAN_BASELINE_MIGRATIONS,
     POSTGRES_UPGRADE_MIGRATIONS, SQLITE_ARCHIVED_UPGRADE_VERSIONS,
     SQLITE_CLEAN_BASELINE_MIGRATIONS, SQLITE_UPGRADE_MIGRATIONS, open_test_sqlite_connection,
-    record_postgres_migration_versions, record_sqlite_migration_versions, run_postgres_migrations,
-    run_sqlite_migrations,
+    record_postgres_migration_versions, record_sqlite_migration_versions,
 };
 
 const R47_VERSION: &str = "20260821090000";
@@ -69,6 +68,8 @@ fn migrate_sqlite_to_before_r47(connection: &mut SqliteConnection) -> Box<dyn Mi
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite pending migrations should load");
+    let r72 = pending.pop().expect("R7.2 SQLite migration should exist");
+    assert_eq!(r72.name().version().to_string(), "20260823090000");
     let r71 = pending.pop().expect("R7.1 SQLite migration should exist");
     assert_eq!(r71.name().version().to_string(), "20260822090000");
     let r48 = pending.pop().expect("R4.8 SQLite migration should exist");
@@ -90,6 +91,10 @@ fn migrate_postgres_to_before_r47(connection: &mut PgConnection) -> Box<dyn Migr
     let mut pending = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("PostgreSQL pending migrations should load");
+    let r72 = pending
+        .pop()
+        .expect("R7.2 PostgreSQL migration should exist");
+    assert_eq!(r72.name().version().to_string(), "20260823090000");
     let r71 = pending
         .pop()
         .expect("R7.1 PostgreSQL migration should exist");
@@ -364,7 +369,10 @@ fn assert_postgres_v3_contracts(connection: &mut PgConnection) {
 #[test]
 fn sqlite_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact() {
     let (_clean_temp, mut clean) = open_test_sqlite_connection("r47-clean.sqlite");
-    run_sqlite_migrations(&mut clean).expect("clean SQLite R4.7 chain should run");
+    let clean_r47 = migrate_sqlite_to_before_r47(&mut clean);
+    clean
+        .run_migration(clean_r47.as_ref())
+        .expect("clean SQLite R4.7 chain should run");
     assert_sqlite_v3_schema(&mut clean);
 
     let (_temp_dir, mut connection) = open_test_sqlite_connection("r47-populated.sqlite");
@@ -447,7 +455,7 @@ fn sqlite_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_ex
         .batch_execute(&insert_v2_evidence_sql())
         .expect("SQLite R4.6 shape should insert after Down");
     connection
-        .run_pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
+        .run_migration(r47.as_ref())
         .expect("R4.7 SQLite re-upgrade should run");
     assert_sqlite_v3_schema(&mut connection);
     assert_eq!(
@@ -570,7 +578,10 @@ fn postgres_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_
         .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         .expect("dedicated PostgreSQL schema should reset");
     let result = catch_unwind(AssertUnwindSafe(|| {
-        run_postgres_migrations(&mut connection).expect("clean PostgreSQL R4.7 chain should run");
+        let clean_r47 = migrate_postgres_to_before_r47(&mut connection);
+        connection
+            .run_migration(clean_r47.as_ref())
+            .expect("clean PostgreSQL R4.7 chain should run");
         assert_postgres_v3_schema(&mut connection);
 
         connection
@@ -625,7 +636,7 @@ fn postgres_r47_clean_populated_constraints_cascade_rollback_and_up_down_up_are_
             .batch_execute(&insert_v2_evidence_sql())
             .expect("PostgreSQL R4.6 shape should insert after Down");
         connection
-            .run_pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
+            .run_migration(r47.as_ref())
             .expect("R4.7 PostgreSQL re-upgrade should run");
         assert_postgres_v3_schema(&mut connection);
         assert_eq!(

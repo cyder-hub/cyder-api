@@ -1,4 +1,5 @@
 export * from "./shared";
+export * from "./usage";
 export * from "./auth";
 export * from "./dashboard";
 export * from "./apiKeys";

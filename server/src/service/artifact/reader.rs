@@ -681,7 +681,7 @@ mod tests {
                 ArtifactS3ServiceCode, CompleteArtifactManifestInputV4,
                 local::{LocalArtifactRoot, LocalArtifactRootPolicy, LocalFinalObjectKeyV1},
             },
-            request_evidence::EvidenceEnvelopeV8,
+            request_evidence::EvidenceEnvelopeV9,
         },
     };
 
@@ -747,7 +747,7 @@ mod tests {
             .await
             .unwrap();
         let record = models_list_record_fixture(request_id_value, 1_700_000_000_000);
-        let envelope = EvidenceEnvelopeV8::try_new(
+        let envelope = EvidenceEnvelopeV9::try_new(
             request_id.clone(),
             record,
             Vec::new(),
@@ -958,7 +958,7 @@ mod tests {
             captured_at: 1_700_000_000_030,
         })
         .unwrap();
-        let envelope = EvidenceEnvelopeV8::try_new(
+        let envelope = EvidenceEnvelopeV9::try_new(
             request_id.clone(),
             models_list_record_fixture(request_id_value, 1_700_000_000_000),
             Vec::new(),
@@ -1136,7 +1136,7 @@ mod tests {
             bodies.push(body);
             manifests.push(manifest);
         }
-        let envelope = EvidenceEnvelopeV8::try_new(
+        let envelope = EvidenceEnvelopeV9::try_new(
             request_id.clone(),
             models_list_record_fixture(request_id_value, 1_700_000_000_000),
             Vec::new(),

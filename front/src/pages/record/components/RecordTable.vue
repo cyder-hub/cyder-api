@@ -118,8 +118,16 @@
                   {{ record.outcome.error_code || httpStatus(record) }}
                 </p>
               </TableCell>
-              <TableCell class="font-mono text-xs text-gray-700">
-                {{ tokens(record) }}
+              <TableCell>
+                <p class="font-mono text-xs font-medium text-gray-800">
+                  {{ tokens(record) }}
+                </p>
+                <p
+                  v-if="record.usage.fact_present"
+                  class="mt-1 text-[10px] leading-4 text-gray-500"
+                >
+                  {{ usageStatus(record) }}
+                </p>
               </TableCell>
               <TableCell class="font-mono text-xs text-gray-700">
                 {{ duration(record) }}
@@ -198,6 +206,9 @@ import {
   formatMilliseconds,
   getStatusBadgeVariant,
 } from "../composables/recordFormat";
+import {
+  requestListUsageDisplayState,
+} from "../composables/usagePresentation";
 
 defineProps<{
   records: RequestRecordListItem[];
@@ -225,8 +236,35 @@ const source = (record: RequestRecordListItem) =>
   record.target?.source
     ? `#${record.target.source.id} · ${record.target.source.profile_type}`
     : t("recordPage.value.notFormed");
-const tokens = (record: RequestRecordListItem) =>
-  record.usage_summary?.total_tokens ?? t("recordPage.value.unavailable");
+const usageNumber = (quantity: number | null) =>
+  quantity === null || !Number.isSafeInteger(quantity)
+    ? t("recordPage.usage.states.UNSAFE_INTEGER")
+    : new Intl.NumberFormat().format(quantity);
+const tokens = (record: RequestRecordListItem) => {
+  switch (requestListUsageDisplayState(record.usage)) {
+    case "NO_FACT":
+      return t("recordPage.usage.list.noFact");
+    case "OBSERVED_TOTAL":
+      return usageNumber(record.usage.observed_total_tokens);
+    case "KNOWN_LOWER_BOUND":
+      return t("recordPage.usage.list.knownLowerBound", {
+        value: usageNumber(record.usage.known_token_lower_bound),
+      });
+    case "UNSAFE_INTEGER":
+      return t("recordPage.usage.states.UNSAFE_INTEGER");
+  }
+};
+const usageStatus = (record: RequestRecordListItem) => {
+  const usage = record.usage;
+  const states = [
+    usage.completeness
+      ? t(`recordPage.usage.status.${usage.completeness}`)
+      : "",
+    usage.finality ? t(`recordPage.usage.status.${usage.finality}`) : "",
+    usage.token_usage_gap ? t("recordPage.usage.list.gap") : "",
+  ];
+  return states.filter(Boolean).join(" · ");
+};
 const duration = (record: RequestRecordListItem) =>
   formatMilliseconds(record.timing.total_duration_ms);
 const httpStatus = (record: RequestRecordListItem) => {

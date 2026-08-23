@@ -46,9 +46,9 @@ use crate::{
         },
         provider_http::normalize_provider_base_url,
         request_evidence::{
-            DiagnosticDetailV2, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
+            DiagnosticDetailV3, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
             ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, ProviderKeySnapshot,
-            RequestEvidenceHandle, TransformSegmentV2, normalize_url,
+            RequestEvidenceHandle, TransformSegmentV3, normalize_url,
         },
         runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
         transform::{TransformFailure, TransformOutcomeSummary, protocols_share_wire_format},
@@ -173,7 +173,7 @@ fn provider_key_selection_error(failure: ProviderKeySelectionFailure) -> Provide
     }
 }
 
-fn record_provider_key_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV2) {
+fn record_provider_key_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV3) {
     let kind = detail.kind().as_str();
     match evidence.record_diagnostic(ExecutionStage::Materialize, detail) {
         Ok(true) => {}
@@ -196,7 +196,7 @@ fn record_request_transform_diagnostics(
     failure: Option<&TransformFailure>,
 ) -> bool {
     match context.evidence.record_transform_diagnostics(
-        TransformSegmentV2::Request,
+        TransformSegmentV3::Request,
         protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
         summary,
         failure,
@@ -400,7 +400,7 @@ pub(in crate::proxy) async fn execute_request(
             Ok(transformed) => {
                 record_request_transform_diagnostics(&evidence_context, &transformed.summary, None);
                 log_transform_summary(
-                    TransformSegmentV2::Request,
+                    TransformSegmentV3::Request,
                     &evidence_context,
                     &transformed.summary,
                 );
@@ -413,7 +413,7 @@ pub(in crate::proxy) async fn execute_request(
                     Some(&failure.transform_failure),
                 );
                 log_transform_failure(
-                    TransformSegmentV2::Request,
+                    TransformSegmentV3::Request,
                     &evidence_context,
                     &failure.transform_failure,
                 );
@@ -575,7 +575,7 @@ pub(in crate::proxy) async fn execute_request(
             Ok(ProviderCredentialSelectionOutcome::Selected(credential)) => {
                 record_provider_key_diagnostic(
                     &evidence_context.evidence,
-                    DiagnosticDetailV2::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                    DiagnosticDetailV3::ProviderKeySelected(ProviderKeySelectedDetailV1 {
                         strategy: provider_key_selection_strategy(credential.selection_strategy()),
                         eligible_count: credential.eligible_count(),
                         provider_key_id: credential.key_id(),
@@ -590,7 +590,7 @@ pub(in crate::proxy) async fn execute_request(
             }) => {
                 record_provider_key_diagnostic(
                     &evidence_context.evidence,
-                    DiagnosticDetailV2::ProviderKeySelectionFailed(
+                    DiagnosticDetailV3::ProviderKeySelectionFailed(
                         ProviderKeySelectionFailedDetailV1 {
                             strategy: provider_key_selection_strategy(strategy),
                             eligible_count,
@@ -672,6 +672,8 @@ pub(in crate::proxy) async fn execute_request(
         target.upstream_source.use_proxy,
         request_lease,
         materialized.response_mode,
+        materialized.usage_profile,
+        materialized.input_image_count,
         request_context.response_visibility.clone(),
     )
     .await

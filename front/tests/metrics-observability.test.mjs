@@ -7,12 +7,10 @@ import {
   usageMetricValue,
   weightedUsageAverage,
 } from "../src/components/usageMetrics.ts";
+import { buildEmptyUsageAggregate } from "../src/services/types/usage.ts";
 
 const usageItem = (overrides = {}) => ({
-  total_input_tokens: 0,
-  total_output_tokens: 0,
-  total_reasoning_tokens: 0,
-  total_tokens: 0,
+  usage: buildEmptyUsageAggregate(),
   request_count: 0,
   success_count: 0,
   error_count: 0,
@@ -24,6 +22,23 @@ const usageItem = (overrides = {}) => ({
   avg_total_latency_ms: null,
   total_latency_sample_count: 0,
   ...overrides,
+});
+
+test("known zero usage remains distinct from a missing usage sample", () => {
+  const knownZero = usageItem({
+    usage: {
+      ...buildEmptyUsageAggregate(),
+      token_uncached_input: { known_sum: 0, known_count: 1 },
+      token_output: { known_sum: 0, known_count: 1 },
+      usage_fact_count: 1,
+    },
+  });
+  const missing = usageItem();
+
+  assert.equal(usageMetricValue(knownZero, "known_token_lower_bound"), 0);
+  assert.equal(usageMetricValue(missing, "known_token_lower_bound"), null);
+  assert.equal(usageMetricValue(knownZero, "token_output_known_sum"), 0);
+  assert.equal(usageMetricValue(missing, "token_output_known_sum"), null);
 });
 
 test("usage latency aggregation weights backend averages by sample count", () => {

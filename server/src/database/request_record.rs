@@ -3,12 +3,18 @@ use std::collections::BTreeMap;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use cyder_tools::log::error;
 use diesel::prelude::*;
+use diesel::upsert::excluded;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
     DbResult,
+    api_key_rollup::{
+        _postgres_model as api_key_rollup_postgres_model,
+        _sqlite_model as api_key_rollup_sqlite_model, NewApiKeyRollupDaily, NewApiKeyRollupMonthly,
+        day_bucket_start, month_bucket_start,
+    },
     error::PersistenceError,
     request_artifact::{
         _postgres_model as artifact_postgres_model, _sqlite_model as artifact_sqlite_model,
@@ -24,14 +30,24 @@ use super::{
     runtime::{
         DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
     },
+    usage_fact::{
+        _postgres_model as usage_fact_postgres_model, _sqlite_model as usage_fact_sqlite_model,
+        UsageFactRepository, encode_row as encode_usage_fact_row,
+    },
 };
 
 mod envelope_postgres_model {
-    pub(super) use super::{artifact_postgres_model::*, diagnostic_postgres_model::*};
+    pub(super) use super::{
+        api_key_rollup_postgres_model::*, artifact_postgres_model::*, diagnostic_postgres_model::*,
+        usage_fact_postgres_model::*,
+    };
 }
 
 mod envelope_sqlite_model {
-    pub(super) use super::{artifact_sqlite_model::*, diagnostic_sqlite_model::*};
+    pub(super) use super::{
+        api_key_rollup_sqlite_model::*, artifact_sqlite_model::*, diagnostic_sqlite_model::*,
+        usage_fact_sqlite_model::*,
+    };
 }
 use crate::{
     controller::BaseError,
@@ -39,15 +55,16 @@ use crate::{
     schema::enum_def::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
         RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
-        UpstreamProfileType, UpstreamProtocol,
+        UpstreamOutcome, UpstreamProfileType, UpstreamProtocol,
     },
     service::artifact::{
         ArtifactCaptureOutcomeV4, ArtifactKindV4, ArtifactObjectStateV4, ArtifactStorageBackendV4,
     },
     service::request_evidence::{
-        EvidenceEnvelopeV8, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
+        EvidenceEnvelopeV9, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
         RequestRecordId, UrlSnapshot,
     },
+    usage::UsageFact,
 };
 
 const CURSOR_VERSION: u8 = 1;
@@ -99,6 +116,7 @@ db_object_no_default! {
         pub(crate) upstream_request_url_truncated: Option<bool>,
         pub(crate) upstream_request_url_original_bytes: Option<i64>,
         pub(crate) upstream_http_status: Option<i32>,
+        pub(crate) upstream_outcome: UpstreamOutcome,
         pub(crate) actual_response_mode: ActualResponseMode,
         pub(crate) downstream_http_status: Option<i32>,
         pub(crate) status: RequestRecordStatus,
@@ -121,16 +139,6 @@ db_object_no_default! {
         pub(crate) first_response_body_after_ms: Option<i64>,
         pub(crate) first_token_after_ms: Option<i64>,
         pub(crate) max_upstream_response_idle_ms: Option<i64>,
-        pub(crate) total_input_tokens: Option<i64>,
-        pub(crate) total_output_tokens: Option<i64>,
-        pub(crate) input_text_tokens: Option<i64>,
-        pub(crate) output_text_tokens: Option<i64>,
-        pub(crate) input_image_tokens: Option<i64>,
-        pub(crate) output_image_tokens: Option<i64>,
-        pub(crate) cache_read_tokens: Option<i64>,
-        pub(crate) cache_write_tokens: Option<i64>,
-        pub(crate) reasoning_tokens: Option<i64>,
-        pub(crate) total_tokens: Option<i64>,
     }
 
     #[derive(Insertable, Debug, Clone)]
@@ -175,6 +183,7 @@ db_object_no_default! {
         pub(crate) upstream_request_url_truncated: Option<bool>,
         pub(crate) upstream_request_url_original_bytes: Option<i64>,
         pub(crate) upstream_http_status: Option<i32>,
+        pub(crate) upstream_outcome: UpstreamOutcome,
         pub(crate) actual_response_mode: ActualResponseMode,
         pub(crate) downstream_http_status: Option<i32>,
         pub(crate) status: RequestRecordStatus,
@@ -196,16 +205,6 @@ db_object_no_default! {
         pub(crate) first_response_body_after_ms: Option<i64>,
         pub(crate) first_token_after_ms: Option<i64>,
         pub(crate) max_upstream_response_idle_ms: Option<i64>,
-        pub(crate) total_input_tokens: Option<i64>,
-        pub(crate) total_output_tokens: Option<i64>,
-        pub(crate) input_text_tokens: Option<i64>,
-        pub(crate) output_text_tokens: Option<i64>,
-        pub(crate) input_image_tokens: Option<i64>,
-        pub(crate) output_image_tokens: Option<i64>,
-        pub(crate) cache_read_tokens: Option<i64>,
-        pub(crate) cache_write_tokens: Option<i64>,
-        pub(crate) reasoning_tokens: Option<i64>,
-        pub(crate) total_tokens: Option<i64>,
     }
 
     #[derive(Queryable, Selectable, Debug, Clone)]
@@ -244,12 +243,12 @@ db_object_no_default! {
         pub(crate) error_code: Option<String>,
         pub(crate) error_http_status: Option<i32>,
         pub(crate) upstream_http_status: Option<i32>,
+        pub(crate) upstream_outcome: UpstreamOutcome,
         pub(crate) actual_response_mode: ActualResponseMode,
         pub(crate) downstream_http_status: Option<i32>,
         pub(crate) received_at: i64,
         pub(crate) completed_at: i64,
         pub(crate) total_duration_ms: i64,
-        pub(crate) total_tokens: Option<i64>,
     }
 
     #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
@@ -262,6 +261,7 @@ db_object_no_default! {
         pub(crate) content_sha256: String,
         pub(crate) diagnostic_event_count: i32,
         pub(crate) artifact_count: i32,
+        pub(crate) usage_fact_present: bool,
         pub(crate) persisted_at: i64,
     }
 
@@ -274,6 +274,7 @@ db_object_no_default! {
         pub(crate) content_sha256: String,
         pub(crate) diagnostic_event_count: i32,
         pub(crate) artifact_count: i32,
+        pub(crate) usage_fact_present: bool,
         pub(crate) persisted_at: i64,
     }
 }
@@ -299,8 +300,8 @@ pub(crate) struct RequestRecordListFilters {
     pub(crate) received_at_to: Option<i64>,
     pub(crate) total_duration_ms_min: Option<i64>,
     pub(crate) total_duration_ms_max: Option<i64>,
-    pub(crate) total_tokens_min: Option<i64>,
-    pub(crate) total_tokens_max: Option<i64>,
+    pub(crate) known_token_lower_bound_min: Option<i64>,
+    pub(crate) known_token_lower_bound_max: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -313,11 +314,18 @@ pub(crate) struct RequestRecordListQuery {
 #[derive(Debug, Clone)]
 pub(crate) struct RequestRecordListPage {
     pub(crate) items: Vec<RequestRecordListRow>,
+    pub(crate) usage_facts: BTreeMap<i64, UsageFact>,
     pub(crate) next_cursor: Option<String>,
 }
 
 impl RequestRecordRow {
     #[cfg(test)]
+    pub(crate) const fn record_id(&self) -> i64 {
+        self.record_id
+    }
+}
+
+impl RequestRecordListRow {
     pub(crate) const fn record_id(&self) -> i64 {
         self.record_id
     }
@@ -454,6 +462,7 @@ enum DiagnosticDetailTable {
     Source,
     Acl,
     Governance,
+    Usage,
     ProviderKey,
     PatchEvaluation,
     PatchLayer,
@@ -470,6 +479,7 @@ pub(crate) struct LoadedRequestDiagnosticRows {
     pub(crate) sources: Vec<request_diagnostic::RequestDiagnosticSourceRow>,
     pub(crate) acls: Vec<request_diagnostic::RequestDiagnosticAclRow>,
     pub(crate) governance: Vec<request_diagnostic::RequestDiagnosticGovernanceRow>,
+    pub(crate) usage: Vec<request_diagnostic::RequestDiagnosticUsageRow>,
     pub(crate) provider_keys: Vec<request_diagnostic::RequestDiagnosticProviderKeyRow>,
     pub(crate) patch_evaluations: Vec<request_diagnostic::RequestDiagnosticPatchEvaluationRow>,
     pub(crate) patch_layers: Vec<request_diagnostic::RequestDiagnosticPatchLayerRow>,
@@ -484,6 +494,8 @@ pub(crate) struct LoadedRequestDiagnosticRows {
 enum PersistEnvelopeFailpoint {
     None,
     AfterRequestRecordInsert,
+    AfterUsageFactInsert,
+    AfterApiKeyRollupInsert,
     AfterDiagnosticEventInsert,
     AfterDiagnosticDetailInsert(DiagnosticDetailTable),
     AfterArtifactInsert,
@@ -501,7 +513,7 @@ impl RequestRecordRow {
 impl RequestRecordRepository {
     pub(crate) async fn persist_envelope(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV8,
+        envelope: &EvidenceEnvelopeV9,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, PersistEnvelopeFailpoint::None).await
     }
@@ -509,7 +521,7 @@ impl RequestRecordRepository {
     #[cfg(test)]
     async fn persist_envelope_with_failpoint(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV8,
+        envelope: &EvidenceEnvelopeV9,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, failpoint).await
@@ -517,7 +529,7 @@ impl RequestRecordRepository {
 
     async fn persist_envelope_inner(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV8,
+        envelope: &EvidenceEnvelopeV9,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         let new_record =
@@ -546,6 +558,15 @@ impl RequestRecordRepository {
                 category: EvidenceErrorCategory::Invariant,
             }
         })?;
+        let usage_fact = envelope.usage_fact().cloned();
+        let usage_totals = usage_fact
+            .as_ref()
+            .map(|fact| fact.derived_totals())
+            .transpose()
+            .map_err(|_| EvidencePersistenceError::Permanent {
+                category: EvidenceErrorCategory::Validation,
+            })?;
+        let usage_fact_present = usage_fact.is_some();
         let request_id = envelope.request_id().as_str().to_string();
         let schema_version = i32::try_from(envelope.schema_version()).map_err(|_| {
             EvidencePersistenceError::Permanent {
@@ -559,6 +580,11 @@ impl RequestRecordRepository {
         let attempt_content_sha256 = content_sha256.clone();
         let attempt_diagnostic_events = mapped_diagnostic_events;
         let attempt_artifact_initial_manifests = artifact_initial_manifests;
+        let attempt_usage_fact = usage_fact;
+        let attempt_known_token_lower_bound =
+            usage_totals.map_or(0, |totals| totals.known_token_lower_bound);
+        let attempt_token_usage_gap_count =
+            i64::from(usage_totals.is_some_and(|totals| totals.token_usage_gap));
         let result = database
             .run_domain_error(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
@@ -597,6 +623,7 @@ impl RequestRecordRepository {
                                         &attempt_content_sha256,
                                         diagnostic_event_count,
                                         artifact_count,
+                                        usage_fact_present,
                                     ));
                                 }
 
@@ -635,6 +662,7 @@ impl RequestRecordRepository {
                                             &attempt_content_sha256,
                                             diagnostic_event_count,
                                             artifact_count,
+                                            usage_fact_present,
                                         ));
                                     }
                                     return Ok(PersistOutcome::Conflict {
@@ -655,6 +683,128 @@ impl RequestRecordRepository {
                                 fail_if(
                                     failpoint,
                                     PersistEnvelopeFailpoint::AfterRequestRecordInsert,
+                                )?;
+
+                                if let Some(fact) = attempt_usage_fact.as_ref() {
+                                    let usage_fact_row =
+                                        encode_usage_fact_row(inserted.record_id, fact)
+                                            .map_err(|_| EvidenceTransactionError::Injected)?;
+                                    let query = diesel::insert_into(usage_fact::table)
+                                        .values(UsageFactRowDb::to_db(&usage_fact_row));
+                                    diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterUsageFactInsert,
+                                    )?;
+                                }
+
+                                let api_key_exists =
+                                    diesel_async::RunQueryDsl::first::<i64>(
+                                        api_key::table
+                                            .filter(api_key::dsl::id.eq(inserted.api_key_id))
+                                            .select(api_key::dsl::id),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .optional()?
+                                    .is_some();
+                                if api_key_exists {
+                                    let settled_at = inserted.persisted_at;
+                                    let daily_rollup = NewApiKeyRollupDaily {
+                                        api_key_id: inserted.api_key_id,
+                                        day_bucket: day_bucket_start(inserted.completed_at),
+                                        request_count: 1,
+                                        known_token_lower_bound: attempt_known_token_lower_bound,
+                                        token_usage_gap_count: attempt_token_usage_gap_count,
+                                        last_request_at: Some(inserted.completed_at),
+                                        created_at: settled_at,
+                                        updated_at: settled_at,
+                                    };
+                                    let query = diesel::insert_into(api_key_rollup_daily::table)
+                                        .values(NewApiKeyRollupDailyDb::to_db(&daily_rollup))
+                                        .on_conflict((
+                                            api_key_rollup_daily::dsl::api_key_id,
+                                            api_key_rollup_daily::dsl::day_bucket,
+                                        ))
+                                        .do_update()
+                                        .set((
+                                            api_key_rollup_daily::dsl::request_count.eq(
+                                                api_key_rollup_daily::dsl::request_count
+                                                    + excluded(
+                                                        api_key_rollup_daily::dsl::request_count,
+                                                    ),
+                                            ),
+                                            api_key_rollup_daily::dsl::known_token_lower_bound.eq(
+                                                api_key_rollup_daily::dsl::known_token_lower_bound
+                                                    + excluded(
+                                                        api_key_rollup_daily::dsl::known_token_lower_bound,
+                                                    ),
+                                            ),
+                                            api_key_rollup_daily::dsl::token_usage_gap_count.eq(
+                                                api_key_rollup_daily::dsl::token_usage_gap_count
+                                                    + excluded(
+                                                        api_key_rollup_daily::dsl::token_usage_gap_count,
+                                                    ),
+                                            ),
+                                            api_key_rollup_daily::dsl::last_request_at.eq(excluded(
+                                                api_key_rollup_daily::dsl::last_request_at,
+                                            )),
+                                            api_key_rollup_daily::dsl::updated_at.eq(excluded(
+                                                api_key_rollup_daily::dsl::updated_at,
+                                            )),
+                                        ));
+                                    diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
+
+                                    let monthly_rollup = NewApiKeyRollupMonthly {
+                                        api_key_id: inserted.api_key_id,
+                                        month_bucket: month_bucket_start(inserted.completed_at),
+                                        request_count: 1,
+                                        known_token_lower_bound: attempt_known_token_lower_bound,
+                                        token_usage_gap_count: attempt_token_usage_gap_count,
+                                        last_request_at: Some(inserted.completed_at),
+                                        created_at: settled_at,
+                                        updated_at: settled_at,
+                                    };
+                                    let query = diesel::insert_into(api_key_rollup_monthly::table)
+                                        .values(NewApiKeyRollupMonthlyDb::to_db(&monthly_rollup))
+                                        .on_conflict((
+                                            api_key_rollup_monthly::dsl::api_key_id,
+                                            api_key_rollup_monthly::dsl::month_bucket,
+                                        ))
+                                        .do_update()
+                                        .set((
+                                            api_key_rollup_monthly::dsl::request_count.eq(
+                                                api_key_rollup_monthly::dsl::request_count
+                                                    + excluded(
+                                                        api_key_rollup_monthly::dsl::request_count,
+                                                    ),
+                                            ),
+                                            api_key_rollup_monthly::dsl::known_token_lower_bound.eq(
+                                                api_key_rollup_monthly::dsl::known_token_lower_bound
+                                                    + excluded(
+                                                        api_key_rollup_monthly::dsl::known_token_lower_bound,
+                                                    ),
+                                            ),
+                                            api_key_rollup_monthly::dsl::token_usage_gap_count.eq(
+                                                api_key_rollup_monthly::dsl::token_usage_gap_count
+                                                    + excluded(
+                                                        api_key_rollup_monthly::dsl::token_usage_gap_count,
+                                                    ),
+                                            ),
+                                            api_key_rollup_monthly::dsl::last_request_at.eq(
+                                                excluded(
+                                                    api_key_rollup_monthly::dsl::last_request_at,
+                                                ),
+                                            ),
+                                            api_key_rollup_monthly::dsl::updated_at.eq(excluded(
+                                                api_key_rollup_monthly::dsl::updated_at,
+                                            )),
+                                        ));
+                                    diesel_async::RunQueryDsl::execute(query, &mut *conn).await?;
+                                }
+                                fail_if(
+                                    failpoint,
+                                    PersistEnvelopeFailpoint::AfterApiKeyRollupInsert,
                                 )?;
 
                                 let mut mapped_diagnostic_events = attempt_diagnostic_events;
@@ -709,6 +859,9 @@ impl RequestRecordRepository {
                                 let mut governance_rows: Vec<
                                     request_diagnostic::NewRequestDiagnosticGovernanceRow,
                                 > = Vec::new();
+                                let mut usage_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticUsageRow,
+                                > = Vec::new();
                                 let mut provider_key_rows: Vec<
                                     request_diagnostic::NewRequestDiagnosticProviderKeyRow,
                                 > = Vec::new();
@@ -754,6 +907,9 @@ impl RequestRecordRepository {
                                         MappedRequestDiagnosticDetail::Acl(row) => acl_rows.push(row),
                                         MappedRequestDiagnosticDetail::Governance(row) => {
                                             governance_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::Usage(row) => {
+                                            usage_rows.push(row)
                                         }
                                         MappedRequestDiagnosticDetail::ProviderKey(row) => {
                                             provider_key_rows.push(row)
@@ -829,6 +985,13 @@ impl RequestRecordRepository {
                                     request_diagnostic_governance,
                                     NewRequestDiagnosticGovernanceRowDb,
                                     Governance
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    usage_rows,
+                                    request_diagnostic_usage,
+                                    NewRequestDiagnosticUsageRowDb,
+                                    Usage
                                 );
                                 insert_detail_rows!(
                                     detail_rows_inserted,
@@ -926,6 +1089,7 @@ impl RequestRecordRepository {
                                     content_sha256: attempt_content_sha256,
                                     diagnostic_event_count,
                                     artifact_count,
+                                    usage_fact_present,
                                     persisted_at: inserted.persisted_at,
                                 };
                                 let query =
@@ -968,6 +1132,7 @@ impl RequestRecordRepository {
                                         &lookup_content_sha256,
                                         diagnostic_event_count,
                                         artifact_count,
+                                        usage_fact_present,
                                     )
                                 } else {
                                     let query = request_record::table
@@ -1005,6 +1170,7 @@ impl RequestRecordRepository {
                                                     &lookup_content_sha256,
                                                     diagnostic_event_count,
                                                     artifact_count,
+                                                    usage_fact_present,
                                                 )
                                             } else {
                                                 PersistOutcome::Conflict {
@@ -1046,6 +1212,7 @@ impl RequestRecordRepository {
                     &content_sha256,
                     diagnostic_event_count,
                     artifact_count,
+                    usage_fact_present,
                 )
                 .await
                 {
@@ -1064,6 +1231,7 @@ impl RequestRecordRepository {
         content_sha256: &str,
         diagnostic_event_count: i32,
         artifact_count: i32,
+        usage_fact_present: bool,
     ) -> Result<Option<PersistOutcome>, EvidencePersistenceError> {
         let request_id = request_id.to_string();
         let content_sha256 = content_sha256.to_string();
@@ -1093,6 +1261,7 @@ impl RequestRecordRepository {
                                 &content_sha256,
                                 diagnostic_event_count,
                                 artifact_count,
+                                usage_fact_present,
                             )));
                         }
 
@@ -1127,6 +1296,7 @@ impl RequestRecordRepository {
                                 &content_sha256,
                                 diagnostic_event_count,
                                 artifact_count,
+                                usage_fact_present,
                             ),
                             None => PersistOutcome::Conflict {
                                 existing_request_record_id,
@@ -1144,7 +1314,7 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
-        let envelope = EvidenceEnvelopeV8::try_new(
+        let envelope = EvidenceEnvelopeV9::try_new(
             record.request_id.clone(),
             record.clone(),
             Vec::new(),
@@ -1226,6 +1396,16 @@ impl RequestRecordRepository {
                 })
             })
             .await
+    }
+
+    pub(crate) async fn get_with_usage_fact_by_request_id(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<(RequestRecordRow, Option<UsageFact>)> {
+        let row = Self::get_by_request_id(database, request_id).await?;
+        let usage_fact =
+            UsageFactRepository::load_for_request_record(database, row.record_id).await?;
+        Ok((row, usage_fact))
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1835,6 +2015,11 @@ impl RequestRecordRepository {
                                     )))
                                 })?
                             };
+                            let usage = load_test_detail_rows!(
+                                request_diagnostic_usage,
+                                RequestDiagnosticUsageRowDb,
+                                "Usage"
+                            );
                             let provider_keys = if event_ids.is_empty() {
                                 Vec::new()
                             } else {
@@ -1900,6 +2085,7 @@ impl RequestRecordRepository {
                                 sources,
                                 acls,
                                 governance,
+                                usage,
                                 provider_keys,
                                 patch_evaluations,
                                 patch_layers,
@@ -1929,6 +2115,7 @@ impl RequestRecordRepository {
                 sources: loaded.sources,
                 acls: loaded.acls,
                 governance: loaded.governance,
+                usage: loaded.usage,
                 provider_keys: loaded.provider_keys,
                 patch_evaluations: loaded.patch_evaluations,
                 patch_layers: loaded.patch_layers,
@@ -2027,11 +2214,13 @@ impl RequestRecordRepository {
             .map_err(cursor_error)?;
         let filters = request.filters;
 
-        database
+        let mut page = database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let mut query = request_record::table.into_boxed();
+                        let mut query = request_record::table
+                            .left_join(usage_fact::table)
+                            .into_boxed();
 
                         if let Some(value) = filters.request_id.as_ref() {
                             query = query.filter(request_record::dsl::request_id.eq(value));
@@ -2095,23 +2284,30 @@ impl RequestRecordRepository {
                         if let Some(value) = filters.total_duration_ms_max {
                             query = query.filter(request_record::dsl::total_duration_ms.le(value));
                         }
-                        if let Some(value) = filters.total_tokens_min {
-                            query = query.filter(
-                                request_record::dsl::total_tokens.is_not_null().and(
-                                    request_record::dsl::total_tokens
-                                        .assume_not_null()
-                                        .ge(value),
-                                ),
-                            );
-                        }
-                        if let Some(value) = filters.total_tokens_max {
-                            query = query.filter(
-                                request_record::dsl::total_tokens.is_not_null().and(
-                                    request_record::dsl::total_tokens
-                                        .assume_not_null()
-                                        .le(value),
-                                ),
-                            );
+                        if filters.known_token_lower_bound_min.is_some()
+                            || filters.known_token_lower_bound_max.is_some()
+                        {
+                            query = query.filter(usage_fact::dsl::request_record_id.is_not_null());
+                            let known_token_lower_bound =
+                                diesel::dsl::sql::<diesel::sql_types::BigInt>(
+                                    "COALESCE(usage_fact.token_uncached_input_quantity, 0) + \
+                                 COALESCE(usage_fact.token_cache_write_quantity, 0) + \
+                                 COALESCE(usage_fact.token_cache_read_quantity, 0) + \
+                                 COALESCE(usage_fact.token_output_quantity, 0)",
+                                );
+                            if let Some(value) = filters.known_token_lower_bound_min {
+                                query = query.filter(known_token_lower_bound.ge(value));
+                            }
+                            if let Some(value) = filters.known_token_lower_bound_max {
+                                let known_token_lower_bound =
+                                    diesel::dsl::sql::<diesel::sql_types::BigInt>(
+                                        "COALESCE(usage_fact.token_uncached_input_quantity, 0) + \
+                                     COALESCE(usage_fact.token_cache_write_quantity, 0) + \
+                                     COALESCE(usage_fact.token_cache_read_quantity, 0) + \
+                                     COALESCE(usage_fact.token_output_quantity, 0)",
+                                    );
+                                query = query.filter(known_token_lower_bound.le(value));
+                            }
                         }
                         if let Some(cursor) = cursor {
                             query = query.filter(
@@ -2166,11 +2362,23 @@ impl RequestRecordRepository {
                         .transpose()
                         .map_err(|error| BaseError::InternalServerError(Some(error.to_string())))?;
 
-                        Ok(RequestRecordListPage { items, next_cursor })
+                        Ok(RequestRecordListPage {
+                            items,
+                            usage_facts: BTreeMap::new(),
+                            next_cursor,
+                        })
                     })
                 })
             })
-            .await
+            .await?;
+        let record_ids = page
+            .items
+            .iter()
+            .map(RequestRecordListRow::record_id)
+            .collect::<Vec<_>>();
+        page.usage_facts =
+            UsageFactRepository::load_for_request_records(database, &record_ids).await?;
+        Ok(page)
     }
 }
 
@@ -2191,11 +2399,13 @@ fn outcome_for_receipt(
     expected_content_sha256: &str,
     expected_diagnostic_event_count: i32,
     expected_artifact_count: i32,
+    expected_usage_fact_present: bool,
 ) -> PersistOutcome {
     if receipt.schema_version == expected_schema_version
         && receipt.content_sha256 == expected_content_sha256
         && receipt.diagnostic_event_count == expected_diagnostic_event_count
         && receipt.artifact_count == expected_artifact_count
+        && receipt.usage_fact_present == expected_usage_fact_present
     {
         PersistOutcome::AlreadyPersisted {
             request_record_id: receipt.request_record_id,
@@ -2333,7 +2543,6 @@ impl TryFrom<&DomainRequestRecord> for NewRequestRecordRow {
         let source = target.and_then(|target| target.source.as_ref());
         let provider_key = source.and_then(|source| source.provider_key.as_ref());
         let error = record.outcome.error.as_ref();
-        let usage = record.usage_summary.as_ref();
 
         let (
             downstream_request_url,
@@ -2401,6 +2610,7 @@ impl TryFrom<&DomainRequestRecord> for NewRequestRecordRow {
                 .as_ref()
                 .and_then(|upstream| upstream.http_status)
                 .map(i32::from),
+            upstream_outcome: record.upstream_outcome,
             actual_response_mode: record.actual_response_mode,
             downstream_http_status: record.downstream_http_status.map(i32::from),
             status: record.outcome.status,
@@ -2427,16 +2637,6 @@ impl TryFrom<&DomainRequestRecord> for NewRequestRecordRow {
             first_response_body_after_ms: record.timing.first_response_body_after_ms,
             first_token_after_ms: record.timing.first_token_after_ms,
             max_upstream_response_idle_ms: record.timing.max_upstream_response_idle_ms,
-            total_input_tokens: usage.map(|usage| usage.total_input_tokens),
-            total_output_tokens: usage.map(|usage| usage.total_output_tokens),
-            input_text_tokens: usage.map(|usage| usage.input_text_tokens),
-            output_text_tokens: usage.map(|usage| usage.output_text_tokens),
-            input_image_tokens: usage.map(|usage| usage.input_image_tokens),
-            output_image_tokens: usage.map(|usage| usage.output_image_tokens),
-            cache_read_tokens: usage.map(|usage| usage.cache_read_tokens),
-            cache_write_tokens: usage.map(|usage| usage.cache_write_tokens),
-            reasoning_tokens: usage.map(|usage| usage.reasoning_tokens),
-            total_tokens: usage.map(|usage| usage.total_tokens),
         })
     }
 }
@@ -2476,9 +2676,9 @@ fn validate_filters(filters: &RequestRecordListFilters) -> DbResult<()> {
             "total_duration_ms",
         ),
         (
-            filters.total_tokens_min,
-            filters.total_tokens_max,
-            "total_tokens",
+            filters.known_token_lower_bound_min,
+            filters.known_token_lower_bound_max,
+            "known_token_lower_bound",
         ),
     ] {
         if minimum.is_some_and(|value| value < 0) || maximum.is_some_and(|value| value < 0) {
@@ -2531,8 +2731,14 @@ fn filters_fingerprint(filters: &RequestRecordListFilters) -> DbResult<String> {
     include_filter!("terminal_stage", filters.terminal_stage);
     include_filter!("total_duration_ms_max", filters.total_duration_ms_max);
     include_filter!("total_duration_ms_min", filters.total_duration_ms_min);
-    include_filter!("total_tokens_max", filters.total_tokens_max);
-    include_filter!("total_tokens_min", filters.total_tokens_min);
+    include_filter!(
+        "known_token_lower_bound_max",
+        filters.known_token_lower_bound_max
+    );
+    include_filter!(
+        "known_token_lower_bound_min",
+        filters.known_token_lower_bound_min
+    );
     include_filter!("upstream_protocol", filters.upstream_protocol);
     include_filter!("visibility", filters.visibility);
 
@@ -2590,7 +2796,7 @@ pub(crate) fn success_record_fixture(request_id: &str, received_at: i64) -> Doma
         request_evidence::{
             ApiKeySnapshot, ModelSnapshot, ProviderKeySnapshot, ProviderSnapshot, RequestRecordId,
             RequestRecordInput, RequestTiming, RequestTimingInput, SourceSnapshot, TargetSnapshot,
-            TerminalOutcome, UpstreamSnapshot, UsageSummary, normalize_url,
+            TerminalOutcome, UpstreamSnapshot, normalize_url,
         },
         source_selector::SourceSelectionReason,
     };
@@ -2656,22 +2862,11 @@ pub(crate) fn success_record_fixture(request_id: &str, received_at: i64) -> Doma
             ),
             http_status: Some(200),
         }),
+        upstream_outcome: UpstreamOutcome::Succeeded,
         actual_response_mode: ActualResponseMode::NonStreaming,
         downstream_http_status: Some(200),
         outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
         timing,
-        usage_summary: Some(UsageSummary {
-            total_input_tokens: 10,
-            total_output_tokens: 20,
-            input_text_tokens: 10,
-            output_text_tokens: 20,
-            input_image_tokens: 0,
-            output_image_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 5,
-            total_tokens: 35,
-        }),
     })
     .expect("success record should be valid")
 }
@@ -2706,6 +2901,7 @@ pub(crate) fn models_list_record_fixture(
         resolved_patch_suffix: None,
         target: None,
         upstream: None,
+        upstream_outcome: UpstreamOutcome::NotDispatched,
         actual_response_mode: ActualResponseMode::NonStreaming,
         downstream_http_status: Some(200),
         outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
@@ -2720,7 +2916,6 @@ pub(crate) fn models_list_record_fixture(
             max_upstream_response_idle_ms: None,
         })
         .expect("Models List timing should be valid"),
-        usage_summary: None,
     })
     .expect("Models List record should be valid")
 }
@@ -2755,6 +2950,7 @@ pub(crate) fn parse_error_record_fixture(
         resolved_patch_suffix: None,
         target: None,
         upstream: None,
+        upstream_outcome: UpstreamOutcome::NotDispatched,
         actual_response_mode: ActualResponseMode::NonStreaming,
         downstream_http_status: Some(400),
         outcome: TerminalOutcome::error(
@@ -2781,7 +2977,6 @@ pub(crate) fn parse_error_record_fixture(
             max_upstream_response_idle_ms: None,
         })
         .expect("parse error timing should be valid"),
-        usage_summary: None,
     })
     .expect("parse error record should be valid")
 }
@@ -2792,25 +2987,36 @@ mod tests {
 
     use super::*;
     use crate::{
-        database::TestDatabase,
+        database::{
+            TestDatabase,
+            api_key::{ApiKey, CreateApiKeyPayload},
+            api_key_rollup::{ApiKeyRollupDaily, ApiKeyRollupMonthly},
+        },
+        schema::enum_def::Action,
         service::artifact::{
             ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
             ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectKeyV1, ArtifactObjectStateV4,
             CompleteArtifactManifestInputV4, FailedArtifactManifestInputV4,
         },
         service::request_evidence::{
-            DiagnosticCollectorV2, EvidenceEnvelopeV8, MAX_DIAGNOSTIC_EVENTS_V2, RequestRecord,
-            RequestRecordId,
+            DiagnosticCollectorV3, ErrorFacts, EvidenceEnvelopeV9, MAX_DIAGNOSTIC_EVENTS_V3,
+            RequestRecord, RequestRecordId, TerminalOutcome,
+        },
+        usage::{
+            UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
+            UsageProducerProfile,
         },
     };
 
     #[derive(Debug, PartialEq, Eq)]
     struct EvidenceStorageFacts {
         record_count: i64,
+        usage_fact_count: i64,
         receipt_count: i64,
         artifact_count: i64,
         receipt_schema_version: Option<i32>,
         receipt_artifact_count: Option<i32>,
+        receipt_usage_fact_present: Option<bool>,
         record_persisted_at: Option<i64>,
         receipt_persisted_at: Option<i64>,
     }
@@ -2822,6 +3028,7 @@ mod tests {
         source_count: i64,
         acl_count: i64,
         governance_count: i64,
+        usage_count: i64,
         provider_key_count: i64,
         patch_evaluation_count: i64,
         patch_layer_count: i64,
@@ -2835,13 +3042,110 @@ mod tests {
         maximum_sequence: Option<i32>,
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct ApiKeyRollupStorageFacts {
+        daily_request_count: i64,
+        daily_known_token_lower_bound: i64,
+        daily_token_usage_gap_count: i64,
+        monthly_request_count: i64,
+        monthly_known_token_lower_bound: i64,
+        monthly_token_usage_gap_count: i64,
+    }
+
     fn success_record(request_id: &str, received_at: i64) -> RequestRecord {
         success_record_fixture(request_id, received_at)
     }
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV8 {
-        EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV9 {
+        EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
             .expect("test RequestRecord should form a valid Envelope")
+    }
+
+    async fn create_rollup_api_key(database: &TestDatabase) -> i64 {
+        ApiKey::create(
+            database.runtime().as_ref(),
+            &CreateApiKeyPayload {
+                name: "usage-fact-rollup-key".to_string(),
+                description: None,
+                default_action: Some(Action::Allow),
+                is_enabled: Some(true),
+                expires_at: None,
+                rate_limit_rpm: None,
+                max_concurrent_requests: None,
+                quota_daily_requests: None,
+                quota_daily_tokens: None,
+                quota_monthly_tokens: None,
+                acl_rules: None,
+            },
+        )
+        .await
+        .expect("rollup test API key should be created")
+        .detail
+        .id
+    }
+
+    fn record_for_api_key(request_id: &str, received_at: i64, api_key_id: i64) -> RequestRecord {
+        let mut record = success_record(request_id, received_at);
+        record.api_key.id = api_key_id;
+        record
+    }
+
+    fn usage_fact(
+        profile: UsageProducerProfile,
+        meters: &[(UsageMeter, i64)],
+        finality: UsageFinality,
+    ) -> UsageFact {
+        let mut observation = UsageObservation::dispatched(profile);
+        for (meter, quantity) in meters {
+            observation
+                .observe_meter(*meter, *quantity, UsageEvidenceSource::ProviderReported)
+                .expect("usage meter fixture should be valid");
+        }
+        UsageFact::freeze(observation, finality)
+            .expect("usage fixture should freeze")
+            .fact
+    }
+
+    fn envelope_with_usage(record: RequestRecord, fact: Option<UsageFact>) -> EvidenceEnvelopeV9 {
+        EvidenceEnvelopeV9::try_new_with_usage_fact(
+            record.request_id.clone(),
+            record,
+            fact,
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("usage settlement fixture should form a valid Envelope")
+    }
+
+    async fn api_key_rollup_storage_facts(
+        database: &TestDatabase,
+        api_key_id: i64,
+        occurred_at: i64,
+    ) -> ApiKeyRollupStorageFacts {
+        let daily = ApiKeyRollupDaily::list_by_bucket(
+            database.runtime().as_ref(),
+            api_key_id,
+            day_bucket_start(occurred_at),
+        )
+        .await
+        .expect("daily rollup should load");
+        let monthly = ApiKeyRollupMonthly::list_by_bucket(
+            database.runtime().as_ref(),
+            api_key_id,
+            month_bucket_start(occurred_at),
+        )
+        .await
+        .expect("monthly rollup should load");
+        let daily = daily.first();
+        let monthly = monthly.first();
+        ApiKeyRollupStorageFacts {
+            daily_request_count: daily.map_or(0, |row| row.request_count),
+            daily_known_token_lower_bound: daily.map_or(0, |row| row.known_token_lower_bound),
+            daily_token_usage_gap_count: daily.map_or(0, |row| row.token_usage_gap_count),
+            monthly_request_count: monthly.map_or(0, |row| row.request_count),
+            monthly_known_token_lower_bound: monthly.map_or(0, |row| row.known_token_lower_bound),
+            monthly_token_usage_gap_count: monthly.map_or(0, |row| row.token_usage_gap_count),
+        }
     }
 
     fn artifact_manifests(request_id: &RequestRecordId) -> Vec<ArtifactInitialManifestV4> {
@@ -2911,40 +3215,62 @@ mod tests {
         manifests
     }
 
-    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV8 {
+    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV9 {
         full_diagnostic_envelope_with_target(record, &"诊断路径.".repeat(256))
     }
 
     fn full_diagnostic_envelope_with_target(
         record: RequestRecord,
         target: &str,
-    ) -> EvidenceEnvelopeV8 {
+    ) -> EvidenceEnvelopeV9 {
         let diagnostics =
-            DiagnosticCollectorV2::full_contract_for_test(record.request_id.clone(), target)
+            DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), target)
                 .into_events();
-        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V2);
+        assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V3);
         let artifacts = artifact_manifests(&record.request_id);
-        EvidenceEnvelopeV8::try_new(record.request_id.clone(), record, diagnostics, artifacts)
+        EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, diagnostics, artifacts)
             .expect("full diagnostic fixture should form a valid Envelope")
     }
 
-    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV8) -> EvidenceEnvelopeV8 {
+    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV9) -> EvidenceEnvelopeV9 {
         full_diagnostic_envelope_with_target(
             envelope.request_record().clone(),
             &"different-target.".repeat(128),
         )
     }
 
-    fn conflicting_envelope(envelope: &EvidenceEnvelopeV8) -> EvidenceEnvelopeV8 {
+    fn conflicting_envelope(envelope: &EvidenceEnvelopeV9) -> EvidenceEnvelopeV9 {
         let mut record = envelope.request_record().clone();
         record.client_ip = Some("192.0.2.44".to_string());
-        EvidenceEnvelopeV8::try_new(
+        EvidenceEnvelopeV9::try_new(
             record.request_id.clone(),
             record,
             envelope.diagnostic_events().to_vec(),
             envelope.artifact_initial_manifests().to_vec(),
         )
         .expect("conflicting test Envelope should remain valid")
+    }
+
+    fn conflicting_usage_envelope(envelope: &EvidenceEnvelopeV9) -> EvidenceEnvelopeV9 {
+        let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
+        observation
+            .observe_meter(
+                UsageMeter::ImageInputCount,
+                1,
+                UsageEvidenceSource::DerivedExact,
+            )
+            .expect("conflicting exact image count should be valid");
+        let fact = UsageFact::freeze(observation, UsageFinality::NonFinal)
+            .expect("conflicting UsageFact should freeze")
+            .fact;
+        EvidenceEnvelopeV9::try_new_with_usage_fact(
+            envelope.request_id().clone(),
+            envelope.request_record().clone(),
+            Some(fact),
+            envelope.diagnostic_events().to_vec(),
+            envelope.artifact_initial_manifests().to_vec(),
+        )
+        .expect("Usage-only conflicting Envelope should remain valid")
     }
 
     async fn evidence_storage_facts(
@@ -2971,6 +3297,14 @@ mod tests {
                                     request_evidence_envelope_receipt::dsl::request_id
                                         .eq(&request_id),
                                 )
+                                .count(),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let usage_fact_count = diesel_async::RunQueryDsl::get_result::<i64>(
+                            usage_fact::table
+                                .inner_join(request_record::table)
+                                .filter(request_record::dsl::request_id.eq(&request_id))
                                 .count(),
                             &mut **conn,
                         )
@@ -3005,6 +3339,17 @@ mod tests {
                         )
                         .await
                         .optional()?;
+                        let receipt_usage_fact_present = diesel_async::RunQueryDsl::first::<bool>(
+                            request_evidence_envelope_receipt::table
+                                .filter(
+                                    request_evidence_envelope_receipt::dsl::request_id
+                                        .eq(&request_id),
+                                )
+                                .select(request_evidence_envelope_receipt::dsl::usage_fact_present),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()?;
                         let record_persisted_at = diesel_async::RunQueryDsl::first::<i64>(
                             request_record::table
                                 .filter(request_record::dsl::request_id.eq(&request_id))
@@ -3026,10 +3371,12 @@ mod tests {
                         .optional()?;
                         Ok(EvidenceStorageFacts {
                             record_count,
+                            usage_fact_count,
                             receipt_count,
                             artifact_count,
                             receipt_schema_version,
                             receipt_artifact_count,
+                            receipt_usage_fact_present,
                             record_persisted_at,
                             receipt_persisted_at,
                         })
@@ -3077,6 +3424,7 @@ mod tests {
                         let source_count = count_for_request!(request_diagnostic_source);
                         let acl_count = count_for_request!(request_diagnostic_acl);
                         let governance_count = count_for_request!(request_diagnostic_governance);
+                        let usage_count = count_for_request!(request_diagnostic_usage);
                         let provider_key_count =
                             count_for_request!(request_diagnostic_provider_key);
                         let patch_evaluation_count =
@@ -3093,6 +3441,7 @@ mod tests {
                         let detail_count = source_count
                             + acl_count
                             + governance_count
+                            + usage_count
                             + provider_key_count
                             + patch_evaluation_count
                             + patch_layer_count
@@ -3134,6 +3483,7 @@ mod tests {
                             source_count,
                             acl_count,
                             governance_count,
+                            usage_count,
                             provider_key_count,
                             patch_evaluation_count,
                             patch_layer_count,
@@ -3160,10 +3510,11 @@ mod tests {
             source_count: 1,
             acl_count: 1,
             governance_count: 1,
+            usage_count: 6,
             provider_key_count: 1,
             patch_evaluation_count: 1,
             patch_layer_count: 4,
-            patch_rule_count: 49,
+            patch_rule_count: 43,
             patch_conflict_count: 1,
             transform_segment_count: 2,
             transform_issue_count: 66,
@@ -3181,6 +3532,7 @@ mod tests {
             source_count: 0,
             acl_count: 0,
             governance_count: 0,
+            usage_count: 0,
             provider_key_count: 0,
             patch_evaluation_count: 0,
             patch_layer_count: 0,
@@ -3497,24 +3849,32 @@ mod tests {
     }
 
     #[test]
-    fn receipt_v8_identity_includes_diagnostic_event_and_artifact_counts() {
+    fn receipt_v9_identity_includes_fact_diagnostic_and_artifact_counts() {
         let receipt = RequestEvidenceEnvelopeReceiptRow {
             request_id: "001cc9e5-12f7-45eb-a020-71a0b742fef0".to_string(),
             request_record_id: 7,
-            schema_version: 8,
+            schema_version: 9,
             content_sha256: "digest".to_string(),
             diagnostic_event_count: 128,
             artifact_count: 4,
+            usage_fact_present: false,
             persisted_at: 1,
         };
         assert_eq!(
-            outcome_for_receipt(&receipt, 8, "digest", 128, 4),
+            outcome_for_receipt(&receipt, 9, "digest", 128, 4, false),
             PersistOutcome::AlreadyPersisted {
                 request_record_id: 7,
             }
         );
         assert_eq!(
-            outcome_for_receipt(&receipt, 8, "digest", 128, 3),
+            outcome_for_receipt(&receipt, 9, "digest", 128, 3, false),
+            PersistOutcome::Conflict {
+                existing_request_record_id: 7,
+                conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+            }
+        );
+        assert_eq!(
+            outcome_for_receipt(&receipt, 9, "digest", 128, 4, true),
             PersistOutcome::Conflict {
                 existing_request_record_id: 7,
                 conflict_kind: EvidenceConflictKind::ConflictingTerminal,
@@ -3549,7 +3909,7 @@ mod tests {
                 terminal_stage: ExecutionStage::DownstreamSend,
             }
         );
-        assert_eq!(timeline.events.len(), MAX_DIAGNOSTIC_EVENTS_V2);
+        assert_eq!(timeline.events.len(), MAX_DIAGNOSTIC_EVENTS_V3);
         assert!(timeline.has_truncation);
         for (index, (event, domain_event)) in timeline
             .events
@@ -3558,7 +3918,7 @@ mod tests {
             .enumerate()
         {
             assert_eq!(usize::from(event.sequence), index + 1);
-            assert_eq!(event.event_schema_version, 2);
+            assert_eq!(event.event_schema_version, 3);
             assert_eq!(event.scope, event.detail.scope());
             assert_eq!(event.sequence, domain_event.sequence());
             assert_eq!(event.scope, domain_event.scope());
@@ -3617,10 +3977,21 @@ mod tests {
         };
         let first_facts = evidence_storage_facts(&database, request_id).await;
         assert_eq!(first_facts.record_count, 1);
+        assert_eq!(first_facts.usage_fact_count, 1);
         assert_eq!(first_facts.receipt_count, 1);
         assert_eq!(first_facts.artifact_count, 2);
-        assert_eq!(first_facts.receipt_schema_version, Some(8));
+        assert_eq!(first_facts.receipt_schema_version, Some(9));
         assert_eq!(first_facts.receipt_artifact_count, Some(2));
+        assert_eq!(first_facts.receipt_usage_fact_present, Some(true));
+        assert_eq!(
+            crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                runtime.as_ref(),
+                request_record_id,
+            )
+            .await
+            .expect("persisted UsageFact should load"),
+            first_envelope.usage_fact().cloned(),
+        );
         let persisted_artifacts =
             RequestRecordRepository::get_artifacts_by_request_id(runtime.as_ref(), request_id)
                 .await
@@ -3706,6 +4077,24 @@ mod tests {
             diagnostic_storage_facts(&database, request_id).await,
             first_diagnostic_facts
         );
+        let usage_conflict = conflicting_usage_envelope(&first_envelope);
+        assert_ne!(
+            usage_conflict.content_sha256(),
+            first_envelope.content_sha256()
+        );
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &usage_conflict)
+                .await
+                .expect("UsageFact-only digest difference is a typed conflict"),
+            PersistOutcome::Conflict {
+                existing_request_record_id: request_record_id,
+                conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+            }
+        );
+        assert_eq!(
+            evidence_storage_facts(&database, request_id).await,
+            first_facts
+        );
 
         let legacy_id = "0b1cc9e5-12f7-45eb-a020-71a0b742fef1";
         let legacy_record = models_list_record_fixture(legacy_id, received_at + 1);
@@ -3726,37 +4115,216 @@ mod tests {
         );
         let legacy_facts = evidence_storage_facts(&database, legacy_id).await;
         assert_eq!(legacy_facts.record_count, 1);
+        assert_eq!(legacy_facts.usage_fact_count, 0);
         assert_eq!(legacy_facts.receipt_count, 0);
         assert_eq!(legacy_facts.artifact_count, 0);
         assert_eq!(legacy_facts.receipt_schema_version, None);
         assert_eq!(legacy_facts.receipt_artifact_count, None);
+        assert_eq!(legacy_facts.receipt_usage_fact_present, None);
     }
 
     #[tokio::test]
-    async fn sqlite_persist_envelope_writes_four_manifests_and_v8_receipt_atomically() {
+    async fn sqlite_usage_fact_settlement_is_atomic_exactly_once_and_gap_explicit() {
+        let database = TestDatabase::new_sqlite_default("usage-fact-settlement.sqlite").await;
+        let runtime = database.runtime();
+        let api_key_id = create_rollup_api_key(&database).await;
+        let occurred_at = 1_744_000_000_000;
+
+        let exact_record = record_for_api_key(
+            "3a1cc9e5-12f7-45eb-a020-71a0b742fef0",
+            occurred_at,
+            api_key_id,
+        );
+        let exact = envelope_with_usage(
+            exact_record,
+            Some(usage_fact(
+                UsageProducerProfile::OpenAiGeneration,
+                &[
+                    (UsageMeter::TokenUncachedInput, 12),
+                    (UsageMeter::TokenCacheRead, 3),
+                    (UsageMeter::TokenOutput, 5),
+                ],
+                UsageFinality::Final,
+            )),
+        );
+        let exact_record_id =
+            match RequestRecordRepository::persist_envelope(runtime.as_ref(), &exact)
+                .await
+                .expect("complete UsageFact should settle")
+            {
+                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                other => panic!("complete UsageFact persistence returned {other:?}"),
+            };
+
+        let partial = envelope_with_usage(
+            record_for_api_key(
+                "3b1cc9e5-12f7-45eb-a020-71a0b742fef1",
+                occurred_at + 1,
+                api_key_id,
+            ),
+            Some(usage_fact(
+                UsageProducerProfile::OpenAiGeneration,
+                &[(UsageMeter::TokenUncachedInput, 7)],
+                UsageFinality::NonFinal,
+            )),
+        );
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &partial)
+            .await
+            .expect("partial UsageFact should settle its known subtotal");
+
+        let mut models_record =
+            models_list_record_fixture("3c1cc9e5-12f7-45eb-a020-71a0b742fef2", occurred_at + 2);
+        models_record.api_key.id = api_key_id;
+        let models = envelope_with_usage(models_record, None);
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &models)
+            .await
+            .expect("non-dispatched ModelsList should settle as known zero without a gap");
+
+        let mut count_tokens_record = record_for_api_key(
+            "3d1cc9e5-12f7-45eb-a020-71a0b742fef3",
+            occurred_at + 3,
+            api_key_id,
+        );
+        count_tokens_record.operation = RequestOperation::CountTokens;
+        let count_tokens_source = count_tokens_record
+            .target
+            .as_mut()
+            .and_then(|target| target.source.as_mut())
+            .expect("CountTokens fixture should retain its source");
+        count_tokens_source.profile_type = UpstreamProfileType::Gemini;
+        count_tokens_source.upstream_protocol = UpstreamProtocol::Gemini;
+        let count_tokens = envelope_with_usage(
+            count_tokens_record,
+            Some(usage_fact(
+                UsageProducerProfile::GeminiCountTokens,
+                &[],
+                UsageFinality::NonFinal,
+            )),
+        );
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &count_tokens)
+            .await
+            .expect("CountTokens should settle as natural known zero without a gap");
+
+        let mut failed_record = record_for_api_key(
+            "3e1cc9e5-12f7-45eb-a020-71a0b742fef4",
+            occurred_at + 4,
+            api_key_id,
+        );
+        failed_record.upstream_outcome = UpstreamOutcome::Failed;
+        failed_record.downstream_http_status = Some(502);
+        failed_record.outcome = TerminalOutcome::error(
+            ExecutionStage::UpstreamResponse,
+            ResponseVisibility::NotVisible,
+            ErrorFacts::try_new(
+                ProxyErrorCode::UpstreamServiceError,
+                502,
+                None,
+                None,
+                "upstream failed after reporting partial usage",
+            )
+            .expect("failed outcome facts should be valid"),
+        )
+        .expect("failed outcome should be valid");
+        let failed = envelope_with_usage(
+            failed_record,
+            Some(usage_fact(
+                UsageProducerProfile::OpenAiGeneration,
+                &[(UsageMeter::TokenOutput, 3)],
+                UsageFinality::NonFinal,
+            )),
+        );
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &failed)
+            .await
+            .expect("failed request should settle its known subtotal");
+
+        let mut cancelled_record = record_for_api_key(
+            "3f1cc9e5-12f7-45eb-a020-71a0b742fef5",
+            occurred_at + 5,
+            api_key_id,
+        );
+        cancelled_record.upstream_outcome = UpstreamOutcome::Indeterminate;
+        cancelled_record.downstream_http_status = Some(499);
+        cancelled_record.outcome = TerminalOutcome::cancelled(
+            ExecutionStage::DownstreamSend,
+            ResponseVisibility::BodyStarted,
+            ErrorFacts::try_new(
+                ProxyErrorCode::ClientCancelledError,
+                499,
+                None,
+                None,
+                "client cancelled after partial usage",
+            )
+            .expect("cancelled outcome facts should be valid"),
+        )
+        .expect("cancelled outcome should be valid");
+        let cancelled = envelope_with_usage(
+            cancelled_record,
+            Some(usage_fact(
+                UsageProducerProfile::OpenAiGeneration,
+                &[(UsageMeter::TokenOutput, 4)],
+                UsageFinality::NonFinal,
+            )),
+        );
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &cancelled)
+            .await
+            .expect("cancelled request should settle its known subtotal");
+
+        let expected = ApiKeyRollupStorageFacts {
+            daily_request_count: 6,
+            daily_known_token_lower_bound: 34,
+            daily_token_usage_gap_count: 3,
+            monthly_request_count: 6,
+            monthly_known_token_lower_bound: 34,
+            monthly_token_usage_gap_count: 3,
+        };
+        assert_eq!(
+            api_key_rollup_storage_facts(&database, api_key_id, occurred_at).await,
+            expected,
+            "daily and monthly settlement must use canonical meters only"
+        );
+
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &exact)
+                .await
+                .expect("duplicate completion should resolve by immutable RequestRecord identity"),
+            PersistOutcome::AlreadyPersisted {
+                request_record_id: exact_record_id,
+            }
+        );
+        assert_eq!(
+            api_key_rollup_storage_facts(&database, api_key_id, occurred_at).await,
+            expected,
+            "duplicate completion must not settle a second time"
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_persist_envelope_writes_four_manifests_fact_and_v9_receipt_atomically() {
         let database =
             TestDatabase::new_sqlite_default("evidence-four-artifact-envelope.sqlite").await;
         let runtime = database.runtime();
         let request_id = "0d1cc9e5-12f7-45eb-a020-71a0b742fefd";
         let record = models_list_record_fixture(request_id, 1_700_000_001_500);
         let manifests = four_artifact_manifests(&record.request_id);
-        let envelope = EvidenceEnvelopeV8::try_new(
+        let envelope = EvidenceEnvelopeV9::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
             manifests.clone(),
         )
-        .expect("four-Artifact Envelope V8 should be valid");
+        .expect("four-Artifact Envelope V9 should be valid");
 
         RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
             .await
-            .expect("four-Artifact Envelope V8 should persist");
+            .expect("four-Artifact Envelope V9 should persist");
         let facts = evidence_storage_facts(&database, request_id).await;
         assert_eq!(facts.record_count, 1);
+        assert_eq!(facts.usage_fact_count, 0);
         assert_eq!(facts.receipt_count, 1);
         assert_eq!(facts.artifact_count, 4);
-        assert_eq!(facts.receipt_schema_version, Some(8));
+        assert_eq!(facts.receipt_schema_version, Some(9));
         assert_eq!(facts.receipt_artifact_count, Some(4));
+        assert_eq!(facts.receipt_usage_fact_present, Some(false));
 
         let persisted =
             RequestRecordRepository::get_artifacts_by_request_id(runtime.as_ref(), request_id)
@@ -3777,15 +4345,19 @@ mod tests {
         let database =
             TestDatabase::new_sqlite_default("evidence-transaction-rollback.sqlite").await;
         let runtime = database.runtime();
+        let api_key_id = create_rollup_api_key(&database).await;
 
         for (index, failpoint) in [
             PersistEnvelopeFailpoint::AfterRequestRecordInsert,
+            PersistEnvelopeFailpoint::AfterUsageFactInsert,
+            PersistEnvelopeFailpoint::AfterApiKeyRollupInsert,
             PersistEnvelopeFailpoint::AfterDiagnosticEventInsert,
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Source),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Acl),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::Governance,
             ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Usage),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::ProviderKey,
             ),
@@ -3814,11 +4386,10 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let request_id = format!("1{index:x}1cc9e5-12f7-45eb-a020-71a0b742fef{index:x}");
-            let envelope = full_diagnostic_envelope(success_record(
-                &request_id,
-                1_700_000_002_000 + index as i64,
-            ));
+            let request_id = format!("1a1cc9e5-12f7-45eb-a020-{index:012x}");
+            let occurred_at = 1_700_000_002_000 + index as i64;
+            let envelope =
+                full_diagnostic_envelope(record_for_api_key(&request_id, occurred_at, api_key_id));
             assert_eq!(
                 RequestRecordRepository::persist_envelope_with_failpoint(
                     runtime.as_ref(),
@@ -3834,10 +4405,12 @@ mod tests {
                 evidence_storage_facts(&database, &request_id).await,
                 EvidenceStorageFacts {
                     record_count: 0,
+                    usage_fact_count: 0,
                     receipt_count: 0,
                     artifact_count: 0,
                     receipt_schema_version: None,
                     receipt_artifact_count: None,
+                    receipt_usage_fact_present: None,
                     record_persisted_at: None,
                     receipt_persisted_at: None,
                 }
@@ -3845,6 +4418,18 @@ mod tests {
             assert_eq!(
                 diagnostic_storage_facts(&database, &request_id).await,
                 empty_diagnostic_storage_facts()
+            );
+            assert_eq!(
+                api_key_rollup_storage_facts(&database, api_key_id, occurred_at).await,
+                ApiKeyRollupStorageFacts {
+                    daily_request_count: 0,
+                    daily_known_token_lower_bound: 0,
+                    daily_token_usage_gap_count: 0,
+                    monthly_request_count: 0,
+                    monthly_known_token_lower_bound: 0,
+                    monthly_token_usage_gap_count: 0,
+                },
+                "rollup writes must roll back with every Envelope failpoint"
             );
         }
     }
@@ -4025,7 +4610,6 @@ mod tests {
     fn filter_fingerprint_is_stable_and_excludes_paging() {
         let filters = RequestRecordListFilters {
             request_id: Some("2f1cc9e5-12f7-45eb-a020-71a0b742fef2".to_string()),
-            total_tokens_min: Some(5),
             ..Default::default()
         };
 
@@ -4229,11 +4813,6 @@ mod tests {
                 total_duration_ms_max: Some(50),
                 ..Default::default()
             },
-            RequestRecordListFilters {
-                total_tokens_min: Some(35),
-                total_tokens_max: Some(35),
-                ..Default::default()
-            },
         ];
         for filters in matching_filters {
             let page = RequestRecordRepository::list(
@@ -4331,17 +4910,6 @@ mod tests {
         );
         assert!(database.execute_sqlite_batch(invalid_status).await.is_err());
 
-        let partial_usage = format!(
-            "INSERT INTO request_record (request_id, {common}, total_input_tokens) VALUES (
-                '8f1cc9e5-12f7-45eb-a020-71a0b742fef8',
-                'client-8', 1, 'key', 'cyde', 'last',
-                'GENERATION', 'OPENAI', 'NON_STREAMING', 'POST',
-                'ERROR', 'parse', 'not_visible', 'invalid_request_error', 400,
-                'invalid', 0, 7, 100, 110, 10, 1
-            );"
-        );
-        assert!(database.execute_sqlite_batch(partial_usage).await.is_err());
-
         let success_without_target = "
             INSERT INTO request_record (
                 request_id, api_key_id, api_key_name, api_key_prefix, api_key_last4,
@@ -4365,7 +4933,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the dedicated R4.6 PostgreSQL 17 database"]
-    async fn postgres_v6_persist_envelope_matches_atomic_idempotent_race_contract() {
+    async fn postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract() {
         const DATABASE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
         const DATABASE_NAME: &str = "cyder_r1_migration_smoke";
         const DATABASE_USER: &str = "postgres";
@@ -4385,12 +4953,14 @@ mod tests {
 
         for (index, failpoint) in [
             PersistEnvelopeFailpoint::AfterRequestRecordInsert,
+            PersistEnvelopeFailpoint::AfterUsageFactInsert,
             PersistEnvelopeFailpoint::AfterDiagnosticEventInsert,
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Source),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Acl),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::Governance,
             ),
+            PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Usage),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(
                 DiagnosticDetailTable::ProviderKey,
             ),
@@ -4419,7 +4989,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let request_id = format!("3{index:x}1cc9e5-12f7-45eb-a020-71a0b742fef{index:x}");
+            let request_id = format!("3a1cc9e5-12f7-45eb-a020-{index:012x}");
             let candidate = full_diagnostic_envelope(success_record(
                 &request_id,
                 1_700_000_004_000 + index as i64,
@@ -4439,10 +5009,12 @@ mod tests {
                 evidence_storage_facts(&database, &request_id).await,
                 EvidenceStorageFacts {
                     record_count: 0,
+                    usage_fact_count: 0,
                     receipt_count: 0,
                     artifact_count: 0,
                     receipt_schema_version: None,
                     receipt_artifact_count: None,
+                    receipt_usage_fact_present: None,
                     record_persisted_at: None,
                     receipt_persisted_at: None,
                 }
@@ -4466,9 +5038,12 @@ mod tests {
             };
         let first_facts = evidence_storage_facts(&database, request_id).await;
         assert_eq!(first_facts.record_count, 1);
+        assert_eq!(first_facts.usage_fact_count, 1);
         assert_eq!(first_facts.receipt_count, 1);
         assert_eq!(first_facts.artifact_count, 2);
+        assert_eq!(first_facts.receipt_schema_version, Some(9));
         assert_eq!(first_facts.receipt_artifact_count, Some(2));
+        assert_eq!(first_facts.receipt_usage_fact_present, Some(true));
         assert_eq!(
             RequestRecordRepository::get_artifacts_by_request_id(runtime.as_ref(), request_id)
                 .await
@@ -4623,9 +5198,12 @@ mod tests {
         );
         let conflict_facts = evidence_storage_facts(&database, conflict_id).await;
         assert_eq!(conflict_facts.record_count, 1);
+        assert_eq!(conflict_facts.usage_fact_count, 0);
         assert_eq!(conflict_facts.receipt_count, 1);
         assert_eq!(conflict_facts.artifact_count, 2);
+        assert_eq!(conflict_facts.receipt_schema_version, Some(9));
         assert_eq!(conflict_facts.receipt_artifact_count, Some(2));
+        assert_eq!(conflict_facts.receipt_usage_fact_present, Some(false));
         assert_eq!(
             conflict_facts.record_persisted_at,
             conflict_facts.receipt_persisted_at
@@ -4744,26 +5322,6 @@ mod tests {
                 )
                 .is_err(),
             "PostgreSQL must reject success without a target/upstream snapshot"
-        );
-        assert!(
-            connection
-                .batch_execute(
-                    "INSERT INTO request_record (
-                        request_id, api_key_id, api_key_name, api_key_prefix, api_key_last4,
-                        operation, downstream_protocol, stream_mode, downstream_method,
-                        status, terminal_stage, visibility, error_code, error_http_status,
-                        error_summary, error_summary_truncated, error_summary_original_bytes,
-                        received_at, completed_at, total_duration_ms, total_input_tokens
-                     ) VALUES (
-                        'ef1cc9e5-12f7-45eb-a020-71a0b742fefe',
-                        1, 'key', 'cyde', 'last',
-                        'GENERATION', 'OPENAI', 'NON_STREAMING', 'POST',
-                        'ERROR', 'parse', 'not_visible', 'invalid_request_error', 400,
-                        'invalid', FALSE, 7, 100, 110, 10, 1
-                     );",
-                )
-                .is_err(),
-            "PostgreSQL must reject partial usage snapshots"
         );
     }
 }

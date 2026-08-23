@@ -4,6 +4,7 @@
 //! legacy bridge, and controlled stream error helpers into these submodules.
 
 pub(crate) mod error;
+mod output_images;
 pub(crate) mod session;
 pub(crate) mod transformer;
 pub(crate) mod usage;

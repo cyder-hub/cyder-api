@@ -1,3 +1,4 @@
+use super::usage::WireUsageStreamReducer;
 use super::*;
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::service::transform::providers::{anthropic, openai, responses};
@@ -6,8 +7,8 @@ use crate::service::transform::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
     TransformReasonCode, TransformSemanticUnit,
 };
+use crate::usage::{UsageDetail, UsageEvidenceSource, UsageIssueReason, UsageMeter, UsageValue};
 use crate::utils::sse::SseEvent;
-use crate::utils::usage::UsageInfo;
 use serde_json::{Value, json};
 
 const STREAM_DIAGNOSTIC_WINDOW: usize = 32;
@@ -17,6 +18,16 @@ fn sse(data: impl Into<String>) -> SseEvent {
         data: data.into(),
         ..Default::default()
     }
+}
+
+fn take_usage(
+    transformer: &mut StreamTransformer,
+    usage_required: bool,
+) -> crate::usage::UsageObservation {
+    transformer
+        .observe_usage_fact(usage_required)
+        .expect("strict stream Usage observation must be valid")
+        .expect("strict stream Usage observation must be present")
 }
 
 fn responses_response_value(
@@ -173,6 +184,73 @@ fn meaningful_output_observation_ignores_passthrough_lifecycle_and_decode_failur
 }
 
 #[test]
+fn materialized_stream_output_image_count_tracks_images_and_text_only_zero() {
+    let mut gemini = StreamTransformer::new(UpstreamProtocol::Gemini, DownstreamProtocol::Gemini);
+    gemini
+        .transform_event_with_observation(sse(json!({
+            "responseId": "gemini-images",
+            "candidates": [{
+                "index": 0,
+                "content": {"role": "model", "parts": [
+                    {"inlineData": {"mimeType": "image/png", "data": "YQ=="}},
+                    {"inlineData": {"mimeType": "image/jpeg", "data": "Yg=="}}
+                ]}
+            }]
+        })
+        .to_string()))
+        .expect("valid Gemini image chunk must materialize");
+    assert_eq!(gemini.materialized_output_image_count().unwrap(), Some(2));
+
+    let mut openai = StreamTransformer::new(UpstreamProtocol::Openai, DownstreamProtocol::Openai);
+    openai
+        .transform_event_with_observation(sse(
+            r#"{"id":"text","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"text only"}}]}"#,
+        ))
+        .expect("valid OpenAI text chunk must materialize");
+    assert_eq!(openai.materialized_output_image_count().unwrap(), Some(0));
+
+    let mut responses =
+        StreamTransformer::new(UpstreamProtocol::Responses, DownstreamProtocol::Responses);
+    responses
+        .transform_event_with_observation(responses_event(
+            "response.created",
+            Some(1),
+            json!({
+                "response": responses_response_value(
+                    "in_progress",
+                    json!([]),
+                    Value::Null,
+                    None,
+                )
+            }),
+        ))
+        .expect("valid Responses stream must establish its source identity");
+    responses
+        .transform_event_with_observation(responses_event(
+            "response.completed",
+            Some(2),
+            json!({
+                "response": responses_response_value(
+                    "completed",
+                    json!([{
+                        "type": "image_generation_call",
+                        "id": "ig_1",
+                        "status": "completed",
+                        "result": "aW1hZ2U="
+                    }]),
+                    Value::Null,
+                    None,
+                )
+            }),
+        ))
+        .expect("valid Responses terminal image must materialize");
+    assert_eq!(
+        responses.materialized_output_image_count().unwrap(),
+        Some(1)
+    );
+}
+
+#[test]
 fn same_wire_openai_done_is_a_clean_lifecycle_marker() {
     let mut transformer =
         StreamTransformer::new(UpstreamProtocol::Openai, DownstreamProtocol::Openai);
@@ -279,32 +357,35 @@ fn gemini_stream_usage_uses_last_cumulative_snapshot_with_inclusive_components()
             .expect("monotonic Gemini usage snapshot should transform");
     }
 
+    let observed = take_usage(&mut transformer, false);
     assert_eq!(
-        transformer.cached_usage_info(),
-        Some(UsageInfo {
-            input_tokens: 12,
-            output_tokens: 9,
-            input_image_tokens: 0,
-            output_image_tokens: 2,
-            cached_tokens: 3,
-            cache_write_tokens: 0,
-            reasoning_tokens: 2,
-            total_tokens: 21,
-        })
+        observed.meters().get(UsageMeter::TokenUncachedInput),
+        UsageValue::known(9, UsageEvidenceSource::DerivedExact).unwrap(),
     );
-    let normalization = transformer
-        .cached_usage_normalization()
-        .expect("final cumulative normalization");
-    assert_eq!(normalization.input_text_tokens, 9);
-    assert_eq!(normalization.output_text_tokens, 5);
-    assert_eq!(normalization.output_image_tokens, 2);
-    assert_eq!(normalization.cache_read_tokens, 3);
-    assert_eq!(normalization.reasoning_tokens, 2);
-    assert_eq!(normalization.normalized_total_tokens(), 21);
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenCacheRead),
+        UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenOutput),
+        UsageValue::known(9, UsageEvidenceSource::DerivedExact).unwrap(),
+    );
+    assert_eq!(
+        observed.details().get(UsageDetail::ReasoningOutputTokens),
+        UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+    assert_eq!(
+        observed.details().get(UsageDetail::ImageInputTokens),
+        UsageValue::known(3, UsageEvidenceSource::DerivedExact).unwrap(),
+    );
+    assert_eq!(
+        observed.details().get(UsageDetail::ImageOutputTokens),
+        UsageValue::known(2, UsageEvidenceSource::DerivedExact).unwrap(),
+    );
 }
 
 #[test]
-fn gemini_stream_usage_regression_is_cross_wire_failure_and_same_wire_degraded_no_cost() {
+fn gemini_stream_usage_regression_is_nonfatal_and_omits_cross_wire_projection() {
     let first = sse(json!({"candidates":[],"usageMetadata":{
         "promptTokenCount":11,"candidatesTokenCount":7,
         "thoughtsTokenCount":2,"toolUsePromptTokenCount":1,
@@ -323,13 +404,19 @@ fn gemini_stream_usage_regression_is_cross_wire_failure_and_same_wire_degraded_n
     cross_wire
         .transform_event(first.clone())
         .expect("first usage snapshot");
-    let failure = cross_wire
+    cross_wire
         .transform_event(regressed.clone())
-        .expect_err("regressed cross-wire snapshot must fail");
-    assert_eq!(failure.semantic_unit, TransformSemanticUnit::Usage);
+        .expect("regressed cross-wire snapshot must not replace model status");
+    let observed = take_usage(&mut cross_wire, false);
     assert_eq!(
-        failure.reason_code,
-        TransformReasonCode::UsageSnapshotRegressed
+        observed.meters().get(UsageMeter::TokenOutput),
+        UsageValue::Unavailable,
+    );
+    assert!(
+        observed
+            .issues()
+            .iter()
+            .any(|issue| issue.reason == UsageIssueReason::SnapshotRegression)
     );
 
     let mut same_wire =
@@ -337,17 +424,16 @@ fn gemini_stream_usage_regression_is_cross_wire_failure_and_same_wire_degraded_n
     same_wire
         .transform_event(first)
         .expect("first same-wire usage snapshot");
-    assert!(same_wire.cached_usage_info().is_some());
     let output = same_wire
         .transform_event(regressed.clone())
         .expect("same-wire regression should preserve raw frame");
     assert_eq!(output.value.events, vec![regressed]);
     assert_eq!(
-        output.value.disposition,
-        StreamFrameDisposition::ObservationDegraded
+        take_usage(&mut same_wire, false)
+            .meters()
+            .get(UsageMeter::TokenOutput),
+        UsageValue::Unavailable,
     );
-    assert!(same_wire.cached_usage_info().is_none());
-    assert!(same_wire.cached_usage_normalization().is_none());
 }
 
 #[test]
@@ -364,9 +450,11 @@ fn gemini_same_wire_terminal_survives_malformed_or_regressed_usage_observation()
         .transform_event(malformed_terminal.clone())
         .expect("valid terminal core must survive malformed usage");
     assert_eq!(output.value.events, vec![malformed_terminal]);
-    assert_eq!(
-        output.value.disposition,
-        StreamFrameDisposition::ObservationDegraded
+    assert!(
+        take_usage(&mut malformed, false)
+            .issues()
+            .iter()
+            .any(|issue| issue.reason == UsageIssueReason::MalformedValue)
     );
     malformed
         .validate_source_termination()
@@ -396,9 +484,11 @@ fn gemini_same_wire_terminal_survives_malformed_or_regressed_usage_observation()
         .transform_event(regressed_terminal.clone())
         .expect("valid terminal core must survive regressed usage");
     assert_eq!(output.value.events, vec![regressed_terminal]);
-    assert_eq!(
-        output.value.disposition,
-        StreamFrameDisposition::ObservationDegraded
+    assert!(
+        take_usage(&mut regressed, false)
+            .issues()
+            .iter()
+            .any(|issue| issue.reason == UsageIssueReason::SnapshotRegression)
     );
     regressed
         .validate_source_termination()
@@ -418,15 +508,17 @@ fn gemini_stream_total_mismatch_is_nonfatal_and_auditable() {
         .to_string()))
         .expect("reported total mismatch must not fail stream");
 
-    let usage = transformer.cached_usage_info().expect("usage cache");
-    assert_eq!(usage.total_tokens, 999);
-    let normalization = transformer
-        .cached_usage_normalization()
-        .expect("normalization cache");
-    assert_eq!(normalization.normalized_total_tokens(), 21);
-    assert_eq!(normalization.warnings.len(), 1);
-    assert!(normalization.warnings[0].contains("999"));
-    assert!(normalization.warnings[0].contains("21"));
+    let observed = take_usage(&mut transformer, false);
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenOutput),
+        UsageValue::Unavailable,
+    );
+    assert!(
+        observed
+            .issues()
+            .iter()
+            .any(|issue| issue.reason == UsageIssueReason::ComponentConflict)
+    );
 }
 
 #[test]
@@ -487,11 +579,10 @@ fn gemini_stream_state_machine_accepts_multiframe_thought_tool_finish_and_usage_
                 .value,
         );
         assert_eq!(
-            transformer
-                .cached_usage_info()
-                .expect("final usage")
-                .total_tokens,
-            14,
+            take_usage(&mut transformer, true)
+                .meters()
+                .get(UsageMeter::TokenOutput),
+            UsageValue::known(7, UsageEvidenceSource::DerivedExact).unwrap(),
             "{downstream:?}"
         );
 
@@ -1175,27 +1266,19 @@ fn test_stream_session_records_usage_finish_and_bounded_windows() {
         usage_transformer.session.finish_reason_cache(),
         Some("stop")
     );
-    assert_eq!(
-        usage_transformer.cached_usage_info(),
-        Some(UsageInfo {
-            input_tokens: 16,
-            output_tokens: 7,
-            cached_tokens: 3,
-            cache_write_tokens: 2,
-            total_tokens: 23,
-            ..Default::default()
-        })
-    );
-    let normalization = usage_transformer
-        .cached_usage_normalization()
-        .expect("Anthropic fieldwise usage normalization");
-    assert_eq!(normalization.input_text_tokens, 11);
-    assert_eq!(normalization.cache_read_tokens, 3);
-    assert_eq!(normalization.cache_write_tokens, 2);
-    assert_eq!(
-        usage_transformer.parse_usage_info(),
-        usage_transformer.cached_usage_info()
-    );
+    let observed = take_usage(&mut usage_transformer, false);
+    for (meter, expected) in [
+        (UsageMeter::TokenUncachedInput, 11),
+        (UsageMeter::TokenCacheWrite, 2),
+        (UsageMeter::TokenCacheRead, 3),
+        (UsageMeter::TokenOutput, 7),
+    ] {
+        assert_eq!(
+            observed.meters().get(meter),
+            UsageValue::known(expected, UsageEvidenceSource::ProviderReported).unwrap(),
+            "{meter}",
+        );
+    }
 }
 
 #[test]
@@ -1949,9 +2032,18 @@ fn responses_portable_text_refusal_function_reasoning_lifecycle_transforms_once(
         controlled_loss_seen,
         "annotation must be a typed controlled loss"
     );
+    let observed = take_usage(&mut transformer, false);
     assert_eq!(
-        transformer.cached_usage_info().expect("usage").total_tokens,
-        10
+        observed.meters().get(UsageMeter::TokenUncachedInput),
+        UsageValue::known(3, UsageEvidenceSource::DerivedExact).unwrap(),
+    );
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenCacheRead),
+        UsageValue::known(1, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenOutput),
+        UsageValue::known(6, UsageEvidenceSource::ProviderReported).unwrap(),
     );
     let downstream_values = downstream
         .iter()
@@ -2712,13 +2804,10 @@ fn responses_same_wire_preserves_extensions_while_core_usage_and_failures_remain
         vec![usage]
     );
     assert_eq!(
-        transformer.cached_usage_info().expect("observed usage"),
-        UsageInfo {
-            input_tokens: 1,
-            output_tokens: 1,
-            total_tokens: 2,
-            ..Default::default()
-        }
+        take_usage(&mut transformer, false)
+            .meters()
+            .get(UsageMeter::TokenOutput),
+        UsageValue::known(1, UsageEvidenceSource::ProviderReported).unwrap(),
     );
 
     let failed = responses_event(
@@ -2829,16 +2918,14 @@ fn responses_same_wire_degraded_terminal_observation_preserves_core_terminal_and
             transformer.source_termination(),
             Some(SourceStreamTermination::Succeeded)
         );
+        let observed = take_usage(&mut transformer, false);
         assert_eq!(
-            transformer.cached_usage_info(),
-            Some(UsageInfo {
-                input_tokens: 11,
-                output_tokens: 7,
-                total_tokens: 18,
-                cached_tokens: 3,
-                reasoning_tokens: 2,
-                ..Default::default()
-            })
+            observed.meters().get(UsageMeter::TokenUncachedInput),
+            UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+        );
+        assert_eq!(
+            observed.meters().get(UsageMeter::TokenOutput),
+            UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
         );
         transformer
             .validate_source_termination()
@@ -2973,7 +3060,7 @@ fn fatal_stream_failure_rolls_back_session_and_refuses_follow_up_frames() {
         .expect_err("invalid source frame must fail");
 
     assert!(transformer.session.original_events_is_empty());
-    assert!(transformer.cached_usage_info().is_none());
+    assert!(transformer.observe_usage_fact(false).unwrap().is_none());
     assert!(transformer.session.finish_reason_cache().is_none());
 
     let second = transformer
@@ -2984,7 +3071,7 @@ fn fatal_stream_failure_rolls_back_session_and_refuses_follow_up_frames() {
     assert_eq!(second.origin, first.origin);
     assert_eq!(second.reason_code, first.reason_code);
     assert!(transformer.session.original_events_is_empty());
-    assert!(transformer.cached_usage_info().is_none());
+    assert!(transformer.observe_usage_fact(false).unwrap().is_none());
 }
 
 #[test]
@@ -3049,6 +3136,165 @@ fn same_wire_observation_failure_rolls_back_inference_but_preserves_frame() {
 }
 
 #[test]
+fn openai_strict_stream_usage_is_final_only_and_reads_original_wire() {
+    let mut missing_reducer = WireUsageStreamReducer::new(UpstreamProtocol::Openai);
+    missing_reducer.observe_event(&sse(json!({
+        "id": "c",
+        "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {"content": "hello"}}]
+    })
+    .to_string()));
+
+    assert!(missing_reducer.take_observation(false).unwrap().is_none());
+    let missing = missing_reducer
+        .take_observation(true)
+        .unwrap()
+        .expect("terminal missing Usage must be a controlled observation");
+    assert!(
+        missing
+            .issues()
+            .iter()
+            .any(|issue| issue.reason == UsageIssueReason::ExpectedFieldMissing)
+    );
+
+    let mut reducer = WireUsageStreamReducer::new(UpstreamProtocol::Openai);
+    reducer.observe_event(&sse(json!({
+        "id": "c",
+        "object": "chat.completion.chunk",
+        "choices": [],
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "total_tokens": 15,
+            "prompt_tokens_details": {"cached_tokens": 3},
+            "completion_tokens_details": {"reasoning_tokens": 2}
+        }
+    })
+    .to_string()));
+
+    let observed = reducer
+        .take_observation(true)
+        .unwrap()
+        .expect("final OpenAI Usage snapshot");
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenUncachedInput),
+        UsageValue::known(7, UsageEvidenceSource::DerivedExact).unwrap(),
+    );
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenCacheRead),
+        UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+    assert_eq!(
+        observed.details().get(UsageDetail::ReasoningOutputTokens),
+        UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+}
+
+#[test]
+fn responses_strict_stream_usage_reads_latest_snapshot_and_failed_terminal() {
+    let mut reducer = WireUsageStreamReducer::new(UpstreamProtocol::Responses);
+    reducer.observe_event(&sse(json!({
+        "type": "response.output_text.delta",
+        "sequence_number": 1,
+        "delta": "hello"
+    })
+    .to_string()));
+    assert!(reducer.take_observation(false).unwrap().is_none());
+
+    reducer.observe_event(&sse(json!({
+        "type": "response.usage",
+        "sequence_number": 2,
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 4,
+            "total_tokens": 14,
+            "input_tokens_details": {"cached_tokens": 3},
+            "output_tokens_details": {"reasoning_tokens": 1}
+        }
+    })
+    .to_string()));
+    let snapshot = reducer
+        .take_observation(false)
+        .unwrap()
+        .expect("standalone Responses Usage snapshot");
+    assert_eq!(
+        snapshot.meters().get(UsageMeter::TokenOutput),
+        UsageValue::known(4, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+
+    reducer.observe_event(&sse(json!({
+        "type": "response.failed",
+        "sequence_number": 3,
+        "response": {
+            "status": "failed",
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_tokens": 15,
+                "input_tokens_details": {"cached_tokens": 3},
+                "output_tokens_details": {"reasoning_tokens": 2}
+            }
+        }
+    })
+    .to_string()));
+    let terminal = reducer
+        .take_observation(true)
+        .unwrap()
+        .expect("failed Responses terminal can still carry final Usage");
+    assert_eq!(
+        terminal.meters().get(UsageMeter::TokenUncachedInput),
+        UsageValue::known(7, UsageEvidenceSource::DerivedExact).unwrap(),
+    );
+    assert_eq!(
+        terminal.meters().get(UsageMeter::TokenOutput),
+        UsageValue::known(5, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+    assert_eq!(
+        terminal.details().get(UsageDetail::ReasoningOutputTokens),
+        UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+}
+
+#[test]
+fn anthropic_strict_stream_usage_merges_start_and_cumulative_delta_fields() {
+    let mut reducer = WireUsageStreamReducer::new(UpstreamProtocol::Anthropic);
+    for event in [
+        json!({"type":"message_start","message":{"usage":{
+            "input_tokens":11,
+            "cache_creation_input_tokens":2,
+            "cache_read_input_tokens":3,
+            "output_tokens":0
+        }}}),
+        json!({"type":"message_delta","usage":{"output_tokens":4}}),
+        json!({"type":"message_delta","usage":{"output_tokens":7}}),
+        json!({"type":"message_stop"}),
+    ] {
+        reducer.observe_event(&sse(event.to_string()));
+    }
+
+    let observed = reducer
+        .take_observation(true)
+        .unwrap()
+        .expect("Anthropic field reducer observation");
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenUncachedInput),
+        UsageValue::known(11, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenCacheWrite),
+        UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenCacheRead),
+        UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenOutput),
+        UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+    );
+}
+
+#[test]
 fn disposition_classification_separates_controlled_loss_from_no_output() {
     let mut collector = crate::service::transform::TransformDiagnosticCollector::default();
     collector.record(crate::service::transform::TransformDiagnosticFact {
@@ -3072,38 +3318,39 @@ fn disposition_classification_separates_controlled_loss_from_no_output() {
 }
 
 #[test]
-fn gemini_usage_never_uses_permissive_raw_fallback_and_cache_miss_is_diagnostic() {
+fn gemini_usage_uses_only_strict_wire_reducer_and_missing_is_controlled() {
     let mut transformer =
         StreamTransformer::new(UpstreamProtocol::Gemini, DownstreamProtocol::Openai);
-    transformer.session.push_original_event(sse(json!({
-        "candidates": [],
-        "usageMetadata": {
-            "promptTokenCount": 3,
-            "candidatesTokenCount": 5,
-            "totalTokenCount": 8
-        }
-    })
-    .to_string()));
-
-    assert!(transformer.parse_usage_info().is_none());
-    assert_eq!(transformer.session.diagnostics_len(), 1);
+    transformer
+        .transform_event(sse(json!({
+            "candidates": [],
+            "usageMetadata": {
+                "promptTokenCount": 3,
+                "candidatesTokenCount": 5,
+                "totalTokenCount": 8
+            }
+        })
+        .to_string()))
+        .expect("valid Gemini Usage snapshot should transform");
+    let observed = take_usage(&mut transformer, false);
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenOutput),
+        UsageValue::known(5, UsageEvidenceSource::DerivedExact).unwrap(),
+    );
+    assert_eq!(
+        observed.meters().get(UsageMeter::TokenCacheRead),
+        UsageValue::Unavailable,
+    );
 
     let mut cache_miss =
         StreamTransformer::new(UpstreamProtocol::Gemini, DownstreamProtocol::Openai);
-    assert!(cache_miss.parse_usage_info().is_none());
-    assert_eq!(cache_miss.session.diagnostics_len(), 1);
-    let diagnostic = cache_miss.session.latest_diagnostic().unwrap();
-    assert_eq!(diagnostic.phase, TransformPhase::ResponseObserve);
-    assert_eq!(diagnostic.semantic_unit, TransformSemanticUnit::Usage);
-    assert_eq!(
-        diagnostic.outcome,
-        TransformOutcomeKind::ObservationDegraded
+    let missing = take_usage(&mut cache_miss, true);
+    assert!(
+        missing
+            .issues()
+            .iter()
+            .any(|issue| issue.reason == UsageIssueReason::ExpectedFieldMissing)
     );
-    assert_eq!(
-        diagnostic.reason_code,
-        TransformReasonCode::UpstreamUsageMissing
-    );
-    assert_eq!(diagnostic.action, TransformAction::PassThrough);
 }
 
 #[test]
@@ -3204,11 +3451,7 @@ fn test_gemini_openai_text_fixture_to_anthropic_emits_terminal_lifecycle() {
 
     assert!(content_block_stop_index < message_delta_index);
     assert!(message_delta_index < message_stop_index);
-    assert!(
-        transformed[message_delta_index]
-            .data
-            .contains("\"usage\":{\"input_tokens\":26,\"output_tokens\":34}")
-    );
+    assert!(!transformed[message_delta_index].data.contains("\"usage\""));
     assert!(
         transformed[message_delta_index]
             .data

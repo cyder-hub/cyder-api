@@ -8,6 +8,10 @@ import type {
   RuntimeStateBackendStatus,
 } from "../../../services/types";
 import {
+  buildEmptyUsageAggregate,
+  hasKnownTokenSample,
+} from "../../../services/types/usage.ts";
+import {
   buildDefaultRuntimeStateBackendStatus,
   buildRuntimeStateBackendRows,
 } from "../../../utils/runtimeBackend.ts";
@@ -37,10 +41,7 @@ export function buildEmptyDashboard(): DashboardResponse {
       success_count: 0,
       error_count: 0,
       success_rate: null,
-      total_input_tokens: 0,
-      total_output_tokens: 0,
-      total_reasoning_tokens: 0,
-      total_tokens: 0,
+      usage: buildEmptyUsageAggregate(),
       avg_time_to_first_response_body_ms: null,
       time_to_first_response_body_sample_count: 0,
       avg_ttft_ms: null,
@@ -314,9 +315,13 @@ export function useDashboardData(options: UseDashboardDataOptions) {
     {
       key: "tokens",
       label: t("dashboard.kpi.totalTokens"),
-      value: formatCount(kpiSection.value.today.total_tokens),
+      value: hasKnownTokenSample(kpiSection.value.today.usage)
+        ? formatCount(kpiSection.value.today.usage.known_token_lower_bound)
+        : t("common.notAvailable"),
       description: `${t("dashboard.kpi.inputTokens")} ${formatCount(
-        kpiSection.value.today.total_input_tokens,
+        kpiSection.value.today.usage.known_input_token_lower_bound,
+      )} · ${t("dashboard.kpi.usageGaps")} ${formatCount(
+        kpiSection.value.today.usage.token_usage_gap_count,
       )}`,
     },
     {

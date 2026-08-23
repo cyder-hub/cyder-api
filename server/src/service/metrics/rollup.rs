@@ -6,6 +6,7 @@ use crate::{
     schema::enum_def::{
         RequestOperation, RequestRecordStatus, RequestStreamMode, UpstreamProfileType,
     },
+    usage::{UsageCompleteness, UsageDetail, UsageFact, UsageFinality, UsageMeter, UsageValue},
 };
 
 use super::types::{MetricsScope, MetricsScopeType};
@@ -18,6 +19,7 @@ pub struct MetricsRollupDeltas {
 
 pub fn build_rollup_deltas(
     request_record: &RequestRecordRow,
+    usage_fact: Option<&UsageFact>,
     bucket_seconds: u64,
     now_ms: i64,
 ) -> MetricsRollupDeltas {
@@ -26,7 +28,9 @@ pub fn build_rollup_deltas(
     let scopes = request_scopes(request_record);
     let request_rollups = scopes
         .iter()
-        .map(|scope| request_rollup_delta(request_record, scope, bucket_start_ms, now_ms))
+        .map(|scope| {
+            request_rollup_delta(request_record, usage_fact, scope, bucket_start_ms, now_ms)
+        })
         .collect();
     let http_status_rollups = scopes
         .iter()
@@ -203,10 +207,31 @@ mod tests {
 
 fn request_rollup_delta(
     request_record: &RequestRecordRow,
+    usage_fact: Option<&UsageFact>,
     scope: &MetricsScope,
     bucket_start_ms: i64,
     now_ms: i64,
 ) -> MetricRequestRollupMinute {
+    let meter = |meter| known_sample(usage_fact.map(|fact| fact.meters().get(meter)));
+    let detail = |detail| known_sample(usage_fact.map(|fact| fact.details().get(detail)));
+    let (token_uncached_input_sum, token_uncached_input_known_count) =
+        meter(UsageMeter::TokenUncachedInput);
+    let (token_cache_write_sum, token_cache_write_known_count) = meter(UsageMeter::TokenCacheWrite);
+    let (token_cache_read_sum, token_cache_read_known_count) = meter(UsageMeter::TokenCacheRead);
+    let (token_output_sum, token_output_known_count) = meter(UsageMeter::TokenOutput);
+    let (request_meter_sum, request_meter_known_count) = meter(UsageMeter::RequestCount);
+    let (image_input_count_sum, image_input_count_known_count) = meter(UsageMeter::ImageInputCount);
+    let (image_output_count_sum, image_output_count_known_count) =
+        meter(UsageMeter::ImageOutputCount);
+    let (reasoning_output_tokens_sum, reasoning_output_tokens_known_count) =
+        detail(UsageDetail::ReasoningOutputTokens);
+    let (image_input_tokens_sum, image_input_tokens_known_count) =
+        detail(UsageDetail::ImageInputTokens);
+    let (image_output_tokens_sum, image_output_tokens_known_count) =
+        detail(UsageDetail::ImageOutputTokens);
+    let token_usage_gap_count = usage_fact
+        .and_then(|fact| fact.derived_totals().ok())
+        .map_or(0, |totals| i64::from(totals.token_usage_gap));
     let time_to_first_response_body = positive_duration_ms(
         request_record.upstream_request_sent_after_ms,
         request_record.first_response_body_after_ms,
@@ -247,15 +272,49 @@ fn request_rollup_delta(
         ttft_count: i64::from(ttft.is_some()),
         total_latency_sum_ms: total_latency.unwrap_or_default(),
         total_latency_count: i64::from(total_latency.is_some()),
-        input_tokens: request_record.total_input_tokens.unwrap_or_default().max(0),
-        output_tokens: request_record
-            .total_output_tokens
-            .unwrap_or_default()
-            .max(0),
-        reasoning_tokens: request_record.reasoning_tokens.unwrap_or_default().max(0),
-        total_tokens: request_record.total_tokens.unwrap_or_default().max(0),
+        token_uncached_input_sum,
+        token_uncached_input_known_count,
+        token_cache_write_sum,
+        token_cache_write_known_count,
+        token_cache_read_sum,
+        token_cache_read_known_count,
+        token_output_sum,
+        token_output_known_count,
+        request_meter_sum,
+        request_meter_known_count,
+        image_input_count_sum,
+        image_input_count_known_count,
+        image_output_count_sum,
+        image_output_count_known_count,
+        reasoning_output_tokens_sum,
+        reasoning_output_tokens_known_count,
+        image_input_tokens_sum,
+        image_input_tokens_known_count,
+        image_output_tokens_sum,
+        image_output_tokens_known_count,
+        usage_fact_count: i64::from(usage_fact.is_some()),
+        usage_complete_count: i64::from(matches!(
+            usage_fact.map(UsageFact::completeness),
+            Some(UsageCompleteness::Complete)
+        )),
+        usage_partial_count: i64::from(matches!(
+            usage_fact.map(UsageFact::completeness),
+            Some(UsageCompleteness::Partial)
+        )),
+        usage_non_final_count: i64::from(matches!(
+            usage_fact.map(UsageFact::finality),
+            Some(UsageFinality::NonFinal)
+        )),
+        token_usage_gap_count,
         created_at: now_ms,
         updated_at: now_ms,
+    }
+}
+
+fn known_sample(value: Option<UsageValue>) -> (i64, i64) {
+    match value {
+        Some(UsageValue::Known { quantity, .. }) => (quantity.get(), 1),
+        Some(UsageValue::NotApplicable | UsageValue::Unavailable) | None => (0, 0),
     }
 }
 

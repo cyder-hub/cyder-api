@@ -4,12 +4,15 @@ use std::collections::HashMap;
 
 use crate::database::{
     DbResult,
+    metrics::MetricUsageAggregate,
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
+    usage_fact::UsageFactRepository,
 };
 use crate::schema::enum_def::{RequestRecordStatus, RequestStreamMode};
 
 #[derive(Queryable, Debug, Clone)]
 pub struct RequestRecordEntryForProviderRuntime {
+    pub record_id: i64,
     pub provider_id: i64,
     pub source_id: i64,
     pub received_at: i64,
@@ -20,6 +23,7 @@ pub struct RequestRecordEntryForProviderRuntime {
     pub total_duration_ms: i64,
     pub status: RequestRecordStatus,
     pub upstream_http_status: Option<i32>,
+    pub usage: MetricUsageAggregate,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -35,6 +39,7 @@ pub struct ProviderRuntimeAggregate {
     pub request_count: i64,
     pub success_count: i64,
     pub error_count: i64,
+    pub usage: MetricUsageAggregate,
     pub avg_time_to_first_response_body_ms: Option<f64>,
     pub time_to_first_response_body_sample_count: i64,
     pub avg_ttft_ms: Option<f64>,
@@ -52,6 +57,7 @@ struct ProviderRuntimeAccumulator {
     request_count: i64,
     success_count: i64,
     error_count: i64,
+    usage: MetricUsageAggregate,
     time_to_first_response_body_sum_ms: i64,
     time_to_first_response_body_count: i64,
     ttft_sum_ms: i64,
@@ -83,6 +89,7 @@ impl ProviderRuntimeAccumulator {
             request_count: self.request_count,
             success_count: self.success_count,
             error_count: self.error_count,
+            usage: self.usage,
             avg_time_to_first_response_body_ms: average_or_none(
                 self.time_to_first_response_body_sum_ms,
                 self.time_to_first_response_body_count,
@@ -134,11 +141,12 @@ fn positive_duration_ms(start_ms: Option<i64>, end_ms: Option<i64>) -> Option<i6
 
 pub fn aggregate_provider_runtime_entries(
     entries: Vec<RequestRecordEntryForProviderRuntime>,
-) -> Vec<ProviderRuntimeAggregate> {
+) -> DbResult<Vec<ProviderRuntimeAggregate>> {
     let mut by_source: HashMap<(i64, i64), ProviderRuntimeAccumulator> = HashMap::new();
 
     for entry in entries {
         let RequestRecordEntryForProviderRuntime {
+            record_id: _,
             provider_id,
             source_id,
             received_at,
@@ -149,10 +157,12 @@ pub fn aggregate_provider_runtime_entries(
             total_duration_ms,
             status,
             upstream_http_status,
+            usage,
         } = entry;
 
         let item = by_source.entry((provider_id, source_id)).or_default();
         item.request_count += 1;
+        item.usage.checked_add_assign(&usage)?;
         update_latest(&mut item.last_request_at, received_at);
 
         if is_success_status(&status) {
@@ -197,7 +207,7 @@ pub fn aggregate_provider_runtime_entries(
         .map(|((provider_id, source_id), item)| item.into_aggregate(provider_id, source_id))
         .collect::<Vec<_>>();
     result.sort_by_key(|item| (item.provider_id, item.source_id));
-    result
+    Ok(result)
 }
 
 pub async fn get_provider_runtime_aggregates_in_range(
@@ -206,7 +216,7 @@ pub async fn get_provider_runtime_aggregates_in_range(
     end_time_ms: i64,
     provider_id_filter: Option<i64>,
 ) -> DbResult<Vec<ProviderRuntimeAggregate>> {
-    let entries = database
+    let mut entries = database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 async_db_execute!(connection as conn, no_models, {
@@ -223,6 +233,7 @@ pub async fn get_provider_runtime_aggregates_in_range(
                     }
                     let query = query
                         .select((
+                            request_record::dsl::record_id,
                             request_record::dsl::provider_id,
                             request_record::dsl::source_id,
                             request_record::dsl::received_at,
@@ -236,6 +247,7 @@ pub async fn get_provider_runtime_aggregates_in_range(
                         ))
                         .order(request_record::dsl::received_at.asc());
                     let rows = diesel_async::RunQueryDsl::load::<(
+                        i64,
                         Option<i64>,
                         Option<i64>,
                         i64,
@@ -252,6 +264,7 @@ pub async fn get_provider_runtime_aggregates_in_range(
                         .into_iter()
                         .filter_map(
                             |(
+                                record_id,
                                 provider_id,
                                 source_id,
                                 received_at,
@@ -265,6 +278,7 @@ pub async fn get_provider_runtime_aggregates_in_range(
                             )| {
                                 provider_id.zip(source_id).map(|(provider_id, source_id)| {
                                     RequestRecordEntryForProviderRuntime {
+                                        record_id,
                                         provider_id,
                                         source_id,
                                         received_at,
@@ -275,6 +289,7 @@ pub async fn get_provider_runtime_aggregates_in_range(
                                         total_duration_ms,
                                         status,
                                         upstream_http_status,
+                                        usage: MetricUsageAggregate::default(),
                                     }
                                 })
                             },
@@ -284,7 +299,15 @@ pub async fn get_provider_runtime_aggregates_in_range(
             })
         })
         .await?;
-    Ok(aggregate_provider_runtime_entries(entries))
+    let record_ids = entries
+        .iter()
+        .map(|entry| entry.record_id)
+        .collect::<Vec<_>>();
+    let usage_facts = UsageFactRepository::load_for_request_records(database, &record_ids).await?;
+    for entry in &mut entries {
+        entry.usage = MetricUsageAggregate::from_usage_fact(usage_facts.get(&entry.record_id))?;
+    }
+    aggregate_provider_runtime_entries(entries)
 }
 
 #[cfg(test)]
@@ -293,6 +316,7 @@ mod tests {
         RequestRecordEntryForProviderRuntime, aggregate_provider_runtime_entries,
         get_provider_runtime_aggregates_in_range,
     };
+    use crate::database::metrics::MetricUsageAggregate;
     use crate::schema::enum_def::{RequestRecordStatus, RequestStreamMode};
 
     fn entry(
@@ -304,6 +328,7 @@ mod tests {
         status: RequestRecordStatus,
     ) -> RequestRecordEntryForProviderRuntime {
         RequestRecordEntryForProviderRuntime {
+            record_id: received_at,
             provider_id,
             source_id: provider_id + 100,
             received_at,
@@ -314,12 +339,13 @@ mod tests {
             total_duration_ms,
             status,
             upstream_http_status: None,
+            usage: MetricUsageAggregate::default(),
         }
     }
 
     #[test]
     fn provider_runtime_aggregate_returns_empty_for_empty_window() {
-        let result = aggregate_provider_runtime_entries(Vec::new());
+        let result = aggregate_provider_runtime_entries(Vec::new()).expect("aggregate");
         assert!(result.is_empty());
     }
 
@@ -329,7 +355,8 @@ mod tests {
             entry(1, 1_000, 0, Some(50), 200, RequestRecordStatus::Success),
             entry(1, 2_000, 0, Some(100), 400, RequestRecordStatus::Error),
             entry(1, 3_000, 0, None, 0, RequestRecordStatus::Cancelled),
-        ]);
+        ])
+        .expect("aggregate");
 
         let aggregate = result.into_iter().next().expect("provider aggregate");
         assert_eq!(aggregate.provider_id, 1);
@@ -354,7 +381,8 @@ mod tests {
         let mut second = entry(7, 2_000, 0, Some(100), 400, RequestRecordStatus::Error);
         second.source_id = 702;
 
-        let mut result = aggregate_provider_runtime_entries(vec![first, second]);
+        let mut result =
+            aggregate_provider_runtime_entries(vec![first, second]).expect("aggregate");
         result.sort_by_key(|item| item.source_id);
 
         assert_eq!(result.len(), 2);
@@ -378,7 +406,8 @@ mod tests {
             Some(50),
             50,
             RequestRecordStatus::Success,
-        )]);
+        )])
+        .expect("aggregate");
 
         let aggregate = result.into_iter().next().expect("provider aggregate");
         assert_eq!(aggregate.avg_time_to_first_response_body_ms, None);
@@ -392,6 +421,7 @@ mod tests {
         non_stream.stream_mode = RequestStreamMode::NonStreaming;
 
         let aggregate = aggregate_provider_runtime_entries(vec![non_stream])
+            .expect("aggregate")
             .into_iter()
             .next()
             .expect("provider aggregate");
@@ -410,6 +440,7 @@ mod tests {
             0,
             RequestRecordStatus::Success,
         )])
+        .expect("aggregate")
         .into_iter()
         .next()
         .expect("provider aggregate");
@@ -427,11 +458,42 @@ mod tests {
         let result = aggregate_provider_runtime_entries(vec![
             entry(2, 2_000, 0, Some(20), 100, RequestRecordStatus::Success),
             entry(1, 1_000, 0, Some(50), 200, RequestRecordStatus::Error),
-        ]);
+        ])
+        .expect("aggregate");
 
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].provider_id, 1);
         assert_eq!(result[1].provider_id, 2);
+    }
+
+    #[test]
+    fn provider_runtime_aggregate_merges_usage_without_collapsing_known_zero() {
+        let mut known_zero = entry(1, 1_000, 0, Some(10), 20, RequestRecordStatus::Success);
+        known_zero.usage.usage_fact_count = 1;
+        known_zero.usage.usage_complete_count = 1;
+        known_zero.usage.token_output.known_count = 1;
+
+        let mut partial = entry(1, 2_000, 0, Some(10), 20, RequestRecordStatus::Success);
+        partial.usage.usage_fact_count = 1;
+        partial.usage.usage_partial_count = 1;
+        partial.usage.token_usage_gap_count = 1;
+        partial.usage.token_uncached_input.known_sum = 7;
+        partial.usage.token_uncached_input.known_count = 1;
+        partial.usage.known_input_token_lower_bound = 7;
+        partial.usage.known_token_lower_bound = 7;
+
+        let aggregate = aggregate_provider_runtime_entries(vec![known_zero, partial])
+            .expect("usage should aggregate")
+            .into_iter()
+            .next()
+            .expect("provider aggregate");
+        assert_eq!(aggregate.usage.usage_fact_count, 2);
+        assert_eq!(aggregate.usage.usage_complete_count, 1);
+        assert_eq!(aggregate.usage.usage_partial_count, 1);
+        assert_eq!(aggregate.usage.token_usage_gap_count, 1);
+        assert_eq!(aggregate.usage.token_output.known_sum, 0);
+        assert_eq!(aggregate.usage.token_output.known_count, 1);
+        assert_eq!(aggregate.usage.known_token_lower_bound, 7);
     }
 
     #[tokio::test]

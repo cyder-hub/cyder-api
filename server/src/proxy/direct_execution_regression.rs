@@ -62,7 +62,7 @@ use crate::{
     schema::enum_def::{
         Action, ActualResponseMode, DownstreamProtocol, ModelKind, ProviderApiKeyMode,
         RequestOperation, RequestPatchOperation, RequestPatchPlacement, RequestRecordStatus,
-        RequestStreamMode, UpstreamProfileType, UpstreamProtocol,
+        RequestStreamMode, UpstreamOutcome, UpstreamProfileType, UpstreamProtocol,
     },
     service::{
         admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
@@ -82,6 +82,10 @@ use crate::{
         transform::{StreamTransformer, TransformOutcomeKind, TransformSemanticUnit},
         upstream_profile::upstream_runtime_profile,
         vertex::{cache_vertex_token_for_test, vertex_token_is_cached_for_test},
+    },
+    usage::{
+        UsageBillability, UsageDetail, UsageEvidenceSource, UsageFinality, UsageMeter,
+        UsageProducerProfile, UsageValue,
     },
     utils::{
         ID_GENERATOR,
@@ -448,12 +452,12 @@ fn openai_target_fixtures() -> Vec<(&'static str, DirectExecutionFixture)> {
                     openai.non_stream.upstream_response.clone();
                 fixture.non_stream.downstream_response["responseId"] =
                     json!("chatcmpl-baseline");
-                fixture.non_stream.downstream_response["usageMetadata"]
-                    ["promptTokensDetails"] =
-                    json!([{"modality": "TEXT", "tokenCount": fixture.usage.input}]);
-                fixture.non_stream.downstream_response["usageMetadata"]
-                    ["candidatesTokensDetails"] =
-                    json!([{"modality": "TEXT", "tokenCount": fixture.usage.output}]);
+                fixture
+                    .non_stream
+                    .downstream_response
+                    .as_object_mut()
+                    .expect("Gemini response fixture must be an object")
+                    .remove("usageMetadata");
                 fixture.stream.upstream_request = openai.stream.upstream_request.clone();
                 fixture.stream.upstream_path = openai.stream.upstream_path.clone();
                 fixture.stream.upstream_query = openai.stream.upstream_query.clone();
@@ -471,19 +475,6 @@ fn openai_target_fixtures() -> Vec<(&'static str, DirectExecutionFixture)> {
                         event: None,
                         data: json!({"candidates":[{"index":0,"finishReason":"STOP"}]}),
                     },
-                    GoldenEvent {
-                        event: None,
-                        data: json!({
-                            "candidates":[{"index":0}],
-                            "usageMetadata":{
-                                "promptTokenCount":11,
-                                "candidatesTokenCount":7,
-                                "totalTokenCount":18,
-                                "promptTokensDetails":[{"modality":"TEXT","tokenCount":11}],
-                                "candidatesTokensDetails":[{"modality":"TEXT","tokenCount":7}]
-                            }
-                        }),
-                    },
                 ];
                 fixture.error.upstream_response = openai.error.upstream_response.clone();
                 fixture.cancellation.upstream_request =
@@ -492,6 +483,13 @@ fn openai_target_fixtures() -> Vec<(&'static str, DirectExecutionFixture)> {
                 fixture.cancellation.upstream_query = openai.cancellation.upstream_query.clone();
                 fixture.cancellation.first_upstream_event =
                     openai.cancellation.first_upstream_event.clone();
+            } else if fixture.protocol == DownstreamProtocol::Anthropic {
+                fixture
+                    .non_stream
+                    .downstream_response
+                    .as_object_mut()
+                    .expect("Anthropic response fixture must be an object")
+                    .remove("usage");
             }
             (name, fixture)
         })
@@ -2187,14 +2185,25 @@ impl RouterFixture {
     }
 
     async fn assert_no_api_key_usage_charge(&self, case_name: &str) {
+        self.assert_api_key_known_token_lower_bound(case_name, 0)
+            .await;
+    }
+
+    async fn assert_api_key_known_token_lower_bound(&self, case_name: &str, expected: i64) {
         let snapshot = self
             .app_state
             .api_key_governance
             .get_api_key_governance_snapshot(self.downstream_api_key_id)
             .await
             .expect("API key governance snapshot should load");
-        assert_eq!(snapshot.daily_token_count, 0, "{case_name}");
-        assert_eq!(snapshot.monthly_token_count, 0, "{case_name}");
+        assert_eq!(
+            snapshot.daily_known_token_lower_bound, expected,
+            "{case_name}"
+        );
+        assert_eq!(
+            snapshot.monthly_known_token_lower_bound, expected,
+            "{case_name}"
+        );
     }
 }
 
@@ -2909,12 +2918,6 @@ fn assert_request_record_timing_order(record: &RequestRecordRow) {
     {
         assert!(record.total_duration_ms >= stage);
     }
-}
-
-fn assert_request_record_usage(record: &RequestRecordRow, usage: &UsageGolden) {
-    assert_eq!(record.total_input_tokens, Some(i64::from(usage.input)));
-    assert_eq!(record.total_output_tokens, Some(i64::from(usage.output)));
-    assert_eq!(record.total_tokens, Some(i64::from(usage.total)));
 }
 
 fn downstream_error_code(body: &Value, protocol: DownstreamProtocol) -> Option<&str> {
@@ -4058,7 +4061,6 @@ fn r3_19_unrepresentable_gemini_request_controls_are_precredential_zero_call() {
                 log.error_code.as_deref(),
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4196,7 +4198,6 @@ fn r3_19_invalid_tools_and_unsigned_history_are_precredential_zero_call() {
                 log.error_code.as_deref(),
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4316,7 +4317,6 @@ fn r3_19_invalid_reasoning_controls_are_precredential_zero_call() {
                 log.error_code.as_deref(),
                 Some("invalid_request_error" | "unsupported_capability_error")
             ));
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4362,7 +4362,6 @@ fn r3_19_valid_reasoning_model_capability_error_is_one_upstream_call() {
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.upstream_http_status, Some(400));
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -4533,7 +4532,6 @@ fn r3_19_invalid_multimodal_inputs_are_precredential_zero_call() {
                     .unwrap_or_default()
                     .contains("gemini-media-private-marker")
             );
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4702,7 +4700,6 @@ fn r3_19_invalid_structured_outputs_are_precredential_zero_call() {
                     .unwrap_or_default()
                     .contains("private-structured-marker")
             );
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -4914,7 +4911,6 @@ fn assert_gemini_advanced_cell(
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_eq!(log.request_id, request_id, "{test_name}");
         assert_request_record_common(&router, &fixture, &log);
-        assert_request_record_usage(&log, &fixture.usage);
         assert!(log.error_code.is_none(), "{test_name}");
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1, "{test_name}");
@@ -5238,10 +5234,6 @@ fn r3_19_gemini_tool_and_reasoning_streams_preserve_ids_signatures_and_native_de
             );
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_request_record_common(&router, &fixture, &log);
-            assert_eq!(log.total_input_tokens, Some(4));
-            assert_eq!(log.total_output_tokens, Some(3));
-            assert_eq!(log.total_tokens, Some(7));
-            assert_eq!(log.reasoning_tokens, Some(2));
             assert!(log.error_code.is_none());
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database,
@@ -5333,11 +5325,7 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_termina
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(expected_status.clone()).await;
             if expected_status == RequestRecordStatus::Success {
-                assert_eq!(log.total_tokens, Some(18), "{case_name}");
             } else {
-                assert_eq!(log.total_input_tokens, None, "{case_name}");
-                assert_eq!(log.total_output_tokens, None, "{case_name}");
-                assert_eq!(log.total_tokens, None, "{case_name}");
                 assert_eq!(
                     log.error_code.as_deref(),
                     Some("upstream_response_error"),
@@ -5373,7 +5361,6 @@ fn r3_19_gemini_nonstream_terminal_families_preserve_same_wire_bytes_and_termina
         assert_eq!(response_body.as_ref(), raw.as_slice());
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Error).await;
-        assert_eq!(log.total_tokens, None);
         assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
@@ -5552,9 +5539,6 @@ fn r3_19_gemini_cross_wire_failed_and_unconfirmed_terminals_are_preheader_502() 
                         .contains(PRIVATE_MARKER),
                     "{case_name}"
                 );
-                assert_eq!(log.total_input_tokens, None, "{case_name}");
-                assert_eq!(log.total_output_tokens, None, "{case_name}");
-                assert_eq!(log.total_tokens, None, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
@@ -5604,15 +5588,7 @@ fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_usage_once() {
                 .expect("Gemini usage response should complete");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.total_input_tokens, Some(12), "{case_name}");
-            assert_eq!(log.total_output_tokens, Some(9), "{case_name}");
-            assert_eq!(log.total_tokens, Some(21), "{case_name}");
-            assert_eq!(log.input_text_tokens, Some(9), "{case_name}");
-            assert_eq!(log.output_text_tokens, Some(7), "{case_name}");
-            assert_eq!(log.input_image_tokens, Some(0), "{case_name}");
-            assert_eq!(log.output_image_tokens, Some(0), "{case_name}");
-            assert_eq!(log.cache_read_tokens, Some(3), "{case_name}");
-            assert_eq!(log.reasoning_tokens, Some(2), "{case_name}");
+            assert_gemini_usage_fact(&router, &log, is_stream, &case_name).await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -5621,7 +5597,7 @@ fn r3_19_gemini_nonstream_and_stream_usage_normalize_to_same_usage_once() {
 }
 
 #[test]
-fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_is_rejected() {
+fn r3_19_gemini_invalid_usage_degrades_fact_without_replacing_content_or_status() {
     const PRIVATE_MARKER: &str = "private-gemini-usage-marker";
     for protocol in [DownstreamProtocol::Gemini, DownstreamProtocol::Openai] {
         let (_, fixture) = gemini_target_fixtures()
@@ -5665,27 +5641,38 @@ fn r3_19_gemini_invalid_usage_is_raw_same_wire_cross_wire_502_and_is_rejected() 
                     .expect("same-wire invalid usage should read");
                 assert_eq!(body.as_ref(), raw.as_slice(), "{case_name}");
             } else {
-                assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{case_name}");
+                assert_eq!(response.status(), StatusCode::OK, "{case_name}");
                 let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
-                    .expect("cross-wire invalid usage error should read");
+                    .expect("cross-wire invalid usage response should read");
                 assert_payload_free_transform_bytes(&body, PRIVATE_MARKER);
-                let body: Value = serde_json::from_slice(&body).expect("error envelope JSON");
                 assert_eq!(
-                    downstream_error_code(&body, protocol),
-                    Some("upstream_response_error")
+                    serde_json::from_slice::<Value>(&body)
+                        .expect("OpenAI response JSON")
+                        .pointer("/choices/0/message/content")
+                        .and_then(Value::as_str),
+                    Some("ok")
                 );
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
-            let expected_status = if protocol == DownstreamProtocol::Gemini {
-                RequestRecordStatus::Success
-            } else {
-                RequestRecordStatus::Error
-            };
-            let log = router.wait_for_record(expected_status).await;
-            assert_eq!(log.total_input_tokens, None, "{case_name}");
-            assert_eq!(log.total_output_tokens, None, "{case_name}");
-            assert_eq!(log.total_tokens, None, "{case_name}");
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_gemini_usage_fact_values(
+                &router,
+                &log,
+                [
+                    UsageValue::Unavailable,
+                    UsageValue::Unavailable,
+                    UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+                ],
+                [
+                    UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+                    UsageValue::Unavailable,
+                    UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+                ],
+                UsageFinality::Final,
+                &case_name,
+            )
+            .await;
             assert!(
                 !log.error_summary
                     .as_deref()
@@ -5727,7 +5714,29 @@ fn r3_19_gemini_success_without_usage_records_one_invocation() {
                 .expect("missing usage response should read");
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.total_tokens, None);
+            assert_eq!(log.upstream_outcome, UpstreamOutcome::Succeeded);
+            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database,
+                log.internal_record_id(),
+            )
+            .await
+            .expect("successful missing-usage Fact should load")
+            .expect("a successful real dispatch must retain a Fact");
+            assert_eq!(fact.finality(), crate::usage::UsageFinality::Final);
+            for meter in [
+                UsageMeter::TokenUncachedInput,
+                UsageMeter::TokenCacheRead,
+                UsageMeter::TokenOutput,
+            ] {
+                assert_eq!(fact.meters().get(meter), UsageValue::Unavailable);
+            }
+            for detail in [
+                UsageDetail::ReasoningOutputTokens,
+                UsageDetail::ImageInputTokens,
+                UsageDetail::ImageOutputTokens,
+            ] {
+                assert_eq!(fact.details().get(detail), UsageValue::Unavailable);
+            }
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -5735,7 +5744,7 @@ fn r3_19_gemini_success_without_usage_records_one_invocation() {
 }
 
 #[test]
-fn r3_19_gemini_reported_total_mismatch_is_preserved_and_warned() {
+fn r3_19_gemini_reported_total_mismatch_omits_usage_and_degrades_only_fact() {
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
         .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
@@ -5768,19 +5777,25 @@ fn r3_19_gemini_reported_total_mismatch_is_preserved_and_warned() {
             .await
             .expect("total mismatch response should read");
         let body: Value = serde_json::from_slice(&body).expect("OpenAI response JSON");
-        assert_eq!(body.pointer("/usage/total_tokens"), Some(&json!(999)));
+        assert!(body.get("usage").is_none());
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
-        assert_eq!(log.total_input_tokens, Some(12));
-        assert_eq!(log.total_output_tokens, Some(9));
-        assert_eq!(log.total_tokens, Some(21));
+        assert_gemini_usage_fact_values(
+            &router,
+            &log,
+            [UsageValue::Unavailable; 3],
+            [UsageValue::Unavailable; 3],
+            UsageFinality::Final,
+            "r3-19-gemini-total-mismatch",
+        )
+        .await;
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
 }
 
 #[test]
-fn r3_19_gemini_same_wire_stream_usage_regression_is_raw_and_rejected() {
+fn r3_19_gemini_same_wire_stream_usage_regression_is_raw_and_degrades_fact() {
     const PRIVATE_MARKER: &str = "private-gemini-regressed-usage";
     let (_, fixture) = gemini_target_fixtures()
         .into_iter()
@@ -5832,9 +5847,19 @@ fn r3_19_gemini_same_wire_stream_usage_regression_is_raw_and_rejected() {
             assert!(!body.contains("[DONE]"));
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.total_input_tokens, None);
-            assert_eq!(log.total_output_tokens, None);
-            assert_eq!(log.total_tokens, None);
+            assert_gemini_usage_fact_values(
+                &router,
+                &log,
+                [UsageValue::Unavailable; 3],
+                [
+                    UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+                    UsageValue::Unavailable,
+                    UsageValue::Unavailable,
+                ],
+                UsageFinality::Final,
+                "r3-19-gemini-stream-usage-regression",
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -5948,9 +5973,6 @@ fn r3_19_gemini_stream_state_machine_completes_four_targets_once_after_chunk_spl
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.request_id, request_id, "{case_name}");
-            assert_eq!(log.total_input_tokens, Some(3), "{case_name}");
-            assert_eq!(log.total_output_tokens, Some(2), "{case_name}");
-            assert_eq!(log.total_tokens, Some(5), "{case_name}");
             assert!(log.error_code.is_none(), "{case_name}");
             assert_complete_stream_response_artifacts(&router.app_state, &request_id, &wire, &body)
                 .await;
@@ -6045,9 +6067,6 @@ fn r3_19_gemini_stream_prompt_block_completes_four_targets_with_one_safety_termi
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.total_input_tokens, Some(3), "{case_name}");
-            assert_eq!(log.total_output_tokens, Some(0), "{case_name}");
-            assert_eq!(log.total_tokens, Some(3), "{case_name}");
             assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -6122,23 +6141,6 @@ fn r3_19_gemini_cross_wire_illegal_stream_sequences_emit_one_fatal_without_succe
                 data: json!("[DONE]"),
             }],
         ),
-        (
-            "usage-decrease",
-            vec![
-                GoldenEvent {
-                    event: None,
-                    data: json!({"usageMetadata":{
-                        "promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5
-                    }}),
-                },
-                GoldenEvent {
-                    event: None,
-                    data: json!({"usageMetadata":{
-                        "promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4
-                    }}),
-                },
-            ],
-        ),
     ];
 
     for (case, events) in cases {
@@ -6180,7 +6182,7 @@ fn r3_19_gemini_cross_wire_illegal_stream_sequences_emit_one_fatal_without_succe
             );
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
-            assert_stream_failure_has_no_usage(&log, &case_name);
+            assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
             assert!(
                 !log.error_summary
                     .as_deref()
@@ -6245,7 +6247,12 @@ fn r3_19_gemini_same_wire_unknown_stream_is_raw_then_fails_once() {
             );
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
-            assert_stream_failure_has_no_usage(&log, "r3-19-gemini-same-wire-unknown-stream");
+            assert_stream_failure_retains_usage_fact(
+                &router,
+                &log,
+                "r3-19-gemini-same-wire-unknown-stream",
+            )
+            .await;
             assert!(
                 !log.error_summary
                     .as_deref()
@@ -6311,7 +6318,7 @@ fn r3_19_gemini_stream_application_failures_are_raw_same_wire_and_safe_cross_wir
             }
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
-            assert_stream_failure_has_no_usage(&log, &case_name);
+            assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
             assert_stream_response_facts_with_registered_response_artifacts(
                 &router.app_state,
                 &request_id,
@@ -6392,20 +6399,9 @@ fn assert_gemini_non_stream_usage(protocol: DownstreamProtocol, body: &Value, ca
             );
         }
         DownstreamProtocol::Anthropic => {
-            assert_eq!(
-                body.pointer("/usage/input_tokens"),
-                Some(&json!(9)),
-                "{case_name}"
-            );
-            assert_eq!(
-                body.pointer("/usage/output_tokens"),
-                Some(&json!(9)),
-                "{case_name}"
-            );
-            assert_eq!(
-                body.pointer("/usage/cache_read_input_tokens"),
-                Some(&json!(3)),
-                "{case_name}"
+            assert!(
+                body.get("usage").is_none(),
+                "{case_name}: Gemini cannot exactly project Anthropic cache-write usage"
             );
         }
         DownstreamProtocol::Gemini => {
@@ -6438,16 +6434,74 @@ fn assert_gemini_non_stream_usage(protocol: DownstreamProtocol, body: &Value, ca
     }
 }
 
-fn assert_gemini_usage(log: &RequestRecordRow, case_name: &str) {
-    assert_eq!(log.total_input_tokens, Some(12), "{case_name}");
-    assert_eq!(log.total_output_tokens, Some(9), "{case_name}");
-    assert_eq!(log.total_tokens, Some(21), "{case_name}");
-    assert_eq!(log.input_text_tokens, Some(9), "{case_name}");
-    assert_eq!(log.output_text_tokens, Some(7), "{case_name}");
-    assert_eq!(log.input_image_tokens, Some(0), "{case_name}");
-    assert_eq!(log.output_image_tokens, Some(0), "{case_name}");
-    assert_eq!(log.cache_read_tokens, Some(3), "{case_name}");
-    assert_eq!(log.reasoning_tokens, Some(2), "{case_name}");
+async fn assert_gemini_usage_fact(
+    router: &RouterFixture,
+    log: &RequestRecordRow,
+    is_stream: bool,
+    case_name: &str,
+) {
+    assert_gemini_usage_fact_values(
+        router,
+        log,
+        [
+            UsageValue::known(9, UsageEvidenceSource::DerivedExact).unwrap(),
+            UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+            UsageValue::known(9, UsageEvidenceSource::DerivedExact).unwrap(),
+        ],
+        [
+            UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+            (!is_stream)
+                .then(|| UsageValue::known(3, UsageEvidenceSource::DerivedExact).unwrap())
+                .unwrap_or(UsageValue::Unavailable),
+            (!is_stream)
+                .then(|| UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap())
+                .unwrap_or(UsageValue::Unavailable),
+        ],
+        UsageFinality::Final,
+        case_name,
+    )
+    .await;
+}
+
+async fn assert_gemini_usage_fact_values(
+    router: &RouterFixture,
+    log: &RequestRecordRow,
+    expected_tokens: [UsageValue; 3],
+    expected_details: [UsageValue; 3],
+    expected_finality: UsageFinality,
+    case_name: &str,
+) {
+    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        &router.app_state.database,
+        log.internal_record_id(),
+    )
+    .await
+    .expect("Gemini UsageFact should load")
+    .expect("a dispatched Gemini request must retain one UsageFact");
+    assert_eq!(fact.finality(), expected_finality, "{case_name}");
+    for (meter, expected) in [
+        (UsageMeter::TokenUncachedInput, expected_tokens[0]),
+        (UsageMeter::TokenCacheRead, expected_tokens[1]),
+        (UsageMeter::TokenOutput, expected_tokens[2]),
+    ] {
+        assert_eq!(fact.meters().get(meter), expected, "{case_name}: {meter}");
+    }
+    assert_eq!(
+        fact.meters().get(UsageMeter::RequestCount),
+        UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
+        "{case_name}: request count",
+    );
+    for (detail, expected) in [
+        (UsageDetail::ReasoningOutputTokens, expected_details[0]),
+        (UsageDetail::ImageInputTokens, expected_details[1]),
+        (UsageDetail::ImageOutputTokens, expected_details[2]),
+    ] {
+        assert_eq!(
+            fact.details().get(detail),
+            expected,
+            "{case_name}: {detail}"
+        );
+    }
 }
 
 fn assert_gemini_success_stream_terminal(
@@ -6614,7 +6668,7 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
         );
         assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
         assert!(log.error_code.is_none(), "{case_name}");
-        assert_gemini_usage(&log, &case_name);
+        assert_gemini_usage_fact(&router, &log, false, &case_name).await;
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1, "{case_name}");
         assert_eq!(persisted_sink.contexts.lock().await.len(), 1, "{case_name}");
@@ -6691,7 +6745,7 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
         assert_eq!(log.stream_mode, RequestStreamMode::Streaming, "{case_name}");
         assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
         assert!(log.error_code.is_none(), "{case_name}");
-        assert_gemini_usage(&log, &case_name);
+        assert_gemini_usage_fact(&router, &log, true, &case_name).await;
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1, "{case_name}");
         assert_eq!(persisted_sink.contexts.lock().await.len(), 1, "{case_name}");
@@ -6768,7 +6822,7 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
             Some("upstream_rate_limit_error"),
             "{case_name}"
         );
-        assert_stream_failure_has_no_usage(&log, &case_name);
+        assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
         router.wait_for_api_key_lease_release().await;
         router.assert_no_api_key_usage_charge(&case_name).await;
         assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -6842,7 +6896,7 @@ fn assert_gemini_base_cell(test_name: &'static str, protocol: DownstreamProtocol
             Some("client_cancelled_error"),
             "{case_name}"
         );
-        assert_stream_failure_has_no_usage(&log, &case_name);
+        assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
         router.wait_for_api_key_lease_release().await;
         router.assert_no_api_key_usage_charge(&case_name).await;
         assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7039,7 +7093,7 @@ fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once() {
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage(&log, &case_name);
+            assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7119,7 +7173,7 @@ fn r3_19_gemini_base_cells_body_and_stream_reader_errors_release_once() {
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage(&log, &case_name);
+            assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7384,7 +7438,7 @@ fn r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contr
                 assert_eq!(log.request_id, request_id, "{case_name}");
                 assert_request_record_common(&router, &fixture, &log);
                 assert_eq!(log.source_profile_type, Some(profile_type));
-                assert_gemini_usage(&log, &case_name);
+                assert_gemini_usage_fact(&router, &log, is_stream, &case_name).await;
                 assert!(log.error_code.is_none(), "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7617,9 +7671,6 @@ fn r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer(
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_request_record_common(&router, &fixture, &log);
             assert_eq!(log.source_profile_type, Some(UpstreamProfileType::Vertex));
-            assert_eq!(log.total_input_tokens, Some(3), "{case_name}");
-            assert_eq!(log.total_output_tokens, Some(0), "{case_name}");
-            assert_eq!(log.total_tokens, Some(3), "{case_name}");
             assert!(log.error_code.is_none(), "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -7844,9 +7895,35 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                 assert_eq!(log.source_id, Some(router.source_id), "{case_name}");
                 assert_eq!(log.source_profile_type, Some(profile_type), "{case_name}");
                 assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
-                assert_eq!(log.total_input_tokens, None, "{case_name}");
-                assert_eq!(log.total_output_tokens, None, "{case_name}");
-                assert_eq!(log.total_tokens, None, "{case_name}");
+                let fact =
+                    crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                        &router.app_state.database,
+                        log.internal_record_id(),
+                    )
+                    .await
+                    .expect("CountTokens UsageFact should load")
+                    .expect("a dispatched CountTokens call must retain one UsageFact");
+                assert_eq!(
+                    fact.billability(),
+                    crate::usage::UsageBillability::NotBillable,
+                    "{case_name}"
+                );
+                assert_eq!(
+                    fact.completeness(),
+                    crate::usage::UsageCompleteness::Complete,
+                    "{case_name}"
+                );
+                assert_eq!(fact.finality(), UsageFinality::Final, "{case_name}");
+                assert_eq!(
+                    fact.meters().get(UsageMeter::TokenUncachedInput),
+                    UsageValue::NotApplicable,
+                    "{case_name}: CountTokens result is not generation consumption",
+                );
+                assert_eq!(
+                    fact.meters().get(UsageMeter::RequestCount),
+                    UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
+                    "{case_name}: dispatch count remains exact",
+                );
                 router.wait_for_api_key_lease_release().await;
                 router.assert_no_api_key_usage_charge(&case_name).await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -8001,8 +8078,7 @@ fn r3_19_count_tokens_malformed_2xx_is_raw_observation_degraded_without_usage() 
                 .expect("malformed CountTokens response should read");
             assert_eq!(body.as_ref(), upstream_response.as_slice());
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.total_tokens, None);
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             router
                 .assert_no_api_key_usage_charge("CountTokens malformed 2xx")
@@ -8880,14 +8956,6 @@ fn assert_anthropic_portable_tools_cell(test_name: &'static str, protocol: Downs
         assert_request_record_common(&router, &fixture, &log);
         assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_eq!(
-            (
-                log.total_input_tokens,
-                log.total_output_tokens,
-                log.total_tokens
-            ),
-            (Some(11), Some(7), Some(18))
-        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -9100,14 +9168,6 @@ fn assert_anthropic_multimodal_cell(test_name: &'static str, protocol: Downstrea
         assert_request_record_common(&router, &fixture, &log);
         assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_eq!(
-            (
-                log.total_input_tokens,
-                log.total_output_tokens,
-                log.total_tokens
-            ),
-            (Some(11), Some(7), Some(18))
-        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -9206,7 +9266,6 @@ fn unportable_multimodal_inputs_to_anthropic_are_zero_call() {
                 "{case_name}: {:?}",
                 log.error_code
             );
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
@@ -9317,14 +9376,6 @@ fn assert_anthropic_portable_tools_stream_cell(
         assert_request_record_common(&router, &fixture, &log);
         assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_eq!(
-            (
-                log.total_input_tokens,
-                log.total_output_tokens,
-                log.total_tokens
-            ),
-            (Some(11), Some(7), Some(18))
-        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -9458,7 +9509,6 @@ fn anthropic_tool_invalid_references_and_forced_nonportable_are_zero_call() {
             assert!(upstream.requests().await.is_empty(), "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert!(log.error_code.is_some(), "{case_name}");
-            assert_eq!(log.total_tokens, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -9594,14 +9644,6 @@ fn assert_anthropic_reasoning_cell(test_name: &'static str, protocol: Downstream
         assert_request_record_common(&router, &fixture, &log);
         assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_eq!(
-            (
-                log.total_input_tokens,
-                log.total_output_tokens,
-                log.total_tokens
-            ),
-            (Some(11), Some(7), Some(18))
-        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -9777,14 +9819,6 @@ fn assert_anthropic_reasoning_stream_cell(test_name: &'static str, protocol: Dow
         assert_request_record_common(&router, &fixture, &log);
         assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_eq!(
-            (
-                log.total_input_tokens,
-                log.total_output_tokens,
-                log.total_tokens
-            ),
-            (Some(11), Some(7), Some(18))
-        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -9851,7 +9885,6 @@ fn gemini_positive_thinking_budget_to_anthropic_is_zero_call() {
             assert!(upstream.requests().await.is_empty());
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.error_code.as_deref(), Some("invalid_request_error"));
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
@@ -10004,14 +10037,6 @@ fn assert_anthropic_structured_output_cell(test_name: &'static str, protocol: Do
         assert_request_record_common(&router, &fixture, &log);
         assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_eq!(
-            (
-                log.total_input_tokens,
-                log.total_output_tokens,
-                log.total_tokens
-            ),
-            (Some(11), Some(7), Some(18))
-        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -10087,7 +10112,6 @@ fn openai_to_anthropic_structured_tools_thinking_stream_is_verified() {
             assert!(captured[0].headers.get("anthropic-beta").is_none());
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
-            assert_eq!(log.total_tokens, Some(18));
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
@@ -10163,8 +10187,7 @@ fn invalid_structured_outputs_to_anthropic_are_zero_call() {
             assert!(!String::from_utf8_lossy(&body).contains("private-schema-marker"));
             assert_eq!(router.app_state.secret_encryption.decrypt_call_count(), 0);
             assert!(upstream.requests().await.is_empty(), "{case_name}");
-            let log = router.wait_for_record(RequestRecordStatus::Error).await;
-            assert_eq!(log.total_tokens, None);
+            router.wait_for_record(RequestRecordStatus::Error).await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             upstream.shutdown().await;
@@ -10309,10 +10332,14 @@ fn assert_anthropic_non_stream_base_cell(test_name: &'static str, protocol: Down
         assert_request_record_timing_order(&log);
         assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_request_record_usage(&log, &fixture.usage);
-        assert_eq!(log.input_text_tokens, Some(11));
-        assert_eq!(log.cache_read_tokens, Some(3));
-        assert_eq!(log.cache_write_tokens, Some(2));
+        assert_anthropic_usage_fact(
+            &router,
+            &log,
+            [Some(11), Some(2), Some(3), Some(7)],
+            UsageFinality::Final,
+            test_name,
+        )
+        .await;
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -10365,10 +10392,14 @@ fn assert_anthropic_stream_cache_usage_cell(test_name: &'static str, protocol: D
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
         assert_request_record_common(&router, &fixture, &log);
         assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
-        assert_request_record_usage(&log, &fixture.usage);
-        assert_eq!(log.input_text_tokens, Some(11));
-        assert_eq!(log.cache_read_tokens, Some(3));
-        assert_eq!(log.cache_write_tokens, Some(2));
+        assert_anthropic_usage_fact(
+            &router,
+            &log,
+            [Some(11), Some(2), Some(3), Some(7)],
+            UsageFinality::Final,
+            test_name,
+        )
+        .await;
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -10403,13 +10434,119 @@ anthropic_base_cell_test!(
     DownstreamProtocol::Gemini
 );
 
-fn assert_stream_failure_has_no_usage(log: &RequestRecordRow, case_name: &str) {
-    assert_eq!(log.total_input_tokens, None, "{case_name}");
-    assert_eq!(log.total_output_tokens, None, "{case_name}");
-    assert_eq!(log.total_tokens, None, "{case_name}");
-    assert_eq!(log.input_text_tokens, None, "{case_name}");
-    assert_eq!(log.cache_read_tokens, None, "{case_name}");
-    assert_eq!(log.cache_write_tokens, None, "{case_name}");
+#[test]
+fn anthropic_complete_http_error_body_retains_final_usage_for_all_downstreams() {
+    for (name, fixture) in anthropic_target_fixtures() {
+        let case_name = format!("anthropic-http-error-usage-{name}");
+        let runtime_name = case_name.clone();
+        run_case(&runtime_name, move |context| async move {
+            let mut upstream_body = anthropic_target_golden().error.http_429.response;
+            upstream_body["usage"] = json!({
+                "input_tokens": 11,
+                "cache_creation_input_tokens": 2,
+                "cache_read_input_tokens": 3,
+                "output_tokens": 7,
+            });
+            let upstream =
+                TestUpstream::spawn_json(StatusCode::TOO_MANY_REQUESTS, upstream_body).await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+
+            assert_eq!(
+                response.status(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "{case_name}"
+            );
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("Anthropic HTTP error response should read");
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.upstream_http_status, Some(429), "{case_name}");
+            assert_eq!(log.upstream_outcome, UpstreamOutcome::Failed, "{case_name}");
+            assert_anthropic_usage_fact(
+                &router,
+                &log,
+                [Some(11), Some(2), Some(3), Some(7)],
+                UsageFinality::Final,
+                &case_name,
+            )
+            .await;
+            router.wait_for_api_key_lease_release().await;
+            assert_eq!(router.request_records().await.len(), 1, "{case_name}");
+            assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
+            upstream.shutdown().await;
+        });
+    }
+}
+
+async fn assert_stream_failure_retains_usage_fact(
+    router: &RouterFixture,
+    log: &RequestRecordRow,
+    case_name: &str,
+) {
+    let upstream_protocol = log
+        .upstream_protocol
+        .expect("a post-dispatch stream failure must retain its upstream wire");
+    let profile = UsageProducerProfile::for_request(upstream_protocol, log.operation)
+        .expect("a dispatched metered operation must have a Usage producer profile");
+    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        &router.app_state.database,
+        log.internal_record_id(),
+    )
+    .await
+    .expect("stream failure UsageFact should load")
+    .expect("a post-dispatch stream failure must retain one UsageFact");
+    fact.validate_for_profile(profile)
+        .expect("stream failure UsageFact must retain its producer applicability");
+    let expected_finality = match log.upstream_outcome {
+        UpstreamOutcome::Succeeded | UpstreamOutcome::Failed => UsageFinality::Final,
+        UpstreamOutcome::Indeterminate => UsageFinality::NonFinal,
+        UpstreamOutcome::NotDispatched => {
+            panic!("{case_name}: post-dispatch stream failure cannot be NOT_DISPATCHED")
+        }
+    };
+    assert_eq!(fact.finality(), expected_finality, "{case_name}");
+    assert_eq!(
+        fact.meters().get(UsageMeter::RequestCount),
+        UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
+        "{case_name}: the exact dispatch count must survive failure",
+    );
+}
+
+async fn assert_anthropic_usage_fact(
+    router: &RouterFixture,
+    log: &RequestRecordRow,
+    expected_tokens: [Option<i64>; 4],
+    expected_finality: UsageFinality,
+    case_name: &str,
+) {
+    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        &router.app_state.database,
+        log.internal_record_id(),
+    )
+    .await
+    .expect("Anthropic UsageFact should load")
+    .expect("a dispatched Anthropic request must retain one UsageFact");
+    assert_eq!(fact.finality(), expected_finality, "{case_name}");
+    for (meter, expected) in [
+        (UsageMeter::TokenUncachedInput, expected_tokens[0]),
+        (UsageMeter::TokenCacheWrite, expected_tokens[1]),
+        (UsageMeter::TokenCacheRead, expected_tokens[2]),
+        (UsageMeter::TokenOutput, expected_tokens[3]),
+    ] {
+        let expected = expected.map_or(UsageValue::Unavailable, |quantity| {
+            UsageValue::known(quantity, UsageEvidenceSource::ProviderReported).unwrap()
+        });
+        assert_eq!(fact.meters().get(meter), expected, "{case_name}: {meter}");
+    }
+    assert_eq!(
+        fact.meters().get(UsageMeter::RequestCount),
+        UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
+        "{case_name}: request count",
+    );
 }
 
 #[test]
@@ -10462,7 +10599,6 @@ fn anthropic_stream_message_stop_closes_hanging_upstream_for_all_downstreams() {
             );
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_request_record_common(&router, &fixture, &log);
-            assert_request_record_usage(&log, &fixture.usage);
             assert!(log.error_code.is_none(), "{case_name}");
             assert_complete_stream_response_artifacts(
                 &router.app_state,
@@ -10528,7 +10664,15 @@ fn anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire() 
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage(&log, &case_name);
+            assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
+            assert_anthropic_usage_fact(
+                &router,
+                &log,
+                [None, None, None, None],
+                UsageFinality::Final,
+                &case_name,
+            )
+            .await;
             assert_complete_stream_response_artifacts(
                 &router.app_state,
                 &request_id,
@@ -10547,7 +10691,7 @@ fn anthropic_stream_error_is_raw_same_wire_and_one_native_terminal_cross_wire() 
 }
 
 #[test]
-fn anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage() {
+fn anthropic_stream_eof_emits_one_native_error_and_preserves_partial_usage() {
     for (name, fixture) in anthropic_target_fixtures() {
         let case_name = format!("anthropic-stream-eof-{name}");
         let runtime_name = case_name.clone();
@@ -10605,7 +10749,15 @@ fn anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage() {
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage(&log, &case_name);
+            assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
+            assert_anthropic_usage_fact(
+                &router,
+                &log,
+                [Some(11), Some(2), Some(3), None],
+                UsageFinality::NonFinal,
+                &case_name,
+            )
+            .await;
             assert_complete_stream_response_artifacts(
                 &router.app_state,
                 &request_id,
@@ -10614,7 +10766,9 @@ fn anthropic_stream_eof_emits_one_native_error_and_clears_partial_usage() {
             )
             .await;
             router.wait_for_api_key_lease_release().await;
-            router.assert_no_api_key_usage_charge(&case_name).await;
+            router
+                .assert_api_key_known_token_lower_bound(&case_name, 16)
+                .await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -10675,9 +10829,19 @@ fn anthropic_stream_client_cancellation_logs_cancelled_and_releases_once_for_all
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage(&log, &case_name);
+            assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
+            assert_anthropic_usage_fact(
+                &router,
+                &log,
+                [Some(11), Some(2), Some(3), None],
+                UsageFinality::NonFinal,
+                &case_name,
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
-            router.assert_no_api_key_usage_charge(&case_name).await;
+            router
+                .assert_api_key_known_token_lower_bound(&case_name, 16)
+                .await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(captured.len(), 1, "{case_name}: no retry");
             assert_single_persisted_terminal_fact(
@@ -10763,7 +10927,7 @@ fn anthropic_target_precommit_client_cancellation_returns_499_and_releases_once(
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
-            assert_stream_failure_has_no_usage(&log, &case_name);
+            assert_stream_failure_retains_usage_fact(&router, &log, &case_name).await;
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(&case_name).await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -10816,12 +10980,47 @@ fn anthropic_same_wire_non_stream_preserves_unknown_response_bytes() {
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_request_record_common(&router, &fixture, &log);
             assert_eq!(log.upstream_http_status, Some(200));
-            assert_eq!(log.total_input_tokens, Some(16));
-            assert_eq!(log.total_output_tokens, Some(7));
-            assert_eq!(log.total_tokens, Some(23));
-            assert_eq!(log.input_text_tokens, Some(11));
-            assert_eq!(log.cache_read_tokens, Some(3));
-            assert_eq!(log.cache_write_tokens, Some(2));
+            router.wait_for_api_key_lease_release().await;
+            assert_eq!(router.request_records().await.len(), 1);
+            assert_eq!(upstream.requests().await.len(), 1);
+            upstream.shutdown().await;
+        },
+    );
+}
+
+#[test]
+fn anthropic_malformed_usage_degrades_fact_without_replacing_valid_content() {
+    let (_, fixture) = anthropic_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
+        .expect("OpenAI to Anthropic target fixture");
+    let mut upstream_body = fixture.non_stream.upstream_response.clone();
+    upstream_body["usage"]["cache_read_input_tokens"] = json!("three");
+    run_case(
+        "anthropic-malformed-usage-keeps-content",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_body).await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("valid content with malformed Usage should read");
+            let body: Value = serde_json::from_slice(&body).expect("response should remain JSON");
+            assert!(body.to_string().contains("baseline pong"));
+            let log = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_anthropic_usage_fact(
+                &router,
+                &log,
+                [Some(11), Some(2), None, Some(7)],
+                UsageFinality::Final,
+                "anthropic-malformed-usage-keeps-content",
+            )
+            .await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
@@ -10880,7 +11079,6 @@ fn anthropic_unknown_non_stream_terminal_fails_closed_cross_wire() {
                     .unwrap_or_default()
                     .contains(PRIVATE_REASON)
             );
-            assert_eq!(log.total_tokens, None);
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
@@ -11057,7 +11255,6 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         assert!(record.upstream_first_body_chunk_after_ms.is_none());
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.first_token_after_ms.is_none());
-        assert!(record.total_tokens.is_none());
         assert!(upstream.requests().await.is_empty());
         let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
             &router.app_state.database,
@@ -11435,9 +11632,6 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
         assert_request_record_timing_order(&log);
         assert_eq!(log.stream_mode, RequestStreamMode::NonStreaming);
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_request_record_usage(&log, &non_stream_fixture.usage);
-        assert_eq!(log.cache_read_tokens, Some(3));
-        assert_eq!(log.reasoning_tokens, Some(2));
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -11528,9 +11722,6 @@ fn assert_responses_base_success_cell(test_name: &'static str, protocol: Downstr
         assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
         assert!(log.first_token_after_ms.is_some());
         assert_eq!(log.upstream_http_status, Some(200));
-        assert_request_record_usage(&log, &stream_fixture.usage);
-        assert_eq!(log.cache_read_tokens, Some(3));
-        assert_eq!(log.reasoning_tokens, Some(2));
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         assert_eq!(upstream.requests().await.len(), 1);
@@ -11798,17 +11989,20 @@ fn responses_non_stream_completed_usage_and_missing_usage_drive_success_usage() 
             assert_eq!(downstream_body.as_ref(), raw_body.as_slice(), "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            if missing_usage {
-                assert_eq!(log.total_input_tokens, None);
-                assert_eq!(log.total_output_tokens, None);
-                assert_eq!(log.total_tokens, None);
-            } else {
-                assert_eq!(log.total_input_tokens, Some(11));
-                assert_eq!(log.total_output_tokens, Some(7));
-                assert_eq!(log.total_tokens, Some(18));
-                assert_eq!(log.cache_read_tokens, Some(3));
-                assert_eq!(log.reasoning_tokens, Some(2));
-            }
+            let usage_fact =
+                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database,
+                    log.internal_record_id(),
+                )
+                .await
+                .expect("Responses non-stream UsageFact should load")
+                .expect("a complete Responses body must retain one UsageFact");
+            assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::Final);
+            assert_eq!(
+                usage_fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::Unavailable,
+                "{case_name}: missing or conflicting Usage must not be chosen as fact",
+            );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -11883,14 +12077,77 @@ fn responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_no
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(expected_log_status.clone()).await;
             if expected_log_status == RequestRecordStatus::Success {
-                assert_eq!(log.total_tokens, Some(18));
             } else {
-                assert_eq!(log.total_input_tokens, None);
-                assert_eq!(log.total_output_tokens, None);
-                assert_eq!(log.total_tokens, None);
                 assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
             }
+            let usage_fact =
+                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database,
+                    log.internal_record_id(),
+                )
+                .await
+                .expect("Responses terminal UsageFact should load")
+                .expect("a complete Responses application terminal must retain one UsageFact");
+            assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::Final);
             router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
+fn responses_non_stream_failed_usage_is_final_for_all_downstreams() {
+    let target = responses_target_golden();
+    for (name, fixture) in responses_target_fixtures() {
+        let case_name = format!("responses-non-stream-{name}-failed-final-usage");
+        let runtime_name = case_name.clone();
+        let mut failed = target.error.failed_response.clone();
+        failed["usage"] = json!({
+            "input_tokens": 11,
+            "output_tokens": 7,
+            "total_tokens": 18,
+            "input_tokens_details": {"cached_tokens": 3},
+            "output_tokens_details": {"reasoning_tokens": 2}
+        });
+        run_case(&runtime_name, move |context| async move {
+            let upstream = TestUpstream::spawn_json(StatusCode::OK, failed).await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+            let expected_http = if fixture.protocol == DownstreamProtocol::Responses {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            assert_eq!(response.status(), expected_http, "{case_name}");
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("failed Responses response should be readable");
+
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(log.upstream_outcome, UpstreamOutcome::Failed, "{case_name}");
+            let usage_fact =
+                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database,
+                    log.internal_record_id(),
+                )
+                .await
+                .expect("failed Responses non-stream UsageFact should load")
+                .expect("complete application failure must retain final Usage");
+            assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::Final);
+            assert_eq!(
+                usage_fact.meters().get(UsageMeter::TokenUncachedInput),
+                UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(
+                usage_fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -11932,7 +12189,9 @@ fn responses_stream_completed_and_incomplete_close_upstream_once_for_all_downstr
                         "usage": {
                             "input_tokens": 1,
                             "output_tokens": 1,
-                            "total_tokens": 2
+                            "total_tokens": 2,
+                            "input_tokens_details": {"cached_tokens": 0},
+                            "output_tokens_details": {"reasoning_tokens": 0}
                         }
                     }),
                 },
@@ -12015,11 +12274,25 @@ fn responses_stream_completed_and_incomplete_close_upstream_once_for_all_downstr
                 dropped.wait().await;
 
                 let log = router.wait_for_record(RequestRecordStatus::Success).await;
-                assert_eq!(log.total_input_tokens, Some(11), "{case_name}");
-                assert_eq!(log.total_output_tokens, Some(7), "{case_name}");
-                assert_eq!(log.total_tokens, Some(18), "{case_name}");
-                assert_eq!(log.cache_read_tokens, Some(3), "{case_name}");
-                assert_eq!(log.reasoning_tokens, Some(2), "{case_name}");
+                let usage_fact =
+                    crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                        &router.app_state.database,
+                        log.internal_record_id(),
+                    )
+                    .await
+                    .expect("Responses completed/incomplete stream UsageFact should load")
+                    .expect("a typed Responses terminal must retain one UsageFact");
+                assert_eq!(
+                    usage_fact.meters().get(UsageMeter::TokenUncachedInput),
+                    UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+                    "{case_name}",
+                );
+                assert_eq!(
+                    usage_fact.meters().get(UsageMeter::TokenOutput),
+                    UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                    "{case_name}",
+                );
+                assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::Final);
                 assert_complete_stream_response_artifacts(
                     &router.app_state,
                     &log.request_id,
@@ -12152,9 +12425,30 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstream
                     Some("upstream_response_error"),
                     "{case_name}"
                 );
-                assert_eq!(log.total_input_tokens, None, "{case_name}");
-                assert_eq!(log.total_output_tokens, None, "{case_name}");
-                assert_eq!(log.total_tokens, None, "{case_name}");
+                let usage_fact =
+                    crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                        &router.app_state.database,
+                        log.internal_record_id(),
+                    )
+                    .await
+                    .expect("failed Responses stream UsageFact should load")
+                    .expect("a failed terminal must preserve its prior final Usage snapshot");
+                assert_eq!(
+                    usage_fact.meters().get(UsageMeter::TokenUncachedInput),
+                    UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+                    "{case_name}",
+                );
+                assert_eq!(
+                    usage_fact.meters().get(UsageMeter::TokenCacheRead),
+                    UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+                    "{case_name}",
+                );
+                assert_eq!(
+                    usage_fact.meters().get(UsageMeter::TokenOutput),
+                    UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                    "{case_name}",
+                );
+                assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::Final);
                 assert_complete_stream_response_artifacts(
                     &router.app_state,
                     &request_id,
@@ -12163,7 +12457,9 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstream
                 )
                 .await;
                 router.wait_for_api_key_lease_release().await;
-                router.assert_no_api_key_usage_charge(&case_name).await;
+                router
+                    .assert_api_key_known_token_lower_bound(&case_name, 18)
+                    .await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
@@ -12224,11 +12520,24 @@ fn responses_stream_eof_without_terminal_fails_closed_for_all_downstreams() {
                 Some("upstream_response_error"),
                 "{case_name}"
             );
-            assert_eq!(log.total_input_tokens, None, "{case_name}");
-            assert_eq!(log.total_output_tokens, None, "{case_name}");
-            assert_eq!(log.total_tokens, None, "{case_name}");
+            let usage_fact =
+                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database,
+                    log.internal_record_id(),
+                )
+                .await
+                .expect("Responses abnormal EOF UsageFact should load")
+                .expect("an interrupted dispatched stream must retain observed Usage");
+            assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::NonFinal);
+            assert_eq!(
+                usage_fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
             router.wait_for_api_key_lease_release().await;
-            router.assert_no_api_key_usage_charge(&case_name).await;
+            router
+                .assert_api_key_known_token_lower_bound(&case_name, 7)
+                .await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -12295,11 +12604,24 @@ fn responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams
                 Some("client_cancelled_error"),
                 "{case_name}"
             );
-            assert_eq!(log.total_input_tokens, None, "{case_name}");
-            assert_eq!(log.total_output_tokens, None, "{case_name}");
-            assert_eq!(log.total_tokens, None, "{case_name}");
+            let usage_fact =
+                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database,
+                    log.internal_record_id(),
+                )
+                .await
+                .expect("cancelled Responses stream UsageFact should load")
+                .expect("a cancelled dispatched stream must retain observed Usage");
+            assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::NonFinal);
+            assert_eq!(
+                usage_fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
             router.wait_for_api_key_lease_release().await;
-            router.assert_no_api_key_usage_charge(&case_name).await;
+            router
+                .assert_api_key_known_token_lower_bound(&case_name, 7)
+                .await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -12392,6 +12714,19 @@ fn responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_down
                     .contains(&marker),
                 "{case_name}: provider body must not enter persisted diagnostics"
             );
+            let usage_fact =
+                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database,
+                    log.internal_record_id(),
+                )
+                .await
+                .expect("truncated Responses error UsageFact should load")
+                .expect("a dispatched truncated error must retain one UsageFact");
+            assert_eq!(
+                usage_fact.finality(),
+                UsageFinality::NonFinal,
+                "{case_name}: an incomplete error body cannot finalize Usage"
+            );
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -12468,9 +12803,6 @@ fn responses_target_success_body_limits_fail_for_all_downstreams() {
                     Some("upstream_response_error"),
                     "{case_name}"
                 );
-                assert_eq!(log.total_input_tokens, None, "{case_name}");
-                assert_eq!(log.total_output_tokens, None, "{case_name}");
-                assert_eq!(log.total_tokens, None, "{case_name}");
                 router.wait_for_api_key_lease_release().await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
                 upstream.shutdown().await;
@@ -12543,7 +12875,6 @@ fn responses_unknown_incomplete_reason_fails_closed_cross_wire() {
                     .contains(PRIVATE_REASON),
                 "{case_name}: private incomplete reason must not enter logs"
             );
-            assert_eq!(log.total_tokens, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -12626,9 +12957,6 @@ fn responses_target_precommit_client_cancellation_returns_499_and_releases_once(
                 matches!(log.upstream_http_status, None | Some(200)),
                 "{case_name}: cancellation may win before or after authentic upstream headers"
             );
-            assert_eq!(log.total_input_tokens, None, "{case_name}");
-            assert_eq!(log.total_output_tokens, None, "{case_name}");
-            assert_eq!(log.total_tokens, None, "{case_name}");
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
@@ -12674,10 +13002,7 @@ fn responses_same_wire_non_stream_preserves_unknown_output_bytes_and_observes_us
                 .await
                 .expect("same-wire extension response should read");
             assert_eq!(body.as_ref(), original.as_slice());
-            let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.total_input_tokens, Some(11));
-            assert_eq!(log.total_output_tokens, Some(7));
-            assert_eq!(log.total_tokens, Some(18));
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
@@ -12748,12 +13073,7 @@ fn responses_same_wire_sse_preserves_event_name_data_and_order_while_replacing_u
             .expect("same-wire SSE body should remain readable");
             assert_eq!(parse_downstream_sse_events(&body), expected);
             dropped.wait().await;
-            let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.total_input_tokens, Some(11));
-            assert_eq!(log.total_output_tokens, Some(7));
-            assert_eq!(log.total_tokens, Some(18));
-            assert_eq!(log.cache_read_tokens, Some(3));
-            assert_eq!(log.reasoning_tokens, Some(2));
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             assert_eq!(router.request_records().await.len(), 1);
             assert_eq!(upstream.requests().await.len(), 1);
@@ -13277,7 +13597,6 @@ fn model_resolution_preserves_parse_and_capability_error_codes() {
             assert!(record.source_id.is_none());
             assert!(record.provider_key_id.is_none());
             assert!(record.upstream_request_url.is_none());
-            assert!(record.total_tokens.is_none());
         }
 
         assert!(upstream.requests().await.is_empty());
@@ -13465,36 +13784,29 @@ fn same_wire_non_stream_missing_usage_persists_degraded_observation() {
             .expect("missing-usage response should read");
         assert!(String::from_utf8_lossy(&body).contains(PRIVATE_TEXT));
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
-        assert!(log.total_tokens.is_none());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
             &log.request_id,
         )
         .await
         .expect("missing-usage diagnostics should query");
-        let response_summary = diagnostics
-            .transform_segments
-            .iter()
-            .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
-            .expect("missing usage should persist a response summary");
-        assert_eq!(response_summary.highest_outcome, "OBSERVATION_DEGRADED");
-        let issues = diagnostics
-            .transform_issues
-            .iter()
-            .filter(|issue| issue.segment == "NON_STREAM_RESPONSE")
-            .collect::<Vec<_>>();
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].semantic_unit, "USAGE");
-        assert_eq!(issues[0].outcome, "OBSERVATION_DEGRADED");
-        assert_eq!(issues[0].reason_code, "UPSTREAM_USAGE_MISSING");
-        assert_eq!(issues[0].failure_origin, None);
         assert!(
-            !format!(
-                "{:?}{:?}",
-                diagnostics.transform_segments, diagnostics.transform_issues
-            )
-            .contains(PRIVATE_TEXT)
+            diagnostics
+                .transform_segments
+                .iter()
+                .all(|segment| segment.segment != "NON_STREAM_RESPONSE"),
+            "same-wire missing Usage belongs to the UsageFact observer"
         );
+        assert!(
+            diagnostics
+                .events
+                .iter()
+                .any(|event| { event.kind.as_str() == "USAGE_OBSERVATION_DEGRADED" })
+        );
+        assert!(diagnostics.usage.iter().any(|usage| {
+            usage.reason == crate::usage::UsageIssueReason::ExpectedFieldMissing.as_str()
+        }));
+        assert!(!format!("{:?}{:?}", diagnostics.events, diagnostics.usage).contains(PRIVATE_TEXT));
         assert_eq!(upstream.requests().await.len(), 1);
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
@@ -13551,21 +13863,24 @@ fn cross_wire_non_stream_minor_loss_is_persisted_without_payload() {
                 .iter()
                 .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
                 .expect("minor loss should persist a response summary");
-            assert_eq!(response_summary.highest_outcome, "CONTROLLED_LOSS_MINOR");
+            assert_eq!(response_summary.highest_outcome, "OBSERVATION_DEGRADED");
             let issues = diagnostics
                 .transform_issues
                 .iter()
                 .filter(|issue| issue.segment == "NON_STREAM_RESPONSE")
                 .collect::<Vec<_>>();
             assert!(!issues.is_empty());
-            assert!(issues.iter().all(|issue| {
-                issue.outcome == "CONTROLLED_LOSS_MINOR" && issue.failure_origin.is_none()
-            }));
+            assert!(issues.iter().all(|issue| issue.failure_origin.is_none()));
             assert!(
                 issues
                     .iter()
-                    .any(|issue| issue.semantic_unit == "REASONING_CONTENT")
+                    .any(|issue| issue.semantic_unit == "REASONING_CONTENT"
+                        && issue.outcome == "CONTROLLED_LOSS_MINOR")
             );
+            assert!(issues.iter().any(|issue| issue.semantic_unit == "USAGE"
+                && issue.outcome == "OBSERVATION_DEGRADED"
+                && issue.action == "DROP"
+                && issue.reason_code == "UPSTREAM_USAGE_MISSING"));
             assert!(
                 !format!(
                     "{:?}{:?}",
@@ -13721,7 +14036,6 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
         assert!(record.upstream_request_sent_after_ms.is_some());
         assert!(record.upstream_response_headers_after_ms.is_some());
         assert!(record.upstream_first_body_chunk_after_ms.is_some());
-        assert!(record.total_tokens.is_none());
         assert_eq!(upstream.requests().await.len(), 1, "no retry or fallback");
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
@@ -13868,10 +14182,15 @@ fn retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata(
             .find(|segment| segment.segment == "NON_STREAM_RESPONSE")
             .expect("cross-wire response should persist a response summary");
         assert!(response_summary.total_fact_count > 0);
-        assert!(matches!(
-            response_summary.highest_outcome.as_str(),
-            "LOSSLESS" | "CONTROLLED_LOSS_MINOR" | "CONTROLLED_LOSS_MAJOR"
-        ));
+        assert_eq!(response_summary.highest_outcome, "OBSERVATION_DEGRADED");
+        assert!(diagnostics.transform_issues.iter().any(|issue| {
+            issue.segment == "NON_STREAM_RESPONSE"
+                && issue.semantic_unit == "USAGE"
+                && issue.outcome == "OBSERVATION_DEGRADED"
+                && issue.action == "DROP"
+                && issue.reason_code == "UPSTREAM_USAGE_MISSING"
+                && issue.failure_origin.is_none()
+        }));
         {
             let contexts = persisted_sink.contexts.lock().await;
             assert_eq!(contexts.len(), 1);
@@ -14808,7 +15127,7 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
         assert_eq!(diagnostics.patch_evaluations[0].relevant_layer_count, 1);
         assert_eq!(diagnostics.patch_layers.len(), 1);
         assert_eq!(diagnostics.patch_layers[0].rule_count, RULE_COUNT as i64);
-        assert_eq!(diagnostics.patch_rules.len(), 50);
+        assert_eq!(diagnostics.patch_rules.len(), 44);
         assert!(
             diagnostics
                 .patch_rules
@@ -14821,17 +15140,17 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
             .map(|rule| rule.application_order.expect("applied Rule order"))
             .collect::<Vec<_>>();
         orders.sort_unstable();
-        assert_eq!(orders, (1_i64..=50).collect::<Vec<_>>());
+        assert_eq!(orders, (1_i64..=44).collect::<Vec<_>>());
         assert_eq!(diagnostics.truncations.len(), 1);
         let truncation = &diagnostics.truncations[0];
         assert_eq!(truncation.event_limit, 128);
-        assert_eq!(truncation.observed, 306);
-        assert_eq!(truncation.recorded, 56);
-        assert_eq!(truncation.omitted, 250);
-        assert_eq!(truncation.omitted_applied, 250);
+        assert_eq!(truncation.observed, 307);
+        assert_eq!(truncation.recorded, 51);
+        assert_eq!(truncation.omitted, 256);
+        assert_eq!(truncation.omitted_applied, 256);
         assert_eq!(truncation.omitted_overridden, 0);
         assert_eq!(truncation.omitted_conflict, 0);
-        assert_eq!(diagnostics.events.len(), 57);
+        assert_eq!(diagnostics.events.len(), 52);
         assert_eq!(
             diagnostics.events.last().map(|event| event.kind.as_str()),
             Some("COLLECTION_TRUNCATED")
@@ -15437,7 +15756,6 @@ fn direct_execution_regression_non_stream_request_response_usage_and_log_golden(
             assert_request_record_common(&router, &fixture, &record);
             assert_request_record_timing_order(&record);
             assert_eq!(record.upstream_http_status, Some(200));
-            assert_request_record_usage(&record, &fixture.usage);
             upstream.shutdown().await;
         });
     }
@@ -15523,15 +15841,6 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
                 .as_deref()
                 .is_some_and(|url| url.ends_with("/v1"))
         );
-        assert_eq!(
-            record.total_input_tokens,
-            Some(i64::from(fixture.usage.input))
-        );
-        assert_eq!(
-            record.total_output_tokens,
-            Some(i64::from(fixture.usage.output))
-        );
-        assert_eq!(record.total_tokens, Some(i64::from(fixture.usage.total)));
         let sent = record
             .upstream_request_sent_after_ms
             .expect("successful request should record upstream send timing");
@@ -15581,6 +15890,8 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
             &[RequestRecordPersistedContext {
                 request_record_id: record.internal_record_id(),
                 request_id,
+                api_key_id: record.api_key_id,
+                completed_at: record.completed_at,
                 final_error_stage: None,
                 response_visibility: ResponseVisibility::HeadersCommitted,
             }]
@@ -15634,7 +15945,6 @@ fn request_record_freezes_provider_key_identity_before_auth_header_materializati
         assert!(record.upstream_request_url.is_some());
         assert!(record.upstream_http_status.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
-        assert!(record.total_tokens.is_none());
         assert!(upstream.requests().await.is_empty());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
@@ -15715,7 +16025,6 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         assert!(record.upstream_request_url.is_some());
         assert!(record.upstream_http_status.is_none());
         assert!(record.upstream_request_sent_after_ms.is_none());
-        assert!(record.total_tokens.is_none());
         assert!(upstream.requests().await.is_empty());
         let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
             &router.app_state.database,
@@ -15793,7 +16102,6 @@ fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upst
         assert!(record.upstream_request_url.is_some());
         assert!(record.upstream_request_sent_after_ms.is_none());
         assert!(record.upstream_http_status.is_none());
-        assert!(record.total_tokens.is_none());
         assert!(upstream.requests().await.is_empty());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
@@ -15872,7 +16180,6 @@ fn request_record_connect_failure_keeps_preformed_facts_and_nulls_later_facts() 
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.first_token_after_ms.is_none());
         assert!(record.upstream_http_status.is_none());
-        assert!(record.total_tokens.is_none());
     });
 }
 
@@ -15887,7 +16194,7 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
             status: StatusCode::TOO_MANY_REQUESTS,
             content_type: Some("application/json".to_string()),
             content_encoding: None,
-            body: br#"{"error":{"message":"raw-provider-secret"}}"#.to_vec(),
+            body: br#"{"error":{"message":"raw-provider-secret"},"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}"#.to_vec(),
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
@@ -15923,7 +16230,29 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
         assert!(record.upstream_first_body_chunk_after_ms.is_some());
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.first_token_after_ms.is_none());
-        assert!(record.total_tokens.is_none());
+        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            record.internal_record_id(),
+        )
+        .await
+        .expect("OpenAI error-body UsageFact should load")
+        .expect("a dispatched OpenAI status failure must retain its observed UsageFact");
+        assert_eq!(
+            usage_fact.meters().get(UsageMeter::TokenUncachedInput),
+            UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+        );
+        assert_eq!(
+            usage_fact.meters().get(UsageMeter::TokenCacheRead),
+            UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+        );
+        assert_eq!(
+            usage_fact.meters().get(UsageMeter::TokenOutput),
+            UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+        );
+        assert_eq!(
+            usage_fact.details().get(UsageDetail::ReasoningOutputTokens),
+            UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+        );
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -15960,6 +16289,301 @@ fn assert_s3_manifest_projection_equivalent(local: &ArtifactInitialManifestV4, c
         "{cell_name}: backend must be the only Local/S3 manifest difference"
     );
     assert_eq!(s3.storage_backend(), Some(ArtifactStorageBackendV4::S3));
+}
+
+async fn assert_generation_usage_fact(
+    router: &RouterFixture,
+    record: &RequestRecordRow,
+    upstream_protocol: UpstreamProtocol,
+    is_stream: bool,
+    cell_name: &str,
+) {
+    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        &router.app_state.database,
+        record.internal_record_id(),
+    )
+    .await
+    .expect("generation matrix UsageFact should load")
+    .expect("a dispatched generation cell must retain one UsageFact");
+    let profile =
+        UsageProducerProfile::for_request(upstream_protocol, RequestOperation::Generation)
+            .expect("all four generation wires have a fixed producer profile");
+    fact.validate_for_profile(profile)
+        .expect("generation UsageFact must retain its wire applicability contract");
+    assert_eq!(
+        fact.billability(),
+        UsageBillability::Billable,
+        "{cell_name}: generation must be billable"
+    );
+    assert_eq!(fact.finality(), UsageFinality::Final, "{cell_name}");
+    let expected_completeness = match (upstream_protocol, is_stream) {
+        (UpstreamProtocol::Openai, _) | (UpstreamProtocol::Gemini, true) => {
+            crate::usage::UsageCompleteness::Partial
+        }
+        _ => crate::usage::UsageCompleteness::Complete,
+    };
+    assert_eq!(
+        fact.completeness(),
+        expected_completeness,
+        "{cell_name}: materialized image evidence must participate in completeness",
+    );
+    assert_eq!(
+        fact.meters().get(UsageMeter::RequestCount),
+        UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
+        "{cell_name}: request count",
+    );
+    assert_eq!(
+        fact.meters().get(UsageMeter::ImageOutputCount),
+        UsageValue::known(0, UsageEvidenceSource::DerivedExact).unwrap(),
+        "{cell_name}: text-only materialized response has no output images",
+    );
+
+    match upstream_protocol {
+        UpstreamProtocol::Openai => {
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenUncachedInput),
+                UsageValue::Unavailable,
+                "{cell_name}: missing cache detail must not fabricate uncached input",
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenCacheRead),
+                UsageValue::Unavailable,
+                "{cell_name}: missing cache detail must stay unknown",
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{cell_name}",
+            );
+            assert_eq!(
+                fact.details().get(UsageDetail::ReasoningOutputTokens),
+                UsageValue::Unavailable,
+                "{cell_name}: reasoning must not be inferred",
+            );
+        }
+        UpstreamProtocol::Responses => {
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenUncachedInput),
+                UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+                "{cell_name}",
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenCacheRead),
+                UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{cell_name}",
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{cell_name}",
+            );
+            assert_eq!(
+                fact.details().get(UsageDetail::ReasoningOutputTokens),
+                UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{cell_name}",
+            );
+        }
+        UpstreamProtocol::Anthropic => {
+            assert_anthropic_usage_fact(
+                router,
+                record,
+                [Some(11), Some(2), Some(3), Some(7)],
+                UsageFinality::Final,
+                cell_name,
+            )
+            .await;
+        }
+        UpstreamProtocol::Gemini => {
+            assert_gemini_usage_fact(router, record, is_stream, cell_name).await;
+        }
+    }
+}
+
+fn assert_projected_number(value: &Value, pointer: &str, expected: Option<i64>, cell_name: &str) {
+    assert_eq!(
+        value.pointer(pointer).and_then(Value::as_i64),
+        expected,
+        "{cell_name}: projected {pointer}",
+    );
+}
+
+fn assert_generation_downstream_usage_projection(
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    is_stream: bool,
+    body: &[u8],
+    cell_name: &str,
+) {
+    let non_stream = (!is_stream).then(|| {
+        serde_json::from_slice::<Value>(body)
+            .expect("usage matrix non-stream response should be JSON")
+    });
+    let stream_events = if is_stream {
+        parse_downstream_events(downstream_protocol, body)
+    } else {
+        Vec::new()
+    };
+
+    match downstream_protocol {
+        DownstreamProtocol::Openai => {
+            let usage = non_stream
+                .as_ref()
+                .and_then(|value| value.get("usage"))
+                .or_else(|| {
+                    stream_events
+                        .iter()
+                        .find_map(|event| event.data.get("usage"))
+                })
+                .expect("OpenAI projection must expose exact representable usage");
+            let (input, output, total, cached, reasoning) = match upstream_protocol {
+                UpstreamProtocol::Openai => (11, 7, 18, None, None),
+                UpstreamProtocol::Responses => (11, 7, 18, Some(3), Some(2)),
+                UpstreamProtocol::Anthropic => (16, 7, 23, Some(3), None),
+                UpstreamProtocol::Gemini => (12, 9, 21, Some(3), Some(2)),
+            };
+            assert_projected_number(usage, "/prompt_tokens", Some(input), cell_name);
+            assert_projected_number(usage, "/completion_tokens", Some(output), cell_name);
+            assert_projected_number(usage, "/total_tokens", Some(total), cell_name);
+            assert_projected_number(
+                usage,
+                "/prompt_tokens_details/cached_tokens",
+                cached,
+                cell_name,
+            );
+            assert_projected_number(
+                usage,
+                "/completion_tokens_details/reasoning_tokens",
+                reasoning,
+                cell_name,
+            );
+        }
+        DownstreamProtocol::Responses => {
+            let usage = non_stream
+                .as_ref()
+                .and_then(|value| value.get("usage"))
+                .or_else(|| {
+                    stream_events.iter().find_map(|event| {
+                        event
+                            .data
+                            .pointer("/response/usage")
+                            .filter(|value| value.is_object())
+                    })
+                })
+                .unwrap_or_else(|| {
+                    panic!("{cell_name}: Responses projection must expose exact usage")
+                });
+            let (input, output, total, cached, reasoning) = match upstream_protocol {
+                UpstreamProtocol::Openai => (11, 7, 18, None, None),
+                UpstreamProtocol::Responses => (11, 7, 18, Some(3), Some(2)),
+                UpstreamProtocol::Anthropic => (16, 7, 23, Some(3), None),
+                UpstreamProtocol::Gemini => (12, 9, 21, Some(3), Some(2)),
+            };
+            assert_projected_number(usage, "/input_tokens", Some(input), cell_name);
+            assert_projected_number(usage, "/output_tokens", Some(output), cell_name);
+            assert_projected_number(usage, "/total_tokens", Some(total), cell_name);
+            assert_projected_number(
+                usage,
+                "/input_tokens_details/cached_tokens",
+                cached,
+                cell_name,
+            );
+            assert_projected_number(
+                usage,
+                "/output_tokens_details/reasoning_tokens",
+                reasoning,
+                cell_name,
+            );
+        }
+        DownstreamProtocol::Anthropic => {
+            if upstream_protocol == UpstreamProtocol::Anthropic {
+                if let Some(value) = non_stream.as_ref() {
+                    let usage = value
+                        .get("usage")
+                        .expect("native Anthropic response must retain usage");
+                    for (pointer, expected) in [
+                        ("/input_tokens", 11),
+                        ("/cache_creation_input_tokens", 2),
+                        ("/cache_read_input_tokens", 3),
+                        ("/output_tokens", 7),
+                    ] {
+                        assert_projected_number(usage, pointer, Some(expected), cell_name);
+                    }
+                } else {
+                    let start = stream_events
+                        .iter()
+                        .find_map(|event| event.data.pointer("/message/usage"))
+                        .expect("native Anthropic message_start must retain input usage");
+                    for (pointer, expected) in [
+                        ("/input_tokens", 11),
+                        ("/cache_creation_input_tokens", 2),
+                        ("/cache_read_input_tokens", 3),
+                        ("/output_tokens", 0),
+                    ] {
+                        assert_projected_number(start, pointer, Some(expected), cell_name);
+                    }
+                    let delta = stream_events
+                        .iter()
+                        .find_map(|event| event.data.get("usage"))
+                        .expect("native Anthropic message_delta must retain output usage");
+                    assert_projected_number(delta, "/output_tokens", Some(7), cell_name);
+                }
+            } else {
+                assert!(
+                    non_stream
+                        .as_ref()
+                        .is_none_or(|value| value.get("usage").is_none())
+                        && stream_events.iter().all(|event| {
+                            event.data.get("usage").is_none()
+                                && event.data.pointer("/message/usage").is_none()
+                        }),
+                    "{cell_name}: inexact Anthropic cross-wire usage must be omitted",
+                );
+            }
+        }
+        DownstreamProtocol::Gemini => {
+            let usage = non_stream
+                .as_ref()
+                .and_then(|value| value.get("usageMetadata"))
+                .or_else(|| {
+                    stream_events
+                        .iter()
+                        .find_map(|event| event.data.get("usageMetadata"))
+                });
+            match upstream_protocol {
+                UpstreamProtocol::Responses => {
+                    let usage = usage.expect("Responses usage can project exactly to Gemini");
+                    for (pointer, expected) in [
+                        ("/promptTokenCount", 11),
+                        ("/cachedContentTokenCount", 3),
+                        ("/candidatesTokenCount", 5),
+                        ("/thoughtsTokenCount", 2),
+                        ("/totalTokenCount", 18),
+                    ] {
+                        assert_projected_number(usage, pointer, Some(expected), cell_name);
+                    }
+                }
+                UpstreamProtocol::Gemini => {
+                    let usage = usage.expect("native Gemini response must retain usageMetadata");
+                    for (pointer, expected) in [
+                        ("/promptTokenCount", 11),
+                        ("/toolUsePromptTokenCount", 1),
+                        ("/cachedContentTokenCount", 3),
+                        ("/candidatesTokenCount", 7),
+                        ("/thoughtsTokenCount", 2),
+                        ("/totalTokenCount", 21),
+                    ] {
+                        assert_projected_number(usage, pointer, Some(expected), cell_name);
+                    }
+                }
+                UpstreamProtocol::Openai | UpstreamProtocol::Anthropic => {
+                    assert!(
+                        usage.is_none(),
+                        "{cell_name}: inexact Gemini cross-wire usage must be omitted",
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -16109,6 +16733,14 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     ActualResponseMode::NonStreaming,
                     "{cell_name}"
                 );
+                assert_generation_usage_fact(
+                    &router,
+                    &record,
+                    upstream_protocol,
+                    false,
+                    &cell_name,
+                )
+                .await;
                 assert_eq!(record.downstream_http_status, Some(200), "{cell_name}");
                 assert_eq!(
                     record.terminal_stage,
@@ -16160,6 +16792,141 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
             });
         }
     }
+}
+
+#[test]
+fn generation_usage_fact_and_downstream_projection_matrix_covers_32_cells() {
+    let target_fixtures = [
+        ("openai", openai_target_fixtures()),
+        ("responses", responses_target_fixtures()),
+        ("anthropic", anthropic_target_fixtures()),
+        ("gemini", gemini_target_fixtures()),
+    ];
+
+    for (upstream_name, fixtures) in target_fixtures {
+        for (downstream_name, fixture) in fixtures {
+            for is_stream in [false, true] {
+                let mode = if is_stream { "stream" } else { "non-stream" };
+                let cell_name = format!("{downstream_name}-to-{upstream_name}-{mode}-usage-fact");
+                let runtime_name = cell_name.clone();
+                let fixture = fixture.clone();
+                run_case(&runtime_name, move |context| async move {
+                    let upstream = if is_stream {
+                        TestUpstream::spawn(ScriptedReply::Sse {
+                            events: fixture.stream.upstream_events.clone(),
+                        })
+                        .await
+                    } else {
+                        TestUpstream::spawn(ScriptedReply::Json {
+                            status: StatusCode::OK,
+                            body: fixture.non_stream.upstream_response.clone(),
+                        })
+                        .await
+                    };
+                    let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+                    let downstream_request = if is_stream {
+                        &fixture.stream.downstream_request
+                    } else {
+                        &fixture.request.downstream
+                    };
+
+                    let response = router.send(&fixture, is_stream, downstream_request).await;
+                    assert_eq!(response.status(), StatusCode::OK, "{cell_name}");
+                    let request_id = assert_downstream_request_identity(&response);
+                    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                        .await
+                        .expect("usage matrix response should drain");
+
+                    assert_generation_downstream_usage_projection(
+                        fixture.protocol,
+                        upstream_runtime_profile(&fixture.profile_type).upstream_protocol,
+                        is_stream,
+                        &body,
+                        &cell_name,
+                    );
+
+                    router.app_state.flush_request_records().await;
+                    let record = RequestRecordRepository::get_by_request_id(
+                        &router.app_state.database,
+                        &request_id,
+                    )
+                    .await
+                    .expect("usage matrix cell should persist one RequestRecord");
+                    assert_eq!(record.status, RequestRecordStatus::Success, "{cell_name}");
+                    assert_eq!(
+                        record.stream_mode,
+                        if is_stream {
+                            RequestStreamMode::Streaming
+                        } else {
+                            RequestStreamMode::NonStreaming
+                        },
+                        "{cell_name}",
+                    );
+                    let upstream_protocol =
+                        upstream_runtime_profile(&fixture.profile_type).upstream_protocol;
+                    assert_generation_usage_fact(
+                        &router,
+                        &record,
+                        upstream_protocol,
+                        is_stream,
+                        &cell_name,
+                    )
+                    .await;
+                    assert_eq!(upstream.requests().await.len(), 1, "{cell_name}");
+                    upstream.shutdown().await;
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn gemini_materialized_image_response_persists_exact_output_count() {
+    let (_, fixture) = gemini_target_fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "gemini")
+        .expect("native Gemini target fixture");
+    run_case(
+        "gemini-materialized-image-output-count",
+        move |context| async move {
+            let mut upstream_body = fixture.non_stream.upstream_response.clone();
+            upstream_body
+                .pointer_mut("/candidates/0/content/parts")
+                .and_then(Value::as_array_mut)
+                .expect("Gemini fixture candidate parts")
+                .push(json!({
+                    "inlineData": {
+                        "mimeType": "image/png",
+                        "data": "aW1hZ2U="
+                    }
+                }));
+            let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_body).await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("Gemini image response should drain");
+
+            let record = router.wait_for_record(RequestRecordStatus::Success).await;
+            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database,
+                record.internal_record_id(),
+            )
+            .await
+            .expect("Gemini image UsageFact should load")
+            .expect("a dispatched image generation must retain one UsageFact");
+            assert_eq!(
+                fact.meters().get(UsageMeter::ImageOutputCount),
+                UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
+            );
+            assert_eq!(upstream.requests().await.len(), 1);
+            upstream.shutdown().await;
+        },
+    );
 }
 
 #[test]
@@ -16867,7 +17634,16 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             assert!(record.upstream_method.is_none(), "{path}");
             assert!(record.upstream_request_url.is_none(), "{path}");
             assert!(record.upstream_http_status.is_none(), "{path}");
-            assert!(record.total_tokens.is_none(), "{path}");
+            assert!(
+                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database,
+                    record.internal_record_id(),
+                )
+                .await
+                .expect("Models List UsageFact lookup should succeed")
+                .is_none(),
+                "{path}: Models List must not create a UsageFact"
+            );
             let artifact = router.app_state.artifact_writer.runtime_snapshot();
             assert_eq!(artifact.success_total, 0, "{path}");
             assert_eq!(artifact.failure_total, 0, "{path}");
@@ -17663,7 +18439,16 @@ fn request_record_body_drop_finishes_cancelled_once() {
         assert_eq!(record.status, RequestRecordStatus::Cancelled);
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
+        assert_eq!(record.upstream_outcome, UpstreamOutcome::Indeterminate);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
+        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            record.internal_record_id(),
+        )
+        .await
+        .expect("cancelled stream UsageFact should load")
+        .expect("a dispatched cancelled stream must retain a UsageFact");
+        assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::NonFinal);
         assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
@@ -17689,6 +18474,7 @@ fn request_record_body_drop_finishes_cancelled_once() {
                 (2, "SOURCE_SELECTED"),
                 (3, "GOVERNANCE_ADMITTED"),
                 (4, "PROVIDER_KEY_SELECTED"),
+                (5, "USAGE_OBSERVATION_DEGRADED"),
             ]
         );
         assert_eq!(upstream.requests().await.len(), 1);
@@ -17746,7 +18532,16 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         assert_eq!(record.status, RequestRecordStatus::Cancelled);
         assert_eq!(record.terminal_stage, ExecutionStage::DownstreamSend);
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
+        assert_eq!(record.upstream_outcome, UpstreamOutcome::Indeterminate);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
+        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            record.internal_record_id(),
+        )
+        .await
+        .expect("explicitly cancelled stream UsageFact should load")
+        .expect("a dispatched explicitly cancelled stream must retain a UsageFact");
+        assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::NonFinal);
         assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
@@ -17772,6 +18567,7 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
                 (2, "SOURCE_SELECTED"),
                 (3, "GOVERNANCE_ADMITTED"),
                 (4, "PROVIDER_KEY_SELECTED"),
+                (5, "USAGE_OBSERVATION_DEGRADED"),
             ]
         );
         assert_eq!(upstream.requests().await.len(), 1);
@@ -17857,7 +18653,6 @@ fn artifact_writer_unavailable_records_four_failures_without_changing_transport(
             &router.requested_model(),
             &request_id,
         );
-        let snapshot = router.app_state.artifact_writer.runtime_snapshot();
         router.wait_for_record(RequestRecordStatus::Success).await;
         let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
             &router.app_state.database,
@@ -17928,7 +18723,6 @@ fn artifact_writer_unavailable_does_not_change_stream_transport() {
                 && artifact.initial_manifest.failure_code()
                     == Some(ArtifactFailureCodeV4::WriterUnavailable)
         }));
-        let snapshot = router.app_state.artifact_writer.runtime_snapshot();
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -18011,8 +18805,6 @@ fn rejected_upstream_error_reservation_records_one_failure_without_double_counti
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("Artifact reservation failure must not change the provider error response");
-        let snapshot = router.app_state.artifact_writer.runtime_snapshot();
-
         let record = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(record.request_id, request_id);
         let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
@@ -18347,17 +19139,31 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
                     (4, "GOVERNANCE_ADMITTED"),
                     (5, "PROVIDER_KEY_SELECTED"),
                     (6, "TRANSFORM_ISSUE_GROUPED"),
-                    (7, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (7, "TRANSFORM_ISSUE_GROUPED"),
+                    (8, "TRANSFORM_SEGMENT_SUMMARIZED"),
                 ],
             };
+            let core_events = diagnostics
+                .events
+                .iter()
+                .filter(|event| event.kind.as_str() != "USAGE_OBSERVATION_DEGRADED")
+                .map(|event| (event.sequence, event.kind.as_str()))
+                .collect::<Vec<_>>();
+            assert_eq!(core_events, expected_events, "{name}");
+            assert!(
+                diagnostics
+                    .events
+                    .iter()
+                    .any(|event| { event.kind.as_str() == "USAGE_OBSERVATION_DEGRADED" })
+            );
             assert_eq!(
                 diagnostics
                     .events
                     .iter()
-                    .map(|event| (event.sequence, event.kind.as_str()))
+                    .map(|event| event.sequence)
                     .collect::<Vec<_>>(),
-                expected_events,
-                "{name}"
+                (1..=i32::try_from(diagnostics.events.len()).unwrap()).collect::<Vec<_>>(),
+                "{name}: diagnostic sequence remains contiguous"
             );
             assert_eq!(
                 diagnostics.transform_segments.len(),
@@ -18370,9 +19176,22 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
             );
             assert_eq!(
                 diagnostics.transform_issues.len(),
-                usize::from(fixture.protocol == DownstreamProtocol::Anthropic),
-                "{name}: only the Anthropic response records its expected grouped issue"
+                match fixture.protocol {
+                    DownstreamProtocol::Anthropic => 2,
+                    DownstreamProtocol::Openai
+                    | DownstreamProtocol::Responses
+                    | DownstreamProtocol::Gemini => 0,
+                },
+                "{name}: grouped response issues include exact usage omission"
             );
+            if fixture.protocol == DownstreamProtocol::Anthropic {
+                assert!(diagnostics.transform_issues.iter().any(|issue| {
+                    issue.semantic_unit == "USAGE"
+                        && issue.outcome == "OBSERVATION_DEGRADED"
+                        && issue.action == "DROP"
+                        && issue.reason_code == "UPSTREAM_USAGE_MISSING"
+                }));
+            }
             assert_eq!(diagnostics.acls.len(), 1, "{name}");
             assert!(diagnostics.acls[0].allowed, "{name}");
             assert_eq!(diagnostics.sources.len(), 1, "{name}");
@@ -18965,7 +19784,6 @@ fn ollama_openai_compatible_recipe_targets_v1_chat_with_placeholder_bearer() {
             Some(UpstreamProfileType::OpenaiCompatible)
         );
         assert_eq!(log.model_kind, Some(ModelKind::Chat));
-        assert_request_record_usage(&log, &fixture.usage);
         let serialized_log = serde_json::to_string(&log).expect("RequestRecord should serialize");
         assert!(!serialized_log.contains("ollama-local"));
         assert!(!serialized_log.contains("ollama-openai-compatible"));
@@ -19041,7 +19859,6 @@ fn ollama_openai_compatible_recipe_streams_v1_chat_once() {
                 Some(UpstreamProfileType::OpenaiCompatible)
             );
             assert_eq!(log.stream_mode, RequestStreamMode::Streaming);
-            assert_request_record_usage(&log, &fixture.usage);
             let serialized_log = serde_json::to_string(&log).expect("stream log should serialize");
             assert!(!serialized_log.contains("ollama-local"));
             router.wait_for_api_key_lease_release().await;
@@ -19132,9 +19949,6 @@ fn ollama_openai_compatible_recipe_targets_v1_embeddings_once() {
                 Some(UpstreamProfileType::OpenaiCompatible)
             );
             assert_eq!(log.model_kind, Some(ModelKind::Embedding));
-            assert_eq!(log.total_input_tokens, Some(6));
-            assert_eq!(log.total_output_tokens, Some(0));
-            assert_eq!(log.total_tokens, Some(6));
             let serialized_log =
                 serde_json::to_string(&log).expect("embedding log should serialize");
             assert!(!serialized_log.contains("ollama-local"));
@@ -19245,9 +20059,22 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.model_kind, Some(ModelKind::Embedding));
             assert_eq!(log.source_profile_type, Some(profile_type));
-            assert_eq!(log.total_input_tokens, Some(6));
-            assert_eq!(log.total_output_tokens, Some(0));
-            assert_eq!(log.total_tokens, Some(6));
+            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database,
+                log.internal_record_id(),
+            )
+            .await
+            .expect("Embedding UsageFact should load")
+            .expect("a dispatched Embedding call must retain one UsageFact");
+            assert_eq!(fact.finality(), UsageFinality::Final);
+            assert_eq!(
+                fact.completeness(),
+                crate::usage::UsageCompleteness::Complete
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenUncachedInput),
+                UsageValue::known(6, UsageEvidenceSource::ProviderReported).unwrap()
+            );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -19297,9 +20124,22 @@ fn embeddings_without_usage_records_success_without_estimating_tokens() {
             RequestRecordRepository::get_by_request_id(&router.app_state.database, &request_id)
                 .await
                 .expect("successful embedding should persist RequestRecord");
-        assert_eq!(record.total_input_tokens, None);
-        assert_eq!(record.total_output_tokens, None);
-        assert_eq!(record.total_tokens, None);
+        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            record.internal_record_id(),
+        )
+        .await
+        .expect("missing-usage Embedding UsageFact should load")
+        .expect("a dispatched Embedding call must retain one UsageFact");
+        assert_eq!(fact.finality(), UsageFinality::Final);
+        assert_eq!(
+            fact.completeness(),
+            crate::usage::UsageCompleteness::Partial
+        );
+        assert_eq!(
+            fact.meters().get(UsageMeter::TokenUncachedInput),
+            UsageValue::Unavailable
+        );
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -19332,10 +20172,7 @@ fn chat_without_usage_records_success_without_estimating_tokens() {
                 .await
                 .expect("chat response should be readable");
             assert_eq!(upstream.requests().await.len(), 1);
-            let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.total_input_tokens, None);
-            assert_eq!(log.total_output_tokens, None);
-            assert_eq!(log.total_tokens, None);
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         },
@@ -19457,6 +20294,18 @@ fn embeddings_upstream_errors_are_single_call_and_release_the_lease() {
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.upstream_http_status, Some(429));
+        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            log.internal_record_id(),
+        )
+        .await
+        .expect("failed Embedding UsageFact should load")
+        .expect("a dispatched failed Embedding call must retain one UsageFact");
+        assert_eq!(fact.finality(), UsageFinality::Final);
+        assert_eq!(
+            fact.completeness(),
+            crate::usage::UsageCompleteness::Partial
+        );
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -19528,6 +20377,18 @@ fn embeddings_cancellation_closes_the_upstream_and_logs_one_terminal_request() {
         assert!(matches!(log.upstream_http_status, None | Some(200)));
         assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
         assert_eq!(log.downstream_http_status, Some(499));
+        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            log.internal_record_id(),
+        )
+        .await
+        .expect("cancelled Embedding UsageFact should load")
+        .expect("a dispatched cancelled Embedding call must retain one UsageFact");
+        assert_eq!(fact.finality(), UsageFinality::NonFinal);
+        assert_eq!(
+            fact.completeness(),
+            crate::usage::UsageCompleteness::Partial
+        );
         assert_artifact_runtime_released(&router.app_state, &log.request_id).await;
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
@@ -19624,9 +20485,22 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
             log.source_profile_type,
             Some(UpstreamProfileType::OpenaiCompatible)
         );
-        assert_eq!(log.total_input_tokens, None);
-        assert_eq!(log.total_output_tokens, None);
-        assert_eq!(log.total_tokens, None);
+        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            log.internal_record_id(),
+        )
+        .await
+        .expect("Rerank UsageFact should load")
+        .expect("a dispatched Rerank call must retain one UsageFact");
+        assert_eq!(fact.finality(), UsageFinality::Final);
+        assert_eq!(
+            fact.completeness(),
+            crate::usage::UsageCompleteness::Complete
+        );
+        assert_eq!(
+            fact.meters().get(UsageMeter::TokenUncachedInput),
+            UsageValue::known(777, UsageEvidenceSource::ProviderReported).unwrap()
+        );
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
@@ -19776,6 +20650,27 @@ fn compatible_rerank_errors_and_success_body_limits_are_bounded_single_calls() {
                 log.upstream_http_status,
                 Some(i32::from(upstream_status.as_u16()))
             );
+            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database,
+                log.internal_record_id(),
+            )
+            .await
+            .expect("failed Rerank UsageFact should load")
+            .expect("a dispatched failed Rerank call must retain one UsageFact");
+            assert_eq!(
+                fact.finality(),
+                if upstream_status.is_success() {
+                    UsageFinality::NonFinal
+                } else {
+                    UsageFinality::Final
+                },
+                "{case_name}"
+            );
+            assert_eq!(
+                fact.completeness(),
+                crate::usage::UsageCompleteness::Partial,
+                "{case_name}"
+            );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -19862,6 +20757,18 @@ fn compatible_rerank_cancellation_closes_the_upstream_and_releases_resources() {
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
         assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
+        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            log.internal_record_id(),
+        )
+        .await
+        .expect("cancelled Rerank UsageFact should load")
+        .expect("a dispatched cancelled Rerank call must retain one UsageFact");
+        assert_eq!(fact.finality(), UsageFinality::NonFinal);
+        assert_eq!(
+            fact.completeness(),
+            crate::usage::UsageCompleteness::Partial
+        );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
         upstream.shutdown().await;
@@ -19981,21 +20888,6 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
             assert!(sent <= response_body, "{name}");
             assert!(response_body <= first_token, "{name}");
             assert!(first_token <= record.total_duration_ms, "{name}");
-            assert_eq!(
-                record.total_input_tokens,
-                Some(i64::from(fixture.usage.input)),
-                "{name}"
-            );
-            assert_eq!(
-                record.total_output_tokens,
-                Some(i64::from(fixture.usage.output)),
-                "{name}"
-            );
-            assert_eq!(
-                record.total_tokens,
-                Some(i64::from(fixture.usage.total)),
-                "{name}"
-            );
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database,
                 &request_id,
@@ -20201,8 +21093,7 @@ fn all_public_downstream_reasoning_controls_reach_the_responses_target() {
             assert!(!serialized.contains("display"), "{name}");
             assert!(!serialized.contains("includeThoughts"), "{name}");
 
-            let log = router.wait_for_record(RequestRecordStatus::Success).await;
-            assert_eq!(log.reasoning_tokens, Some(2), "{name}");
+            router.wait_for_record(RequestRecordStatus::Success).await;
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
         });
@@ -22006,11 +22897,17 @@ fn responses_target_rejects_invalid_structured_outputs_before_credentials() {
 
 #[test]
 fn all_public_downstreams_insert_openai_stream_usage_on_the_final_target() {
-    let openai_events = fixtures()
+    let mut openai_events = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
         .map(|(_, fixture)| fixture.stream.upstream_events)
         .expect("openai stream fixture");
+    let final_usage = openai_events
+        .iter_mut()
+        .find_map(|event| event.data.get_mut("usage"))
+        .expect("OpenAI stream fixture must carry one final Usage snapshot");
+    final_usage["prompt_tokens_details"] = json!({"cached_tokens": 3});
+    final_usage["completion_tokens_details"] = json!({"reasoning_tokens": 2});
 
     for (name, fixture) in fixtures() {
         let upstream_events = openai_events.clone();
@@ -22061,6 +22958,298 @@ fn all_public_downstreams_insert_openai_stream_usage_on_the_final_target() {
                 Some(&Value::Bool(true)),
                 "{name}: final OpenAI target must request usage"
             );
+            let log = router
+                .wait_for_record_for_source(source_id, RequestRecordStatus::Success)
+                .await;
+            let usage_fact =
+                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    &router.app_state.database,
+                    log.internal_record_id(),
+                )
+                .await
+                .expect("OpenAI stream UsageFact should load")
+                .expect("a completed OpenAI stream must retain one UsageFact");
+            assert_eq!(
+                usage_fact.meters().get(UsageMeter::TokenUncachedInput),
+                UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+                "{name}",
+            );
+            assert_eq!(
+                usage_fact.meters().get(UsageMeter::TokenCacheRead),
+                UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{name}",
+            );
+            assert_eq!(
+                usage_fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{name}",
+            );
+            assert_eq!(
+                usage_fact.details().get(UsageDetail::ReasoningOutputTokens),
+                UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{name}",
+            );
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
+fn openai_final_usage_survives_abnormal_eof_for_all_public_downstreams() {
+    let mut openai_events = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .map(|(_, fixture)| fixture.stream.upstream_events)
+        .expect("OpenAI stream fixture");
+    let final_usage_event = openai_events
+        .iter_mut()
+        .find(|event| event.data.get("usage").is_some())
+        .expect("OpenAI final Usage event");
+    final_usage_event.data["usage"]["prompt_tokens_details"] = json!({"cached_tokens":3});
+    final_usage_event.data["usage"]["completion_tokens_details"] = json!({"reasoning_tokens":2});
+    let final_usage_event = final_usage_event.clone();
+
+    for (name, fixture) in openai_target_fixtures() {
+        let case_name = format!("openai-final-usage-eof-{name}");
+        let runtime_name = case_name.clone();
+        let final_usage_event = final_usage_event.clone();
+        run_case(&runtime_name, move |context| async move {
+            let upstream = TestUpstream::spawn(ScriptedReply::InterruptedSse {
+                first_event: final_usage_event,
+            })
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, true, &fixture.stream.downstream_request)
+                .await;
+
+            assert_eq!(response.status(), StatusCode::OK, "{case_name}");
+            let _ = timeout(
+                WAIT_TIMEOUT,
+                axum::body::to_bytes(response.into_body(), usize::MAX),
+            )
+            .await
+            .expect("OpenAI EOF should terminate the downstream Body");
+            let log = router.wait_for_record(RequestRecordStatus::Error).await;
+            assert_eq!(
+                log.upstream_outcome,
+                UpstreamOutcome::Indeterminate,
+                "{case_name}"
+            );
+            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database,
+                log.internal_record_id(),
+            )
+            .await
+            .expect("OpenAI EOF UsageFact should load")
+            .expect("an interrupted OpenAI stream must retain observed Usage");
+            assert_eq!(fact.finality(), UsageFinality::NonFinal, "{case_name}");
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenUncachedInput),
+                UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenCacheRead),
+                UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(
+                fact.details().get(UsageDetail::ReasoningOutputTokens),
+                UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
+fn openai_final_usage_survives_client_cancellation_for_all_public_downstreams() {
+    let openai_events = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .map(|(_, fixture)| fixture.stream.upstream_events)
+        .expect("OpenAI stream fixture");
+    let mut final_usage_event = openai_events
+        .iter()
+        .find(|event| event.data.get("usage").is_some())
+        .cloned()
+        .expect("OpenAI final Usage event");
+    final_usage_event.data["usage"]["prompt_tokens_details"] = json!({"cached_tokens":3});
+    final_usage_event.data["usage"]["completion_tokens_details"] = json!({"reasoning_tokens":2});
+
+    for (name, fixture) in openai_target_fixtures() {
+        let case_name = format!("openai-final-usage-cancel-{name}");
+        let runtime_name = case_name.clone();
+        let upstream_prefix = vec![final_usage_event.clone()];
+        run_case(&runtime_name, move |context| async move {
+            let dropped = Arc::new(DropSignal::default());
+            let upstream = TestUpstream::spawn(ScriptedReply::ChunkedSse {
+                content_encoding: None,
+                chunks: vec![events_to_sse_bytes(&upstream_prefix)],
+                hang_after_chunks: true,
+                dropped: Some(Arc::clone(&dropped)),
+            })
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, true, &fixture.stream.downstream_request)
+                .await;
+
+            assert_eq!(response.status(), StatusCode::OK, "{case_name}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(response);
+            dropped.wait().await;
+
+            let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
+            assert_eq!(
+                log.upstream_outcome,
+                UpstreamOutcome::Indeterminate,
+                "{case_name}"
+            );
+            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database,
+                log.internal_record_id(),
+            )
+            .await
+            .expect("cancelled OpenAI UsageFact should load")
+            .expect("a cancelled OpenAI stream must retain observed Usage");
+            assert_eq!(fact.finality(), UsageFinality::NonFinal, "{case_name}");
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenUncachedInput),
+                UsageValue::known(8, UsageEvidenceSource::DerivedExact).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenCacheRead),
+                UsageValue::known(3, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(
+                fact.meters().get(UsageMeter::TokenOutput),
+                UsageValue::known(7, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(
+                fact.details().get(UsageDetail::ReasoningOutputTokens),
+                UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
+                "{case_name}",
+            );
+            assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
+fn terminal_observed_before_client_disconnect_keeps_fact_final_for_each_wire() {
+    let openai_fixture = openai_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Openai)
+        .map(|(_, fixture)| fixture)
+        .expect("OpenAI target fixture");
+    let responses_fixture = responses_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Responses)
+        .map(|(_, fixture)| fixture)
+        .expect("Responses target fixture");
+    let anthropic_fixture = anthropic_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Anthropic)
+        .map(|(_, fixture)| fixture)
+        .expect("Anthropic target fixture");
+    let gemini_fixture = gemini_target_fixtures()
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == DownstreamProtocol::Gemini)
+        .map(|(_, fixture)| fixture)
+        .expect("Gemini target fixture");
+    let cases = [
+        (
+            "openai",
+            openai_fixture,
+            GoldenEvent {
+                event: None,
+                data: Value::String("[DONE]".to_string()),
+            },
+            UpstreamOutcome::Succeeded,
+            RequestRecordStatus::Success,
+        ),
+        (
+            "responses",
+            responses_fixture,
+            responses_target_golden().error.error_event,
+            UpstreamOutcome::Failed,
+            RequestRecordStatus::Error,
+        ),
+        (
+            "anthropic",
+            anthropic_fixture,
+            anthropic_target_golden().error.stream_error_event,
+            UpstreamOutcome::Failed,
+            RequestRecordStatus::Error,
+        ),
+        (
+            "gemini",
+            gemini_fixture,
+            GoldenEvent {
+                event: None,
+                data: json!({"error":{"code":500,"message":"terminal before disconnect"}}),
+            },
+            UpstreamOutcome::Failed,
+            RequestRecordStatus::Error,
+        ),
+    ];
+
+    for (wire, fixture, terminal_event, expected_outcome, expected_status) in cases {
+        let case_name = format!("{wire}-terminal-before-client-disconnect");
+        let runtime_name = case_name.clone();
+        run_case(&runtime_name, move |context| async move {
+            let dropped = Arc::new(DropSignal::default());
+            let upstream = TestUpstream::spawn(ScriptedReply::HangingSse {
+                first_event: terminal_event,
+                dropped: Arc::clone(&dropped),
+            })
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let response = router
+                .send(&fixture, true, &fixture.stream.downstream_request)
+                .await;
+            assert_eq!(response.status(), StatusCode::OK, "{case_name}");
+            let request_id = assert_downstream_request_identity(&response);
+            let mut body = response.into_body().into_data_stream();
+            let terminal = timeout(WAIT_TIMEOUT, body.next())
+                .await
+                .expect("source terminal should reach the downstream before its disconnect")
+                .expect("source terminal should yield one downstream frame")
+                .expect("source terminal should be readable");
+            assert!(!terminal.is_empty(), "{case_name}");
+            // Disconnect without polling EOF. A delivered terminal owns Fact
+            // finality and must not be reclassified as an interrupted stream.
+            drop(body);
+            dropped.wait().await;
+
+            let log = router.wait_for_record(expected_status).await;
+            assert_eq!(log.request_id, request_id, "{case_name}");
+            assert_eq!(log.upstream_outcome, expected_outcome, "{case_name}");
+            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database,
+                log.internal_record_id(),
+            )
+            .await
+            .expect("terminal-disconnect UsageFact should load")
+            .expect("a dispatched terminal stream must retain one UsageFact");
+            assert_eq!(fact.finality(), UsageFinality::Final, "{case_name}");
+            assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             upstream.shutdown().await;
         });
     }
@@ -22157,32 +23346,33 @@ fn successful_stream_without_upstream_usage_keeps_tokens_unknown() {
             .await
             .expect("stream response should complete");
         let log = router.wait_for_record(RequestRecordStatus::Success).await;
-        assert_eq!(log.total_input_tokens, None);
-        assert_eq!(log.total_output_tokens, None);
-        assert_eq!(log.total_tokens, None);
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
             &log.request_id,
         )
         .await
         .expect("missing stream usage diagnostics should query");
-        let stream_summary = diagnostics
-            .transform_segments
-            .iter()
-            .find(|segment| segment.segment == "STREAM_RESPONSE")
-            .expect("missing stream usage should persist one Summary");
-        assert_eq!(stream_summary.highest_outcome, "OBSERVATION_DEGRADED");
-        let usage_issues = diagnostics
-            .transform_issues
-            .iter()
-            .filter(|issue| {
-                issue.segment == "STREAM_RESPONSE"
-                    && issue.semantic_unit == "USAGE"
-                    && issue.reason_code == "UPSTREAM_USAGE_MISSING"
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(usage_issues.len(), 1);
-        assert_eq!(usage_issues[0].failure_origin, None);
+        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            &router.app_state.database,
+            log.internal_record_id(),
+        )
+        .await
+        .expect("missing OpenAI stream UsageFact should load")
+        .expect("a completed dispatched stream must retain a partial UsageFact");
+        assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::Final);
+        assert_eq!(
+            usage_fact.meters().get(UsageMeter::TokenOutput),
+            UsageValue::Unavailable,
+        );
+        assert!(
+            diagnostics
+                .events
+                .iter()
+                .any(|event| { event.kind.as_str() == "USAGE_OBSERVATION_DEGRADED" })
+        );
+        assert!(diagnostics.usage.iter().any(|usage| {
+            usage.reason == crate::usage::UsageIssueReason::ExpectedFieldMissing.as_str()
+        }));
         upstream.shutdown().await;
     });
 }
@@ -22939,7 +24129,7 @@ fn direct_execution_regression_upstream_429_is_authentic_logged_and_never_retrie
                     .unwrap_or_default()
                     .contains("baseline throttled")
             );
-            assert_stream_failure_has_no_usage(&log, name);
+            assert_stream_failure_retains_usage_fact(&router, &log, name).await;
             router.wait_for_api_key_lease_release().await;
             router.assert_no_api_key_usage_charge(name).await;
             assert_eq!(captured.len(), 1, "{name}: HTTP failure must not retry");
@@ -24580,7 +25770,6 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
         assert!(record.source_id.is_none());
         assert!(record.provider_key_id.is_none());
         assert!(record.upstream_request_url.is_none());
-        assert!(record.total_tokens.is_none());
         let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
             &router.app_state.database,
             &request_id,
@@ -24817,7 +26006,7 @@ fn direct_execution_regression_client_cancellation_closes_upstream_and_logs_canc
                 Some("The client cancelled the request."),
                 "{name}: cancelled stream must persist the bounded public summary"
             );
-            assert_stream_failure_has_no_usage(&log, name);
+            assert_stream_failure_retains_usage_fact(&router, &log, name).await;
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database,
                 &request_id,
@@ -25140,7 +26329,6 @@ fn direct_execution_stream_interruption_before_first_chunk_is_headers_committed(
         assert!(record.upstream_first_body_chunk_after_ms.is_none());
         assert!(record.first_token_after_ms.is_none());
         assert!(record.first_response_body_after_ms.is_none());
-        assert!(record.total_tokens.is_none());
         assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,

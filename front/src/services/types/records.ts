@@ -1,5 +1,11 @@
 import type { ModelKind } from "./models";
 import type { UpstreamProfileType } from "./providers";
+import type {
+  RequestUsageFact,
+  UsageBillability,
+  UsageCompleteness,
+  UsageFinality,
+} from "./usage";
 
 export type DownstreamProtocol = "OPENAI" | "RESPONSES" | "ANTHROPIC" | "GEMINI";
 export type UpstreamProtocol = DownstreamProtocol;
@@ -124,7 +130,15 @@ export interface RequestRecordListItem {
     completed_at: number;
     total_duration_ms: number;
   };
-  usage_summary: { total_tokens: number } | null;
+  usage: {
+    fact_present: boolean;
+    billability: UsageBillability | null;
+    completeness: UsageCompleteness | null;
+    finality: UsageFinality | null;
+    observed_total_tokens: number | null;
+    known_token_lower_bound: number | null;
+    token_usage_gap: boolean;
+  };
 }
 
 export interface RequestRecordListPage {
@@ -172,18 +186,7 @@ export interface RequestRecordDetail {
     first_token_after_ms: number | null;
     max_upstream_response_idle_ms: number | null;
   };
-  usage_summary: {
-    total_input_tokens: number;
-    total_output_tokens: number;
-    input_text_tokens: number;
-    output_text_tokens: number;
-    input_image_tokens: number;
-    output_image_tokens: number;
-    cache_read_tokens: number;
-    cache_write_tokens: number;
-    reasoning_tokens: number;
-    total_tokens: number;
-  } | null;
+  usage_fact: RequestUsageFact | null;
 }
 
 export type RequestArtifactKind =
@@ -280,7 +283,8 @@ export type DiagnosticScope =
   | "PROVIDER_KEY"
   | "REQUEST_PATCH"
   | "TRANSFORM"
-  | "EVIDENCE";
+  | "EVIDENCE"
+  | "USAGE";
 
 export type DiagnosticEventKind =
   | "SOURCE_SELECTED"
@@ -299,13 +303,14 @@ export type DiagnosticEventKind =
   | "PATCH_CONFLICT"
   | "TRANSFORM_SEGMENT_SUMMARIZED"
   | "TRANSFORM_ISSUE_GROUPED"
+  | "USAGE_OBSERVATION_DEGRADED"
   | "COLLECTION_TRUNCATED";
 
 export interface RequestDiagnosticEventCommon {
   sequence: number;
   scope: DiagnosticScope;
   stage: ExecutionStage;
-  event_schema_version: 2;
+  event_schema_version: 3;
   occurred_after_ms: number;
   summary: string;
   summary_truncated: boolean;
@@ -645,6 +650,31 @@ export interface CollectionTruncatedDiagnosticDetail {
   omitted_conflict: number;
 }
 
+export type UsageIssueReason =
+  | "EXPECTED_FIELD_MISSING"
+  | "MALFORMED_VALUE"
+  | "ARITHMETIC_OVERFLOW"
+  | "COMPONENT_CONFLICT"
+  | "SNAPSHOT_REGRESSION"
+  | "TERMINAL_USAGE_NOT_OBSERVED";
+
+export type UsageField =
+  | "token.uncached_input"
+  | "token.cache_write"
+  | "token.cache_read"
+  | "token.output"
+  | "request.count"
+  | "image.input_count"
+  | "image.output_count"
+  | "reasoning_output_tokens"
+  | "image_input_tokens"
+  | "image_output_tokens";
+
+export interface UsageObservationDegradedDiagnosticDetail {
+  reason: UsageIssueReason;
+  affected_fields: UsageField[];
+}
+
 export type EmptyDiagnosticDetail = { readonly [Key in never]: never };
 
 export type RequestDiagnosticEvent =
@@ -692,6 +722,10 @@ export type RequestDiagnosticEvent =
       TransformIssueDiagnosticDetail
     >
   | RequestDiagnosticEventOf<
+      "USAGE_OBSERVATION_DEGRADED",
+      UsageObservationDegradedDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<
       "COLLECTION_TRUNCATED",
       CollectionTruncatedDiagnosticDetail
     >;
@@ -719,7 +753,7 @@ export interface TransformContext {
 }
 
 export interface RequestDiagnosticTimeline {
-  diagnostics_schema_version: 2;
+  diagnostics_schema_version: 3;
   request_id: string;
   event_count: number;
   has_truncation: boolean;
@@ -747,8 +781,8 @@ export interface RequestRecordListParams {
   received_at_to?: number;
   total_duration_ms_min?: number;
   total_duration_ms_max?: number;
-  total_tokens_min?: number;
-  total_tokens_max?: number;
+  known_token_lower_bound_min?: string;
+  known_token_lower_bound_max?: string;
   cursor?: string;
   limit?: number;
 }

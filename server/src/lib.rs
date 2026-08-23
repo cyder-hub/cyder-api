@@ -6,4 +6,5 @@ pub mod logging;
 pub mod proxy;
 pub mod schema;
 pub mod service;
+pub mod usage;
 pub mod utils;

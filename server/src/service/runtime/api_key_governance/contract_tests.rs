@@ -13,9 +13,9 @@ use crate::service::redis::RedisPool;
 use super::memory_store::MemoryApiKeyRuntimeStore;
 use super::redis_store::RedisApiKeyRuntimeStore;
 use super::types::{
-    ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline,
-    ApiKeyRuntimeStore, day_bucket_start, month_bucket_start, retry_after_to_next_day,
-    retry_after_to_next_minute, retry_after_to_next_month,
+    ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline, ApiKeyRuntimeStore, day_bucket_start,
+    month_bucket_start, retry_after_to_next_day, retry_after_to_next_minute,
+    retry_after_to_next_month,
 };
 
 const TEST_REDIS_STATE_TTL: Duration = Duration::from_secs(60);
@@ -206,7 +206,7 @@ async fn assert_rpm_and_daily_request_contract(store: Arc<dyn ApiKeyRuntimeStore
     );
 }
 
-async fn assert_token_quota_and_completion_contract(store: Arc<dyn ApiKeyRuntimeStore>) {
+async fn assert_token_quota_and_rollup_reconciliation_contract(store: Arc<dyn ApiKeyRuntimeStore>) {
     let now_ms = 1_744_000_000_000;
     let baseline = empty_baseline(now_ms);
     let completion_key = cache_api_key(200);
@@ -216,38 +216,41 @@ async fn assert_token_quota_and_completion_contract(store: Arc<dyn ApiKeyRuntime
         .await
         .expect("request should be admitted");
     store
-        .apply_completion(
-            &ApiKeyCompletionDelta {
-                api_key_id: completion_key.id,
-                occurred_at: now_ms,
-                total_tokens: 7,
+        .reconcile_rollup_baseline(
+            completion_key.id,
+            &ApiKeyRollupBaseline {
+                daily_request_count: 1,
+                daily_known_token_lower_bound: 7,
+                daily_token_usage_gap_count: 1,
+                monthly_known_token_lower_bound: 7,
+                monthly_token_usage_gap_count: 1,
+                ..baseline.clone()
             },
-            &baseline,
         )
         .await
-        .expect("completion should apply");
+        .expect("durable completion rollup should reconcile");
 
     let snapshot = store
         .snapshot(completion_key.id)
         .await
         .expect("snapshot should include completion");
     assert_eq!(snapshot.daily_request_count, 1);
-    assert_eq!(snapshot.daily_token_count, 7);
-    assert_eq!(snapshot.monthly_token_count, 7);
+    assert_eq!(snapshot.daily_known_token_lower_bound, 7);
+    assert_eq!(snapshot.daily_token_usage_gap_count, 1);
+    assert_eq!(snapshot.monthly_known_token_lower_bound, 7);
+    assert_eq!(snapshot.monthly_token_usage_gap_count, 1);
 
     let daily_token_key = CacheApiKey {
         quota_daily_tokens: Some(10),
         ..cache_api_key(201)
     };
     store
-        .apply_completion(
-            &ApiKeyCompletionDelta {
-                api_key_id: daily_token_key.id,
-                occurred_at: now_ms,
-                total_tokens: 10,
-                ..ApiKeyCompletionDelta::default()
+        .reconcile_rollup_baseline(
+            daily_token_key.id,
+            &ApiKeyRollupBaseline {
+                daily_known_token_lower_bound: 10,
+                ..baseline.clone()
             },
-            &baseline,
         )
         .await
         .expect("daily token baseline should apply");
@@ -269,14 +272,12 @@ async fn assert_token_quota_and_completion_contract(store: Arc<dyn ApiKeyRuntime
         ..cache_api_key(202)
     };
     store
-        .apply_completion(
-            &ApiKeyCompletionDelta {
-                api_key_id: monthly_token_key.id,
-                occurred_at: now_ms,
-                total_tokens: 10,
-                ..ApiKeyCompletionDelta::default()
+        .reconcile_rollup_baseline(
+            monthly_token_key.id,
+            &ApiKeyRollupBaseline {
+                monthly_known_token_lower_bound: 10,
+                ..baseline.clone()
             },
-            &baseline,
         )
         .await
         .expect("monthly token baseline should apply");
@@ -300,9 +301,11 @@ async fn assert_same_bucket_baseline_contract(store: Arc<dyn ApiKeyRuntimeStore>
     let baseline = ApiKeyRollupBaseline {
         day_bucket: day_bucket_start(now_ms),
         daily_request_count: 10,
-        daily_token_count: 20,
+        daily_known_token_lower_bound: 20,
+        daily_token_usage_gap_count: 2,
         month_bucket: month_bucket_start(now_ms),
-        monthly_token_count: 40,
+        monthly_known_token_lower_bound: 40,
+        monthly_token_usage_gap_count: 3,
     };
 
     store
@@ -310,13 +313,16 @@ async fn assert_same_bucket_baseline_contract(store: Arc<dyn ApiKeyRuntimeStore>
         .await
         .expect("request should be admitted");
     store
-        .apply_completion(
-            &ApiKeyCompletionDelta {
-                api_key_id: api_key.id,
-                occurred_at: now_ms,
-                total_tokens: 5,
+        .reconcile_rollup_baseline(
+            api_key.id,
+            &ApiKeyRollupBaseline {
+                daily_request_count: 11,
+                daily_known_token_lower_bound: 25,
+                daily_token_usage_gap_count: 3,
+                monthly_known_token_lower_bound: 45,
+                monthly_token_usage_gap_count: 4,
+                ..baseline.clone()
             },
-            &baseline,
         )
         .await
         .expect("completion should apply");
@@ -330,8 +336,10 @@ async fn assert_same_bucket_baseline_contract(store: Arc<dyn ApiKeyRuntimeStore>
         .await
         .expect("snapshot after live updates");
     assert_eq!(snapshot.daily_request_count, 12);
-    assert_eq!(snapshot.daily_token_count, 25);
-    assert_eq!(snapshot.monthly_token_count, 45);
+    assert_eq!(snapshot.daily_known_token_lower_bound, 25);
+    assert_eq!(snapshot.daily_token_usage_gap_count, 3);
+    assert_eq!(snapshot.monthly_known_token_lower_bound, 45);
+    assert_eq!(snapshot.monthly_token_usage_gap_count, 4);
 }
 
 #[tokio::test]
@@ -356,8 +364,11 @@ async fn memory_store_enforces_rpm_and_daily_request_quota() {
 }
 
 #[tokio::test]
-async fn memory_store_enforces_token_quota_and_completion_contract() {
-    assert_token_quota_and_completion_contract(Arc::new(MemoryApiKeyRuntimeStore::default())).await;
+async fn memory_store_enforces_token_quota_and_rollup_reconciliation_contract() {
+    assert_token_quota_and_rollup_reconciliation_contract(Arc::new(
+        MemoryApiKeyRuntimeStore::default(),
+    ))
+    .await;
 }
 
 #[tokio::test]
@@ -395,11 +406,11 @@ async fn redis_store_enforces_rpm_and_daily_request_quota() {
 }
 
 #[tokio::test]
-async fn redis_store_enforces_token_quota_and_completion_contract() {
+async fn redis_store_enforces_token_quota_and_rollup_reconciliation_contract() {
     let Some(pool) = redis_pool_or_skip().await else {
         return;
     };
-    assert_token_quota_and_completion_contract(Arc::new(redis_store(
+    assert_token_quota_and_rollup_reconciliation_contract(Arc::new(redis_store(
         pool,
         Duration::from_secs(60),
     )))

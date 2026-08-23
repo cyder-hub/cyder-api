@@ -43,13 +43,6 @@ impl SourceStreamSemanticError {
             reason_code: TransformReasonCode::SourceDecodeFailed,
         }
     }
-
-    const fn usage_overflow() -> Self {
-        Self {
-            semantic_unit: TransformSemanticUnit::Usage,
-            reason_code: TransformReasonCode::UsageOverflow,
-        }
-    }
 }
 
 fn record_fact(
@@ -1402,23 +1395,6 @@ fn validate_gemini_stream_frame(
     state.source_prompt_block_seen |= prompt_blocked;
     state.source_terminal_failed |= application_failed;
 
-    if let Some(usage) = value.get("usageMetadata").filter(|value| !value.is_null()) {
-        let usage =
-            gemini::decode_gemini_usage(usage).map_err(|error| SourceStreamSemanticError {
-                semantic_unit: TransformSemanticUnit::Usage,
-                reason_code: error.reason_code(),
-            })?;
-        if context
-            .gemini_source_usage()
-            .is_some_and(|previous| gemini::gemini_usage_snapshot_regressed(previous, &usage))
-        {
-            return Err(SourceStreamSemanticError {
-                semantic_unit: TransformSemanticUnit::Usage,
-                reason_code: TransformReasonCode::UsageSnapshotRegressed,
-            });
-        }
-        context.set_gemini_source_usage(usage);
-    }
     record_source_synthesis(
         TransformSemanticUnit::Lifecycle,
         TransformReasonCode::SyntheticCorrelationId,
@@ -1633,13 +1609,6 @@ pub(in crate::service::transform) fn validate_anthropic_stream_event(
                     TransformSemanticUnit::Lifecycle,
                 ));
             }
-            if message
-                .usage
-                .as_ref()
-                .is_some_and(|usage| anthropic::anthropic_usage_to_unified(usage).is_none())
-            {
-                return Err(SourceStreamSemanticError::usage_overflow());
-            }
             context.anthropic_session_mut().source_message_started = true;
         }
         anthropic::AnthropicEvent::ContentBlockStart {
@@ -1755,7 +1724,7 @@ pub(in crate::service::transform) fn validate_anthropic_stream_event(
                 ));
             }
         }
-        anthropic::AnthropicEvent::MessageDelta { delta, usage } => {
+        anthropic::AnthropicEvent::MessageDelta { delta, usage: _ } => {
             if !context.anthropic_session_mut().source_message_started
                 || context.anthropic_session_mut().source_message_delta_seen
                 || !context.anthropic_active_blocks().is_empty()
@@ -1779,13 +1748,6 @@ pub(in crate::service::transform) fn validate_anthropic_stream_event(
                 return Err(SourceStreamSemanticError::unknown(
                     TransformSemanticUnit::Lifecycle,
                 ));
-            }
-            if usage
-                .as_ref()
-                .or(delta.usage.as_ref())
-                .is_some_and(|usage| anthropic::anthropic_stream_usage_to_unified(usage).is_none())
-            {
-                return Err(SourceStreamSemanticError::usage_overflow());
             }
             context.anthropic_session_mut().source_message_delta_seen = true;
         }

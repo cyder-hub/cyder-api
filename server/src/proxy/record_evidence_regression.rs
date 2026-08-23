@@ -53,6 +53,7 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     let pipeline = include_str!("pipeline.rs");
     let log_writer = include_str!("runtime/log_writer.rs");
     let app_state = include_str!("../service/app_state.rs");
+    let transport_body = include_str!("runtime/transport/body.rs");
 
     for required in [
         "downstream_request_url: Option<UrlSnapshot>",
@@ -90,8 +91,10 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     assert!(handle.contains("finish_error_async_with_terminal_hook("));
     assert!(handle.contains("finish_cancelled_async_with_terminal_hook("));
     assert!(log_writer.contains("finish_request_evidence_from_context(&evidence_context, || {"));
-    assert!(log_writer.contains("governance_completion = Some(spawn_request_completion("));
-    assert!(log_writer.contains("app_state.infra.spawn_request_cleanup("));
+    assert!(app_state.contains("RequestRecordPersistedSinkFanout::new(vec!["));
+    assert!(app_state.contains("governance_sink,"));
+    assert!(app_state.contains("metrics_sink,"));
+    assert!(transport_body.contains("app_state.infra.spawn_request_cleanup(async move"));
     let request_cleanup = app_state.find("phase = \"request_cleanup\"").unwrap();
     let artifact_drain = app_state
         .find("phase = \"request_artifact_drain\"")
@@ -335,7 +338,7 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         .split_once("struct RequestDiagnosticTimelineResponse")
         .expect("request controller should define the diagnostics DTO")
         .1
-        .split_once("impl TryFrom<RequestRecordListRow>")
+        .split_once("impl TryFrom<(RequestRecordListRow, Option<UsageFact>)>")
         .expect("diagnostics DTO should end before list mapping")
         .0;
     let production_sources = [
@@ -345,11 +348,11 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV8"));
+    assert!(production.contains("EvidenceEnvelopeV9"));
     assert!(!production.contains("EvidenceEnvelopeV2"));
     assert!(!production.contains("EvidenceEnvelopeV1"));
-    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V2: usize = 128"));
-    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V2: usize = 50"));
+    assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V3: usize = 128"));
+    assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V3: usize = 44"));
     assert!(controller.contains("/request-records/{request_id}/diagnostics"));
     assert!(!production.contains("serde_json::Value"));
     assert!(!production.contains("HashMap<String"));

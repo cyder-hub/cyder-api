@@ -53,11 +53,9 @@
       :fields="timingFields"
       @copy="copyValue"
     />
-    <OverviewSection
-      :title="t('recordPage.detail.sections.usage')"
-      :fields="usageFields"
-      :empty-reason="usageFields ? undefined : t('recordPage.value.unavailable')"
-      @copy="copyValue"
+    <RecordUsagePanel
+      :record="record"
+      @open-diagnostics="$emit('open-diagnostics')"
     />
   </div>
 
@@ -82,6 +80,7 @@ import {
   formatDate,
   formatMilliseconds,
 } from "../composables/recordFormat";
+import RecordUsagePanel from "./RecordUsagePanel.vue";
 
 interface DetailField {
   label: string;
@@ -98,6 +97,7 @@ const props = defineProps<{
 
 defineEmits<{
   retry: [];
+  "open-diagnostics": [];
 }>();
 
 const { t } = useI18n();
@@ -425,63 +425,6 @@ const timingFields = computed<DetailField[]>(() => {
         timing.max_upstream_response_idle_ms,
         "upstream_response",
       ),
-      mono: true,
-    },
-  ];
-});
-
-const usageFields = computed<DetailField[] | null>(() => {
-  const usage = props.record?.usage_summary;
-  if (!usage) return null;
-  return [
-    {
-      label: t("recordPage.detail.fields.totalInputTokens"),
-      value: usage.total_input_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.totalOutputTokens"),
-      value: usage.total_output_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.inputTextTokens"),
-      value: usage.input_text_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.outputTextTokens"),
-      value: usage.output_text_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.inputImageTokens"),
-      value: usage.input_image_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.outputImageTokens"),
-      value: usage.output_image_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.cacheReadTokens"),
-      value: usage.cache_read_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.cacheWriteTokens"),
-      value: usage.cache_write_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.reasoningTokens"),
-      value: usage.reasoning_tokens,
-      mono: true,
-    },
-    {
-      label: t("recordPage.detail.fields.totalTokens"),
-      value: usage.total_tokens,
       mono: true,
     },
   ];

@@ -32,7 +32,7 @@ use crate::service::metrics::MetricsService;
 #[cfg(test)]
 use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
 use crate::service::request_evidence::{
-    EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink,
+    EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink, RequestRecordPersistedSinkFanout,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
 
@@ -321,17 +321,30 @@ impl AppState {
             &config.request_artifact,
         )?);
 
+        let runtime_backend = RuntimeStateBackendBundle::from_config(
+            &config,
+            force_memory_runtime_state,
+            Arc::clone(&database),
+        )
+        .await?;
         let metrics = Arc::new(MetricsService::new(
             Arc::clone(&database),
             config.metrics.clone(),
         ));
+        let governance_sink: Arc<dyn RequestRecordPersistedSink> =
+            runtime_backend.api_key_governance.clone();
         let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
+        let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
+            Arc::new(RequestRecordPersistedSinkFanout::new(vec![
+                governance_sink,
+                metrics_sink,
+            ]));
         #[cfg(test)]
-        let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(metrics_sink));
+        let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(persisted_sink));
         #[cfg(test)]
         let writer_sink: Arc<dyn RequestRecordPersistedSink> = test_persisted_sink.clone();
         #[cfg(not(test))]
-        let writer_sink = metrics_sink;
+        let writer_sink = persisted_sink;
         let evidence_writer = Arc::new(EvidenceWriter::with_config_and_sink(
             Arc::clone(&database),
             config.evidence_writer.clone(),
@@ -350,12 +363,6 @@ impl AppState {
             .await,
         );
 
-        let runtime_backend = RuntimeStateBackendBundle::from_config(
-            &config,
-            force_memory_runtime_state,
-            Arc::clone(&database),
-        )
-        .await?;
         let catalog =
             Arc::new(CatalogService::new(Arc::clone(&database), force_memory_cache).await);
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
@@ -519,8 +526,46 @@ impl AppState {
             return;
         }
         self.artifact_reconciler.start();
+        self.spawn_api_key_governance_reconciliation_worker();
         self.spawn_metrics_reconciliation_worker();
         self.spawn_manager_session_cleanup_worker();
+    }
+
+    fn spawn_api_key_governance_reconciliation_worker(self: &Arc<Self>) {
+        let app_state = Arc::clone(self);
+        let interval_seconds = app_state
+            .metrics
+            .config()
+            .reconciliation_worker_interval_seconds
+            .max(1);
+        let cancellation = self.persistence_workers.cancellation();
+        let handle = self.infra.spawn_background_task(async move {
+            let mut interval =
+                tokio::time::interval(std::time::Duration::from_secs(interval_seconds));
+            loop {
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => break,
+                    _ = interval.tick() => {}
+                }
+                match app_state
+                    .api_key_governance
+                    .reconcile_current_rollups()
+                    .await
+                {
+                    Ok(reconciled) if reconciled > 0 => crate::debug_event!(
+                        "api_key_governance.rollup_reconciliation_completed",
+                        reconciled_api_keys = reconciled,
+                    ),
+                    Ok(_) => {}
+                    Err(error) => crate::warn_event!(
+                        "api_key_governance.rollup_reconciliation_failed",
+                        error = error,
+                    ),
+                }
+            }
+        });
+        self.persistence_workers.push(handle);
     }
 
     fn spawn_metrics_reconciliation_worker(self: &Arc<Self>) {
@@ -679,7 +724,7 @@ mod tests {
     use crate::service::metrics::MetricsService;
     use crate::service::request_evidence::{
         EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink,
-        TestRequestRecordPersistedSinkHub,
+        RequestRecordPersistedSinkFanout, TestRequestRecordPersistedSinkHub,
     };
     use crate::service::runtime::{ProviderKeySelector, RuntimeStateBackendBundle};
     use crate::service::secret_encryption::SecretEncryptionService;
@@ -738,12 +783,23 @@ mod tests {
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
             &config.secret_encryption,
         ));
+        let runtime_backend =
+            RuntimeStateBackendBundle::from_config(&CONFIG, true, Arc::clone(&database))
+                .await
+                .expect("test runtime backend should initialize");
         let metrics = Arc::new(MetricsService::new(
             Arc::clone(&database),
             CONFIG.metrics.clone(),
         ));
+        let governance_sink: Arc<dyn RequestRecordPersistedSink> =
+            runtime_backend.api_key_governance.clone();
         let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
-        let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(metrics_sink));
+        let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
+            Arc::new(RequestRecordPersistedSinkFanout::new(vec![
+                governance_sink,
+                metrics_sink,
+            ]));
+        let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(persisted_sink));
         let writer_sink: Arc<dyn RequestRecordPersistedSink> = test_persisted_sink.clone();
         let evidence_writer = Arc::new(EvidenceWriter::with_config_and_sink(
             Arc::clone(&database),
@@ -762,10 +818,6 @@ mod tests {
             )
             .await,
         );
-        let runtime_backend =
-            RuntimeStateBackendBundle::from_config(&CONFIG, true, Arc::clone(&database))
-                .await
-                .expect("test runtime backend should initialize");
         let admin = Arc::new(
             AdminServices::new(Arc::clone(&catalog), Arc::clone(&secret_encryption)).await,
         );
@@ -834,7 +886,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&app_state.catalog), 3);
         assert_eq!(Arc::strong_count(&app_state.admin), 1);
         assert_eq!(Arc::strong_count(&app_state.provider_key_selector), 1);
-        assert_eq!(Arc::strong_count(&app_state.api_key_governance), 1);
+        assert_eq!(Arc::strong_count(&app_state.api_key_governance), 2);
         assert_eq!(Arc::strong_count(&app_state.runtime_backend_status), 1);
         assert_eq!(Arc::strong_count(&app_state.runtime_backend_health), 1);
         assert!(Arc::ptr_eq(
@@ -1010,7 +1062,7 @@ mod tests {
         )
         .await;
         app_state.start_background_workers();
-        let expected_workers = 1 + usize::from(app_state.metrics.config().enabled);
+        let expected_workers = 2 + usize::from(app_state.metrics.config().enabled);
         assert_eq!(
             app_state.persistence_workers.handle_count(),
             expected_workers

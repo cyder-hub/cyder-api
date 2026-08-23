@@ -57,6 +57,7 @@
             :error="detailError"
             :record="record"
             @retry="$emit('retry-detail')"
+            @open-diagnostics="changeTab('timeline')"
           />
         </TabsContent>
         <TabsContent value="timeline" class="overflow-y-auto" tabindex="0">

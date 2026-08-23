@@ -18,7 +18,7 @@ const deferred = () => {
 };
 
 const timeline = (requestId, events = []) => ({
-  diagnostics_schema_version: 2,
+  diagnostics_schema_version: 3,
   request_id: requestId,
   event_count: events.length,
   has_truncation: false,
@@ -157,13 +157,14 @@ test("typed service and Reka Tabs stay conditionally lazy, value-free, keyboard-
     "PATCH_CONFLICT",
     "TRANSFORM_SEGMENT_SUMMARIZED",
     "TRANSFORM_ISSUE_GROUPED",
+    "USAGE_OBSERVATION_DEGRADED",
     "COLLECTION_TRUNCATED",
   ]) {
     assert.match(types, new RegExp(`"${kind}"`));
   }
   assert.match(types, /target: string/);
-  assert.match(types, /diagnostics_schema_version: 2/);
-  assert.match(types, /event_schema_version: 2/);
+  assert.match(types, /diagnostics_schema_version: 3/);
+  assert.match(types, /event_schema_version: 3/);
   assert.match(types, /transform_context: TransformContext/);
   assert.match(types, /limit: 128/);
   assert.doesNotMatch(

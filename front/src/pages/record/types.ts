@@ -30,8 +30,8 @@ export interface RecordFilters {
   received_at_to: string;
   total_duration_ms_min: string;
   total_duration_ms_max: string;
-  total_tokens_min: string;
-  total_tokens_max: string;
+  known_token_lower_bound_min: string;
+  known_token_lower_bound_max: string;
 }
 
 export interface FilterOption {

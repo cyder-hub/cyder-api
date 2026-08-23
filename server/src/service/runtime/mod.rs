@@ -5,8 +5,8 @@ pub mod provider_key_selection;
 #[cfg(test)]
 pub(crate) use api_key_governance::FixedApiKeyGovernanceClock;
 pub use api_key_governance::{
-    ApiKeyCompletionDelta, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceService,
-    ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
+    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceService, ApiKeyGovernanceSnapshot,
+    ApiKeyRequestLease,
 };
 pub use backend::{
     RuntimeStateBackendBundle, RuntimeStateBackendError, RuntimeStateBackendHealth,

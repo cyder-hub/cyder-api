@@ -14,8 +14,6 @@ use crate::service::transform::{
     TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformSemanticUnit,
 };
 use crate::utils::sse::SseEvent;
-use crate::utils::usage::UsageInfo;
-use crate::utils::usage::UsageNormalization;
 
 const STREAM_DIAGNOSTIC_WINDOW: usize = 32;
 pub(in crate::service::transform) const MAX_STREAM_TOOL_ARGUMENT_BYTES: usize = 1024 * 1024;
@@ -75,7 +73,6 @@ impl AnthropicActiveBlockState {
 pub struct GeminiSessionState {
     pub(in crate::service::transform) tool_call_id_map: HashMap<String, String>,
     pub(in crate::service::transform) target_tool_calls: HashMap<u32, StreamToolCallState>,
-    pub(in crate::service::transform) source_usage: Option<UnifiedUsage>,
     pub(in crate::service::transform) usage_observation_degraded: bool,
     pub(in crate::service::transform) source_response_id: Option<String>,
     pub(in crate::service::transform) source_candidate_indices: HashSet<u32>,
@@ -141,9 +138,8 @@ pub struct SessionContext {
     current_content_part_index: Option<u32>,
     current_reasoning_block_index: Option<u32>,
     current_reasoning_part_index: Option<u32>,
-    usage_cache: Option<UsageInfo>,
-    usage_normalization_cache: Option<UsageNormalization>,
     unified_usage_cache: Option<UnifiedUsage>,
+    usage_projection_blocked: bool,
     finish_reason_cache: Option<String>,
     last_error: Option<Value>,
     diagnostics: TransformDiagnosticCollector,
@@ -232,22 +228,20 @@ impl SessionContext {
             })
     }
 
-    pub(in crate::service::transform) fn usage_cache(&self) -> Option<&UsageInfo> {
-        self.usage_cache.as_ref()
-    }
-
-    pub(in crate::service::transform) fn usage_cache_clone(&self) -> Option<UsageInfo> {
-        self.usage_cache.clone()
-    }
-
-    pub(in crate::service::transform) fn usage_normalization_cache_clone(
-        &self,
-    ) -> Option<UsageNormalization> {
-        self.usage_normalization_cache.clone()
-    }
-
     pub(in crate::service::transform) fn unified_usage_cache_clone(&self) -> Option<UnifiedUsage> {
         self.unified_usage_cache.clone()
+    }
+
+    pub(in crate::service::transform) fn prepare_usage_projection_frame(
+        &mut self,
+        snapshot_regression_observed: bool,
+    ) {
+        self.unified_usage_cache = None;
+        self.usage_projection_blocked |= snapshot_regression_observed;
+    }
+
+    pub(in crate::service::transform) const fn usage_projection_blocked(&self) -> bool {
+        self.usage_projection_blocked
     }
 
     pub(in crate::service::transform) fn gemini_usage_observation_degraded(&self) -> bool {
@@ -380,14 +374,17 @@ impl SessionContext {
         self.diagnostics.snapshot().facts.last().cloned()
     }
 
+    #[cfg(test)]
     pub(in crate::service::transform) fn original_events(&self) -> &VecDeque<SseEvent> {
         &self.original_events
     }
 
+    #[cfg(test)]
     pub(in crate::service::transform) fn original_events_is_empty(&self) -> bool {
         self.original_events.is_empty()
     }
 
+    #[cfg(test)]
     pub(in crate::service::transform) fn original_events_len(&self) -> usize {
         self.original_events.len()
     }
@@ -475,6 +472,10 @@ impl SessionContext {
         mut usage: UnifiedUsage,
         strategy: UsageMergeStrategy,
     ) {
+        if self.usage_projection_blocked {
+            self.unified_usage_cache = None;
+            return;
+        }
         if strategy == UsageMergeStrategy::AnthropicFields
             && let Some(previous) = self.unified_usage_cache.as_ref()
         {
@@ -487,20 +488,7 @@ impl SessionContext {
             if usage.cache_write_tokens.is_none() {
                 usage.cache_write_tokens = previous.cache_write_tokens;
             }
-            usage.total_tokens = usage
-                .input_tokens
-                .checked_add(usage.output_tokens)
-                .expect("source-validated Anthropic stream usage must remain in range");
-        }
-        match UsageInfo::try_from(&usage) {
-            Ok(usage_info) => {
-                self.usage_normalization_cache = Some(UsageNormalization::from(&usage));
-                self.usage_cache = Some(usage_info);
-                self.unified_usage_cache = Some(usage);
-            }
-            Err(_) => {
-                self.usage_normalization_cache = None;
-                self.usage_cache = None;
+            let Some(total_tokens) = usage.input_tokens.checked_add(usage.output_tokens) else {
                 self.unified_usage_cache = None;
                 self.record_diagnostic(TransformDiagnosticFact {
                     sequence: 0,
@@ -511,8 +499,11 @@ impl SessionContext {
                     reason_code: TransformReasonCode::UsageOverflow,
                     safe_summary: None,
                 });
-            }
+                return;
+            };
+            usage.total_tokens = total_tokens;
         }
+        self.unified_usage_cache = Some(usage);
     }
 
     pub(in crate::service::transform) fn remember_tool_call_id(&mut self, id: String) {
@@ -762,32 +753,18 @@ impl<'a> StreamTransformContext<'a> {
         self.session.set_stream_model(model);
     }
 
-    pub(in crate::service::transform) fn usage_cache(&self) -> Option<&UsageInfo> {
-        self.session.usage_cache()
-    }
-
-    pub(in crate::service::transform) fn usage_cache_clone(&self) -> Option<UsageInfo> {
-        self.session.usage_cache_clone()
+    pub(in crate::service::transform) fn unified_usage_cache_clone(&self) -> Option<UnifiedUsage> {
+        self.session.unified_usage_cache_clone()
     }
 
     pub(in crate::service::transform) fn set_usage(&mut self, usage: UnifiedUsage) {
         self.session.merge_usage(usage, self.usage_merge_strategy());
     }
 
-    pub(in crate::service::transform) fn gemini_source_usage(&self) -> Option<&UnifiedUsage> {
-        self.session.gemini.source_usage.as_ref()
-    }
-
-    pub(in crate::service::transform) fn set_gemini_source_usage(&mut self, usage: UnifiedUsage) {
-        self.session.gemini.source_usage = Some(usage);
-    }
-
     pub(in crate::service::transform) fn invalidate_gemini_usage_observation(&mut self) {
         self.session.gemini.usage_observation_degraded = true;
-        self.session.gemini.source_usage = None;
         self.session.unified_usage_cache = None;
-        self.session.usage_cache = None;
-        self.session.usage_normalization_cache = None;
+        self.session.usage_projection_blocked = true;
     }
 
     pub(in crate::service::transform) fn invalidate_gemini_stream_observation(

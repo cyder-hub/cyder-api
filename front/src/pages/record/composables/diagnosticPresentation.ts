@@ -37,6 +37,7 @@ export const diagnosticKindIsProblem = (kind: DiagnosticEventKind) => {
     case "PROVIDER_KEY_SELECTION_FAILED":
     case "PATCH_CONFLICT":
     case "TRANSFORM_ISSUE_GROUPED":
+    case "USAGE_OBSERVATION_DEGRADED":
     case "COLLECTION_TRUNCATED":
       return true;
     case "SOURCE_SELECTED":
@@ -213,6 +214,13 @@ export const diagnosticFields = (
         field("occurrenceCount", event.detail.occurrence_count),
         field("firstInternalSequence", event.detail.first_internal_sequence),
         enumField("failureOrigin", event.detail.failure_origin),
+      ];
+    case "USAGE_OBSERVATION_DEGRADED":
+      return [
+        enumField("reason", event.detail.reason),
+        field("affectedFields", event.detail.affected_fields.join(", "), {
+          mono: true,
+        }),
       ];
     case "COLLECTION_TRUNCATED":
       return [

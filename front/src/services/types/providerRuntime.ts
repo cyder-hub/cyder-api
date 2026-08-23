@@ -1,4 +1,5 @@
 import type { RuntimeStateBackendStatus } from "./shared";
+import type { UsageAggregate } from "./usage";
 
 export type ProviderRuntimeWindow = "15m" | "1h" | "6h" | "24h";
 
@@ -45,6 +46,7 @@ export interface ProviderRuntimeItem {
   request_count: number;
   success_count: number;
   error_count: number;
+  usage: UsageAggregate;
   success_rate: number | null;
   avg_time_to_first_response_body_ms: number | null;
   time_to_first_response_body_sample_count: number;

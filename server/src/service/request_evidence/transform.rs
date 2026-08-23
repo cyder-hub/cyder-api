@@ -4,16 +4,16 @@ use crate::service::transform::{
 };
 
 use super::{
-    DiagnosticDetailV2, DiagnosticValidationError, TransformIssueDetailV2,
-    TransformSegmentSummaryDetailV2, TransformSegmentV2,
+    DiagnosticDetailV3, DiagnosticValidationError, TransformIssueDetailV3,
+    TransformSegmentSummaryDetailV3, TransformSegmentV3,
 };
 
 pub(crate) fn project_transform_segment(
-    segment: TransformSegmentV2,
+    segment: TransformSegmentV3,
     protocols_share_wire_format: bool,
     summary: &TransformOutcomeSummary,
     failure: Option<&TransformFailure>,
-) -> Result<Vec<DiagnosticDetailV2>, DiagnosticValidationError> {
+) -> Result<Vec<DiagnosticDetailV3>, DiagnosticValidationError> {
     if summary.total_fact_count == 0 {
         return if failure.is_none() {
             Ok(Vec::new())
@@ -72,8 +72,8 @@ pub(crate) fn project_transform_segment(
                 group.key.reason_code,
             ) == key
         });
-        details.push(DiagnosticDetailV2::TransformIssueGrouped(
-            TransformIssueDetailV2 {
+        details.push(DiagnosticDetailV3::TransformIssueGrouped(
+            TransformIssueDetailV3 {
                 segment,
                 phase: group.key.phase,
                 semantic_unit: group.key.semantic_unit,
@@ -105,8 +105,8 @@ pub(crate) fn project_transform_segment(
             "does not fit the persisted count",
         )
     })?;
-    details.push(DiagnosticDetailV2::TransformSegmentSummarized(
-        TransformSegmentSummaryDetailV2 {
+    details.push(DiagnosticDetailV3::TransformSegmentSummarized(
+        TransformSegmentSummaryDetailV3 {
             segment,
             total_fact_count: summary.total_fact_count,
             internal_retained_count: retained_count,
@@ -168,7 +168,7 @@ mod tests {
     use crate::{
         schema::enum_def::ExecutionStage,
         service::{
-            request_evidence::{DiagnosticCollectorV2, RequestRecordId},
+            request_evidence::{DiagnosticCollectorV3, RequestRecordId},
             transform::{
                 TransformDiagnosticCollector, TransformDiagnosticFact, TransformPhase,
                 TransformReasonCode, TransformSemanticUnit,
@@ -204,15 +204,15 @@ mod tests {
     fn same_wire_normal_is_sparse_and_cross_wire_emits_only_summary() {
         let summary = summary(TransformOutcomeKind::Lossless, TransformAction::Send, 3);
         assert!(
-            project_transform_segment(TransformSegmentV2::Request, true, &summary, None)
+            project_transform_segment(TransformSegmentV3::Request, true, &summary, None)
                 .unwrap()
                 .is_empty()
         );
 
         let details =
-            project_transform_segment(TransformSegmentV2::Request, false, &summary, None).unwrap();
+            project_transform_segment(TransformSegmentV3::Request, false, &summary, None).unwrap();
         assert_eq!(details.len(), 1);
-        let DiagnosticDetailV2::TransformSegmentSummarized(detail) = &details[0] else {
+        let DiagnosticDetailV3::TransformSegmentSummarized(detail) = &details[0] else {
             panic!("cross-wire normal segment must end in a Summary")
         };
         assert_eq!(detail.lossless_count, 3);
@@ -227,19 +227,19 @@ mod tests {
             40,
         );
         let details =
-            project_transform_segment(TransformSegmentV2::Request, true, &summary, None).unwrap();
+            project_transform_segment(TransformSegmentV3::Request, true, &summary, None).unwrap();
         assert_eq!(details.len(), 2);
-        let DiagnosticDetailV2::TransformIssueGrouped(issue) = &details[0] else {
+        let DiagnosticDetailV3::TransformIssueGrouped(issue) = &details[0] else {
             panic!("Issue must precede Summary")
         };
         assert_eq!(issue.occurrence_count, 40);
-        let mut collector = DiagnosticCollectorV2::new(RequestRecordId::parse(REQUEST_ID).unwrap());
+        let mut collector = DiagnosticCollectorV3::new(RequestRecordId::parse(REQUEST_ID).unwrap());
         assert!(
             collector
                 .record_transform_segment(
                     ExecutionStage::Transform,
                     4,
-                    TransformSegmentV2::Request,
+                    TransformSegmentV3::Request,
                     details.clone(),
                 )
                 .unwrap()
@@ -249,7 +249,7 @@ mod tests {
                 .record_transform_segment(
                     ExecutionStage::Transform,
                     5,
-                    TransformSegmentV2::Request,
+                    TransformSegmentV3::Request,
                     details,
                 )
                 .unwrap()
@@ -265,9 +265,9 @@ mod tests {
             1,
         );
         let details =
-            project_transform_segment(TransformSegmentV2::Request, true, &summary, None).unwrap();
+            project_transform_segment(TransformSegmentV3::Request, true, &summary, None).unwrap();
         assert_eq!(details.len(), 2);
-        let DiagnosticDetailV2::TransformSegmentSummarized(summary) = &details[1] else {
+        let DiagnosticDetailV3::TransformSegmentSummarized(summary) = &details[1] else {
             panic!("degraded segment must end in Summary")
         };
         assert_eq!(summary.observation_degraded_count, 1);
@@ -292,9 +292,9 @@ mod tests {
             summary: summary.clone(),
         };
         let details =
-            project_transform_segment(TransformSegmentV2::Request, true, &summary, Some(&failure))
+            project_transform_segment(TransformSegmentV3::Request, true, &summary, Some(&failure))
                 .unwrap();
-        let DiagnosticDetailV2::TransformIssueGrouped(issue) = &details[0] else {
+        let DiagnosticDetailV3::TransformIssueGrouped(issue) = &details[0] else {
             panic!("failure must enrich an Issue")
         };
         assert_eq!(
@@ -318,7 +318,7 @@ mod tests {
             summary: summary.clone(),
         };
         assert!(
-            project_transform_segment(TransformSegmentV2::Request, true, &summary, Some(&failure),)
+            project_transform_segment(TransformSegmentV3::Request, true, &summary, Some(&failure),)
                 .is_err()
         );
     }

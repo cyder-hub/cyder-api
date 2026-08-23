@@ -211,6 +211,52 @@ paths:
           $ref: "#/components/responses/ManagerError"
         "503":
           $ref: "#/components/responses/ManagerError"
+  /ai/manager/api/api_key/runtime/list:
+    get:
+      operationId: listApiKeyRuntimeSnapshots
+      description: Returns current governance counters reconciled from durable daily and monthly UsageFact rollups. Token totals are explicit known lower bounds; gap counts identify requests without a final canonical token meter.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200":
+          description: Runtime governance snapshots for API keys with active or durable current-period state.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyRuntimeListEnvelope"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "500":
+          $ref: "#/components/responses/ManagerError"
+        "503":
+          $ref: "#/components/responses/ManagerError"
+  /ai/manager/api/api_key/{id}/runtime:
+    parameters:
+      - $ref: "#/components/parameters/ApiKeyId"
+    get:
+      operationId: getApiKeyRuntimeSnapshot
+      description: Returns the API key's current governance counters reconciled from durable daily and monthly UsageFact rollups.
+      x-cyder-error-codes: [1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200":
+          description: Current runtime governance snapshot.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiKeyRuntimeEnvelope"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "404":
+          $ref: "#/components/responses/ManagerError"
+        "500":
+          $ref: "#/components/responses/ManagerError"
+        "503":
+          $ref: "#/components/responses/ManagerError"
 components:
   securitySchemes:
     managerAccessToken:
@@ -387,6 +433,53 @@ components:
         can_reveal:
           type: boolean
           description: Whether this plaintext remains available through a later Reveal action.
+    ApiKeyRuntimeSnapshot:
+      type: object
+      additionalProperties: false
+      required: [api_key_id, current_concurrency, current_minute_bucket, current_minute_request_count, day_bucket, daily_request_count, daily_known_token_lower_bound, daily_token_usage_gap_count, month_bucket, monthly_known_token_lower_bound, monthly_token_usage_gap_count]
+      properties:
+        api_key_id:
+          type: integer
+          format: int64
+        current_concurrency:
+          type: integer
+          format: int32
+          minimum: 0
+        current_minute_bucket:
+          type: [integer, "null"]
+          format: int64
+        current_minute_request_count:
+          type: integer
+          format: int32
+          minimum: 0
+        day_bucket:
+          type: [integer, "null"]
+          format: int64
+        daily_request_count:
+          type: integer
+          format: int64
+          minimum: 0
+        daily_known_token_lower_bound:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Sum of canonical token meters known at request completion. This is a lower bound when the period has token usage gaps.
+        daily_token_usage_gap_count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Count of requests whose canonical token meter was unavailable or non-final.
+        month_bucket:
+          type: [integer, "null"]
+          format: int64
+        monthly_known_token_lower_bound:
+          type: integer
+          format: int64
+          minimum: 0
+        monthly_token_usage_gap_count:
+          type: integer
+          format: int64
+          minimum: 0
     ApiKeyListEnvelope:
       type: object
       required: [code, data]
@@ -431,6 +524,26 @@ components:
               $ref: "#/components/schemas/ApiKeyDetail"
             reveal:
               $ref: "#/components/schemas/ApiKeyReveal"
+    ApiKeyRuntimeEnvelope:
+      type: object
+      required: [code, data]
+      properties:
+        code:
+          type: integer
+          const: 0
+        data:
+          $ref: "#/components/schemas/ApiKeyRuntimeSnapshot"
+    ApiKeyRuntimeListEnvelope:
+      type: object
+      required: [code, data]
+      properties:
+        code:
+          type: integer
+          const: 0
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApiKeyRuntimeSnapshot"
     EmptyEnvelope:
       type: object
       required: [code, data]

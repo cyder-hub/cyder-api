@@ -2,6 +2,7 @@
 import { useI18n } from "vue-i18n";
 import {
   Copy,
+  BadgeDollarSign,
   Eye,
   Loader2,
   Pencil,
@@ -32,6 +33,7 @@ defineEmits<{
   (event: "delete", id: number): void;
   (event: "copySecret", secret: string): void;
   (event: "closeSecret"): void;
+  (event: "cost", id: number): void;
   (event: "update:open", value: boolean): void;
 }>();
 
@@ -60,7 +62,11 @@ const { t } = useI18n();
               </p>
             </div>
 
-        <div v-if="detail" class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+        <div v-if="detail" class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:justify-end">
+          <Button variant="outline" class="w-full sm:w-auto" @click="$emit('cost', detail.id)">
+            <BadgeDollarSign class="mr-1.5 h-4 w-4" />
+            {{ t("apiKeyPage.actions.viewCosts") }}
+          </Button>
           <Button
             v-if="detail.can_reveal"
             variant="outline"

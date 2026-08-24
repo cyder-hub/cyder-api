@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight } from "lucide-vue-next";
+import { BadgeDollarSign, ChevronRight } from "lucide-vue-next";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -15,7 +15,10 @@ import { formatTimestamp } from "@/utils/datetime";
 import RateCardStatusBadges from "./RateCardStatusBadges.vue";
 
 defineProps<{ cards: RateCardSummary[] }>();
-const emit = defineEmits<{ open: [id: number] }>();
+const emit = defineEmits<{
+  open: [id: number];
+  cost: [card: RateCardSummary];
+}>();
 
 function versionLabel(version: RateCardVersionSummary | null): string {
   if (!version) return "—";
@@ -36,7 +39,7 @@ function versionLabel(version: RateCardVersionSummary | null): string {
           <TableHead>{{ $t("rateCardPage.table.current") }}</TableHead>
           <TableHead>{{ $t("rateCardPage.table.next") }}</TableHead>
           <TableHead class="text-right">{{ $t("rateCardPage.table.bindings") }}</TableHead>
-          <TableHead class="w-12"><span class="sr-only">{{ $t("common.actions") }}</span></TableHead>
+          <TableHead class="w-24"><span class="sr-only">{{ $t("common.actions") }}</span></TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -58,14 +61,24 @@ function versionLabel(version: RateCardVersionSummary | null): string {
           </TableCell>
           <TableCell class="text-right tabular-nums">{{ card.binding_count }}</TableCell>
           <TableCell>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              :aria-label="$t('rateCardPage.actions.open', { name: card.name })"
-              @click="emit('open', card.id)"
-            >
-              <ChevronRight class="h-4 w-4" />
-            </Button>
+            <div class="flex justify-end gap-1">
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                :aria-label="$t('rateCardPage.actions.viewCosts', { name: card.name })"
+                @click="emit('cost', card)"
+              >
+                <BadgeDollarSign class="h-4 w-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                :aria-label="$t('rateCardPage.actions.open', { name: card.name })"
+                @click="emit('open', card.id)"
+              >
+                <ChevronRight class="h-4 w-4" />
+              </Button>
+            </div>
           </TableCell>
         </TableRow>
       </TableBody>

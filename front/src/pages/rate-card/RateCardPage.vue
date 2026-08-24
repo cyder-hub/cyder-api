@@ -31,6 +31,8 @@ import {
   parseRateCardRouteQuery,
   type RateCardRouteQuery,
 } from "./composables/rateCardListState";
+import { buildRateCardCostLocation } from "@/pages/cost/composables/costContextLinks";
+import type { RateCardSummary } from "@/services/types";
 
 const route = useRoute();
 const router = useRouter();
@@ -151,6 +153,12 @@ function openCard(id: number): void {
     params: { id },
     query: { returnTo: route.fullPath },
   });
+}
+
+function openCardCosts(card: RateCardSummary): void {
+  void router.push(
+    buildRateCardCostLocation(card.model_kind, card.currency_code),
+  );
 }
 
 watch(
@@ -323,8 +331,8 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <RateCardCards class="md:hidden" :cards="store.items" @open="openCard" />
-    <RateCardTable class="hidden md:block" :cards="store.items" @open="openCard" />
+    <RateCardCards class="md:hidden" :cards="store.items" @open="openCard" @cost="openCardCosts" />
+    <RateCardTable class="hidden md:block" :cards="store.items" @open="openCard" @cost="openCardCosts" />
 
     <footer class="flex flex-col gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
       <p class="text-sm text-gray-500">

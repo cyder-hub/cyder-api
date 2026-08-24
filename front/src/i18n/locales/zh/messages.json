@@ -5,6 +5,7 @@
     "addProvider": "添加新渠道",
     "viewModels": "打开模型库",
     "viewRuntime": "查看 Runtime",
+    "viewCosts": "查看成本",
     "loading": "正在加载渠道...",
     "error": "加载渠道错误: {error}",
     "noData": "未找到渠道。点击\"添加新渠道\"开始。",
@@ -231,6 +232,7 @@
     "record": "记录",
     "provider": "渠道",
     "providerRuntime": "渠道 Runtime",
+    "cost": "成本分析",
     "apiKey": "API密钥",
     "rateCard": "Rate Cards",
     "promotion": "Promotion",
@@ -241,6 +243,310 @@
       "traffic": "流量",
       "resources": "资源",
       "governance": "治理"
+    }
+  },
+  "costPage": {
+    "title": "成本分析",
+    "description": "查看网关请求的投影成本、用量、覆盖情况与证据。",
+    "common": {
+      "requests": "个请求"
+    },
+    "filter": {
+      "title": "分析范围",
+      "description": "URL 会保留半开时间范围和每个单值筛选条件。",
+      "all": "全部",
+      "start": "开始时间",
+      "end": "结束时间",
+      "timezone": "IANA 时区",
+      "serverTimezone": "使用服务端时区",
+      "currency": "币种",
+      "currencyPartition": "全部币种（仅覆盖率）",
+      "apiKey": "API Key",
+      "provider": "Provider",
+      "model": "模型",
+      "source": "Source",
+      "snapshotUnavailable": "历史快照",
+      "advanced": "协议与证据筛选",
+      "downstreamProtocol": "下游协议",
+      "upstreamProtocol": "上游协议",
+      "modelKind": "模型类型",
+      "requestStatus": "请求状态",
+      "usageCompleteness": "用量完整度",
+      "usageFinality": "用量终态",
+      "ratingStatus": "计价状态",
+      "interval": "趋势粒度",
+      "topN": "Top N",
+      "preset24Hours": "24 小时",
+      "preset7Days": "7 天",
+      "preset30Days": "30 天",
+      "preset90Days": "90 天",
+      "apply": "应用筛选",
+      "reset": "重置",
+      "invalidRange": "请选择有效且非空的时间范围。",
+      "invalidTimezone": "请输入有效的 IANA 时区，或留空使用服务端回退。"
+    },
+    "interval": {
+      "auto": "自动",
+      "minute": "分钟",
+      "hour": "小时",
+      "day": "天",
+      "month": "月"
+    },
+    "requestStatus": {
+      "success": "成功",
+      "error": "错误",
+      "cancelled": "已取消"
+    },
+    "usageCompleteness": {
+      "complete": "完整",
+      "partial": "部分"
+    },
+    "usageFinality": {
+      "final": "终态",
+      "nonFinal": "非终态"
+    },
+    "ratingStatus": {
+      "rated": "已计价",
+      "partiallyRated": "部分计价",
+      "unrated": "未计价",
+      "ratingFailed": "计价失败",
+      "notBillable": "不计费"
+    },
+    "contextState": {
+      "resolved": "已解析",
+      "missingBinding": "缺少绑定",
+      "missingEffectiveVersion": "缺少生效版本",
+      "resolutionFailed": "解析失败"
+    },
+    "usageEvidence": {
+      "providerReported": "Provider 报告",
+      "derivedExact": "精确派生",
+      "unavailable": "不可用"
+    },
+    "usageBillability": {
+      "billable": "可计费",
+      "notBillable": "不可计费"
+    },
+    "reportedProfile": {
+      "none": "未配置",
+      "openRouterUsd": "OpenRouter Usage 成本（USD）"
+    },
+    "reportedState": {
+      "absent": "缺失",
+      "reported": "已报告",
+      "invalid": "无效"
+    },
+    "comparisonState": {
+      "notConfigured": "未配置",
+      "notComparable": "不可比较",
+      "comparable": "可比较"
+    },
+    "comparisonReason": {
+      "producerNotConfigured": "未配置上游成本 producer",
+      "reportedCostMissing": "缺少上游报告成本",
+      "reportedCostInvalid": "上游报告成本无效",
+      "localCostNotRated": "本地成本未完全计价",
+      "localCurrencyUnavailable": "本地币种不可用",
+      "currencyMismatch": "币种不匹配",
+      "comparable": "可比较"
+    },
+    "projection": {
+      "title": "投影新鲜度",
+      "description": "分析数据来自终态请求证据派生的 revision-aware 投影。",
+      "healthy": "健康",
+      "degraded": "降级",
+      "rebuilding": "重建中",
+      "rebuildFailed": "重建失败",
+      "unavailable": "不可用",
+      "epoch": "Epoch {epoch}",
+      "rebuildingDescription": "投影正在重建；新 epoch 就绪前不会展示陈旧分析。",
+      "rebuildFailedDescription": "最近一次重建失败。再次重建前请检查恢复状态。",
+      "analysisHiddenRebuilding": "新投影 epoch 重建期间，分析数据已隐藏。",
+      "analysisHiddenFailed": "投影重建失败，分析数据已隐藏。",
+      "lag": "新鲜度延迟",
+      "lagMilliseconds": "{value} 毫秒",
+      "lagSeconds": "{value} 秒",
+      "lagMinutes": "{value} 分钟",
+      "sourceWatermark": "事实水位",
+      "projectedWatermark": "投影水位",
+      "lastSuccess": "最近成功",
+      "pendingRepaired": "待处理 / 已修复",
+      "failed": "失败"
+    },
+    "recovery": {
+      "open": "恢复",
+      "title": "投影恢复",
+      "description": "先预览有界 reconciliation，再修复记录；也可将完整投影重建到新 epoch。",
+      "reconciliationTitle": "有界 Reconciliation",
+      "reconciliationDescription": "预览会在当前时间范围内无写入地分类最多 500 个候选。",
+      "preview": "刷新预览",
+      "run": "执行修复",
+      "rebuildTitle": "完整重建",
+      "rebuildDescription": "重建会创建新投影 epoch，并在验证成功前隐藏陈旧分析。",
+      "rebuild": "开始完整重建",
+      "counts": {
+        "scanned": "已扫描",
+        "pending": "待处理",
+        "missing": "缺失投影",
+        "stale": "旧 revision",
+        "conflict": "指纹冲突",
+        "corrupt": "损坏子项",
+        "invalid": "无效引用",
+        "failed": "失败",
+        "repaired": "已修复"
+      }
+    },
+    "export": {
+      "action": "导出 CSV",
+      "title": "导出请求成本证据",
+      "description": "服务端会精确预检范围，并把确认操作绑定到当前筛选条件。",
+      "previewing": "正在检查导出范围…",
+      "rows": "精确行数",
+      "timezone": "有效时区",
+      "range": "半开时间范围",
+      "sensitiveWarning": "CSV 包含请求运维元数据、API Key 前缀与末四位、上下文快照和请求级成本证据。请谨慎存储和分享。",
+      "confirm": "确认并下载",
+      "browserSaveFailed": "浏览器无法保存已生成的 CSV，请重试下载。"
+    },
+    "analysis": {
+      "loading": "正在加载成本分析…",
+      "empty": "当前范围内没有请求",
+      "emptyDescription": "请调整时间范围或筛选条件以查看其他投影范围。"
+    },
+    "coverage": {
+      "title": "请求与计价覆盖率",
+      "total": "请求总数",
+      "billable": "已调度可计费",
+      "nonBillable": "不计费",
+      "notDispatched": "未调度",
+      "assignedCurrency": "已分配币种",
+      "unassignedCurrency": "币种未知",
+      "ratingEvidenceMissing": "缺失计价证据"
+    },
+    "currency": {
+      "title": "币种分区",
+      "onlyUnknown": "此范围内全部请求的本地币种均未知，因此不会展示成本总额、平均值、趋势或排名。",
+      "requestsRated": "{requests} 个请求 · {rated} 个已计价"
+    },
+    "money": {
+      "title": "{currency} 成本摘要",
+      "complete": "完整成本",
+      "known": "已知成本",
+      "lowerBound": "已知下限",
+      "averageRated": "已计价请求平均成本",
+      "knownPerBillable": "已知成本 / 可计费请求",
+      "completeRatedContribution": "完整计价贡献",
+      "partialKnownContribution": "部分计价已知贡献",
+      "failedKnownContribution": "计价失败已知贡献"
+    },
+    "usage": {
+      "title": "用量证据",
+      "billability": "计费属性",
+      "coverage": "{known} 个已知 / {applicable} 个适用",
+      "tokenUncachedInput": "未缓存输入 Token",
+      "tokenCacheWrite": "缓存写入 Token",
+      "tokenCacheRead": "缓存读取 Token",
+      "tokenOutput": "输出 Token",
+      "requestCount": "请求计数",
+      "imageInputCount": "输入图片数",
+      "imageOutputCount": "输出图片数",
+      "reasoningOutputTokens": "推理输出 Token",
+      "imageInputTokens": "图片输入 Token",
+      "imageOutputTokens": "图片输出 Token"
+    },
+    "charts": {
+      "title": "趋势",
+      "requestTrend": "请求趋势",
+      "usageTrend": "用量趋势",
+      "usageMetric": "用量指标",
+      "costTrend": "成本趋势",
+      "requests": "请求数",
+      "timezone": "有效时区",
+      "utcBoundary": "UTC 边界",
+      "partialBucket": "边界部分桶",
+      "completeBucket": "完整桶"
+    },
+    "top": {
+      "provider": "Provider 排名",
+      "model": "模型排名",
+      "apiKey": "API Key 排名",
+      "source": "Source 排名",
+      "empty": "当前范围没有排名数据。"
+    },
+    "gaps": {
+      "title": "证据缺口",
+      "empty": "当前范围没有证据缺口。"
+    },
+    "gapCode": {
+      "RATING_EVIDENCE_MISSING": "缺失计价证据",
+      "USAGE_EVIDENCE_MISSING": "缺失用量证据",
+      "MISSING_BINDING": "缺失 Rate Card 绑定",
+      "MISSING_EFFECTIVE_VERSION": "缺失有效 Rate Card 版本",
+      "MISSING_USAGE": "缺失必要用量",
+      "MISSING_PRICE": "缺失必要价格",
+      "TIER_BASIS_UNAVAILABLE": "阶梯依据不可用",
+      "OVERFLOW": "金额溢出",
+      "CONTEXT_RESOLUTION_FAILED": "计价上下文解析失败",
+      "INTERNAL_RATING_FAILURE": "内部计价失败",
+      "REPORTED_COST_MISSING": "缺失上游报告成本",
+      "REPORTED_COST_INVALID": "上游报告成本无效",
+      "REPORTED_CURRENCY_MISMATCH": "上游报告币种不匹配",
+      "PROJECTION_INTEGRITY": "投影完整性异常"
+    },
+    "reported": {
+      "title": "上游报告成本比较",
+      "configured": "已配置 producer",
+      "valid": "有效报告",
+      "missing": "报告缺失",
+      "invalid": "报告无效",
+      "comparable": "可比较",
+      "mismatch": "存在差异",
+      "local": "本地成本",
+      "upstream": "上游报告成本",
+      "difference": "差额",
+      "relative": "相对差异"
+    },
+    "requests": {
+      "title": "请求证据",
+      "loading": "正在加载请求证据…",
+      "empty": "没有请求记录匹配当前范围。",
+      "request": "请求",
+      "context": "上下文快照",
+      "status": "状态",
+      "rating": "计价",
+      "knownCost": "本地成本证据",
+      "gaps": "缺口",
+      "gapCount": "{count} 个缺口",
+      "inspect": "查看成本证据",
+      "firstPage": "第一页",
+      "nextPage": "下一页"
+    },
+    "detail": {
+      "title": "请求成本证据",
+      "identity": "请求与上下文快照",
+      "costEvent": "成本事件时间",
+      "protocol": "Wire 协议",
+      "localCost": "本地成本证据",
+      "revision": "CostFact revision",
+      "calculated": "计算金额",
+      "knownSubtotal": "已知小计",
+      "contextState": "计价上下文",
+      "rateCard": "Rate Card / 版本",
+      "promotion": "Promotion",
+      "reportedProfile": "报告 producer",
+      "reportedState": "报告状态",
+      "reportedAmount": "报告金额",
+      "comparison": "比较状态 / 原因",
+      "snapshotEvidence": "这是历史快照证据，不会用当前资源数据替换。",
+      "contextUnavailable": "历史上下文不可用",
+      "openRecord": "打开请求记录"
+    },
+    "errors": {
+      "scopeTooLarge": "当前范围超过 1,000,000 条投影请求，请缩小时间范围或筛选条件。",
+      "projectionUnavailable": "成本投影当前不可用，请检查恢复状态后重试。",
+      "exportTooLarge": "当前导出超过 50,000 行，请缩小时间范围或筛选条件。",
+      "rebuildInProgress": "已有 reconciliation 或 rebuild 操作正在进行。",
+      "amountOutOfRange": "聚合金额超出浏览器安全输出范围，请缩小查询范围。"
     }
   },
   "providerRuntimePage": {
@@ -1659,7 +1965,8 @@
   "modelPage": {
     "title": "模型库",
     "actions": {
-      "backToProviders": "返回渠道"
+      "backToProviders": "返回渠道",
+      "viewCosts": "查看成本"
     },
     "loading": "正在加载模型摘要...",
     "noData": "当前还没有模型摘要。",
@@ -2015,7 +2322,8 @@
     "actions": {
       "reveal": "显示密钥",
       "rotate": "轮换密钥",
-      "copySecret": "复制密钥"
+      "copySecret": "复制密钥",
+      "viewCosts": "查看成本"
     },
     "status": {
       "active": "可用",
@@ -2453,7 +2761,9 @@
     "actions": {
       "create": "创建 Rate Card",
       "open": "打开 {name}",
-      "manage": "管理 Rate Card"
+      "manage": "管理 Rate Card",
+      "viewCosts": "查看 {name} 的匹配成本",
+      "viewMatchingCosts": "查看匹配成本"
     },
     "filters": {
       "title": "Rate Card 筛选",

@@ -161,6 +161,9 @@ fn load_effective_config_inner(
         .validate_database()
         .map_err(ConfigLoadError::DeserializeEffective)?;
     final_config
+        .validate_cost_analysis()
+        .map_err(ConfigLoadError::DeserializeEffective)?;
+    final_config
         .evidence_writer
         .validate()
         .map_err(ConfigLoadError::DeserializeEffective)?;
@@ -496,6 +499,97 @@ mod tests {
                     || error.to_string().contains("db_pool_size"),
                 "unexpected error for {yaml:?}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn cost_analysis_defaults_sample_and_boundaries_are_startup_validated() {
+        let defaults = crate::config::CostAnalysisConfig::default();
+        assert_eq!(defaults.reconciliation_batch_size, 500);
+        assert_eq!(defaults.reconciliation_worker_interval_seconds, 60);
+        assert_eq!(defaults.reconciliation_safety_lag_seconds, 5);
+
+        let omitted = load_user_yaml("").expect("omitted cost analysis config should load");
+        assert_eq!(omitted.cost_analysis, defaults);
+
+        let temp_dir = tempfile::tempdir().expect("config test directory should be created");
+        let paths = ConfigPaths::new(
+            temp_dir.path().join("config.default.yaml"),
+            temp_dir.path().join("config.yaml"),
+        );
+        let generated = load_default_config(&paths).expect("default snapshot should serialize");
+        for expected in [
+            "cost_analysis:",
+            "reconciliation_batch_size: 500",
+            "reconciliation_worker_interval_seconds: 60",
+            "reconciliation_safety_lag_seconds: 5",
+        ] {
+            assert!(
+                generated.merged_yaml.contains(expected),
+                "missing {expected}"
+            );
+        }
+        assert!(!generated.merged_yaml.contains("cost_analysis:\n  enabled:"));
+
+        let sample: serde_yaml::Value =
+            serde_yaml::from_str(include_str!("../../../config.sample.yaml"))
+                .expect("tracked config sample should parse");
+        let sample = &sample["cost_analysis"];
+        assert_eq!(sample["reconciliation_batch_size"], 500);
+        assert_eq!(sample["reconciliation_worker_interval_seconds"], 60);
+        assert_eq!(sample["reconciliation_safety_lag_seconds"], 5);
+
+        let minimum = load_user_yaml(
+            "cost_analysis:\n  reconciliation_batch_size: 1\n  reconciliation_worker_interval_seconds: 1\n  reconciliation_safety_lag_seconds: 0\n",
+        )
+        .expect("inclusive minimum Cost Analysis values should load");
+        assert_eq!(minimum.cost_analysis.reconciliation_batch_size, 1);
+
+        let maximum = load_user_yaml(
+            "cost_analysis:\n  reconciliation_batch_size: 5000\n  reconciliation_worker_interval_seconds: 3600\n  reconciliation_safety_lag_seconds: 300\n",
+        )
+        .expect("inclusive maximum Cost Analysis values should load");
+        assert_eq!(maximum.cost_analysis.reconciliation_batch_size, 5_000);
+
+        for yaml in [
+            "cost_analysis: null\n",
+            "cost_analysis:\n  reconciliation_batch_size: null\n",
+            "cost_analysis:\n  reconciliation_batch_size: 0\n",
+            "cost_analysis:\n  reconciliation_batch_size: 5001\n",
+            "cost_analysis:\n  reconciliation_worker_interval_seconds: 0\n",
+            "cost_analysis:\n  reconciliation_worker_interval_seconds: 3601\n",
+            "cost_analysis:\n  reconciliation_safety_lag_seconds: 301\n",
+        ] {
+            let error = load_user_yaml(yaml)
+                .expect_err("invalid Cost Analysis configuration must fail startup");
+            assert!(
+                error.to_string().contains("cost_analysis"),
+                "unexpected error for {yaml:?}: {error}"
+            );
+        }
+
+        let no_enabled = load_user_yaml("cost_analysis:\n  enabled: false\n")
+            .expect("unknown development field should remain ignored");
+        assert_eq!(no_enabled.cost_analysis, defaults);
+        assert!(
+            !serde_yaml::to_string(&no_enabled.cost_analysis)
+                .unwrap()
+                .contains("enabled")
+        );
+    }
+
+    #[test]
+    fn server_timezone_accepts_iana_names_and_rejects_other_syntax() {
+        for value in ["UTC", "Asia/Shanghai", "America/New_York"] {
+            let config = load_user_yaml(&format!("timezone: '{value}'\n"))
+                .expect("valid IANA timezone should load");
+            assert_eq!(config.timezone.as_deref(), Some(value));
+        }
+        for value in ["", " UTC", "UTC ", "+08:00", "EST", "Not/AZone"] {
+            let result = load_user_yaml(&format!("timezone: '{value}'\n"));
+            assert!(result.is_err(), "invalid server timezone must fail startup");
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains("timezone"));
         }
     }
 

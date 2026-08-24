@@ -28,6 +28,30 @@ use crate::{
 
 use super::mutation::AdminMutationRunner;
 
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+#[error("Cost Analysis projection refresh failed")]
+pub(crate) struct CostProjectionRefreshError;
+
+#[async_trait::async_trait]
+pub(crate) trait CostProjectionRefresher: Send + Sync {
+    async fn refresh_cost_projection(
+        &self,
+        request_record_id: i64,
+    ) -> Result<(), CostProjectionRefreshError>;
+}
+
+pub(super) struct NoopCostProjectionRefresher;
+
+#[async_trait::async_trait]
+impl CostProjectionRefresher for NoopCostProjectionRefresher {
+    async fn refresh_cost_projection(
+        &self,
+        _request_record_id: i64,
+    ) -> Result<(), CostProjectionRefreshError> {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum CostFactAdminError {
     #[error("rerate reason must contain 1 to {MAX_RERATE_REASON_CHARS} non-control characters")]
@@ -162,11 +186,18 @@ pub struct RerateCostFactResult {
 
 pub struct CostFactAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
+    cost_projection_refresher: Arc<dyn CostProjectionRefresher>,
 }
 
 impl CostFactAdminService {
-    pub(crate) fn new(mutation_runner: Arc<AdminMutationRunner>) -> Self {
-        Self { mutation_runner }
+    pub(crate) fn new(
+        mutation_runner: Arc<AdminMutationRunner>,
+        cost_projection_refresher: Arc<dyn CostProjectionRefresher>,
+    ) -> Self {
+        Self {
+            mutation_runner,
+            cost_projection_refresher,
+        }
     }
 
     #[cfg(test)]
@@ -247,8 +278,23 @@ impl CostFactAdminService {
             usage: &usage,
             context: Some(&context),
         })?;
-        let AppendCostFactResult { created, .. } =
+        let AppendCostFactResult { aggregate, created } =
             CostFactRepository::append_manual(&database, request_record_id, &fact).await?;
+        if created
+            && self
+                .cost_projection_refresher
+                .refresh_cost_projection(request_record_id)
+                .await
+                .is_err()
+        {
+            crate::warn_event!(
+                "cost_analysis.rerate_projection_refresh_degraded",
+                request_record_id = request_record_id,
+                source_cost_fact_revision = aggregate.revision,
+                outcome = "failed",
+                error_category = "projection_refresh_failed",
+            );
+        }
         let history = CostFactRepository::load_history(&database, request_record_id).await?;
         Ok(RerateCostFactResult {
             created,
@@ -410,6 +456,8 @@ impl From<CostFactValidationError> for CostFactAdminError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::{
         cost::{
@@ -425,9 +473,11 @@ mod tests {
         },
         database::{
             TestDatabase,
+            cost_analysis::CostAnalysisRepository,
             cost_fact::CostFactRepository,
             reported_cost_evidence::ReportedCostEvidenceRepository,
             request_record::{RequestRecordRepository, success_record_fixture},
+            runtime::DatabaseWorkload,
             usage_fact::UsageFactRepository,
         },
         schema::enum_def::ModelKind,
@@ -444,6 +494,26 @@ mod tests {
     const SOURCE_ID: i64 = 401;
     const CURRENT_CARD_ID: i64 = 62_001;
     const NEXT_CARD_ID: i64 = 62_002;
+
+    struct ScriptedCostProjectionRefresher {
+        calls: AtomicUsize,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl CostProjectionRefresher for ScriptedCostProjectionRefresher {
+        async fn refresh_cost_projection(
+            &self,
+            _request_record_id: i64,
+        ) -> Result<(), CostProjectionRefreshError> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            if self.fail {
+                Err(CostProjectionRefreshError)
+            } else {
+                Ok(())
+            }
+        }
+    }
 
     fn usage() -> UsageFact {
         let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
@@ -765,6 +835,23 @@ mod tests {
             first.history.comparison.difference_ratio.as_deref(),
             Some("0")
         );
+        let request_record_id = RequestRecordRepository::get_by_request_id(&database, REQUEST_ID)
+            .await
+            .unwrap()
+            .record_id();
+        assert_eq!(
+            CostAnalysisRepository::load_projection(
+                &database,
+                request_record_id,
+                DatabaseWorkload::Foreground,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .parent
+            .source_cost_fact_revision,
+            2
+        );
 
         let second = app_state
             .admin
@@ -778,6 +865,20 @@ mod tests {
         assert_eq!(
             second.history.latest.as_ref().unwrap().fact.reason(),
             Some("current binding review")
+        );
+        assert_eq!(
+            CostAnalysisRepository::load_projection(
+                &database,
+                request_record_id,
+                DatabaseWorkload::Foreground,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .parent
+            .source_cost_fact_revision,
+            2,
+            "created=false must not force another refresh"
         );
 
         database
@@ -831,6 +932,19 @@ mod tests {
                 .amount_picos,
             50,
             "revision 1 must remain byte-for-byte reconstructable"
+        );
+        assert_eq!(
+            CostAnalysisRepository::load_projection(
+                &database,
+                request_record_id,
+                DatabaseWorkload::Foreground,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .parent
+            .source_cost_fact_revision,
+            3
         );
 
         database
@@ -899,6 +1013,50 @@ mod tests {
                 Some(CostComparisonReason::LocalZero)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn refresh_failure_does_not_change_created_history_and_duplicate_skips_refresh() {
+        let (database, app_state) = fixture("cost-fact-admin-refresh-failure.sqlite", 20).await;
+        let refresher = Arc::new(ScriptedCostProjectionRefresher {
+            calls: AtomicUsize::new(0),
+            fail: true,
+        });
+        let refresher_dependency: Arc<dyn CostProjectionRefresher> = refresher.clone();
+        let service = CostFactAdminService::new(
+            Arc::clone(app_state.admin.cost_fact.mutation_runner()),
+            refresher_dependency,
+        );
+        let first = service
+            .rerate(REQUEST_ID, "refresh failure".to_string())
+            .await
+            .expect("refresh failure must not fail rerate");
+        assert!(first.created);
+        assert_eq!(first.history.latest.as_ref().unwrap().revision, 2);
+        assert_eq!(refresher.calls.load(Ordering::Acquire), 1);
+
+        let second = service
+            .rerate(REQUEST_ID, "different ignored reason".to_string())
+            .await
+            .expect("duplicate rerate should remain successful");
+        assert!(!second.created);
+        assert_eq!(second.history.latest.as_ref().unwrap().revision, 2);
+        assert_eq!(refresher.calls.load(Ordering::Acquire), 1);
+        let request_record_id = RequestRecordRepository::get_by_request_id(&database, REQUEST_ID)
+            .await
+            .unwrap()
+            .record_id();
+        assert!(
+            CostAnalysisRepository::load_projection(
+                &database,
+                request_record_id,
+                DatabaseWorkload::Foreground,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+            "failed refresh must preserve the old projection state"
+        );
     }
 
     #[tokio::test]

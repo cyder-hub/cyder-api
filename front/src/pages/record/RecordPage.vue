@@ -133,6 +133,7 @@ import {
 } from "./composables/useRecordQuery";
 import type { PayloadAnalysisMode } from "./payload-analysis/contracts";
 import type { RecordFilters as RecordFilterState } from "./types";
+import { COST_RECORD_RETURN_STATE } from "@/pages/cost/composables/costContextLinks";
 
 const { t } = useI18n();
 const route = useRoute();
@@ -325,7 +326,10 @@ const closeRecord = async () => {
   payloadOutput.reset();
   payloadAnalysis.reset("drawer-close");
   const historyState = (globalThis.history?.state || {}) as Record<string, unknown>;
-  if (historyState.requestRecordDrawerFromList === true) {
+  if (
+    historyState.requestRecordDrawerFromList === true ||
+    historyState[COST_RECORD_RETURN_STATE] === true
+  ) {
     router.back();
     return;
   }

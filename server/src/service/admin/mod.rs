@@ -5,7 +5,7 @@ use crate::service::secret_encryption::SecretEncryptionService;
 
 use self::api_key::ApiKeyAdminService;
 use self::auth::ManagerAuthService;
-use self::cost_fact::CostFactAdminService;
+use self::cost_fact::{CostFactAdminService, CostProjectionRefresher, NoopCostProjectionRefresher};
 use self::model::ModelAdminService;
 use self::mutation::AdminMutationRunner;
 use self::promotion::PromotionAdminService;
@@ -52,6 +52,19 @@ impl AdminServices {
         catalog: Arc<CatalogService>,
         secret_encryption: Arc<SecretEncryptionService>,
     ) -> Self {
+        Self::new_with_cost_projection_refresher(
+            catalog,
+            secret_encryption,
+            Arc::new(NoopCostProjectionRefresher),
+        )
+        .await
+    }
+
+    pub(crate) async fn new_with_cost_projection_refresher(
+        catalog: Arc<CatalogService>,
+        secret_encryption: Arc<SecretEncryptionService>,
+        cost_projection_refresher: Arc<dyn CostProjectionRefresher>,
+    ) -> Self {
         let database = catalog.database();
         let mutation_runner = Arc::new(AdminMutationRunner::new(catalog));
 
@@ -61,7 +74,10 @@ impl AdminServices {
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
             )),
-            cost_fact: Arc::new(CostFactAdminService::new(Arc::clone(&mutation_runner))),
+            cost_fact: Arc::new(CostFactAdminService::new(
+                Arc::clone(&mutation_runner),
+                cost_projection_refresher,
+            )),
             promotion: Arc::new(PromotionAdminService::new(Arc::clone(&mutation_runner))),
             api_key: Arc::new(ApiKeyAdminService::new(
                 Arc::clone(&mutation_runner),

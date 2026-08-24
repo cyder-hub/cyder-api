@@ -150,8 +150,12 @@ fn sqlite_to_r73(connection: &mut SqliteConnection) -> Box<dyn Migration<Sqlite>
     connection.run_pending_migrations(SQLITE_BASELINE).unwrap();
     record_sqlite_versions(connection);
     let mut pending = connection.pending_migrations(SQLITE_MIGRATIONS).unwrap();
-    let r74 = pending.pop().expect("R7.4 SQLite migration should exist");
-    assert_eq!(r74.name().version().to_string(), R74_VERSION);
+    let r74_index = pending
+        .iter()
+        .position(|migration| migration.name().version().to_string() == R74_VERSION)
+        .expect("R7.4 SQLite migration should exist");
+    let r74 = pending.remove(r74_index);
+    pending.retain(|migration| migration.name().version().to_string().as_str() < R74_VERSION);
     connection.run_migrations(&pending).unwrap();
     r74
 }
@@ -162,10 +166,12 @@ fn postgres_to_r73(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
         .unwrap();
     record_postgres_versions(connection);
     let mut pending = connection.pending_migrations(POSTGRES_MIGRATIONS).unwrap();
-    let r74 = pending
-        .pop()
+    let r74_index = pending
+        .iter()
+        .position(|migration| migration.name().version().to_string() == R74_VERSION)
         .expect("R7.4 PostgreSQL migration should exist");
-    assert_eq!(r74.name().version().to_string(), R74_VERSION);
+    let r74 = pending.remove(r74_index);
+    pending.retain(|migration| migration.name().version().to_string().as_str() < R74_VERSION);
     connection.run_migrations(&pending).unwrap();
     r74
 }
@@ -700,11 +706,9 @@ fn sqlite_r7_4_constraints_cover_snapshots_uniques_and_append_only_tables() {
 #[test]
 fn sqlite_r7_4_down_removes_only_new_schema_and_does_not_claim_reset_recovery() {
     let (_dir, mut connection) = open_sqlite("r74-down.sqlite");
-    let _r74 = sqlite_to_r73(&mut connection);
+    let r74 = sqlite_to_r73(&mut connection);
     connection.batch_execute(&seed_pre_r74_sql()).unwrap();
-    connection
-        .run_pending_migrations(SQLITE_MIGRATIONS)
-        .unwrap();
+    connection.run_migration(r74.as_ref()).unwrap();
     assert_eq!(
         sqlite_count(
             &mut connection,
@@ -862,9 +866,7 @@ fn postgres_r7_4_clean_populated_constraints_and_append_only_contracts() {
         "failed PostgreSQL migration must roll back the Source column"
     );
     connection.batch_execute("DROP TABLE promotion;").unwrap();
-    connection
-        .run_pending_migrations(POSTGRES_MIGRATIONS)
-        .unwrap();
+    connection.run_migration(r74.as_ref()).unwrap();
     assert_postgres_reset_and_retained(&mut connection);
     assert_postgres_r74_schema(&mut connection);
     insert_post_r74_request(&mut connection);

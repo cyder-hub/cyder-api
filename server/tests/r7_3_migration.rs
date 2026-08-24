@@ -17,6 +17,7 @@ const POSTGRES_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations/po
 const POSTGRES_BASELINE: EmbeddedMigrations = embed_migrations!("migrations/postgres_clean");
 const R73_VERSION: &str = "20260823180000";
 const R74_VERSION: &str = "20260824090000";
+const R75_VERSION: &str = "20260825090000";
 const POSTGRES_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
 const POSTGRES_DATABASE: &str = "cyder_r73_migration_test";
 const REQUEST_ID: &str = "73a30000-0000-4000-8000-000000000073";
@@ -110,6 +111,8 @@ fn sqlite_to_r72(connection: &mut SqliteConnection) -> Box<dyn Migration<Sqlite>
     connection.run_pending_migrations(SQLITE_BASELINE).unwrap();
     record_sqlite_versions(connection);
     let mut pending = connection.pending_migrations(SQLITE_MIGRATIONS).unwrap();
+    let r75 = pending.pop().expect("R7.5 SQLite migration should exist");
+    assert_eq!(r75.name().version().to_string(), R75_VERSION);
     let r74 = pending.pop().expect("R7.4 SQLite migration should exist");
     assert_eq!(r74.name().version().to_string(), R74_VERSION);
     let r73 = pending.pop().expect("R7.3 SQLite migration should exist");
@@ -124,6 +127,10 @@ fn postgres_to_r72(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
         .unwrap();
     record_postgres_versions(connection);
     let mut pending = connection.pending_migrations(POSTGRES_MIGRATIONS).unwrap();
+    let r75 = pending
+        .pop()
+        .expect("R7.5 PostgreSQL migration should exist");
+    assert_eq!(r75.name().version().to_string(), R75_VERSION);
     let r74 = pending
         .pop()
         .expect("R7.4 PostgreSQL migration should exist");
@@ -138,6 +145,8 @@ fn postgres_to_r72(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
 
 fn run_sqlite_through_r73(connection: &mut SqliteConnection) {
     let mut pending = connection.pending_migrations(SQLITE_MIGRATIONS).unwrap();
+    let r75 = pending.pop().expect("R7.5 SQLite migration should exist");
+    assert_eq!(r75.name().version().to_string(), R75_VERSION);
     let r74 = pending.pop().expect("R7.4 SQLite migration should exist");
     assert_eq!(r74.name().version().to_string(), R74_VERSION);
     connection.run_migrations(&pending).unwrap();
@@ -145,6 +154,10 @@ fn run_sqlite_through_r73(connection: &mut SqliteConnection) {
 
 fn run_postgres_through_r73(connection: &mut PgConnection) {
     let mut pending = connection.pending_migrations(POSTGRES_MIGRATIONS).unwrap();
+    let r75 = pending
+        .pop()
+        .expect("R7.5 PostgreSQL migration should exist");
+    assert_eq!(r75.name().version().to_string(), R75_VERSION);
     let r74 = pending
         .pop()
         .expect("R7.4 PostgreSQL migration should exist");

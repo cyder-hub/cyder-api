@@ -4,6 +4,7 @@ pub(crate) mod artifact;
 pub(crate) mod auxiliary_http;
 pub mod cache;
 pub mod catalog;
+pub mod cost_analysis;
 pub mod infra;
 pub mod metrics;
 pub mod provider_credential;

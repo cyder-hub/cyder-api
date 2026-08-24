@@ -49,6 +49,7 @@ use crate::{
     database::{
         TestDatabase,
         api_key::{ApiKey, CreateApiKeyPayload},
+        cost_analysis::CostAnalysisRepository,
         cost_fact::CostFactRepository,
         model::{Model, UpdateModelData},
         model_source_binding::{ModelSourceBindingInput, ModelSourceConfig, replace_for_model},
@@ -58,6 +59,7 @@ use crate::{
             RequestPatchRuleInput, RequestPatchVariantInput, RequestPatchVariantRepository,
         },
         request_record::{RequestRecordRepository, RequestRecordRow},
+        runtime::DatabaseWorkload,
         test_support::TestPostgresAdvisoryLock,
         upstream_source::{NewUpstreamSource, UpdateUpstreamSourceData, UpstreamSource},
     },
@@ -75,6 +77,11 @@ use crate::{
             ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4, ArtifactInitialManifestV4,
             ArtifactKindV4, ArtifactPartialReasonV4, ArtifactReadEncoding,
             ArtifactStorageBackendV4, CompleteArtifactManifestInputV4,
+        },
+        cost_analysis::{
+            CostAnalysisFilter, CostAnalysisInterval, CostAnalysisProjectionMode,
+            CostAnalysisQueryRequest, CostAnalysisReconciliationRequest, CostAnalysisScopeRequest,
+            CostAnalysisTimeRange, CostAnalysisTimezone,
         },
         infra::AppInfra,
         request_evidence::{
@@ -2270,6 +2277,46 @@ async fn assert_initial_cost_evidence(
         expected_reported_state,
         "{case_name}: reported producer state"
     );
+    let projection = CostAnalysisRepository::load_projection(
+        &app_state.database,
+        record.internal_record_id(),
+        DatabaseWorkload::Foreground,
+    )
+    .await
+    .expect("Cost Analysis projection lookup should succeed")
+    .expect("a dispatched terminal request must project after the evidence commit");
+    let expected_rating_status = serde_json::to_value(expected_status)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    let expected_reported_profile = serde_json::to_value(expected_reported_profile)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    let expected_reported_state = serde_json::to_value(expected_reported_state)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        projection.parent.source_cost_fact_revision, 1,
+        "{case_name}: projected CostFact revision"
+    );
+    assert_eq!(
+        projection.parent.rating_status.as_deref(),
+        Some(expected_rating_status.as_str()),
+        "{case_name}: projected rating status"
+    );
+    assert_eq!(
+        projection.parent.reported_profile, expected_reported_profile,
+        "{case_name}: projected reported profile"
+    );
+    assert_eq!(
+        projection.parent.reported_state, expected_reported_state,
+        "{case_name}: projected reported state"
+    );
 }
 
 async fn assert_pre_dispatch_has_no_cost_evidence(
@@ -2298,6 +2345,24 @@ async fn assert_pre_dispatch_has_no_cost_evidence(
             .is_none(),
         "{case_name}: no pre-dispatch reported cost evidence"
     );
+    let projection = CostAnalysisRepository::load_projection(
+        &app_state.database,
+        record.internal_record_id(),
+        DatabaseWorkload::Foreground,
+    )
+    .await
+    .expect("pre-dispatch Cost Analysis lookup should succeed")
+    .expect("pre-dispatch terminal request must still have a coverage projection");
+    assert!(!projection.parent.upstream_dispatched, "{case_name}");
+    assert_eq!(
+        projection.parent.source_cost_fact_revision, 0,
+        "{case_name}"
+    );
+    assert_eq!(projection.parent.rating_status, None, "{case_name}");
+    assert_eq!(projection.parent.usage_billability, None, "{case_name}");
+    assert_eq!(projection.parent.reported_profile, "NONE", "{case_name}");
+    assert_eq!(projection.parent.reported_state, "ABSENT", "{case_name}");
+    assert!(projection.gaps.is_empty(), "{case_name}");
 }
 
 async fn wait_for_evidence_writer_gauges(
@@ -13843,6 +13908,191 @@ fn same_wire_non_stream_observation_failure_preserves_upstream_bytes() {
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
+}
+
+#[test]
+fn cost_analysis_projection_failure_never_changes_proxy_status_body_or_request_record() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(name, move |context| async move {
+        let original = serde_json::to_vec(&fixture.non_stream.upstream_response).unwrap();
+        let upstream = TestUpstream::spawn(ScriptedReply::Raw {
+            status: StatusCode::OK,
+            content_type: Some("application/json".to_string()),
+            content_encoding: None,
+            body: original.clone(),
+        })
+        .await;
+        let failure_database = context.clone();
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        failure_database
+            .execute_sqlite_batch(
+                "DROP TABLE cost_analysis_gap_projection;
+                 DROP TABLE cost_analysis_request_projection;",
+            )
+            .await
+            .expect("Cost Analysis projection tables should drop for failure injection");
+
+        let response = router
+            .send(&fixture, false, &fixture.request.downstream)
+            .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("proxy body must remain readable when Cost Analysis fails");
+        assert_eq!(body.as_ref(), original.as_slice());
+        let record = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert!(record.error_code.is_none());
+        assert_eq!(record.upstream_http_status, Some(200));
+        assert_eq!(upstream.requests().await.len(), 1);
+        assert_eq!(
+            router
+                .app_state
+                .evidence_writer
+                .snapshot()
+                .notification_failed,
+            1,
+            "projection failure is a post-commit notification failure only"
+        );
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn cost_analysis_background_reconciliation_and_rebuild_preserve_concurrent_proxy_responses() {
+    let (_name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(
+        "cost-analysis-background-proxy",
+        move |context| async move {
+            let original = serde_json::to_vec(&fixture.non_stream.upstream_response).unwrap();
+            let upstream = TestUpstream::spawn(ScriptedReply::Raw {
+                status: StatusCode::OK,
+                content_type: Some("application/json".to_string()),
+                content_encoding: None,
+                body: original.clone(),
+            })
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+
+            let baseline = router
+                .send(&fixture, false, &fixture.request.downstream)
+                .await;
+            assert_eq!(baseline.status(), StatusCode::OK);
+            assert_eq!(
+                axum::body::to_bytes(baseline.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .as_ref(),
+                original.as_slice(),
+            );
+            router.wait_for_record(RequestRecordStatus::Success).await;
+
+            let now = chrono::Utc::now().timestamp_millis();
+            let reconciliation = router.app_state.cost_analysis.run_reconciliation(
+                CostAnalysisReconciliationRequest {
+                    range: CostAnalysisTimeRange::try_new(now - 60_000, now + 60_000).unwrap(),
+                    limit: 100,
+                },
+            );
+            let reconciliation_responses = async {
+                futures::future::join_all(
+                    (0..8).map(|_| router.send(&fixture, false, &fixture.request.downstream)),
+                )
+                .await
+            };
+            let (reconciliation_result, responses) =
+                tokio::join!(reconciliation, reconciliation_responses);
+            reconciliation_result.expect("background reconciliation should complete");
+            for response in responses {
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("concurrent reconciliation proxy body should read");
+                assert_eq!(body.as_ref(), original.as_slice());
+            }
+            router.app_state.flush_request_records().await;
+
+            let rebuild = router.app_state.cost_analysis.start_rebuild();
+            let rebuild_responses = async {
+                futures::future::join_all(
+                    (0..8).map(|_| router.send(&fixture, false, &fixture.request.downstream)),
+                )
+                .await
+            };
+            let (rebuild_result, responses) = tokio::join!(rebuild, rebuild_responses);
+            rebuild_result.expect("background rebuild should start");
+            for response in responses {
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("concurrent rebuild proxy body should read");
+                assert_eq!(body.as_ref(), original.as_slice());
+            }
+
+            timeout(WAIT_TIMEOUT, async {
+                loop {
+                    if router.app_state.cost_analysis.status().await.unwrap().mode
+                        == CostAnalysisProjectionMode::Ready
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("background rebuild should finish");
+            router.app_state.flush_request_records().await;
+            let state = CostAnalysisRepository::load_state(
+                router.app_state.database.as_ref(),
+                DatabaseWorkload::Foreground,
+            )
+            .await
+            .unwrap();
+            let validation = CostAnalysisRepository::validate_rebuild(
+                router.app_state.database.as_ref(),
+                state.active_epoch,
+                DatabaseWorkload::Foreground,
+            )
+            .await
+            .unwrap();
+            assert_eq!(validation.source_count, 17);
+            assert_eq!(validation.projection_count, 17);
+            assert_eq!(validation.inconsistent_count, 0);
+            assert_eq!(validation.orphan_gap_count, 0);
+            let analysis = router
+                .app_state
+                .cost_analysis
+                .query(
+                    CostAnalysisQueryRequest {
+                        scope: CostAnalysisScopeRequest {
+                            range: CostAnalysisTimeRange::try_new(
+                                now.saturating_sub(86_400_000),
+                                now.saturating_add(86_400_000),
+                            )
+                            .unwrap(),
+                            timezone: Some("UTC".into()),
+                            filters: CostAnalysisFilter::default(),
+                        },
+                        interval: CostAnalysisInterval::Hour,
+                        top_n: 5,
+                    },
+                    CostAnalysisTimezone::parse("UTC").unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(analysis.request_coverage.total_request_count, 17);
+            assert_eq!(upstream.requests().await.len(), 17);
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        },
+    );
 }
 
 #[test]

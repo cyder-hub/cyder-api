@@ -72,6 +72,15 @@
                 variant="ghost"
                 size="sm"
                 class="h-8 px-2 text-gray-600"
+                :aria-label="t('providerPage.viewCosts')"
+                @click="$emit('cost', provider)"
+              >
+                <BadgeDollarSign class="h-4 w-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="h-8 px-2 text-gray-600"
                 @click="$emit('edit', provider)"
               >
                 <Server class="h-4 w-4" />
@@ -110,7 +119,7 @@
 </template>
 
 <script setup lang="ts">
-import { Activity, Network, Server, Trash2 } from "lucide-vue-next";
+import { Activity, BadgeDollarSign, Network, Server, Trash2 } from "lucide-vue-next";
 
 import { useAppI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
@@ -138,6 +147,7 @@ defineEmits<{
   edit: [provider: ProviderSummaryItem];
   sources: [provider: ProviderSummaryItem];
   runtime: [provider: ProviderSummaryItem];
+  cost: [provider: ProviderSummaryItem];
   delete: [provider: ProviderSummaryItem];
 }>();
 

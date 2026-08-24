@@ -4,6 +4,7 @@ import {
   ArrowRightLeft,
   BadgeDollarSign,
   BadgePercent,
+  ChartNoAxesCombined,
   ClipboardList,
   KeyRound,
   LayoutDashboard,
@@ -41,6 +42,13 @@ export const navItems: NavItem[] = [
     navKey: "providerRuntime",
     i18nKey: "sidebar.providerRuntime",
     icon: Activity,
+    section: "operations",
+  },
+  {
+    path: "/cost",
+    navKey: "cost",
+    i18nKey: "sidebar.cost",
+    icon: ChartNoAxesCombined,
     section: "operations",
   },
   {

@@ -7,6 +7,7 @@ use crate::utils::auth::authorization_access_middleware;
 use api_key::create_api_key_management_router;
 use auth::create_auth_router;
 use axum::{http, middleware, response::IntoResponse};
+use cost_analysis::create_cost_analysis_router;
 use metrics::create_metrics_router;
 use model::create_model_controller_router;
 use promotion::create_promotion_router;
@@ -27,6 +28,7 @@ mod error;
 mod metrics;
 
 mod api_key;
+mod cost_analysis;
 mod model;
 mod promotion;
 mod provider;
@@ -66,6 +68,7 @@ fn create_manager_router_with_public_dir(
         "/api",
         create_state_router()
             .merge(create_request_record_router())
+            .merge(create_cost_analysis_router())
             .merge(create_provider_router())
             .merge(create_provider_runtime_router())
             .merge(create_promotion_router())

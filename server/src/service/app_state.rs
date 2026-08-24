@@ -28,6 +28,9 @@ use crate::service::artifact::{
     ArtifactS3StartupError, ArtifactWriter,
 };
 use crate::service::cache::CacheError;
+use crate::service::cost_analysis::{
+    CostAnalysisService, CostAnalysisTimezone, CostAnalysisTimezoneError,
+};
 use crate::service::metrics::MetricsService;
 #[cfg(test)]
 use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
@@ -68,6 +71,8 @@ enum AppStateInitializationError {
     ArtifactBackendConsistency,
     #[error("resolved data directory is unavailable")]
     DataDirectoryUnavailable,
+    #[error("configured Cost Analysis timezone is invalid")]
+    CostAnalysisTimezone(#[from] CostAnalysisTimezoneError),
 }
 
 pub(crate) struct PersistenceWorkers {
@@ -162,6 +167,7 @@ pub struct AppState {
     pub provider_key_selector: Arc<ProviderKeySelector>,
     pub api_key_governance: Arc<ApiKeyGovernanceService>,
     pub metrics: Arc<MetricsService>,
+    pub(crate) cost_analysis: Arc<CostAnalysisService>,
     pub runtime_backend_status: Arc<RuntimeStateBackendStatus>,
     pub runtime_backend_health: Arc<RuntimeStateBackendHealth>,
     pub secret_encryption: Arc<SecretEncryptionService>,
@@ -177,6 +183,7 @@ pub struct AppState {
     pub(crate) artifact_reader: Arc<ArtifactReader>,
     pub(crate) artifact_reconciler: Arc<ArtifactReconciler>,
     pub timezone: Option<String>,
+    pub cost_analysis_timezone: CostAnalysisTimezone,
     pub(crate) persistence_workers: Arc<PersistenceWorkers>,
     #[cfg(test)]
     pub(crate) _test_database: Option<TestDatabase>,
@@ -194,7 +201,7 @@ impl AppState {
 
     #[cfg(test)]
     pub async fn new(database: Arc<DatabaseRuntime>) -> Self {
-        Self::try_new_with_database(database, None)
+        Self::try_new_with_database(database, None, None)
             .await
             .expect("failed to initialize app state")
     }
@@ -202,14 +209,26 @@ impl AppState {
     #[cfg(test)]
     pub(crate) async fn new_for_test(test_database: TestDatabase) -> Self {
         let database = test_database.runtime();
-        Self::try_new_with_database(database, Some(test_database))
+        Self::try_new_with_database(database, Some(test_database), None)
             .await
             .expect("failed to initialize test app state")
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn new_for_test_with_runtime_backend(
+        test_database: TestDatabase,
+        runtime_backend: RuntimeStateBackendBundle,
+    ) -> Self {
+        let database = test_database.runtime();
+        Self::try_new_with_database(database, Some(test_database), Some(runtime_backend))
+            .await
+            .expect("failed to initialize test app state with runtime backend")
     }
 
     async fn try_new_with_database(
         database: Arc<DatabaseRuntime>,
         #[cfg(test)] test_database: Option<TestDatabase>,
+        #[cfg(test)] runtime_backend_override: Option<RuntimeStateBackendBundle>,
     ) -> Result<Self, AppStateInitializationError> {
         #[cfg(test)]
         let force_memory_cache = test_database.is_some();
@@ -238,6 +257,8 @@ impl AppState {
                 .expect("test Artifact backend must be Local")
                 .root = Some(test_artifact_temp_dir.path().join("artifacts"));
         }
+        let cost_analysis_timezone =
+            CostAnalysisTimezone::from_server_config(config.timezone.as_deref())?;
         let artifact_backend = match &config.request_artifact.backend {
             RequestArtifactBackendConfig::Local(local) => {
                 let local_root_path = local
@@ -321,6 +342,19 @@ impl AppState {
             &config.request_artifact,
         )?);
 
+        #[cfg(test)]
+        let runtime_backend = match runtime_backend_override {
+            Some(runtime_backend) => runtime_backend,
+            None => {
+                RuntimeStateBackendBundle::from_config(
+                    &config,
+                    force_memory_runtime_state,
+                    Arc::clone(&database),
+                )
+                .await?
+            }
+        };
+        #[cfg(not(test))]
         let runtime_backend = RuntimeStateBackendBundle::from_config(
             &config,
             force_memory_runtime_state,
@@ -331,13 +365,19 @@ impl AppState {
             Arc::clone(&database),
             config.metrics.clone(),
         ));
+        let cost_analysis = Arc::new(CostAnalysisService::new(
+            Arc::clone(&database),
+            config.cost_analysis.clone(),
+        ));
         let governance_sink: Arc<dyn RequestRecordPersistedSink> =
             runtime_backend.api_key_governance.clone();
         let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
+        let cost_analysis_sink: Arc<dyn RequestRecordPersistedSink> = cost_analysis.clone();
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
             Arc::new(RequestRecordPersistedSinkFanout::new(vec![
                 governance_sink,
                 metrics_sink,
+                cost_analysis_sink,
             ]));
         #[cfg(test)]
         let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(persisted_sink));
@@ -369,7 +409,12 @@ impl AppState {
             &config.secret_encryption,
         ));
         let admin = Arc::new(
-            AdminServices::new(Arc::clone(&catalog), Arc::clone(&secret_encryption)).await,
+            AdminServices::new_with_cost_projection_refresher(
+                Arc::clone(&catalog),
+                Arc::clone(&secret_encryption),
+                cost_analysis.clone(),
+            )
+            .await,
         );
         let provider_key_selector = ProviderKeySelector::new(
             Arc::clone(&catalog),
@@ -389,6 +434,7 @@ impl AppState {
             provider_key_selector,
             api_key_governance: Arc::clone(&runtime_backend.api_key_governance),
             metrics,
+            cost_analysis,
             runtime_backend_status: Arc::new(runtime_backend.status),
             runtime_backend_health: Arc::new(runtime_backend.health),
             secret_encryption,
@@ -404,6 +450,7 @@ impl AppState {
             artifact_reader,
             artifact_reconciler,
             timezone: config.timezone.clone(),
+            cost_analysis_timezone,
             persistence_workers: Arc::new(PersistenceWorkers::new()),
             #[cfg(test)]
             _test_database: test_database,
@@ -428,6 +475,16 @@ impl AppState {
         crate::info_event!(
             "persistence.shutdown_phase_completed",
             phase = "periodic_workers",
+        );
+
+        crate::info_event!(
+            "persistence.shutdown_phase_started",
+            phase = "cost_analysis_rebuild",
+        );
+        self.cost_analysis.cancel_rebuild_tasks().await;
+        crate::info_event!(
+            "persistence.shutdown_phase_completed",
+            phase = "cost_analysis_rebuild",
         );
 
         crate::info_event!(
@@ -528,6 +585,7 @@ impl AppState {
         self.artifact_reconciler.start();
         self.spawn_api_key_governance_reconciliation_worker();
         self.spawn_metrics_reconciliation_worker();
+        self.spawn_cost_analysis_reconciliation_worker();
         self.spawn_manager_session_cleanup_worker();
     }
 
@@ -602,6 +660,57 @@ impl AppState {
                         processed = result.processed,
                         skipped = result.skipped
                     );
+                }
+            }
+        });
+        self.persistence_workers.push(handle);
+    }
+
+    fn spawn_cost_analysis_reconciliation_worker(self: &Arc<Self>) {
+        let app_state = Arc::clone(self);
+        let interval = app_state
+            .cost_analysis
+            .config()
+            .reconciliation_worker_interval();
+        let cancellation = self.persistence_workers.cancellation();
+        let handle = self.infra.spawn_background_task(async move {
+            let mut interval = tokio::time::interval(interval);
+            let mut previous_tick_failed = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => break,
+                    _ = interval.tick() => {}
+                }
+                match app_state.cost_analysis.tick_reconciliation_worker().await {
+                    Ok(result) => {
+                        let counts = result.counts;
+                        if counts.failed > 0 {
+                            crate::warn_event!(
+                                "cost_analysis.reconciliation_worker_tick_degraded",
+                                pending = counts.pending,
+                                repaired = counts.repaired,
+                                failed = counts.failed,
+                            );
+                            previous_tick_failed = true;
+                        } else if counts.pending > 0 || counts.repaired > 0 || previous_tick_failed
+                        {
+                            crate::debug_event!(
+                                "cost_analysis.reconciliation_worker_tick_completed",
+                                pending = counts.pending,
+                                repaired = counts.repaired,
+                            );
+                            previous_tick_failed = false;
+                        }
+                    }
+                    Err(_) if !previous_tick_failed => {
+                        crate::warn_event!(
+                            "cost_analysis.reconciliation_worker_tick_failed",
+                            error_category = "storage_or_integrity",
+                        );
+                        previous_tick_failed = true;
+                    }
+                    Err(_) => {}
                 }
             }
         });
@@ -716,20 +825,28 @@ mod tests {
 
     use super::super::admin::AdminServices;
     use super::{AppState, PersistenceWorkers, evidence_finalization_capacity};
-    use crate::config::{CONFIG, RuntimeStateBackendType};
+    use crate::config::{CONFIG, MetricsConfig, RedisConfig, RuntimeStateBackendType};
     use crate::database::TestDatabase;
     use crate::database::manager_auth_instance::ManagerAuthInstance;
+    use crate::database::request_record::success_record_fixture;
     use crate::service::catalog::CatalogService;
+    use crate::service::cost_analysis::{
+        CostAnalysisFilter, CostAnalysisInterval, CostAnalysisQueryRequest,
+        CostAnalysisScopeRequest, CostAnalysisService, CostAnalysisTimeRange, CostAnalysisTimezone,
+    };
     use crate::service::infra::AppInfra;
     use crate::service::metrics::MetricsService;
     use crate::service::request_evidence::{
-        EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink,
+        EvidenceEnvelopeV10, EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink,
         RequestRecordPersistedSinkFanout, TestRequestRecordPersistedSinkHub,
     };
     use crate::service::runtime::{ProviderKeySelector, RuntimeStateBackendBundle};
     use crate::service::secret_encryption::SecretEncryptionService;
+    use bb8::Pool;
+    use bb8_redis::RedisConnectionManager;
     use std::sync::Arc;
     use tokio::sync::Semaphore;
+    use uuid::Uuid;
 
     async fn test_app_state() -> AppState {
         let test_db_context = TestDatabase::new_sqlite_default("app-state-unit.sqlite").await;
@@ -791,13 +908,19 @@ mod tests {
             Arc::clone(&database),
             CONFIG.metrics.clone(),
         ));
+        let cost_analysis = Arc::new(CostAnalysisService::new(
+            Arc::clone(&database),
+            CONFIG.cost_analysis.clone(),
+        ));
         let governance_sink: Arc<dyn RequestRecordPersistedSink> =
             runtime_backend.api_key_governance.clone();
         let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
+        let cost_analysis_sink: Arc<dyn RequestRecordPersistedSink> = cost_analysis.clone();
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
             Arc::new(RequestRecordPersistedSinkFanout::new(vec![
                 governance_sink,
                 metrics_sink,
+                cost_analysis_sink,
             ]));
         let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(persisted_sink));
         let writer_sink: Arc<dyn RequestRecordPersistedSink> = test_persisted_sink.clone();
@@ -819,7 +942,12 @@ mod tests {
             .await,
         );
         let admin = Arc::new(
-            AdminServices::new(Arc::clone(&catalog), Arc::clone(&secret_encryption)).await,
+            AdminServices::new_with_cost_projection_refresher(
+                Arc::clone(&catalog),
+                Arc::clone(&secret_encryption),
+                cost_analysis.clone(),
+            )
+            .await,
         );
         let provider_key_selector = ProviderKeySelector::new(
             Arc::clone(&catalog),
@@ -838,6 +966,7 @@ mod tests {
             provider_key_selector,
             api_key_governance: Arc::clone(&runtime_backend.api_key_governance),
             metrics,
+            cost_analysis,
             runtime_backend_status: Arc::new(runtime_backend.status),
             runtime_backend_health: Arc::new(runtime_backend.health),
             secret_encryption,
@@ -850,7 +979,11 @@ mod tests {
             artifact_writer,
             artifact_reader,
             artifact_reconciler,
-            timezone: config.timezone,
+            timezone: config.timezone.clone(),
+            cost_analysis_timezone: CostAnalysisTimezone::from_server_config(
+                config.timezone.as_deref(),
+            )
+            .expect("test config timezone must be valid"),
             persistence_workers: Arc::new(super::PersistenceWorkers::new()),
             _test_database: Some(test_db_context),
             _test_artifact_temp_dir: test_artifact_temp_dir,
@@ -929,6 +1062,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_and_redis_app_states_keep_cost_analysis_database_authoritative() {
+        let Ok(redis_url) = std::env::var("CYDER_TEST_REDIS_URL") else {
+            println!(
+                "skipping R7.5 AppState Redis authority test: CYDER_TEST_REDIS_URL is not set"
+            );
+            return;
+        };
+        let manager = RedisConnectionManager::new(redis_url.as_str())
+            .expect("CYDER_TEST_REDIS_URL should be valid");
+        let redis_pool = Pool::builder()
+            .max_size(4)
+            .build(manager)
+            .await
+            .expect("R7.5 AppState Redis pool should connect");
+
+        let memory_database =
+            TestDatabase::new_sqlite_default("r75-app-state-memory-authority.sqlite").await;
+        let redis_database =
+            TestDatabase::new_sqlite_default("r75-app-state-redis-authority.sqlite").await;
+        let memory = AppState::new_for_test(memory_database).await;
+
+        let mut redis_config = CONFIG.clone();
+        redis_config.runtime_state.backend = RuntimeStateBackendType::Redis;
+        redis_config.runtime_state.fallback_to_memory = false;
+        redis_config.redis = Some(RedisConfig {
+            url: redis_url,
+            key_prefix: format!("cyder:r75-app-state:{}:", Uuid::new_v4()),
+            ..RedisConfig::default()
+        });
+        let redis_runtime_backend = RuntimeStateBackendBundle::from_config_with_pool(
+            &redis_config,
+            false,
+            Some(redis_pool),
+            redis_database.runtime(),
+        )
+        .await
+        .expect("Redis runtime backend should initialize without fallback");
+        let redis =
+            AppState::new_for_test_with_runtime_backend(redis_database, redis_runtime_backend)
+                .await;
+
+        assert_eq!(
+            memory.runtime_backend_status.effective_backend,
+            RuntimeStateBackendType::Memory,
+        );
+        assert_eq!(
+            redis.runtime_backend_status.effective_backend,
+            RuntimeStateBackendType::Redis,
+        );
+        for app_state in [&memory, &redis] {
+            assert!(std::ptr::eq(
+                app_state.database.as_ref(),
+                app_state.api_key_governance.database(),
+            ));
+            let record =
+                success_record_fixture("75f50000-0000-4000-8000-000000000019", 1_700_700_000_000);
+            let envelope = EvidenceEnvelopeV10::try_new(
+                record.request_id.clone(),
+                record,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            assert!(
+                app_state
+                    .evidence_writer
+                    .admit_envelope(envelope)
+                    .await
+                    .accepted()
+            );
+            app_state.evidence_writer.flush().await.unwrap();
+        }
+
+        let request = CostAnalysisQueryRequest {
+            scope: CostAnalysisScopeRequest {
+                range: CostAnalysisTimeRange::try_new(1_700_700_000_000, 1_700_700_001_000)
+                    .unwrap(),
+                timezone: Some("UTC".into()),
+                filters: CostAnalysisFilter::default(),
+            },
+            interval: CostAnalysisInterval::Minute,
+            top_n: 5,
+        };
+        let timezone = CostAnalysisTimezone::parse("UTC").unwrap();
+        let memory_result = memory
+            .cost_analysis
+            .query(request.clone(), timezone)
+            .await
+            .unwrap();
+        let redis_result = redis.cost_analysis.query(request, timezone).await.unwrap();
+        assert_eq!(memory_result.scan_count, 1);
+        assert_eq!(redis_result.scan_count, 1);
+        assert_eq!(
+            memory_result.request_coverage,
+            redis_result.request_coverage
+        );
+        assert_eq!(memory_result.rating_coverage, redis_result.rating_coverage);
+        assert_eq!(
+            memory_result.reported_coverage,
+            redis_result.reported_coverage
+        );
+        assert_eq!(memory_result.by_currency, redis_result.by_currency);
+        assert_eq!(memory_result.money, redis_result.money);
+        assert_eq!(memory_result.usage_meters, redis_result.usage_meters);
+        assert_eq!(memory_result.usage_details, redis_result.usage_details);
+        assert_eq!(memory_result.trend, redis_result.trend);
+        assert_eq!(memory_result.top, redis_result.top);
+        assert_eq!(memory_result.gaps, redis_result.gaps);
+        assert_eq!(
+            memory_result.reported_comparison,
+            redis_result.reported_comparison
+        );
+
+        memory.shutdown_persistence().await;
+        redis.shutdown_persistence().await;
+    }
+
+    #[tokio::test]
     async fn app_state_operator_status_exposes_memory_runtime_backend() {
         let app_state = AppState::new_for_test(
             TestDatabase::new_sqlite_default("app-state-operator-status.sqlite").await,
@@ -951,6 +1202,10 @@ mod tests {
 
         assert_eq!(app_state.max_body_size, CONFIG.max_body_size);
         assert_eq!(app_state.timezone, CONFIG.timezone);
+        assert_eq!(
+            app_state.cost_analysis_timezone.name(),
+            CONFIG.timezone.as_deref().unwrap_or("UTC")
+        );
     }
 
     #[tokio::test]
@@ -1062,7 +1317,7 @@ mod tests {
         )
         .await;
         app_state.start_background_workers();
-        let expected_workers = 2 + usize::from(app_state.metrics.config().enabled);
+        let expected_workers = 3 + usize::from(app_state.metrics.config().enabled);
         assert_eq!(
             app_state.persistence_workers.handle_count(),
             expected_workers
@@ -1089,6 +1344,23 @@ mod tests {
             app_state.database.readiness_probe().await,
             Err(crate::database::error::PersistenceError::ShuttingDown)
         ));
+    }
+
+    #[tokio::test]
+    async fn cost_analysis_worker_remains_registered_when_metrics_are_disabled() {
+        let mut app_state = test_app_state().await;
+        app_state.metrics = Arc::new(MetricsService::new(
+            Arc::clone(&app_state.database),
+            MetricsConfig {
+                enabled: false,
+                ..MetricsConfig::default()
+            },
+        ));
+        let app_state = Arc::new(app_state);
+        app_state.start_background_workers();
+        assert_eq!(app_state.persistence_workers.handle_count(), 3);
+        app_state.shutdown_persistence().await;
+        assert_eq!(app_state.persistence_workers.handle_count(), 0);
     }
 
     #[tokio::test]

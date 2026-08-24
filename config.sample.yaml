@@ -45,6 +45,15 @@ database_io:
   # SQLite lock waiting is bounded independently and must not exceed the
   # operation deadline. PostgreSQL does not use this setting.
   sqlite_busy_timeout_seconds: 5
+# IANA timezone used by Dashboard day boundaries and as Cost Explorer fallback.
+# Cost Analysis requests may override it with another IANA name. null falls
+# back to UTC; offsets and abbreviations are rejected.
+timezone: null
+cost_analysis:
+  # Always on and independent from the optional Metrics runtime.
+  reconciliation_batch_size: 500
+  reconciliation_worker_interval_seconds: 60
+  reconciliation_safety_lag_seconds: 5
 evidence_writer:
   # All fields are startup-only and optional. These finite defaults bound
   # pending, in-flight, retrying, and admission-waiting evidence in memory.

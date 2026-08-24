@@ -1,0 +1,350 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from "vue";
+import { Filter, FilterX } from "lucide-vue-next";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useAppI18n } from "@/i18n";
+import type {
+  CostAnalysisFacetsResponse,
+  CostAnalysisFilter,
+  CostAnalysisInterval,
+  CostAnalysisTopN,
+} from "@/services/types";
+import type {
+  CostRoutePatch,
+  CostRouteState,
+} from "../composables/useCostRouteState";
+import {
+  COST_ANALYSIS_DEFAULT_RANGE_MS,
+  resolveBrowserCostTimezone,
+} from "../composables/useCostRouteState";
+import {
+  formatCostDatetimeInput,
+  parseCostDatetimeInput,
+} from "../composables/costTimezone";
+import CostFilterSelect from "./CostFilterSelect.vue";
+
+const props = defineProps<{
+  state: CostRouteState;
+  facets: CostAnalysisFacetsResponse | null;
+  loading: boolean;
+  disabled?: boolean;
+}>();
+
+const emit = defineEmits<{
+  apply: [patch: CostRoutePatch];
+}>();
+
+const { t } = useAppI18n();
+const validationError = ref("");
+
+interface FilterDraft {
+  start: string;
+  end: string;
+  timezone: string;
+  interval: string;
+  topN: string;
+  apiKeyId: string;
+  providerId: string;
+  modelId: string;
+  sourceId: string;
+  downstreamProtocol: string;
+  upstreamProtocol: string;
+  modelKind: string;
+  requestStatus: string;
+  usageCompleteness: string;
+  usageFinality: string;
+  ratingStatus: string;
+  currency: string;
+}
+
+const draft = reactive<FilterDraft>({
+  start: "",
+  end: "",
+  timezone: "",
+  interval: "AUTO",
+  topN: "5",
+  apiKeyId: "ALL",
+  providerId: "ALL",
+  modelId: "ALL",
+  sourceId: "ALL",
+  downstreamProtocol: "ALL",
+  upstreamProtocol: "ALL",
+  modelKind: "ALL",
+  requestStatus: "ALL",
+  usageCompleteness: "ALL",
+  usageFinality: "ALL",
+  ratingStatus: "ALL",
+  currency: "ALL",
+});
+
+function hydrate(state: CostRouteState): void {
+  const timezone = state.timezone ?? resolveBrowserCostTimezone() ?? "UTC";
+  draft.start = formatCostDatetimeInput(state.range.start_time, timezone);
+  draft.end = formatCostDatetimeInput(state.range.end_time, timezone);
+  draft.timezone = state.timezone ?? "";
+  draft.interval = state.interval;
+  draft.topN = String(state.top_n);
+  draft.apiKeyId = state.filters.api_key_id ? String(state.filters.api_key_id) : "ALL";
+  draft.providerId = state.filters.provider_id ? String(state.filters.provider_id) : "ALL";
+  draft.modelId = state.filters.model_id ? String(state.filters.model_id) : "ALL";
+  draft.sourceId = state.filters.source_id ? String(state.filters.source_id) : "ALL";
+  draft.downstreamProtocol = state.filters.downstream_protocol ?? "ALL";
+  draft.upstreamProtocol = state.filters.upstream_protocol ?? "ALL";
+  draft.modelKind = state.filters.model_kind ?? "ALL";
+  draft.requestStatus = state.filters.request_status ?? "ALL";
+  draft.usageCompleteness = state.filters.usage_completeness ?? "ALL";
+  draft.usageFinality = state.filters.usage_finality ?? "ALL";
+  draft.ratingStatus = state.filters.rating_status ?? "ALL";
+  draft.currency = state.filters.currency_code ?? "ALL";
+  validationError.value = "";
+}
+
+watch(() => props.state, hydrate, { deep: true, immediate: true });
+
+const allOption = computed(() => ({ value: "ALL", label: t("costPage.filter.all") }));
+
+function facetOptions(
+  values: Array<{ id: number; snapshot_label: string; request_count: number }>,
+  current: number | null | undefined,
+) {
+  const options = values.map((item) => ({
+    value: String(item.id),
+    label: `${item.snapshot_label} · #${item.id} · ${item.request_count}`,
+  }));
+  if (current && !values.some((item) => item.id === current)) {
+    options.unshift({
+      value: String(current),
+      label: `${t("costPage.filter.snapshotUnavailable")} · #${current}`,
+    });
+  }
+  return [allOption.value, ...options];
+}
+
+const apiKeyOptions = computed(() =>
+  facetOptions(props.facets?.facets.api_keys ?? [], props.state.filters.api_key_id),
+);
+const providerOptions = computed(() =>
+  facetOptions(props.facets?.facets.providers ?? [], props.state.filters.provider_id),
+);
+const modelOptions = computed(() =>
+  facetOptions(props.facets?.facets.models ?? [], props.state.filters.model_id),
+);
+const sourceOptions = computed(() =>
+  facetOptions(props.facets?.facets.sources ?? [], props.state.filters.source_id),
+);
+const currencyOptions = computed(() => [
+  {
+    value: "ALL",
+    label: t("costPage.filter.currencyPartition"),
+  },
+  ...(props.facets?.facets.currencies ?? []).map((item) => ({
+    value: item.currency_code,
+    label: `${item.currency_code} · ${item.request_count}`,
+  })),
+]);
+
+const intervalOptions = computed(() => [
+  { value: "AUTO", label: t("costPage.interval.auto") },
+  { value: "MINUTE", label: t("costPage.interval.minute") },
+  { value: "HOUR", label: t("costPage.interval.hour") },
+  { value: "DAY", label: t("costPage.interval.day") },
+  { value: "MONTH", label: t("costPage.interval.month") },
+]);
+const topNOptions = [5, 10, 20].map((value) => ({
+  value: String(value),
+  label: String(value),
+}));
+const protocolOptions = computed(() => [
+  allOption.value,
+  ...["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"].map((value) => ({
+    value,
+    label: value,
+  })),
+]);
+const modelKindOptions = computed(() => [
+  allOption.value,
+  { value: "CHAT", label: t("modelKinds.CHAT") },
+  { value: "EMBEDDING", label: t("modelKinds.EMBEDDING") },
+  { value: "RERANK", label: t("modelKinds.RERANK") },
+]);
+const requestStatusOptions = computed(() => [
+  allOption.value,
+  { value: "SUCCESS", label: t("costPage.requestStatus.success") },
+  { value: "ERROR", label: t("costPage.requestStatus.error") },
+  { value: "CANCELLED", label: t("costPage.requestStatus.cancelled") },
+]);
+const completenessOptions = computed(() => [
+  allOption.value,
+  { value: "COMPLETE", label: t("costPage.usageCompleteness.complete") },
+  { value: "PARTIAL", label: t("costPage.usageCompleteness.partial") },
+]);
+const finalityOptions = computed(() => [
+  allOption.value,
+  { value: "FINAL", label: t("costPage.usageFinality.final") },
+  { value: "NON_FINAL", label: t("costPage.usageFinality.nonFinal") },
+]);
+const ratingOptions = computed(() => [
+  allOption.value,
+  { value: "RATED", label: t("costPage.ratingStatus.rated") },
+  { value: "PARTIALLY_RATED", label: t("costPage.ratingStatus.partiallyRated") },
+  { value: "UNRATED", label: t("costPage.ratingStatus.unrated") },
+  { value: "RATING_FAILED", label: t("costPage.ratingStatus.ratingFailed") },
+  { value: "NOT_BILLABLE", label: t("costPage.ratingStatus.notBillable") },
+]);
+
+function optionalId(value: string): number | undefined {
+  if (value === "ALL") return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function optionalClosed<T extends string>(value: string): T | undefined {
+  return value === "ALL" ? undefined : (value as T);
+}
+
+function apply(): void {
+  const timezone = draft.timezone.trim();
+  if (timezone && !resolveBrowserCostTimezone(timezone)) {
+    validationError.value = t("costPage.filter.invalidTimezone");
+    return;
+  }
+  const inputTimezone = timezone || resolveBrowserCostTimezone();
+  const start = inputTimezone
+    ? parseCostDatetimeInput(draft.start, inputTimezone)
+    : null;
+  const end = inputTimezone
+    ? parseCostDatetimeInput(draft.end, inputTimezone)
+    : null;
+  if (start === null || end === null || end <= start) {
+    validationError.value = t("costPage.filter.invalidRange");
+    return;
+  }
+  validationError.value = "";
+  const filters: CostAnalysisFilter = {
+    api_key_id: optionalId(draft.apiKeyId),
+    provider_id: optionalId(draft.providerId),
+    model_id: optionalId(draft.modelId),
+    source_id: optionalId(draft.sourceId),
+    downstream_protocol: optionalClosed(draft.downstreamProtocol),
+    upstream_protocol: optionalClosed(draft.upstreamProtocol),
+    model_kind: optionalClosed(draft.modelKind),
+    request_status: optionalClosed(draft.requestStatus),
+    usage_completeness: optionalClosed(draft.usageCompleteness),
+    usage_finality: optionalClosed(draft.usageFinality),
+    rating_status: optionalClosed(draft.ratingStatus),
+    currency_code: optionalClosed(draft.currency),
+  };
+  emit("apply", {
+    range: { start_time: start, end_time: end },
+    timezone: timezone || undefined,
+    filters,
+    interval: draft.interval as CostAnalysisInterval,
+    top_n: Number(draft.topN) as CostAnalysisTopN,
+  });
+}
+
+function reset(): void {
+  const end = Date.now();
+  emit("apply", {
+    range: { start_time: end - COST_ANALYSIS_DEFAULT_RANGE_MS, end_time: end },
+    timezone: resolveBrowserCostTimezone(),
+    filters: {
+      api_key_id: undefined,
+      provider_id: undefined,
+      model_id: undefined,
+      source_id: undefined,
+      downstream_protocol: undefined,
+      upstream_protocol: undefined,
+      model_kind: undefined,
+      request_status: undefined,
+      usage_completeness: undefined,
+      usage_finality: undefined,
+      rating_status: undefined,
+      currency_code: undefined,
+    },
+    interval: "AUTO",
+    top_n: 5,
+    cursor: undefined,
+  });
+}
+
+function applyPreset(days: number): void {
+  const end = Date.now();
+  emit("apply", {
+    range: { start_time: end - days * 24 * 60 * 60 * 1_000, end_time: end },
+  });
+}
+</script>
+
+<template>
+  <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5" aria-labelledby="cost-filter-title">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <h2 id="cost-filter-title" class="text-sm font-semibold text-gray-900">
+          {{ t("costPage.filter.title") }}
+        </h2>
+        <p class="mt-1 text-xs text-gray-500">{{ t("costPage.filter.description") }}</p>
+      </div>
+      <div class="grid grid-cols-4 gap-1 rounded-lg bg-gray-50 p-1">
+        <Button variant="ghost" size="sm" :disabled="disabled" @click="applyPreset(1)">{{ t("costPage.filter.preset24Hours") }}</Button>
+        <Button variant="ghost" size="sm" :disabled="disabled" @click="applyPreset(7)">{{ t("costPage.filter.preset7Days") }}</Button>
+        <Button variant="ghost" size="sm" :disabled="disabled" @click="applyPreset(30)">{{ t("costPage.filter.preset30Days") }}</Button>
+        <Button variant="ghost" size="sm" :disabled="disabled" @click="applyPreset(90)">{{ t("costPage.filter.preset90Days") }}</Button>
+      </div>
+    </div>
+
+    <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div class="space-y-1.5">
+        <Label for="cost-start-time">{{ t("costPage.filter.start") }}</Label>
+        <Input id="cost-start-time" v-model="draft.start" type="datetime-local" step="0.001" :disabled="disabled" />
+      </div>
+      <div class="space-y-1.5">
+        <Label for="cost-end-time">{{ t("costPage.filter.end") }}</Label>
+        <Input id="cost-end-time" v-model="draft.end" type="datetime-local" step="0.001" :disabled="disabled" />
+      </div>
+      <div class="space-y-1.5">
+        <Label for="cost-timezone">{{ t("costPage.filter.timezone") }}</Label>
+        <Input id="cost-timezone" v-model="draft.timezone" :placeholder="t('costPage.filter.serverTimezone')" :disabled="disabled" />
+      </div>
+      <CostFilterSelect id="cost-currency" v-model="draft.currency" :label="t('costPage.filter.currency')" :options="currencyOptions" :disabled="disabled || loading" />
+      <CostFilterSelect id="cost-api-key" v-model="draft.apiKeyId" :label="t('costPage.filter.apiKey')" :options="apiKeyOptions" :disabled="disabled || loading" />
+      <CostFilterSelect id="cost-provider" v-model="draft.providerId" :label="t('costPage.filter.provider')" :options="providerOptions" :disabled="disabled || loading" />
+      <CostFilterSelect id="cost-model" v-model="draft.modelId" :label="t('costPage.filter.model')" :options="modelOptions" :disabled="disabled || loading" />
+      <CostFilterSelect id="cost-source" v-model="draft.sourceId" :label="t('costPage.filter.source')" :options="sourceOptions" :disabled="disabled || loading" />
+    </div>
+
+    <details class="mt-4 rounded-lg border border-gray-100 bg-gray-50/60">
+      <summary class="cursor-pointer px-3 py-2 text-sm font-medium text-gray-700">
+        {{ t("costPage.filter.advanced") }}
+      </summary>
+      <div class="grid grid-cols-1 gap-3 border-t border-gray-100 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <CostFilterSelect id="cost-downstream" v-model="draft.downstreamProtocol" :label="t('costPage.filter.downstreamProtocol')" :options="protocolOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-upstream" v-model="draft.upstreamProtocol" :label="t('costPage.filter.upstreamProtocol')" :options="protocolOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-model-kind" v-model="draft.modelKind" :label="t('costPage.filter.modelKind')" :options="modelKindOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-request-status" v-model="draft.requestStatus" :label="t('costPage.filter.requestStatus')" :options="requestStatusOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-usage-completeness" v-model="draft.usageCompleteness" :label="t('costPage.filter.usageCompleteness')" :options="completenessOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-usage-finality" v-model="draft.usageFinality" :label="t('costPage.filter.usageFinality')" :options="finalityOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-rating-status" v-model="draft.ratingStatus" :label="t('costPage.filter.ratingStatus')" :options="ratingOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-interval" v-model="draft.interval" :label="t('costPage.filter.interval')" :options="intervalOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-top-n" v-model="draft.topN" :label="t('costPage.filter.topN')" :options="topNOptions" :disabled="disabled" />
+      </div>
+    </details>
+
+    <p v-if="validationError" class="mt-3 text-sm text-red-700" role="alert">
+      {{ validationError }}
+    </p>
+    <div class="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <Button variant="outline" class="w-full sm:w-auto" :disabled="disabled" @click="reset">
+        <FilterX class="h-4 w-4" />
+        {{ t("costPage.filter.reset") }}
+      </Button>
+      <Button class="w-full sm:w-auto" :disabled="disabled" @click="apply">
+        <Filter class="h-4 w-4" />
+        {{ t("costPage.filter.apply") }}
+      </Button>
+    </div>
+  </section>
+</template>

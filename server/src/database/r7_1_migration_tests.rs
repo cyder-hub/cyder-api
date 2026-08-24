@@ -81,6 +81,8 @@ fn migrate_sqlite_to_before_r71(connection: &mut SqliteConnection) -> Box<dyn Mi
     let mut pending = connection
         .pending_migrations(SQLITE_UPGRADE_MIGRATIONS)
         .expect("SQLite upgrade migrations should load");
+    let r75 = pending.pop().expect("R7.5 SQLite migration should exist");
+    assert_eq!(r75.name().version().to_string(), "20260825090000");
     let r74 = pending.pop().expect("R7.4 SQLite migration should exist");
     assert_eq!(r74.name().version().to_string(), "20260824090000");
     let r73 = pending.pop().expect("R7.3 SQLite migration should exist");
@@ -104,6 +106,10 @@ fn migrate_postgres_to_before_r71(connection: &mut PgConnection) -> Box<dyn Migr
     let mut pending = connection
         .pending_migrations(POSTGRES_UPGRADE_MIGRATIONS)
         .expect("PostgreSQL upgrade migrations should load");
+    let r75 = pending
+        .pop()
+        .expect("R7.5 PostgreSQL migration should exist");
+    assert_eq!(r75.name().version().to_string(), "20260825090000");
     let r74 = pending
         .pop()
         .expect("R7.4 PostgreSQL migration should exist");

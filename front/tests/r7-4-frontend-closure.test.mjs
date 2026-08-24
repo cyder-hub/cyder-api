@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 const ROOT = new URL("../", import.meta.url);
 const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
 
-test("R7.4 navigation, route metadata, and bilingual operator labels are complete", async () => {
+test("R7.4 navigation remains complete after the R7.5 operations entry", async () => {
   const [router, navigation, enSource, zhSource] = await Promise.all([
     readSource("src/router/index.ts"),
     readSource("src/router/nav-items.ts"),
@@ -17,10 +17,13 @@ test("R7.4 navigation, route metadata, and bilingual operator labels are complet
   assert.match(router, /path: "promotion"[\s\S]*name: "Promotion"/);
   assert.match(router, /titleKey: "promotionPage\.title"/);
   assert.match(navigation, /path: "\/promotion"[\s\S]*section: "governance"/);
-  assert.doesNotMatch(`${router}\n${navigation}`, /Cost Explorer|cost-explorer|costExplorer/);
+  assert.match(router, /path: "cost"[\s\S]*titleKey: "costPage\.title"/);
+  assert.match(navigation, /path: "\/cost"[\s\S]*section: "operations"/);
 
   for (const messages of locales) {
     assert.ok(messages.sidebar.promotion);
+    assert.ok(messages.sidebar.cost);
+    assert.ok(messages.costPage.title);
     assert.ok(messages.promotionPage.title);
     assert.ok(messages.providerEditPage.sources.reportedCost.label);
     assert.ok(messages.recordPage.detail.tabs.cost);
@@ -160,7 +163,7 @@ test("Record Cost keeps server facts operable with accessible disclosure and rer
   assert.doesNotMatch(`${panel}\n${revision}`, /\.reduce\(|known_subtotal\s*[+*]/);
 });
 
-test("R7.4 surfaces contain no retired Cost Explorer, placeholder page, or unwired action", async () => {
+test("R7.4 surfaces contain no retired cost contract, placeholder page, or unwired action", async () => {
   const [promotion, sources, record, router, legacyGuard] = await Promise.all([
     readSource("src/pages/promotion/PromotionPage.vue"),
     readSource("src/pages/provider-edit/components/ProviderSourceList.vue"),
@@ -170,7 +173,7 @@ test("R7.4 surfaces contain no retired Cost Explorer, placeholder page, or unwir
   ]);
   const scoped = `${promotion}\n${sources}\n${record}\n${router}`;
 
-  assert.doesNotMatch(scoped, /Coming soon|coming soon|Cost Explorer|cost-explorer|costExplorer/);
+  assert.doesNotMatch(scoped, /Coming soon|coming soon|cost-explorer|costExplorer/);
   assert.match(promotion, /@edit="openEdit"/);
   assert.match(promotion, /@submit="submitForm"/);
   assert.match(sources, /@click="save"/);
@@ -178,7 +181,6 @@ test("R7.4 surfaces contain no retired Cost Explorer, placeholder page, or unwir
   assert.match(record, /@submit\.prevent="submitRerate"/);
 
   for (const guard of [
-    "src/pages/cost",
     "src/services/cost.ts",
     "src/services/types/cost.ts",
     "manager\\/api\\/cost",

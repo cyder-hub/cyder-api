@@ -58,13 +58,22 @@ impl RequestRecordPersistedSink for RequestRecordPersistedSinkFanout {
         context: RequestRecordPersistedContext,
     ) -> Result<(), RequestRecordPersistedSinkError> {
         let mut result = Ok(());
-        for sink in &self.sinks {
-            if sink
-                .on_request_record_persisted(context.clone())
+        for (sink_index, sink) in self.sinks.iter().enumerate() {
+            match AssertUnwindSafe(sink.on_request_record_persisted(context.clone()))
+                .catch_unwind()
                 .await
-                .is_err()
             {
-                result = Err(RequestRecordPersistedSinkError::IngestFailed);
+                Ok(Ok(())) => {}
+                Ok(Err(RequestRecordPersistedSinkError::IngestFailed)) => {
+                    result = Err(RequestRecordPersistedSinkError::IngestFailed);
+                }
+                Err(_) => {
+                    crate::error_event!(
+                        "request_evidence.persisted_sink_fanout_panicked",
+                        sink_index = sink_index,
+                    );
+                    result = Err(RequestRecordPersistedSinkError::IngestFailed);
+                }
             }
         }
         result
@@ -2462,6 +2471,27 @@ mod tests {
         }
     }
 
+    struct OrderedFanoutSink {
+        index: usize,
+        mode: Option<TerminalSinkMode>,
+        seen: Arc<TokioMutex<Vec<usize>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RequestRecordPersistedSink for OrderedFanoutSink {
+        async fn on_request_record_persisted(
+            &self,
+            _context: RequestRecordPersistedContext,
+        ) -> Result<(), RequestRecordPersistedSinkError> {
+            self.seen.lock().await.push(self.index);
+            match self.mode {
+                None => Ok(()),
+                Some(TerminalSinkMode::Fail) => Err(RequestRecordPersistedSinkError::IngestFailed),
+                Some(TerminalSinkMode::Panic) => panic!("fanout panic isolation sentinel"),
+            }
+        }
+    }
+
     #[derive(Debug)]
     enum PersistStep {
         Outcome(PersistOutcome),
@@ -3171,6 +3201,43 @@ mod tests {
             3
         );
         writer.close_and_drain().await;
+    }
+
+    #[tokio::test]
+    async fn persisted_sink_fanout_preserves_order_and_isolates_errors_and_panics() {
+        let seen = Arc::new(TokioMutex::new(Vec::new()));
+        let sinks = [
+            None,
+            Some(TerminalSinkMode::Fail),
+            Some(TerminalSinkMode::Panic),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            Arc::new(OrderedFanoutSink {
+                index,
+                mode,
+                seen: Arc::clone(&seen),
+            }) as Arc<dyn RequestRecordPersistedSink>
+        })
+        .collect();
+        let fanout = RequestRecordPersistedSinkFanout::new(sinks);
+        assert_eq!(
+            fanout
+                .on_request_record_persisted(RequestRecordPersistedContext {
+                    request_record_id: 1,
+                    request_id: "75a50000-0000-4000-8000-000000000001".into(),
+                    api_key_id: 2,
+                    completed_at: 3,
+                    final_error_stage: None,
+                    response_visibility:
+                        crate::schema::enum_def::ResponseVisibility::HeadersCommitted,
+                })
+                .await,
+            Err(RequestRecordPersistedSinkError::IngestFailed)
+        );
+        assert_eq!(*seen.lock().await, vec![0, 1, 2, 3]);
     }
 
     #[tokio::test]

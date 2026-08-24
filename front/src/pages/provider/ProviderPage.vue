@@ -9,6 +9,7 @@ import ProviderCards from "./components/ProviderCards.vue";
 import ProviderTable from "./components/ProviderTable.vue";
 import { useProviderList } from "./composables/useProviderList";
 import type { ProviderSummaryItem } from "@/services/types";
+import { buildCostContextLocation } from "@/pages/cost/composables/costContextLinks";
 
 const router = useRouter();
 
@@ -39,6 +40,10 @@ const openProviderRuntime = (provider: ProviderSummaryItem) => {
     path: "/provider/runtime",
     query: { search: provider.provider_key },
   });
+};
+
+const openProviderCosts = (provider: ProviderSummaryItem) => {
+  void router.push(buildCostContextLocation({ provider_id: provider.id }));
 };
 </script>
 
@@ -102,6 +107,7 @@ const openProviderRuntime = (provider: ProviderSummaryItem) => {
       @edit="openProviderEdit"
       @sources="openProviderSources"
       @runtime="openProviderRuntime"
+      @cost="openProviderCosts"
       @delete="deleteProvider"
     />
 
@@ -116,6 +122,7 @@ const openProviderRuntime = (provider: ProviderSummaryItem) => {
       @edit="openProviderEdit"
       @sources="openProviderSources"
       @runtime="openProviderRuntime"
+      @cost="openProviderCosts"
       @delete="deleteProvider"
     />
   </CrudPageLayout>

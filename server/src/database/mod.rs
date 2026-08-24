@@ -16,6 +16,7 @@ use tempfile::TempDir;
 pub mod api_key;
 pub mod api_key_acl_rule;
 pub mod api_key_rollup;
+pub mod cost_analysis;
 pub mod cost_fact;
 pub mod error;
 pub mod manager_auth_instance;

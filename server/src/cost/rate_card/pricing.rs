@@ -4,6 +4,7 @@ use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::cost::checked_divide_half_up;
 use crate::usage::UsageMeter;
 
 use super::{
@@ -542,21 +543,9 @@ fn calculate_line(formula: PricingFormulaTerms) -> Result<i64, OverflowStage> {
         .ok_or(OverflowStage::DenominatorQuantity)?
         .checked_mul(i128::from(MULTIPLIER_SCALE))
         .ok_or(OverflowStage::DenominatorScale)?;
-    let rounded = round_half_up(numerator, denominator).ok_or(OverflowStage::RoundedAmount)?;
+    let rounded =
+        checked_divide_half_up(numerator, denominator).ok_or(OverflowStage::RoundedAmount)?;
     i64::try_from(rounded).map_err(|_| OverflowStage::RoundedAmount)
-}
-
-fn round_half_up(numerator: i128, denominator: i128) -> Option<i128> {
-    debug_assert!(numerator >= 0);
-    debug_assert!(denominator > 0);
-    let quotient = numerator / denominator;
-    let remainder = numerator % denominator;
-    let half_ceiling = denominator / 2 + denominator % 2;
-    if remainder >= half_ceiling {
-        quotient.checked_add(1)
-    } else {
-        Some(quotient)
-    }
 }
 
 #[cfg(test)]
@@ -665,12 +654,12 @@ mod tests {
 
     #[test]
     fn half_up_covers_below_exact_and_above_half_without_addition_overflow() {
-        assert_eq!(round_half_up(4, 10), Some(0));
-        assert_eq!(round_half_up(5, 10), Some(1));
-        assert_eq!(round_half_up(6, 10), Some(1));
-        assert_eq!(round_half_up(1, 3), Some(0));
-        assert_eq!(round_half_up(2, 3), Some(1));
-        assert_eq!(round_half_up(i128::MAX - 1, i128::MAX), Some(1));
+        assert_eq!(checked_divide_half_up(4, 10), Some(0));
+        assert_eq!(checked_divide_half_up(5, 10), Some(1));
+        assert_eq!(checked_divide_half_up(6, 10), Some(1));
+        assert_eq!(checked_divide_half_up(1, 3), Some(0));
+        assert_eq!(checked_divide_half_up(2, 3), Some(1));
+        assert_eq!(checked_divide_half_up(i128::MAX - 1, i128::MAX), Some(1));
     }
 
     #[test]

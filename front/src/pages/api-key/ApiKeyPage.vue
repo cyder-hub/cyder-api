@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { onBeforeRouteLeave } from "vue-router";
+import { onBeforeRouteLeave, useRouter } from "vue-router";
 import { KeyRound, Loader2, Plus, RefreshCcw } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
@@ -19,8 +19,10 @@ import { useApiKeyGovernance } from "./composables/useApiKeyGovernance";
 import { useApiKeyList } from "./composables/useApiKeyList";
 import { useApiKeySecretState } from "./composables/useApiKeySecretState";
 import { useAuthStore } from "@/store/authStore";
+import { buildCostContextLocation } from "@/pages/cost/composables/costContextLinks";
 
 const { t } = useI18n();
+const router = useRouter();
 const authStore = useAuthStore();
 
 const apiKeyList = useApiKeyList(t);
@@ -106,6 +108,11 @@ function onDetailOpenChange(open: boolean) {
   if (!open) {
     secretState.closeDrawer();
   }
+}
+
+function openKeyCosts(id: number) {
+  isDetailOpen.value = false;
+  void router.push(buildCostContextLocation({ api_key_id: id }));
 }
 
 function openSensitiveAction(action: ApiKeySensitiveAction, id: number) {
@@ -230,6 +237,7 @@ watch(
       @delete="openSensitiveAction('delete', $event)"
       @copy-secret="copySecret"
       @close-secret="secretState.setRevealedSecret(null)"
+      @cost="openKeyCosts"
       @update:open="onDetailOpenChange"
     />
 

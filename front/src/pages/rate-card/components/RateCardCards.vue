@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight } from "lucide-vue-next";
+import { BadgeDollarSign, ChevronRight } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,10 @@ import { formatTimestamp } from "@/utils/datetime";
 import RateCardStatusBadges from "./RateCardStatusBadges.vue";
 
 defineProps<{ cards: RateCardSummary[] }>();
-const emit = defineEmits<{ open: [id: number] }>();
+const emit = defineEmits<{
+  open: [id: number];
+  cost: [card: RateCardSummary];
+}>();
 
 function versionLabel(version: RateCardVersionSummary | null): string {
   if (!version) return "—";
@@ -43,6 +46,10 @@ function versionLabel(version: RateCardVersionSummary | null): string {
         </div>
       </dl>
       <template #actions>
+        <Button variant="outline" class="w-full justify-center" @click="emit('cost', card)">
+          <BadgeDollarSign class="h-4 w-4" />
+          {{ $t("rateCardPage.actions.viewMatchingCosts") }}
+        </Button>
         <Button variant="outline" class="w-full justify-between" @click="emit('open', card.id)">
           {{ $t("rateCardPage.actions.manage") }}
           <ChevronRight class="h-4 w-4" />

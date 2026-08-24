@@ -905,7 +905,6 @@ mod tests {
             TestDatabase,
             model::Model,
             provider::{NewProvider, Provider},
-            runtime::{DatabaseWorkload, RuntimeConnection},
             upstream_source::NewUpstreamSource,
         },
         schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType},
@@ -987,31 +986,9 @@ mod tests {
         .await
         .unwrap();
         let model_id = model.id;
-        runtime
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    let statement = diesel::sql_query(format!(
-                        "INSERT INTO model_rate_card_binding (
-                            model_id, rate_card_id, revision, created_at, updated_at
-                         ) VALUES ({model_id}, {rate_card_id}, 0, 1, 1)"
-                    ));
-                    match connection {
-                        RuntimeConnection::Postgres(conn) => {
-                            diesel_async::RunQueryDsl::execute(statement, &mut **conn)
-                                .await
-                                .map_err(BaseError::from)?;
-                        }
-                        RuntimeConnection::Sqlite(conn) => {
-                            diesel_async::RunQueryDsl::execute(statement, &mut **conn)
-                                .await
-                                .map_err(BaseError::from)?;
-                        }
-                    }
-                    Ok(())
-                })
-            })
-            .await
-            .unwrap();
+        database
+            .insert_model_rate_card_binding_fixture(model_id, rate_card_id)
+            .await;
         model_id
     }
 

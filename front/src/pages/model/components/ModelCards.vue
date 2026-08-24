@@ -53,6 +53,10 @@
       </div>
 
       <template #actions>
+        <Button variant="ghost" size="sm" class="w-full justify-center" @click="$emit('cost', model.id)">
+          <BadgeDollarSign class="mr-1.5 h-3.5 w-3.5" />
+          {{ t("modelPage.actions.viewCosts") }}
+        </Button>
         <Button variant="ghost" size="sm" class="w-full justify-center" @click="$emit('open', model.id)">
           <Pencil class="mr-1.5 h-3.5 w-3.5" />
           {{ t("common.edit") }}
@@ -64,7 +68,7 @@
 
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
-import { Pencil } from "lucide-vue-next";
+import { BadgeDollarSign, Pencil } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
@@ -78,6 +82,7 @@ defineProps<{
 
 defineEmits<{
   open: [id: number];
+  cost: [id: number];
 }>();
 
 const { t } = useI18n();

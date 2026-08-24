@@ -62,6 +62,15 @@
           variant="ghost"
           size="sm"
           class="w-full justify-center"
+          @click="$emit('cost', provider)"
+        >
+          <BadgeDollarSign class="mr-1.5 h-3.5 w-3.5" />
+          {{ t("providerPage.viewCosts") }}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="w-full justify-center"
           @click="$emit('edit', provider)"
         >
           <Server class="mr-1.5 h-3.5 w-3.5" />
@@ -101,7 +110,7 @@
 
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
-import { Activity, Network, Server, Trash2 } from "lucide-vue-next";
+import { Activity, BadgeDollarSign, Network, Server, Trash2 } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
@@ -128,6 +137,7 @@ defineEmits<{
   edit: [provider: ProviderSummaryItem];
   sources: [provider: ProviderSummaryItem];
   runtime: [provider: ProviderSummaryItem];
+  cost: [provider: ProviderSummaryItem];
   delete: [provider: ProviderSummaryItem];
 }>();
 

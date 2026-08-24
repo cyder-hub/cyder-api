@@ -703,6 +703,117 @@ diesel::table! {
 }
 
 diesel::table! {
+    use diesel::sql_types::{Bool, Int2, Int8, Nullable, Text};
+
+    cost_analysis_request_projection (request_record_id) {
+        request_record_id -> Int8,
+        projection_epoch -> Int8,
+        source_fingerprint -> Text,
+        source_cost_fact_revision -> Int8,
+        source_changed_at -> Int8,
+        projected_at -> Int8,
+        request_id -> Text,
+        api_key_id -> Int8,
+        api_key_name -> Text,
+        api_key_prefix -> Text,
+        api_key_last4 -> Text,
+        provider_id -> Nullable<Int8>,
+        provider_name -> Nullable<Text>,
+        model_id -> Nullable<Int8>,
+        model_name -> Nullable<Text>,
+        source_id -> Nullable<Int8>,
+        source_label -> Nullable<Text>,
+        downstream_protocol -> Text,
+        upstream_protocol -> Nullable<Text>,
+        model_kind -> Nullable<Text>,
+        request_status -> Text,
+        upstream_dispatched -> Bool,
+        received_at -> Int8,
+        completed_at -> Int8,
+        cost_event_at -> Int8,
+        usage_billability -> Nullable<Int2>,
+        usage_completeness -> Nullable<Int2>,
+        usage_finality -> Nullable<Int2>,
+        token_uncached_input_quantity -> Nullable<Int8>,
+        token_uncached_input_source -> Nullable<Int2>,
+        token_cache_write_quantity -> Nullable<Int8>,
+        token_cache_write_source -> Nullable<Int2>,
+        token_cache_read_quantity -> Nullable<Int8>,
+        token_cache_read_source -> Nullable<Int2>,
+        token_output_quantity -> Nullable<Int8>,
+        token_output_source -> Nullable<Int2>,
+        request_count_quantity -> Nullable<Int8>,
+        request_count_source -> Nullable<Int2>,
+        image_input_count_quantity -> Nullable<Int8>,
+        image_input_count_source -> Nullable<Int2>,
+        image_output_count_quantity -> Nullable<Int8>,
+        image_output_count_source -> Nullable<Int2>,
+        reasoning_output_tokens_quantity -> Nullable<Int8>,
+        reasoning_output_tokens_source -> Nullable<Int2>,
+        image_input_tokens_quantity -> Nullable<Int8>,
+        image_input_tokens_source -> Nullable<Int2>,
+        image_output_tokens_quantity -> Nullable<Int8>,
+        image_output_tokens_source -> Nullable<Int2>,
+        rating_status -> Nullable<Text>,
+        context_state -> Nullable<Text>,
+        rate_card_id -> Nullable<Int8>,
+        rate_card_version_id -> Nullable<Int8>,
+        rate_card_version_number -> Nullable<Int8>,
+        promotion_id -> Nullable<Int8>,
+        version_currency_code -> Nullable<Text>,
+        calculated_currency_code -> Nullable<Text>,
+        calculated_amount_picos -> Nullable<Int8>,
+        known_subtotal_currency_code -> Nullable<Text>,
+        known_subtotal_amount_picos -> Nullable<Int8>,
+        local_currency_code -> Nullable<Text>,
+        reported_profile -> Text,
+        reported_state -> Text,
+        reported_currency_code -> Nullable<Text>,
+        reported_amount_picos -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int2, Int8, Nullable, Text};
+
+    cost_analysis_gap_projection (request_record_id, ordinal) {
+        request_record_id -> Int8,
+        ordinal -> Int2,
+        projection_epoch -> Int8,
+        source_cost_fact_revision -> Int8,
+        code -> Text,
+        meter -> Nullable<Text>,
+        rule_id -> Nullable<Int8>,
+        safe_message -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int2, Int8, Nullable, Text};
+
+    cost_analysis_projection_state (id) {
+        id -> Int2,
+        active_epoch -> Int8,
+        mode -> Text,
+        health -> Text,
+        rolling_audit_cursor_request_record_id -> Nullable<Int8>,
+        source_watermark_at -> Nullable<Int8>,
+        projected_watermark_at -> Nullable<Int8>,
+        last_success_at -> Nullable<Int8>,
+        last_reconciliation_at -> Nullable<Int8>,
+        last_rebuild_started_at -> Nullable<Int8>,
+        last_rebuild_completed_at -> Nullable<Int8>,
+        last_observed_pending -> Int8,
+        last_observed_scanned -> Int8,
+        last_observed_repaired -> Int8,
+        last_observed_failed -> Int8,
+        consecutive_failures -> Int8,
+        last_safe_error_code -> Nullable<Text>,
+        updated_at -> Int8,
+    }
+}
+
+diesel::table! {
     use crate::schema::enum_def::ModelKindMapping;
     use diesel::sql_types::{Int2, Int8, Nullable, Text};
 
@@ -920,6 +1031,8 @@ diesel::joinable!(api_key_acl_rule -> model (model_id));
 diesel::joinable!(api_key_acl_rule -> provider (provider_id));
 diesel::joinable!(api_key_rollup_daily -> api_key (api_key_id));
 diesel::joinable!(api_key_rollup_monthly -> api_key (api_key_id));
+diesel::joinable!(cost_analysis_gap_projection -> cost_analysis_request_projection (request_record_id));
+diesel::joinable!(cost_analysis_request_projection -> request_record (request_record_id));
 diesel::joinable!(cost_fact -> request_record (request_record_id));
 diesel::joinable!(cost_fact_issue -> cost_fact (cost_fact_id));
 diesel::joinable!(cost_fact_line -> cost_fact (cost_fact_id));
@@ -961,6 +1074,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     api_key_acl_rule,
     api_key_rollup_daily,
     api_key_rollup_monthly,
+    cost_analysis_gap_projection,
+    cost_analysis_projection_state,
+    cost_analysis_request_projection,
     cost_fact,
     cost_fact_issue,
     cost_fact_line,

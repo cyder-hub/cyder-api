@@ -63,7 +63,14 @@
             </TableRow>
           </TableHeader>
           <TableBody>
-            <TableRow v-for="source in editingData.upstream_sources" :key="source.id">
+            <TableRow
+              v-for="source in editingData.upstream_sources"
+              :id="costSourceAnchor(source.id)"
+              :key="source.id"
+              :data-cost-source-id="source.id"
+              tabindex="-1"
+              class="scroll-mt-24 focus-visible:bg-amber-50/70 focus-visible:outline-none"
+            >
               <TableCell>
                 <div class="flex flex-wrap items-center gap-2">
                   <Badge variant="outline" class="font-mono text-[10px]">
@@ -177,6 +184,9 @@
         <MobileCrudCard
           v-for="source in editingData.upstream_sources"
           :key="source.id"
+          :data-cost-source-id="source.id"
+          tabindex="-1"
+          class="scroll-mt-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
           :title="source.profile_type"
           :description="`#${source.id}`"
         >
@@ -440,6 +450,7 @@ import type {
   ProviderRuntimeLevel,
   ReportedCostProfile,
 } from "@/services/types";
+import { costSourceAnchor } from "@/pages/cost/composables/costContextLinks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";

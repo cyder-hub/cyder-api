@@ -5,6 +5,7 @@
     "addProvider": "Add New Provider",
     "viewModels": "Open Model Library",
     "viewRuntime": "View Runtime",
+    "viewCosts": "View costs",
     "loading": "Loading providers...",
     "error": "Error loading providers: {error}",
     "noData": "No providers found. Click 'Add New Provider' to get started.",
@@ -231,6 +232,7 @@
     "record": "Record",
     "provider": "Provider",
     "providerRuntime": "Provider Runtime",
+    "cost": "Cost Explorer",
     "apiKey": "API Key",
     "rateCard": "Rate Cards",
     "promotion": "Promotions",
@@ -241,6 +243,310 @@
       "traffic": "Traffic",
       "resources": "Resources",
       "governance": "Governance"
+    }
+  },
+  "costPage": {
+    "title": "Cost Explorer",
+    "description": "Inspect projection-backed cost, usage, coverage, and evidence for gateway requests.",
+    "common": {
+      "requests": "requests"
+    },
+    "filter": {
+      "title": "Analysis scope",
+      "description": "The URL preserves this half-open time range and every single-value filter.",
+      "all": "All",
+      "start": "Start",
+      "end": "End",
+      "timezone": "IANA timezone",
+      "serverTimezone": "Use server timezone",
+      "currency": "Currency",
+      "currencyPartition": "All currencies (coverage only)",
+      "apiKey": "API Key",
+      "provider": "Provider",
+      "model": "Model",
+      "source": "Source",
+      "snapshotUnavailable": "Historical snapshot",
+      "advanced": "Protocol and evidence filters",
+      "downstreamProtocol": "Downstream protocol",
+      "upstreamProtocol": "Upstream protocol",
+      "modelKind": "Model kind",
+      "requestStatus": "Request status",
+      "usageCompleteness": "Usage completeness",
+      "usageFinality": "Usage finality",
+      "ratingStatus": "Rating status",
+      "interval": "Trend interval",
+      "topN": "Top N",
+      "preset24Hours": "24h",
+      "preset7Days": "7d",
+      "preset30Days": "30d",
+      "preset90Days": "90d",
+      "apply": "Apply filters",
+      "reset": "Reset",
+      "invalidRange": "Choose a valid non-empty time range.",
+      "invalidTimezone": "Enter a valid IANA timezone or leave it blank for the server fallback."
+    },
+    "interval": {
+      "auto": "Automatic",
+      "minute": "Minute",
+      "hour": "Hour",
+      "day": "Day",
+      "month": "Month"
+    },
+    "requestStatus": {
+      "success": "Success",
+      "error": "Error",
+      "cancelled": "Cancelled"
+    },
+    "usageCompleteness": {
+      "complete": "Complete",
+      "partial": "Partial"
+    },
+    "usageFinality": {
+      "final": "Final",
+      "nonFinal": "Non-final"
+    },
+    "ratingStatus": {
+      "rated": "Rated",
+      "partiallyRated": "Partially rated",
+      "unrated": "Unrated",
+      "ratingFailed": "Rating failed",
+      "notBillable": "Not billable"
+    },
+    "contextState": {
+      "resolved": "Resolved",
+      "missingBinding": "Binding missing",
+      "missingEffectiveVersion": "Effective version missing",
+      "resolutionFailed": "Resolution failed"
+    },
+    "usageEvidence": {
+      "providerReported": "Provider reported",
+      "derivedExact": "Derived exactly",
+      "unavailable": "Unavailable"
+    },
+    "usageBillability": {
+      "billable": "Billable",
+      "notBillable": "Not billable"
+    },
+    "reportedProfile": {
+      "none": "Not configured",
+      "openRouterUsd": "OpenRouter usage cost (USD)"
+    },
+    "reportedState": {
+      "absent": "Absent",
+      "reported": "Reported",
+      "invalid": "Invalid"
+    },
+    "comparisonState": {
+      "notConfigured": "Not configured",
+      "notComparable": "Not comparable",
+      "comparable": "Comparable"
+    },
+    "comparisonReason": {
+      "producerNotConfigured": "Producer not configured",
+      "reportedCostMissing": "Reported cost missing",
+      "reportedCostInvalid": "Reported cost invalid",
+      "localCostNotRated": "Local cost is not fully rated",
+      "localCurrencyUnavailable": "Local currency unavailable",
+      "currencyMismatch": "Currency mismatch",
+      "comparable": "Comparable"
+    },
+    "projection": {
+      "title": "Projection freshness",
+      "description": "Analysis reads a revision-aware projection derived from finalized request evidence.",
+      "healthy": "Healthy",
+      "degraded": "Degraded",
+      "rebuilding": "Rebuilding",
+      "rebuildFailed": "Rebuild failed",
+      "unavailable": "Unavailable",
+      "epoch": "Epoch {epoch}",
+      "rebuildingDescription": "The projection is rebuilding. Stale analysis is hidden until the new epoch is ready.",
+      "rebuildFailedDescription": "The latest rebuild failed. Review recovery state before starting another rebuild.",
+      "analysisHiddenRebuilding": "Analysis is hidden while the new projection epoch is rebuilding.",
+      "analysisHiddenFailed": "Analysis is hidden because the projection rebuild failed.",
+      "lag": "Freshness lag",
+      "lagMilliseconds": "{value} ms",
+      "lagSeconds": "{value} s",
+      "lagMinutes": "{value} min",
+      "sourceWatermark": "Source watermark",
+      "projectedWatermark": "Projected watermark",
+      "lastSuccess": "Last success",
+      "pendingRepaired": "Pending / repaired",
+      "failed": "Failed"
+    },
+    "recovery": {
+      "open": "Recovery",
+      "title": "Projection recovery",
+      "description": "Preview bounded reconciliation before repairing rows, or rebuild the full projection into a new epoch.",
+      "reconciliationTitle": "Bounded reconciliation",
+      "reconciliationDescription": "Preview classifies at most 500 candidates in the current time range without writing.",
+      "preview": "Refresh preview",
+      "run": "Run repair",
+      "rebuildTitle": "Full rebuild",
+      "rebuildDescription": "A rebuild creates a new projection epoch and hides stale analysis until validation succeeds.",
+      "rebuild": "Start full rebuild",
+      "counts": {
+        "scanned": "Scanned",
+        "pending": "Pending",
+        "missing": "Missing projection",
+        "stale": "Stale revision",
+        "conflict": "Fingerprint conflict",
+        "corrupt": "Corrupt child",
+        "invalid": "Invalid reference",
+        "failed": "Failed",
+        "repaired": "Repaired"
+      }
+    },
+    "export": {
+      "action": "Export CSV",
+      "title": "Export request cost evidence",
+      "description": "The server precounts the exact scope and binds confirmation to the current filters.",
+      "previewing": "Checking export scope...",
+      "rows": "Exact rows",
+      "timezone": "Effective timezone",
+      "range": "Half-open range",
+      "sensitiveWarning": "The CSV contains operational request metadata, API Key prefixes and last four characters, context snapshots, and request-level cost evidence. Store and share it carefully.",
+      "confirm": "Confirm and download",
+      "browserSaveFailed": "The browser could not save the generated CSV. Retry the download."
+    },
+    "analysis": {
+      "loading": "Loading cost analysis...",
+      "empty": "No requests in this scope",
+      "emptyDescription": "Adjust the time range or filters to inspect another projection scope."
+    },
+    "coverage": {
+      "title": "Request and rating coverage",
+      "total": "Total requests",
+      "billable": "Dispatched billable",
+      "nonBillable": "Non-billable",
+      "notDispatched": "Not dispatched",
+      "assignedCurrency": "Currency assigned",
+      "unassignedCurrency": "Currency unknown",
+      "ratingEvidenceMissing": "Rating evidence missing"
+    },
+    "currency": {
+      "title": "Currency partitions",
+      "onlyUnknown": "Every request in this scope has unknown local currency. Cost totals, averages, trends, and rankings are intentionally unavailable.",
+      "requestsRated": "{requests} requests · {rated} rated"
+    },
+    "money": {
+      "title": "{currency} cost summary",
+      "complete": "Complete cost",
+      "known": "Known cost",
+      "lowerBound": "Known lower bound",
+      "averageRated": "Average rated cost",
+      "knownPerBillable": "Known cost / billable request",
+      "completeRatedContribution": "Complete rated contribution",
+      "partialKnownContribution": "Partially rated known contribution",
+      "failedKnownContribution": "Failed rating known contribution"
+    },
+    "usage": {
+      "title": "Usage evidence",
+      "billability": "Billability",
+      "coverage": "{known} known / {applicable} applicable",
+      "tokenUncachedInput": "Uncached input tokens",
+      "tokenCacheWrite": "Cache write tokens",
+      "tokenCacheRead": "Cache read tokens",
+      "tokenOutput": "Output tokens",
+      "requestCount": "Request count",
+      "imageInputCount": "Input images",
+      "imageOutputCount": "Output images",
+      "reasoningOutputTokens": "Reasoning output tokens",
+      "imageInputTokens": "Image input tokens",
+      "imageOutputTokens": "Image output tokens"
+    },
+    "charts": {
+      "title": "Trends",
+      "requestTrend": "Request trend",
+      "usageTrend": "Usage trend",
+      "usageMetric": "Usage metric",
+      "costTrend": "Cost trend",
+      "requests": "Requests",
+      "timezone": "Effective timezone",
+      "utcBoundary": "UTC boundary",
+      "partialBucket": "Partial boundary bucket",
+      "completeBucket": "Complete bucket"
+    },
+    "top": {
+      "provider": "Top providers",
+      "model": "Top models",
+      "apiKey": "Top API Keys",
+      "source": "Top Sources",
+      "empty": "No ranked rows in this scope."
+    },
+    "gaps": {
+      "title": "Evidence gaps",
+      "empty": "No evidence gaps in this scope."
+    },
+    "gapCode": {
+      "RATING_EVIDENCE_MISSING": "Rating evidence missing",
+      "USAGE_EVIDENCE_MISSING": "Usage evidence missing",
+      "MISSING_BINDING": "Rate Card binding missing",
+      "MISSING_EFFECTIVE_VERSION": "Effective Rate Card version missing",
+      "MISSING_USAGE": "Required usage missing",
+      "MISSING_PRICE": "Required price missing",
+      "TIER_BASIS_UNAVAILABLE": "Tier basis unavailable",
+      "OVERFLOW": "Amount overflow",
+      "CONTEXT_RESOLUTION_FAILED": "Rating context resolution failed",
+      "INTERNAL_RATING_FAILURE": "Internal rating failure",
+      "REPORTED_COST_MISSING": "Reported cost missing",
+      "REPORTED_COST_INVALID": "Reported cost invalid",
+      "REPORTED_CURRENCY_MISMATCH": "Reported currency mismatch",
+      "PROJECTION_INTEGRITY": "Projection integrity issue"
+    },
+    "reported": {
+      "title": "Reported-cost comparison",
+      "configured": "Producer configured",
+      "valid": "Valid reported",
+      "missing": "Reported missing",
+      "invalid": "Reported invalid",
+      "comparable": "Comparable",
+      "mismatch": "Difference observed",
+      "local": "Local cost",
+      "upstream": "Reported cost",
+      "difference": "Difference",
+      "relative": "Relative difference"
+    },
+    "requests": {
+      "title": "Request evidence",
+      "loading": "Loading request evidence...",
+      "empty": "No request rows match this scope.",
+      "request": "Request",
+      "context": "Context snapshot",
+      "status": "Status",
+      "rating": "Rating",
+      "knownCost": "Local cost evidence",
+      "gaps": "Gaps",
+      "gapCount": "{count} gaps",
+      "inspect": "Inspect cost evidence",
+      "firstPage": "First page",
+      "nextPage": "Next page"
+    },
+    "detail": {
+      "title": "Request cost evidence",
+      "identity": "Request and context snapshot",
+      "costEvent": "Cost event time",
+      "protocol": "Wire protocols",
+      "localCost": "Local cost evidence",
+      "revision": "CostFact revision",
+      "calculated": "Calculated amount",
+      "knownSubtotal": "Known subtotal",
+      "contextState": "Rating context",
+      "rateCard": "Rate Card / version",
+      "promotion": "Promotion",
+      "reportedProfile": "Reported producer",
+      "reportedState": "Reported state",
+      "reportedAmount": "Reported amount",
+      "comparison": "Comparison state / reason",
+      "snapshotEvidence": "Historical snapshot evidence; current resource data is not substituted.",
+      "contextUnavailable": "Historical context unavailable",
+      "openRecord": "Open Request Record"
+    },
+    "errors": {
+      "scopeTooLarge": "This scope contains more than 1,000,000 projected requests. Narrow the time range or filters.",
+      "projectionUnavailable": "The cost projection is currently unavailable. Review recovery status and retry.",
+      "exportTooLarge": "This export contains more than 50,000 rows. Narrow the time range or filters.",
+      "rebuildInProgress": "A reconciliation or rebuild operation is already in progress.",
+      "amountOutOfRange": "An aggregate amount is outside the browser-safe output range. Narrow the scope."
     }
   },
   "providerRuntimePage": {
@@ -1664,7 +1970,8 @@
   "modelPage": {
     "title": "Model Library",
     "actions": {
-      "backToProviders": "Back to Providers"
+      "backToProviders": "Back to Providers",
+      "viewCosts": "View costs"
     },
     "loading": "Loading model summaries...",
     "noData": "No model summaries found yet.",
@@ -2020,7 +2327,8 @@
     "actions": {
       "reveal": "Reveal",
       "rotate": "Rotate",
-      "copySecret": "Copy Secret"
+      "copySecret": "Copy Secret",
+      "viewCosts": "View costs"
     },
     "status": {
       "active": "Active",
@@ -2458,7 +2766,9 @@
     "actions": {
       "create": "Create Rate Card",
       "open": "Open {name}",
-      "manage": "Manage Rate Card"
+      "manage": "Manage Rate Card",
+      "viewCosts": "View matching costs for {name}",
+      "viewMatchingCosts": "View matching costs"
     },
     "filters": {
       "title": "Rate Card filters",

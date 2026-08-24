@@ -30,9 +30,8 @@ async function sourceFiles(directory) {
   return files;
 }
 
-test("legacy cost product contracts are absent from frontend source", async () => {
+test("retired cost product contracts remain absent from the R7.5 frontend", async () => {
   for (const path of [
-    "src/pages/cost",
     "src/services/cost.ts",
     "src/services/types/cost.ts",
     "src/utils/money.ts",
@@ -49,8 +48,7 @@ test("legacy cost product contracts are absent from frontend source", async () =
     /billed_amount/i,
     /budget_(?:daily|monthly)/i,
     /(?:daily|monthly)_budget/i,
-    /manager\/api\/cost/i,
-    /@\/pages\/cost\//i,
+    /manager\/api\/cost(?:\/|["'`])/i,
     /(?:services|types)\/cost(?:["'.]|$)/i,
   ];
   for (const path of await sourceFiles("src")) {
@@ -67,7 +65,7 @@ test("legacy cost product contracts are absent from frontend source", async () =
         "utf8",
       ),
     );
-    assert.equal(messages.costPage, undefined, `${locale}.costPage stays removed`);
+    assert.equal(typeof messages.costPage?.title, "string");
     assert.equal(messages.pricePage, undefined, `${locale}.pricePage stays removed`);
 
     const serialized = JSON.stringify(messages);

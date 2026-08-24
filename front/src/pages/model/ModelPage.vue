@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import ModelCards from "./components/ModelCards.vue";
 import ModelTable from "./components/ModelTable.vue";
 import { useModelList } from "./composables/useModelList";
+import { buildCostContextLocation } from "@/pages/cost/composables/costContextLinks";
 
 const router = useRouter();
 
@@ -22,6 +23,10 @@ const {
 
 const openModel = (id: number) => {
   void router.push(`/model/edit/${id}`);
+};
+
+const openModelCosts = (id: number) => {
+  void router.push(buildCostContextLocation({ model_id: id }));
 };
 </script>
 
@@ -88,11 +93,13 @@ const openModel = (id: number) => {
         class="md:hidden"
         :models="modelPageState.filteredItems"
         @open="openModel"
+        @cost="openModelCosts"
       />
       <ModelTable
         class="hidden md:block"
         :models="modelPageState.filteredItems"
         @open="openModel"
+        @cost="openModelCosts"
       />
     </template>
   </CrudPageLayout>

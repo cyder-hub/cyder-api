@@ -221,7 +221,7 @@ pub(crate) fn encode_row(request_record_id: i64, fact: &UsageFact) -> DbResult<U
     })
 }
 
-fn decode_fact(
+pub(crate) fn decode_fact(
     row: UsageFactRow,
     operation: RequestOperation,
     protocol: Option<UpstreamProtocol>,

@@ -267,7 +267,7 @@ pub(crate) fn encode_row(
     }
 }
 
-fn decode_row(
+pub(crate) fn decode_row(
     row: ReportedCostEvidenceRow,
 ) -> Result<PersistedReportedCostEvidence, ReportedCostEvidenceRepositoryError> {
     if row.request_record_id <= 0 {

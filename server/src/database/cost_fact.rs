@@ -32,7 +32,7 @@ use crate::{
 pub const COST_FACT_AGGREGATE_QUERY_COUNT: usize = 3;
 
 db_object_no_default! {
-    #[derive(Queryable, Selectable, Insertable, Identifiable, Debug, Clone)]
+    #[derive(Queryable, QueryableByName, Selectable, Insertable, Identifiable, Debug, Clone)]
     #[diesel(table_name = cost_fact)]
     pub struct CostFactRow {
         pub(crate) id: i64,
@@ -698,7 +698,7 @@ fn decode_many(
         .collect()
 }
 
-fn decode_aggregate(
+pub(crate) fn decode_aggregate(
     parent: CostFactRow,
     lines: Vec<CostFactLineRow>,
     issues: Vec<CostFactIssueRow>,

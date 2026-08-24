@@ -120,7 +120,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
@@ -191,6 +191,38 @@ const providerEditTabs = [
   { id: "credentials", labelKey: "providerEditPage.tabs.credentials" },
   { id: "advanced", labelKey: "providerEditPage.tabs.advanced" },
 ] as const;
+
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (
+      tab === "sources" ||
+      tab === "models" ||
+      tab === "credentials" ||
+      tab === "advanced" ||
+      tab === "base"
+    ) {
+      activeTab.value = tab;
+    }
+  },
+);
+
+watch(
+  [() => route.hash, () => editingData.value?.upstream_sources.length ?? 0],
+  async ([hash, sourceCount]) => {
+    const match = /^#cost-source-([1-9][0-9]*)$/.exec(hash);
+    if (!match || sourceCount === 0) return;
+    activeTab.value = "sources";
+    await nextTick();
+    const candidates = Array.from(
+      document.querySelectorAll<HTMLElement>(`[data-cost-source-id="${match[1]}"]`),
+    );
+    const target = candidates.find((candidate) => candidate.offsetParent !== null) ?? candidates[0];
+    target?.scrollIntoView({ block: "center" });
+    target?.focus({ preventScroll: true });
+  },
+  { immediate: true },
+);
 
 const {
   isCheckDialogOpen,

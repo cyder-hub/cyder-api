@@ -107,3 +107,15 @@ export function getRawManagerResponse<T>(
   };
   return apiClient.get<T, AxiosResponse<T>>(url, rawConfig);
 }
+
+export function postRawManagerResponse<T>(
+  url: string,
+  data?: unknown,
+  config: Omit<AxiosRequestConfig, "url" | "method" | "data"> = {},
+): Promise<RawManagerHttpResponse<T>> {
+  const rawConfig: RawManagerHttpRequestConfig = {
+    ...config,
+    _cyderPreserveRawResponse: true,
+  };
+  return apiClient.post<T, AxiosResponse<T>>(url, data, rawConfig);
+}

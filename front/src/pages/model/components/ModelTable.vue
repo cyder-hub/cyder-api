@@ -76,10 +76,16 @@
             </Badge>
           </TableCell>
           <TableCell class="text-right">
-            <Button variant="ghost" size="sm" @click="$emit('open', model.id)">
-              <Pencil class="mr-1.5 h-3.5 w-3.5" />
-              {{ t("common.edit") }}
-            </Button>
+            <div class="flex justify-end gap-1">
+              <Button variant="ghost" size="sm" @click="$emit('cost', model.id)">
+                <BadgeDollarSign class="mr-1.5 h-3.5 w-3.5" />
+                {{ t("modelPage.actions.viewCosts") }}
+              </Button>
+              <Button variant="ghost" size="sm" @click="$emit('open', model.id)">
+                <Pencil class="mr-1.5 h-3.5 w-3.5" />
+                {{ t("common.edit") }}
+              </Button>
+            </div>
           </TableCell>
         </TableRow>
       </TableBody>
@@ -89,7 +95,7 @@
 
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
-import { Pencil } from "lucide-vue-next";
+import { BadgeDollarSign, Pencil } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -103,6 +109,7 @@ defineProps<{
 
 defineEmits<{
   open: [id: number];
+  cost: [id: number];
 }>();
 
 const { t } = useI18n();

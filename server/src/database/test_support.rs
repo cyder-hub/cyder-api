@@ -3,7 +3,7 @@ use std::sync::Arc;
 use diesel::{
     Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::SimpleConnection,
-    sql_types::{Integer, Text},
+    sql_types::{BigInt, Integer, Text},
 };
 use tempfile::TempDir;
 
@@ -11,7 +11,7 @@ use crate::config::DatabaseIoConfig;
 
 use super::{
     runtime::{DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
-    startup::StartupDatabaseConnection,
+    startup::{StartupDatabaseBackend, StartupDatabaseConnection},
 };
 
 struct TestDatabaseInner {
@@ -49,6 +49,19 @@ struct SqliteQueryPlanRow {
     _not_used: i32,
     #[diesel(sql_type = Text)]
     detail: String,
+}
+
+#[derive(QueryableByName)]
+struct PostgresQueryPlanRow {
+    #[diesel(sql_type = Text)]
+    #[diesel(column_name = "QUERY PLAN")]
+    detail: String,
+}
+
+#[derive(QueryableByName)]
+struct PostgresDatabaseSizeRow {
+    #[diesel(sql_type = BigInt)]
+    bytes: i64,
 }
 
 #[derive(Clone)]
@@ -233,6 +246,28 @@ impl TestDatabase {
         .unwrap_or_else(|error| panic!("test startup connection should establish: {error}"))
     }
 
+    pub(crate) async fn execute_unbounded_fixture_batch(&self, statement: impl Into<String>) {
+        let database_url = self.inner.db_url.clone();
+        let statement = statement.into();
+        tokio::task::spawn_blocking(move || {
+            let mut connection = StartupDatabaseConnection::establish(
+                &database_url,
+                crate::config::DatabaseIoConfig::default().sqlite_busy_timeout(),
+            )
+            .expect("scale fixture startup connection should establish");
+            match connection.backend_mut() {
+                StartupDatabaseBackend::Postgres(connection) => connection
+                    .batch_execute(&statement)
+                    .expect("PostgreSQL scale fixture should load"),
+                StartupDatabaseBackend::Sqlite(connection) => connection
+                    .batch_execute(&statement)
+                    .expect("SQLite scale fixture should load"),
+            }
+        })
+        .await
+        .expect("scale fixture blocking task should join");
+    }
+
     pub(crate) async fn execute_sqlite_batch(
         &self,
         statement: impl Into<String>,
@@ -311,6 +346,22 @@ impl TestDatabase {
             .expect("RequestRecord repository fixture should insert");
     }
 
+    pub(crate) async fn insert_model_rate_card_binding_fixture(
+        &self,
+        model_id: i64,
+        rate_card_id: i64,
+    ) {
+        assert!(model_id > 0);
+        assert!(rate_card_id > 0);
+        self.execute_batch(format!(
+            "INSERT INTO model_rate_card_binding (
+                model_id, rate_card_id, revision, created_at, updated_at
+             ) VALUES ({model_id}, {rate_card_id}, 0, 1, 1)"
+        ))
+        .await
+        .expect("model Rate Card binding fixture should insert");
+    }
+
     pub(crate) async fn execute_batch(
         &self,
         statement: impl Into<String>,
@@ -352,6 +403,28 @@ impl TestDatabase {
             .into_iter()
             .map(|row| row.detail)
             .collect()
+    }
+
+    pub(crate) fn postgres_query_plan(&self, query: &str) -> Vec<String> {
+        let mut connection = PgConnection::establish(&self.inner.db_url)
+            .expect("PostgreSQL query-plan connection should establish");
+        diesel::sql_query(format!("EXPLAIN {query}"))
+            .load::<PostgresQueryPlanRow>(&mut connection)
+            .expect("PostgreSQL query plan should load")
+            .into_iter()
+            .map(|row| row.detail)
+            .collect()
+    }
+
+    pub(crate) fn postgres_database_size_bytes(&self) -> u64 {
+        let mut connection = PgConnection::establish(&self.inner.db_url)
+            .expect("PostgreSQL database-size connection should establish");
+        let bytes =
+            diesel::sql_query("SELECT pg_database_size(current_database())::bigint AS bytes")
+                .get_result::<PostgresDatabaseSizeRow>(&mut connection)
+                .expect("PostgreSQL database size should query")
+                .bytes;
+        u64::try_from(bytes).expect("PostgreSQL database size should be non-negative")
     }
 }
 

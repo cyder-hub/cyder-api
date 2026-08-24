@@ -110,16 +110,16 @@ test("R7.4 frontend unions stay closed and all amounts are explicitly picos", as
   assert.equal(/decimal|bigint/i.test(JSON.stringify(JSON.parse(packageJson).dependencies)), false);
 });
 
-test("Promotion route and nav are present without introducing a Cost Explorer", async () => {
+test("Promotion route and nav remain present alongside the R7.5 Cost Explorer", async () => {
   const router = await readSource("src/router/index.ts");
   const promotion = navItems.find((item) => item.path === "/promotion");
 
   assert.equal(promotion?.navKey, "promotion");
   assert.equal(promotion?.section, "governance");
-  assert.equal(navItems.some((item) => item.path === "/cost"), false);
+  assert.equal(navItems.find((item) => item.path === "/cost")?.section, "operations");
   assert.match(router, /path:\s*"promotion"[\s\S]*name:\s*"Promotion"/);
   assert.match(router, /titleKey:\s*"promotionPage\.title"/);
-  assert.equal(router.includes('path: "cost"'), false);
+  assert.match(router, /path:\s*"cost"[\s\S]*name:\s*"Cost"/);
 });
 
 test("English and Chinese glossaries freeze R7.4 operator terminology", async () => {

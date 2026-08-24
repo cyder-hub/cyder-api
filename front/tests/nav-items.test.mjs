@@ -24,6 +24,7 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   const byPath = new Map(navItems.map((item) => [item.path, item]));
 
   assert.equal(byPath.get("/provider/runtime")?.section, "operations");
+  assert.equal(byPath.get("/cost")?.section, "operations");
   assert.equal(byPath.has("/alerts"), false);
   assert.equal(byPath.has("/notifications"), false);
   assert.equal(byPath.get("/record")?.section, "traffic");
@@ -32,7 +33,7 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   assert.equal(byPath.get("/model")?.section, "resources");
   assert.equal(byPath.get("/api_key")?.section, "resources");
   assert.equal(byPath.get("/rate-card")?.section, "governance");
-  assert.equal(byPath.has("/cost"), false);
+  assert.equal(byPath.get("/cost")?.navKey, "cost");
   assert.equal(byPath.has("/system/portable"), false);
   assert.equal(byPath.has("/system/config"), false);
   assert.equal(byPath.has("/custom_fields"), false);
@@ -47,8 +48,9 @@ test("router uses Dashboard as the default entry and defines manager route metad
 
   assert.match(routerSource, /path:\s*""[\s\S]*redirect:\s*\{\s*name:\s*"Dashboard"\s*\}/);
   assert.equal(routerSource.includes("@/pages/Index.vue"), false);
-  assert.equal(routerSource.includes("@/pages/cost/"), false);
-  assert.equal(routerSource.includes('path: "cost"'), false);
+  assert.match(routerSource, /path:\s*"cost"[\s\S]*name:\s*"Cost"/);
+  assert.match(routerSource, /titleKey:\s*"costPage\.title"/);
+  assert.match(routerSource, /navKey:\s*"cost"[\s\S]*navGroup:\s*"operations"/);
   assert.match(routerSource, /to\.name === "Login"[\s\S]*next\(\{ name: "Dashboard" \}\)/);
 
   for (const navGroup of ["operations", "traffic", "resources", "governance"]) {

@@ -977,3 +977,7 @@ CREATE INDEX IF NOT EXISTS idx_request_replay_run_status
 
 CREATE INDEX IF NOT EXISTS idx_request_replay_run_created_at
     ON request_replay_run (created_at);
+-- Fresh installations intentionally continue from this historical baseline
+-- through every non-archived upgrade. In particular, the R7.5 projection
+-- tables depend on request_record introduced by later upgrades and are created
+-- by 2026-08-25-090000_r75_cost_analysis, not duplicated in this file.

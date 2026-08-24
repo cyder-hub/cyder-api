@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRightLeft,
   BadgeDollarSign,
+  BadgePercent,
   ClipboardList,
   KeyRound,
   LayoutDashboard,
@@ -75,6 +76,13 @@ export const navItems: NavItem[] = [
     navKey: "rateCard",
     i18nKey: "sidebar.rateCard",
     icon: BadgeDollarSign,
+    section: "governance",
+  },
+  {
+    path: "/promotion",
+    navKey: "promotion",
+    i18nKey: "sidebar.promotion",
+    icon: BadgePercent,
     section: "governance",
   },
   {

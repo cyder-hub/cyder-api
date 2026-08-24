@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Logical Provider Living Contract
-  version: 1.0.0-pre.5
+  version: 1.0.0-pre.6
   description: Logical Provider, zero-to-many Upstream Source aggregate, deterministic Source selection, and Provider-owned opaque credential lifecycle contract for the single-manager gateway.
 servers:
   - url: /
@@ -243,6 +243,7 @@ paths:
     post:
       operationId: createProvider
       description: Creates one Logical Provider. The optional initial_source creates one explicit Source in the same transaction; a Provider may legitimately have zero Sources. Legacy top-level endpoint, provider_type, and use_proxy fields are rejected.
+      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1200, 1201, 1431, 1432, 1433, 1434, 1435, 1436]
       requestBody:
         required: true
         content:
@@ -250,7 +251,11 @@ paths:
             schema: { $ref: "#/components/schemas/ProviderUpsert" }
       responses:
         "200": { $ref: "#/components/responses/ProviderAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/provider/list:
     get:
       operationId: listProviders
@@ -265,6 +270,7 @@ paths:
     post:
       operationId: bootstrapProvider
       description: Atomically creates the Logical Provider, its required enabled default initial Source, one Provider credential, and one model. The credential is an opaque Provider-owned string interpreted by the selected Source Profile.
+      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1200, 1201, 1431, 1432, 1433, 1434, 1435, 1436]
       requestBody:
         required: true
         content:
@@ -272,7 +278,11 @@ paths:
             schema: { $ref: "#/components/schemas/ProviderBootstrap" }
       responses:
         "200": { $ref: "#/components/responses/ProviderBootstrap" }
-        "422": { $ref: "#/components/responses/ManagerError" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/provider/{id}:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -315,6 +325,7 @@ paths:
     post:
       operationId: createProviderSource
       description: Creates a Source with an immutable Profile. Source identity is source_id; no legacy key or implicit default alias is exposed.
+      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1200, 1201, 1431, 1432, 1433, 1434, 1435, 1436]
       requestBody:
         required: true
         content:
@@ -322,7 +333,11 @@ paths:
             schema: { $ref: "#/components/schemas/UpstreamSourceInput" }
       responses:
         "200": { $ref: "#/components/responses/UpstreamSource" }
-        "422": { $ref: "#/components/responses/ManagerError" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/provider/{id}/sources/{source_id}:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -330,6 +345,7 @@ paths:
     put:
       operationId: updateProviderSource
       description: Updates Source base URL, Profile-allowed operation settings, proxy, enabled, and default target state. Profile is immutable and is rejected when supplied.
+      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1200, 1201, 1431, 1432, 1433, 1434, 1435, 1436]
       requestBody:
         required: true
         content:
@@ -338,7 +354,10 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/UpstreamSource" }
         "400": { $ref: "#/components/responses/ManagerError" }
-        "422": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
     delete:
       operationId: deleteProviderSource
       description: Soft-deletes the addressed Source, including the final or default Source; no replacement is required.
@@ -526,6 +545,10 @@ components:
     UpstreamProfileType:
       type: string
       enum: [OPENAI, OPENAI_COMPATIBLE, GEMINI, VERTEX, ANTHROPIC, RESPONSES, GEMINI_OPENAI]
+    ReportedCostProfile:
+      type: string
+      enum: [NONE, OPENROUTER_USAGE_COST_USD]
+      description: Explicit upstream reported-cost producer. OPENROUTER_USAGE_COST_USD is valid only for OPENAI_COMPATIBLE Sources.
     SourceLifecycleInput:
       type: object
       properties:
@@ -539,6 +562,7 @@ components:
           required: [profile_type]
           properties:
             profile_type: { type: string, const: OPENAI }
+            reported_cost_profile: { type: string, const: NONE, default: NONE }
             base_url: { type: [string, "null"], format: uri, minLength: 1, description: Null or omission persists the official OpenAI base URL. }
             chat_completions_enabled: { type: [boolean, "null"], default: true }
             chat_completions_path_override: { type: [string, "null"], minLength: 1 }
@@ -552,6 +576,7 @@ components:
           required: [profile_type]
           properties:
             profile_type: { type: string, const: GEMINI_OPENAI }
+            reported_cost_profile: { type: string, const: NONE, default: NONE }
             base_url: { type: [string, "null"], format: uri, minLength: 1, description: Null or omission persists the official Gemini OpenAI-compatible base URL. }
             chat_completions_enabled: { type: [boolean, "null"], default: true }
             chat_completions_path_override: { type: [string, "null"], minLength: 1 }
@@ -565,6 +590,10 @@ components:
           required: [profile_type, base_url]
           properties:
             profile_type: { type: string, const: OPENAI_COMPATIBLE }
+            reported_cost_profile:
+              allOf:
+                - $ref: "#/components/schemas/ReportedCostProfile"
+              default: NONE
             base_url: { type: string, format: uri, minLength: 1 }
             chat_completions_enabled: { type: [boolean, "null"], default: true }
             chat_completions_path_override: { type: [string, "null"], minLength: 1 }
@@ -580,6 +609,7 @@ components:
           required: [profile_type, base_url]
           properties:
             profile_type: { type: string, enum: [GEMINI, VERTEX, ANTHROPIC, RESPONSES] }
+            reported_cost_profile: { type: string, const: NONE, default: NONE }
             base_url: { type: string, format: uri, minLength: 1 }
       unevaluatedProperties: false
     UpstreamSourceInput:
@@ -603,6 +633,7 @@ components:
       additionalProperties: false
       properties:
         profile_type: { $ref: "#/components/schemas/UpstreamProfileType", description: Immutable; the server rejects this field when present. }
+        reported_cost_profile: { $ref: "#/components/schemas/ReportedCostProfile" }
         base_url: { type: [string, "null"], format: uri, minLength: 1 }
         use_proxy: { type: [boolean, "null"] }
         chat_completions_enabled: { type: [boolean, "null"] }
@@ -631,9 +662,10 @@ components:
       allOf:
         - $ref: "#/components/schemas/SourceCommon"
         - type: object
-          required: [profile_type, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override]
+          required: [profile_type, reported_cost_profile, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override]
           properties:
             profile_type: { type: string, const: OPENAI }
+            reported_cost_profile: { type: string, const: NONE }
             chat_completions_enabled: { type: boolean }
             chat_completions_path_override: { type: [string, "null"] }
             embeddings_enabled: { type: boolean }
@@ -643,9 +675,10 @@ components:
       allOf:
         - $ref: "#/components/schemas/SourceCommon"
         - type: object
-          required: [profile_type, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override]
+          required: [profile_type, reported_cost_profile, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override]
           properties:
             profile_type: { type: string, const: GEMINI_OPENAI }
+            reported_cost_profile: { type: string, const: NONE }
             chat_completions_enabled: { type: boolean }
             chat_completions_path_override: { type: [string, "null"] }
             embeddings_enabled: { type: boolean }
@@ -655,9 +688,10 @@ components:
       allOf:
         - $ref: "#/components/schemas/SourceCommon"
         - type: object
-          required: [profile_type, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override, rerank_enabled, rerank_path_override]
+          required: [profile_type, reported_cost_profile, chat_completions_enabled, chat_completions_path_override, embeddings_enabled, embeddings_path_override, rerank_enabled, rerank_path_override]
           properties:
             profile_type: { type: string, const: OPENAI_COMPATIBLE }
+            reported_cost_profile: { $ref: "#/components/schemas/ReportedCostProfile" }
             chat_completions_enabled: { type: boolean }
             chat_completions_path_override: { type: [string, "null"] }
             embeddings_enabled: { type: boolean }
@@ -669,9 +703,10 @@ components:
       allOf:
         - $ref: "#/components/schemas/SourceCommon"
         - type: object
-          required: [profile_type]
+          required: [profile_type, reported_cost_profile]
           properties:
             profile_type: { type: string, enum: [GEMINI, VERTEX, ANTHROPIC, RESPONSES] }
+            reported_cost_profile: { type: string, const: NONE }
       unevaluatedProperties: false
     UpstreamSource:
       oneOf:

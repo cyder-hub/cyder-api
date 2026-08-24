@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager RequestRecord Living Contract
-  version: 1.0.0-pre.6
-  description: Immutable RequestRecord overview with trusted UsageFact evidence, bounded typed Diagnostic V3 timeline, safe typed request/response Artifact v4 access, and a low-cardinality Artifact runtime projection for the single-manager gateway.
+  version: 1.0.0-pre.8
+  description: Immutable RequestRecord overview with trusted UsageFact evidence, append-only CostFact history and idempotent synchronous rerating, bounded typed Diagnostic V3 timeline, safe typed request/response Artifact v4 access, and low-cardinality Evidence/Artifact runtime projections for the single-manager gateway.
 servers:
   - url: /
 security:
@@ -12,6 +12,22 @@ x-cyder-web-security-client-identity-contract: ../web-security-client-identity.m
 x-cyder-diagnostics-event-limit: 128
 x-cyder-artifact-integrity-tail-bytes: 65536
 paths:
+  /ai/manager/api/request-evidence/runtime:
+    get:
+      operationId: getRequestEvidenceRuntime
+      description: Returns only schema/lifecycle/admission state, bounded capacity and high-water gauges, fixed low-cardinality counters, fixed evidence-gap reason counters, and last success/error/recovery timestamps. Request IDs, targets, URLs, prompts, response bodies, reported amounts, details, fingerprints, raw errors, and recent samples are never returned. No query parameters are accepted.
+      x-cyder-error-codes: [1001, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200":
+          description: Authenticated low-cardinality process-local Request Evidence runtime projection.
+          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RequestEvidenceRuntimeEnvelope" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/request-artifacts/runtime:
     get:
       operationId: getRequestArtifactRuntime
@@ -89,6 +105,50 @@ paths:
         "404": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/request-records/{request_id}/cost-facts:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    get:
+      operationId: getRequestRecordCostFacts
+      description: Returns the latest immutable local CostFact, complete revision-descending history with every line, issue, and frozen pricing snapshot, the request-level reported-cost evidence, and a typed comparison. Existing R7.4 records without a CostFact return an empty history. No query parameters are accepted.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515]
+      responses:
+        "200":
+          description: Immutable CostFact history and local-versus-reported comparison.
+          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CostFactHistoryEnvelope" }
+        "400": { $ref: "#/components/responses/CostFactError" }
+        "401": { $ref: "#/components/responses/CostFactError" }
+        "404": { $ref: "#/components/responses/CostFactError" }
+        "500": { $ref: "#/components/responses/CostFactError" }
+        "503": { $ref: "#/components/responses/CostFactError" }
+  /ai/manager/api/request-records/{request_id}/cost-facts/rerate:
+    parameters:
+      - $ref: "#/components/parameters/RequestId"
+    post:
+      operationId: rerateRequestRecordCostFacts
+      description: Synchronously rerates the immutable request Usage and Outcome at the original pricing_at using the Model's current binding and only Version/Promotion rules effective at that historical instant. The reason is audit metadata and is excluded from the input fingerprint. An identical sequential or concurrent fingerprint returns the existing revision with created=false; a changed pricing input appends one revision. NOT_BILLABLE returns the existing fact without append. No batch, job, retry, auto-rerate, or manual amount override is provided.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515, 1516]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RerateCostFactRequest" }
+      responses:
+        "200":
+          description: Full refreshed history. created is true only when this call appended a distinct fingerprint.
+          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RerateCostFactEnvelope" }
+        "400": { $ref: "#/components/responses/CostFactError" }
+        "401": { $ref: "#/components/responses/CostFactError" }
+        "404": { $ref: "#/components/responses/CostFactError" }
+        "409": { $ref: "#/components/responses/CostFactError" }
+        "500": { $ref: "#/components/responses/CostFactError" }
+        "503": { $ref: "#/components/responses/CostFactError" }
   /ai/manager/api/request-records/{request_id}/diagnostics:
     parameters:
       - $ref: "#/components/parameters/RequestId"
@@ -216,6 +276,12 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ArtifactError" }
+    CostFactError:
+      description: Numeric Manager authentication or CostFact validation, not-found, unavailable-evidence, or safe internal error. Database details and mutable pricing internals are never exposed.
+      headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/CostFactError" }
   schemas:
     RequestId:
       type: string
@@ -228,6 +294,328 @@ components:
       properties:
         code: { type: integer }
         msg: { type: string }
+    CostFactError:
+      type: object
+      additionalProperties: false
+      required: [code, msg]
+      properties:
+        code:
+          type: integer
+          enum: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515, 1516]
+        msg: { type: string }
+    RerateCostFactRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Required operator audit reason. Whitespace-only values and control characters are rejected. The reason is not part of the rating input fingerprint.
+    CostFactHistoryEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/CostFactHistory" }
+    RerateCostFactEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/RerateCostFactResult" }
+    CostFactHistory:
+      type: object
+      additionalProperties: false
+      required: [request_id, latest, history, reported, comparison]
+      properties:
+        request_id: { $ref: "#/components/schemas/RequestId" }
+        latest:
+          oneOf:
+            - { $ref: "#/components/schemas/CostFactRevision" }
+            - { type: "null" }
+        history:
+          type: array
+          description: Complete append-only history ordered by revision descending.
+          items: { $ref: "#/components/schemas/CostFactRevision" }
+        reported:
+          oneOf:
+            - { $ref: "#/components/schemas/ReportedCostEvidence" }
+            - { type: "null" }
+        comparison: { $ref: "#/components/schemas/CostComparison" }
+    RerateCostFactResult:
+      type: object
+      additionalProperties: false
+      required: [created, request_id, latest, history, reported, comparison]
+      properties:
+        created:
+          type: boolean
+          description: True only if this call appended a new distinct input fingerprint.
+        request_id: { $ref: "#/components/schemas/RequestId" }
+        latest:
+          oneOf:
+            - { $ref: "#/components/schemas/CostFactRevision" }
+            - { type: "null" }
+        history:
+          type: array
+          items: { $ref: "#/components/schemas/CostFactRevision" }
+        reported:
+          oneOf:
+            - { $ref: "#/components/schemas/ReportedCostEvidence" }
+            - { type: "null" }
+        comparison: { $ref: "#/components/schemas/CostComparison" }
+    CostFactRevision:
+      type: object
+      additionalProperties: false
+      required: [revision, created_at, fact]
+      properties:
+        revision: { type: integer, format: int64, minimum: 1 }
+        created_at: { type: integer, format: int64, minimum: 0 }
+        fact: { $ref: "#/components/schemas/CostFact" }
+    CostFact:
+      type: object
+      additionalProperties: false
+      required: [schema_version, engine_version, trigger, reason, status, context, calculated, known_subtotal, lines, issues, input_fingerprint]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        engine_version: { type: integer, const: 1 }
+        trigger: { type: string, enum: [INITIAL, MANUAL_RERATE] }
+        reason: { type: [string, "null"], minLength: 1, maxLength: 500 }
+        status: { type: string, enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE] }
+        context:
+          oneOf:
+            - { $ref: "#/components/schemas/RatingContextSnapshot" }
+            - { type: "null" }
+        calculated:
+          oneOf:
+            - { $ref: "#/components/schemas/MoneyPicos" }
+            - { type: "null" }
+        known_subtotal:
+          oneOf:
+            - { $ref: "#/components/schemas/MoneyPicos" }
+            - { type: "null" }
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/CostFactLine" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/CostFactIssue" }
+        input_fingerprint: { type: string, pattern: "^[0-9a-f]{64}$" }
+    MoneyPicos:
+      type: object
+      additionalProperties: false
+      required: [currency, amount_picos]
+      properties:
+        currency: { $ref: "#/components/schemas/CurrencyCode" }
+        amount_picos: { type: integer, format: int64, minimum: 0 }
+    CurrencyCode: { type: string, pattern: "^[A-Z]{3}$", example: USD }
+    UsageMeter:
+      type: string
+      enum: [token.uncached_input, token.cache_write, token.cache_read, token.output, request.count, image.input_count, image.output_count]
+    ChargeTrigger: { type: string, enum: [UPSTREAM_SUCCESS, UPSTREAM_DISPATCHED] }
+    CostFactLine:
+      type: object
+      additionalProperties: false
+      required: [ordinal, meter, usage_quantity, usage_source, band_min_total_input_tokens, band_is_tier, quoted_amount_picos, pricing_quantity, charge_trigger, trigger_matched, tou_weekday, tou_start_minute, tou_end_minute, tou_multiplier_ppm, promotion_multiplier_ppm, currency, amount_picos]
+      properties:
+        ordinal: { type: integer, minimum: 0 }
+        meter: { $ref: "#/components/schemas/UsageMeter" }
+        usage_quantity: { type: [integer, "null"], format: int64, minimum: 0 }
+        usage_source:
+          oneOf:
+            - { $ref: "#/components/schemas/UsageEvidenceSource" }
+            - { type: "null" }
+        band_min_total_input_tokens: { type: integer, format: int64, minimum: 0 }
+        band_is_tier: { type: boolean }
+        quoted_amount_picos: { type: integer, format: int64, minimum: 0 }
+        pricing_quantity: { type: integer, format: int64, minimum: 1 }
+        charge_trigger:
+          oneOf:
+            - { $ref: "#/components/schemas/ChargeTrigger" }
+            - { type: "null" }
+        trigger_matched: { type: [boolean, "null"] }
+        tou_weekday: { type: [integer, "null"], minimum: 1, maximum: 7 }
+        tou_start_minute: { type: [integer, "null"], minimum: 0, maximum: 1439 }
+        tou_end_minute: { type: [integer, "null"], minimum: 1, maximum: 1440 }
+        tou_multiplier_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
+        promotion_multiplier_ppm: { type: integer, format: int64, minimum: 0, maximum: 1000000 }
+        currency: { $ref: "#/components/schemas/CurrencyCode" }
+        amount_picos: { type: integer, format: int64, minimum: 0 }
+    CostFactIssue:
+      type: object
+      additionalProperties: false
+      required: [ordinal, code, meter, rule_id, safe_message]
+      properties:
+        ordinal: { type: integer, minimum: 0 }
+        code: { type: string, enum: [MISSING_BINDING, MISSING_EFFECTIVE_VERSION, MISSING_USAGE, MISSING_PRICE, TIER_BASIS_UNAVAILABLE, OVERFLOW, CONTEXT_RESOLUTION_FAILED, INTERNAL_RATING_FAILURE] }
+        meter:
+          oneOf:
+            - { $ref: "#/components/schemas/UsageMeter" }
+            - { type: "null" }
+        rule_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        safe_message: { type: [string, "null"], maxLength: 512 }
+    RatingContextSnapshot:
+      type: object
+      additionalProperties: false
+      required: [pricing_at, provider_id, model_id, upstream_source_id, binding, version, promotion, state]
+      properties:
+        pricing_at: { type: integer, format: int64, minimum: 0 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        upstream_source_id: { type: integer, format: int64, minimum: 1 }
+        binding:
+          oneOf:
+            - { $ref: "#/components/schemas/RateCardBindingSnapshot" }
+            - { type: "null" }
+        version:
+          oneOf:
+            - { $ref: "#/components/schemas/RateCardVersionSnapshot" }
+            - { type: "null" }
+        promotion:
+          oneOf:
+            - { $ref: "#/components/schemas/PromotionSnapshot" }
+            - { type: "null" }
+        state: { type: string, enum: [RESOLVED, MISSING_BINDING, MISSING_EFFECTIVE_VERSION, RESOLUTION_FAILED] }
+    RateCardBindingSnapshot:
+      type: object
+      additionalProperties: false
+      required: [model_id, revision, rate_card_id]
+      properties:
+        model_id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        rate_card_id: { type: integer, format: int64, minimum: 1 }
+    RateCardVersionSnapshot:
+      type: object
+      additionalProperties: false
+      required: [rate_card_id, version_id, version_number, revision, model_kind, currency, effective_from, config]
+      properties:
+        rate_card_id: { type: integer, format: int64, minimum: 1 }
+        version_id: { type: integer, format: int64, minimum: 1 }
+        version_number: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        currency: { $ref: "#/components/schemas/CurrencyCode" }
+        effective_from: { type: integer, format: int64, minimum: 0 }
+        config: { $ref: "#/components/schemas/FrozenRateCardConfig" }
+    FrozenRateCardConfig:
+      type: object
+      additionalProperties: false
+      required: [effective_from, base, tiers, tou_windows]
+      properties:
+        effective_from: { type: integer, format: int64, minimum: 0 }
+        base: { $ref: "#/components/schemas/FrozenPriceBand" }
+        tiers:
+          type: array
+          maxItems: 32
+          items: { $ref: "#/components/schemas/FrozenPriceBand" }
+        tou_windows:
+          type: array
+          maxItems: 64
+          items: { $ref: "#/components/schemas/FrozenTouWindow" }
+    FrozenPriceBand:
+      type: object
+      additionalProperties: false
+      required: [min_total_input_tokens, items]
+      properties:
+        min_total_input_tokens: { type: integer, format: int64, minimum: 0 }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 7
+          items: { $ref: "#/components/schemas/FrozenPriceItem" }
+    FrozenPriceItem:
+      type: object
+      additionalProperties: false
+      required: [meter, amount_picos, pricing_quantity, charge_trigger]
+      properties:
+        meter: { $ref: "#/components/schemas/UsageMeter" }
+        amount_picos: { type: integer, format: int64, minimum: 0 }
+        pricing_quantity: { type: integer, format: int64, minimum: 1 }
+        charge_trigger:
+          oneOf:
+            - { $ref: "#/components/schemas/ChargeTrigger" }
+            - { type: "null" }
+    FrozenTouWindow:
+      type: object
+      additionalProperties: false
+      required: [weekday, start_minute, end_minute, multiplier_ppm]
+      properties:
+        weekday: { type: integer, minimum: 1, maximum: 7 }
+        start_minute: { type: integer, minimum: 0, maximum: 1439 }
+        end_minute: { type: integer, minimum: 1, maximum: 1440 }
+        multiplier_ppm: { type: integer, format: int64, minimum: 0, maximum: 10000000 }
+    PromotionSnapshot:
+      type: object
+      additionalProperties: false
+      required: [id, revision, target, multiplier, starts_at, ends_at, cancelled_at, terminated_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        target: { $ref: "#/components/schemas/PromotionTargetSnapshot" }
+        multiplier: { type: string, pattern: "^(0(?:\\.[0-9]{1,6})?|1(?:\\.0{1,6})?)$" }
+        starts_at: { type: integer, format: int64, minimum: 0 }
+        ends_at: { type: [integer, "null"], format: int64, minimum: 0 }
+        cancelled_at: { type: [integer, "null"], format: int64, minimum: 0 }
+        terminated_at: { type: [integer, "null"], format: int64, minimum: 0 }
+    PromotionTargetSnapshot:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [scope, provider_id]
+          properties:
+            scope: { type: string, const: PROVIDER }
+            provider_id: { type: integer, format: int64, minimum: 1 }
+        - type: object
+          additionalProperties: false
+          required: [scope, model_id]
+          properties:
+            scope: { type: string, const: MODEL }
+            model_id: { type: integer, format: int64, minimum: 1 }
+      discriminator:
+        propertyName: scope
+    ReportedCostEvidence:
+      type: object
+      additionalProperties: false
+      required: [profile, state, currency_code, amount_picos, raw_scalar, json_path, details, error_code, observed_at]
+      properties:
+        profile: { type: string, enum: [NONE, OPENROUTER_USAGE_COST_USD] }
+        state: { type: string, enum: [ABSENT, REPORTED, INVALID] }
+        currency_code: { type: [string, "null"], pattern: "^[A-Z]{3}$" }
+        amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
+        raw_scalar: { type: [string, "null"], minLength: 1, maxLength: 128 }
+        json_path: { type: [string, "null"] }
+        details:
+          oneOf:
+            - { $ref: "#/components/schemas/ReportedCostDetails" }
+            - { type: "null" }
+        error_code: { type: [string, "null"], minLength: 1, maxLength: 64 }
+        observed_at: { type: integer, format: int64, minimum: 0 }
+    ReportedCostDetails:
+      type: object
+      additionalProperties: false
+      required: [json, original_size_bytes, sha256, truncated]
+      properties:
+        json: { type: string, maxLength: 16384 }
+        original_size_bytes: { type: integer, format: int64, minimum: 0 }
+        sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        truncated: { type: boolean }
+    CostComparison:
+      type: object
+      additionalProperties: false
+      required: [state, difference_picos, difference_ratio, reason]
+      properties:
+        state: { type: string, enum: [COMPARABLE, DIFFERENCE_ONLY, INCOMPARABLE] }
+        difference_picos: { type: [integer, "null"], format: int64 }
+        difference_ratio:
+          type: [string, "null"]
+          pattern: "^-?[0-9]+(?:\\.[0-9]{1,12})?$"
+          description: Signed (reported - local) / local ratio rounded to at most 12 decimal places; null when local is zero or values are incomparable.
+        reason:
+          type: [string, "null"]
+          enum: [LOCAL_ZERO, LOCAL_NOT_RATED, REPORTED_EVIDENCE_MISSING, REPORTED_ABSENT, REPORTED_INVALID, CURRENCY_MISMATCH, null]
     ArtifactError:
       type: object
       additionalProperties: false
@@ -244,6 +632,69 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/RequestArtifactList" }
+    RequestEvidenceRuntimeEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/RequestEvidenceRuntime" }
+    RequestEvidenceRuntime:
+      type: object
+      additionalProperties: false
+      required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
+      properties:
+        evidence_schema_version: { type: integer, const: 10 }
+        lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
+        accepting: { type: boolean }
+        degraded: { type: boolean }
+        queue_capacity: { type: integer, minimum: 0 }
+        queue_depth: { type: integer, minimum: 0 }
+        queue_high_water: { type: integer, minimum: 0 }
+        max_buffered_bytes: { type: integer, minimum: 0 }
+        buffered_bytes: { type: integer, minimum: 0 }
+        buffered_bytes_high_water: { type: integer, minimum: 0 }
+        admission_waiters: { type: integer, minimum: 0 }
+        admission_waiters_high_water: { type: integer, minimum: 0 }
+        in_flight: { type: integer, minimum: 0 }
+        in_flight_high_water: { type: integer, minimum: 0 }
+        enqueued: { type: integer, minimum: 0 }
+        inserted: { type: integer, minimum: 0 }
+        already_persisted: { type: integer, minimum: 0 }
+        conflicts: { type: integer, minimum: 0 }
+        retry_attempts: { type: integer, minimum: 0 }
+        retry_exhausted: { type: integer, minimum: 0 }
+        permanent_failures: { type: integer, minimum: 0 }
+        gap_total: { type: integer, minimum: 0 }
+        gaps_by_reason: { $ref: "#/components/schemas/EvidenceGapReasonCounts" }
+        notification_pending: { type: integer, minimum: 0 }
+        notification_completed: { type: integer, minimum: 0 }
+        notification_deferred: { type: integer, minimum: 0 }
+        notification_failed: { type: integer, minimum: 0 }
+        finalizations_active: { type: integer, minimum: 0 }
+        finalizations_high_water: { type: integer, minimum: 0 }
+        worker_panics: { type: integer, minimum: 0 }
+        last_success_at: { type: [integer, "null"], format: int64, minimum: 0 }
+        last_error_at: { type: [integer, "null"], format: int64, minimum: 0 }
+        last_recovery_at: { type: [integer, "null"], format: int64, minimum: 0 }
+    EvidenceGapReasonCounts:
+      type: object
+      additionalProperties: false
+      required: [freeze_invalid, canonical_encoding_failed, envelope_exceeds_buffer_budget, buffer_budget_exhausted, admission_waiters_full, admission_timeout, writer_not_accepting, retry_exhausted, permanent_persistence_error, conflicting_terminal, record_without_receipt, worker_panicked, admission_task_unavailable]
+      properties:
+        freeze_invalid: { type: integer, minimum: 0 }
+        canonical_encoding_failed: { type: integer, minimum: 0 }
+        envelope_exceeds_buffer_budget: { type: integer, minimum: 0 }
+        buffer_budget_exhausted: { type: integer, minimum: 0 }
+        admission_waiters_full: { type: integer, minimum: 0 }
+        admission_timeout: { type: integer, minimum: 0 }
+        writer_not_accepting: { type: integer, minimum: 0 }
+        retry_exhausted: { type: integer, minimum: 0 }
+        permanent_persistence_error: { type: integer, minimum: 0 }
+        conflicting_terminal: { type: integer, minimum: 0 }
+        record_without_receipt: { type: integer, minimum: 0 }
+        worker_panicked: { type: integer, minimum: 0 }
+        admission_task_unavailable: { type: integer, minimum: 0 }
     RequestArtifactRuntimeEnvelope:
       type: object
       additionalProperties: false

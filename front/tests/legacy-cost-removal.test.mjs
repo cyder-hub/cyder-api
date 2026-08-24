@@ -51,7 +51,7 @@ test("legacy cost product contracts are absent from frontend source", async () =
     /(?:daily|monthly)_budget/i,
     /manager\/api\/cost/i,
     /@\/pages\/cost\//i,
-    /(?:services|types)\/cost/i,
+    /(?:services|types)\/cost(?:["'.]|$)/i,
   ];
   for (const path of await sourceFiles("src")) {
     const source = await readFile(new URL(path, ROOT), "utf8");

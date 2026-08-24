@@ -377,6 +377,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{DatabaseIoConfig, EvidenceWriterConfig},
+        cost::rating::{RatingContextSnapshot, RatingContextState},
         database::{TestDatabase, error::PersistenceError, runtime::DatabaseWorkload},
         proxy::request_context::ProxyRequestContext,
         schema::enum_def::{
@@ -588,6 +589,7 @@ mod tests {
         let source = Arc::new(CacheUpstreamSource {
             id: 3,
             profile_type: UpstreamProfileType::Openai,
+            reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
             base_url: "https://example.com/v1".to_string(),
             use_proxy: false,
             chat_completions_enabled: Some(true),
@@ -616,7 +618,7 @@ mod tests {
                 model_kind: ModelKind::Chat,
                 source_selection_mode: "ordered".to_string(),
                 source_bindings: vec![],
-                rate_card_id: None,
+                rate_card_binding: None,
                 is_enabled: true,
             }),
             upstream_source: source,
@@ -645,6 +647,26 @@ mod tests {
             upstream_request_sent_after_ms: Some(0),
             ..RequestEvidenceTimingFacts::default()
         }));
+        assert!(
+            evidence.begin_reported_cost_observation(
+                crate::schema::enum_def::ReportedCostProfile::None,
+            )
+        );
+        assert!(
+            evidence.freeze_rating_context(Some(
+                RatingContextSnapshot::try_new(
+                    Utc::now().timestamp_millis().max(0),
+                    target.provider.id,
+                    target.model.id,
+                    target.upstream_source.id,
+                    None,
+                    None,
+                    None,
+                    RatingContextState::MissingBinding,
+                )
+                .expect("dispatch RatingContext fixture"),
+            ))
+        );
         assert_eq!(
             evidence.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),
             Ok(true)

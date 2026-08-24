@@ -9,3 +9,5 @@ export * from "./providerRuntime";
 export * from "./requestPatch";
 export * from "./records";
 export * from "./rateCards";
+export * from "./promotions";
+export * from "./costFacts";

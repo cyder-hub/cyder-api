@@ -233,6 +233,7 @@
     "providerRuntime": "Provider Runtime",
     "apiKey": "API Key",
     "rateCard": "Rate Cards",
+    "promotion": "Promotions",
     "accessControlPolicy": "Access Control",
     "security": "Security",
     "sections": {
@@ -477,6 +478,228 @@
         "noFact": "No fact",
         "knownLowerBound": "≥ {value}",
         "gap": "gap"
+      }
+    },
+    "cost": {
+      "title": "Cost facts",
+      "description": "Inspect immutable local rating revisions and independent upstream-reported evidence for this request. Every amount below comes from a persisted server fact.",
+      "loading": "Loading cost facts...",
+      "latest": "Latest",
+      "latestSummary": "Latest revision summary",
+      "revision": "Revision {revision}",
+      "history": "Revision history ({count})",
+      "appendOnly": "Append-only, newest first",
+      "knownSubtotalHelp": "Known subtotal is not a total.",
+      "contextMissing": "This revision has no frozen rating context.",
+      "snapshotLinkHelp": "The snapshot remains authoritative even if the current Rate Card link no longer resolves.",
+      "baseBand": "Base price band",
+      "tierBand": "Tier from {threshold} total input tokens",
+      "perQuantity": "per {quantity}",
+      "actions": {
+        "rerate": "Rerate request",
+        "confirmRerate": "Append rerate revision",
+        "openRateCard": "Open current Rate Card"
+      },
+      "empty": {
+        "title": "No CostFact revisions",
+        "description": "No immutable local cost fact is available for this request. Reported evidence and the global Evidence Writer state remain independent.",
+        "noRevisions": "The append-only revision history is empty."
+      },
+      "errors": {
+        "title": "Cost facts are unavailable",
+        "fetch": "Failed to load cost facts",
+        "runtime": "Failed to load Evidence Writer runtime",
+        "rerate": "Failed to rerate this request"
+      },
+      "runtime": {
+        "loading": "Loading global Evidence Writer health...",
+        "unavailable": "Global Evidence Writer health is unavailable",
+        "attention": "Global Evidence Writer needs attention",
+        "healthy": "Global Evidence Writer is accepting facts",
+        "summary": "Lifecycle {lifecycle}; cumulative gaps {gaps}; permanent failures {permanent}; retries exhausted {exhausted}.",
+        "schema": "Evidence V{version}",
+        "globalHelp": "These are process-wide counters. They do not prove that this request has, or caused, an evidence gap."
+      },
+      "reported": {
+        "title": "Upstream-reported cost",
+        "description": "Reported evidence is independent from local rating and is never used to replace or recalculate a local CostFact.",
+        "details": "Bounded reported evidence details"
+      },
+      "comparison": {
+        "title": "Server comparison",
+        "serverRatio": "server ratio {ratio}",
+        "state": {
+          "COMPARABLE": "Comparable",
+          "DIFFERENCE_ONLY": "Difference only",
+          "INCOMPARABLE": "Incomparable"
+        },
+        "reason": {
+          "LOCAL_ZERO": "Local rated amount is zero, so no ratio is defined",
+          "LOCAL_NOT_RATED": "The local revision is not fully rated",
+          "REPORTED_EVIDENCE_MISSING": "No reported evidence was persisted",
+          "REPORTED_ABSENT": "The configured producer observed no reported amount",
+          "REPORTED_INVALID": "The configured producer observed an invalid reported amount",
+          "CURRENCY_MISMATCH": "Local and reported currencies differ"
+        }
+      },
+      "reportedState": {
+        "MISSING": "No evidence",
+        "ABSENT": "Absent",
+        "REPORTED": "Reported",
+        "INVALID": "Invalid"
+      },
+      "status": {
+        "RATED": "Rated",
+        "PARTIALLY_RATED": "Partially rated",
+        "UNRATED": "Unrated",
+        "RATING_FAILED": "Rating failed",
+        "NOT_BILLABLE": "Not billable"
+      },
+      "trigger": {
+        "INITIAL": "Initial rating",
+        "MANUAL_RERATE": "Manual rerate"
+      },
+      "contextState": {
+        "RESOLVED": "Resolved",
+        "MISSING_BINDING": "Missing binding",
+        "MISSING_EFFECTIVE_VERSION": "Missing effective Version",
+        "RESOLUTION_FAILED": "Resolution failed"
+      },
+      "usageSource": {
+        "PROVIDER_REPORTED": "Provider reported",
+        "DERIVED_EXACT": "Exact derived",
+        "UNAVAILABLE": "Unavailable"
+      },
+      "chargeTrigger": {
+        "UPSTREAM_SUCCESS": "Upstream success",
+        "UPSTREAM_DISPATCHED": "Upstream dispatched"
+      },
+      "scope": {
+        "PROVIDER": "Provider",
+        "MODEL": "Model"
+      },
+      "meters": {
+        "token": {
+          "uncached_input": "Uncached input tokens",
+          "cache_write": "Cache write tokens",
+          "cache_read": "Cache read tokens",
+          "output": "Output tokens"
+        },
+        "request": {
+          "count": "Upstream request count"
+        },
+        "image": {
+          "input_count": "Input image count",
+          "output_count": "Output image count"
+        }
+      },
+      "issueCodes": {
+        "MISSING_BINDING": "Missing binding",
+        "MISSING_EFFECTIVE_VERSION": "Missing effective Version",
+        "MISSING_USAGE": "Missing usage",
+        "MISSING_PRICE": "Missing price",
+        "TIER_BASIS_UNAVAILABLE": "Tier basis unavailable",
+        "OVERFLOW": "Arithmetic overflow",
+        "CONTEXT_RESOLUTION_FAILED": "Context resolution failed",
+        "INTERNAL_RATING_FAILURE": "Internal rating failure"
+      },
+      "sections": {
+        "context": "Frozen rating context",
+        "bindingSnapshot": "Binding snapshot",
+        "versionSnapshot": "Published Version snapshot",
+        "promotionSnapshot": "Promotion snapshot",
+        "pricingSnapshot": "Frozen pricing configuration",
+        "touWindows": "Time-of-use windows",
+        "lines": "Rated lines ({count})",
+        "issues": "Rating issues ({count})"
+      },
+      "fields": {
+        "calculated": "Calculated amount",
+        "knownSubtotal": "Known subtotal",
+        "lineCount": "Rated lines",
+        "issueCount": "Issues",
+        "reason": "Audit reason",
+        "schemaVersion": "Fact schema",
+        "engineVersion": "Rating engine",
+        "fingerprint": "Input fingerprint",
+        "contextState": "Context state",
+        "pricingAt": "Pricing time",
+        "providerId": "Provider ID",
+        "modelId": "Model ID",
+        "sourceId": "Source ID",
+        "rateCardId": "Rate Card ID",
+        "bindingRevision": "Binding revision",
+        "versionId": "Version ID",
+        "versionNumber": "Version number",
+        "versionRevision": "Version revision",
+        "modelKind": "Model kind",
+        "currency": "Currency",
+        "effectiveFrom": "Effective from",
+        "promotionId": "Promotion ID",
+        "promotionRevision": "Promotion revision",
+        "promotionTarget": "Promotion target",
+        "promotionMultiplier": "Promotion multiplier",
+        "startsAt": "Starts at",
+        "endsAt": "Ends at",
+        "cancelledAt": "Cancelled at",
+        "terminatedAt": "Terminated at",
+        "weekday": "UTC weekday",
+        "startMinute": "Start minute",
+        "endMinute": "End minute",
+        "multiplier": "Multiplier",
+        "usageQuantity": "Usage quantity",
+        "usageSource": "Usage source",
+        "band": "Price band",
+        "quotedAmount": "Quoted amount",
+        "pricingQuantity": "Pricing quantity",
+        "chargeTrigger": "Charge trigger",
+        "triggerMatched": "Trigger matched",
+        "touWindow": "TOU window",
+        "touMultiplier": "TOU multiplier",
+        "meter": "Meter",
+        "ruleId": "Rule ID",
+        "profile": "Reported producer",
+        "reportedAmount": "Reported amount",
+        "comparisonState": "Comparison state",
+        "difference": "Reported minus local",
+        "differenceRatio": "Server difference ratio",
+        "comparisonReason": "Incomparable reason",
+        "rawScalar": "Raw scalar",
+        "jsonPath": "JSON path",
+        "errorCode": "Evidence error code",
+        "observedAt": "Observed at",
+        "originalSize": "Original bytes",
+        "truncated": "Details truncated",
+        "sha256": "Details SHA-256"
+      },
+      "values": {
+        "unavailable": "Unavailable",
+        "unsafeInteger": "Outside browser safe integer range",
+        "none": "None",
+        "yes": "Yes",
+        "no": "No",
+        "initialReason": "Initial gateway rating",
+        "target": "{scope} #{id}",
+        "base": "Base",
+        "tier": "Tier from {threshold}",
+        "noLines": "This revision has no rated lines.",
+        "noIssues": "This revision has no rating issues."
+      },
+      "rerate": {
+        "title": "Rerate this request",
+        "description": "Use current Model binding rules at the original pricing time. This appends or reuses an immutable revision; it does not edit history.",
+        "reason": "Audit reason",
+        "reasonHelp": "Required, up to 500 characters. Control characters are rejected.",
+        "unavailableEvidence": "The server cannot rerate because the required immutable request evidence is unavailable.",
+        "validation": {
+          "REQUIRED": "Enter an audit reason.",
+          "TOO_LONG": "Use at most 500 characters.",
+          "CONTROL": "Remove control characters from the reason."
+        },
+        "outcome": {
+          "CREATED": "A new immutable rerate revision was appended and the history was refreshed.",
+          "REUSED": "No new fingerprint was produced. The existing immutable revision was reused and the history was refreshed."
+        }
       }
     },
     "diagnostics": {
@@ -1128,6 +1351,7 @@
       "tabs": {
         "label": "Request detail views",
         "overview": "Overview",
+        "cost": "Cost",
         "timeline": "Timeline",
         "patch": "Patch",
         "transform": "Transform",
@@ -1994,6 +2218,7 @@
     "titleEdit": "Edit Provider",
     "titleAdd": "Add New Provider",
     "loadingData": "Loading provider data...",
+    "buttonViewPromotions": "View Promotions",
     "buttonSaveOnly": "Save Only",
     "buttonSaveAndTest": "Save & Test",
     "alert": {
@@ -2139,11 +2364,11 @@
     "buttonBackToList": "Back to List",
     "sources": {
       "title": "Provider Sources",
-      "description": "Manage the base URL, operation availability, and persistent enabled/default state for every upstream Source owned by this Provider.",
+      "description": "Manage the base URL, operation availability, reported-cost producer, and persistent enabled/default state for every upstream Source owned by this Provider.",
       "add": "Add Source",
       "addTitle": "Add Source",
       "editTitle": "Edit Source",
-      "drawerDescription": "Source profile is fixed after creation. Update its base URL, supported operations, proxy, and runtime flags.",
+      "drawerDescription": "Source profile is fixed after creation. Update its reported-cost producer, base URL, supported operations, proxy, and runtime flags.",
       "createHint": "Save the Provider from the Basic tab first. The initial Source is submitted with the bootstrap form.",
       "zeroWarning": "This Provider has no Sources.",
       "zeroDescription": "Requests cannot execute until an enabled Source is available. You can add one now; deleting the last Source is allowed.",
@@ -2153,6 +2378,15 @@
       "officialDefault": "Official default",
       "officialDefaultPlaceholder": "Leave blank to use the official base URL",
       "officialDefaultHelp": "An empty value uses and persists the profile's official base URL. Enter a custom URL for a proxy or transparent relay.",
+      "reportedCost": {
+        "label": "Reported-cost producer",
+        "help": "OpenRouter reads the terminal upstream usage.cost value as reported USD evidence. This setting does not change the downstream response or local Rate Card pricing.",
+        "compatibleOnly": "Only an OpenAI-compatible Source can select the OpenRouter producer; every other profile is fixed to None.",
+        "options": {
+          "NONE": "None",
+          "OPENROUTER_USAGE_COST_USD": "OpenRouter usage.cost (USD)"
+        }
+      },
       "operationPathOverride": "Path override",
       "operationPathPlaceholder": "Optional, for example /v1/embeddings",
       "operations": {
@@ -2176,6 +2410,7 @@
       "table": {
         "profile": "Profile",
         "baseUrl": "Base URL",
+        "reportedCost": "Reported cost",
         "state": "State"
       },
       "editAction": "Edit Source",
@@ -2470,8 +2705,175 @@
     "tier_basis_unavailable": "Tier basis unavailable",
     "overflow": "Safe-integer overflow"
   },
+  "promotionPage": {
+    "title": "Promotions",
+    "subtitle": "Manage Provider and Model discount timelines using server-evaluated UTC state.",
+    "helpLabel": "Promotion timeline help",
+    "loading": "Loading Promotions...",
+    "catalogError": "Provider and Model targets could not be loaded.",
+    "empty": "No Promotions match the current filters.",
+    "emptyHint": "Create a Promotion or reset the filters to inspect another timeline.",
+    "openEnded": "Open ended",
+    "localTime": "Local helper",
+    "scope": "Scope",
+    "revisionShort": "revision",
+    "table": {
+      "identity": "Promotion",
+      "target": "Target",
+      "discount": "Discount",
+      "interval": "UTC interval",
+      "phase": "Server phase"
+    },
+    "actions": {
+      "create": "Create Promotion",
+      "editNamed": "Edit Promotion {name}",
+      "cancelNamed": "Cancel Promotion {name}",
+      "terminateNamed": "Terminate Promotion {name}",
+      "openTarget": "Open target {target}",
+      "none": "No available actions",
+      "cancel": "Cancel Promotion",
+      "terminate": "Terminate now"
+    },
+    "filters": {
+      "scope": "Scope",
+      "target": "Target",
+      "phase": "Phase",
+      "allScopes": "All scopes",
+      "allTargets": "All targets",
+      "allPhases": "All phases",
+      "activeAt": "Active at (UTC)",
+      "pageSize": "Rows",
+      "reset": "Reset filters",
+      "utcHint": "Phase and active-at filtering are evaluated by the server. Date-time inputs on this page are entered as UTC; local time is display-only assistance."
+    },
+    "pagination": {
+      "summary": "{total} Promotions · page {page} of {pages}",
+      "previous": "Previous",
+      "next": "Next"
+    },
+    "form": {
+      "createTitle": "Create Promotion",
+      "editTitle": "Edit future Promotion",
+      "description": "The server owns overlap checks, phase, action capabilities, and UTC evaluation.",
+      "name": "Name",
+      "descriptionLabel": "Description",
+      "target": "Target",
+      "targetPlaceholder": "Select a target",
+      "immutableTarget": "Scope and target are immutable after creation.",
+      "discount": "Discount percentage",
+      "discountHelp": "Enter 0–100 with up to four decimal places. The exact API multiplier is derived without floating point.",
+      "startsAt": "Starts at (UTC)",
+      "endsAt": "Ends at (UTC, optional)",
+      "localHelper": "Local time: {value}",
+      "serverNow": "Leave blank when creating to use server UTC now."
+    },
+    "validation": {
+      "REQUIRED": "This field is required.",
+      "TOO_LONG": "The value exceeds the allowed length.",
+      "CONTROL_CHARACTER": "Control characters are not allowed.",
+      "INVALID_INTEGER": "Select one valid target.",
+      "INVALID_PERCENT": "Enter a discount from 0 to 100 with up to four decimal places.",
+      "INVALID_UTC": "Enter a valid UTC date and time.",
+      "BACKDATED_START": "A new Promotion cannot start in the past.",
+      "END_NOT_AFTER_START": "End time must be later than start time.",
+      "STALE_IDENTITY": "The edited Promotion is no longer present in this view. Reload and try again."
+    },
+    "preview": {
+      "title": "Effective Promotion preview",
+      "description": "Resolve both candidates and the winning Promotion at one exact UTC pricing time.",
+      "provider": "Provider",
+      "providerPlaceholder": "Select a Provider",
+      "model": "Model",
+      "modelPlaceholder": "Select a Model",
+      "pricingAt": "Pricing at (UTC)",
+      "action": "Preview winner",
+      "validation": "Select a Provider, one of its Models, and a valid UTC pricing time.",
+      "providerCandidate": "Provider candidate",
+      "modelCandidate": "Model candidate",
+      "winner": "Winner",
+      "evaluatedAt": "Evaluated for {utc} · local helper {local}"
+    },
+    "confirm": {
+      "cancelTitle": "Cancel future Promotion {name}?",
+      "cancelDescription": "Target: {target}. Interval: {interval}. It will remain immutable Cancelled history.",
+      "terminateTitle": "Terminate current Promotion {name} now?",
+      "terminateDescription": "Target: {target}. Interval: {interval}. The server will set the end to its current UTC time."
+    },
+    "messages": {
+      "created": "Promotion created.",
+      "updated": "Promotion updated.",
+      "saveFailed": "Promotion could not be saved.",
+      "revisionReloaded": "The Promotion changed on the server. The latest revision has been reloaded; review it before saving again.",
+      "cancelled": "Future Promotion cancelled.",
+      "terminated": "Current Promotion terminated.",
+      "actionFailed": "Promotion action failed."
+    }
+  },
+  "promotion": {
+    "scope": {
+      "PROVIDER": "Provider",
+      "MODEL": "Model"
+    },
+    "phase": {
+      "FUTURE": "Future",
+      "CURRENT": "Current",
+      "HISTORICAL": "Historical",
+      "CANCELLED": "Cancelled"
+    },
+    "overrideReason": {
+      "NO_EFFECTIVE_PROMOTION": "No effective Promotion",
+      "PROVIDER_ONLY": "Provider Promotion applies",
+      "MODEL_ONLY": "Model Promotion applies",
+      "MODEL_OVERRIDES_PROVIDER": "Model Promotion overrides Provider Promotion"
+    }
+  },
+  "costFact": {
+    "title": "CostFact",
+    "knownSubtotal": "Known subtotal",
+    "reported": "Reported cost",
+    "status": {
+      "RATED": "Rated",
+      "PARTIALLY_RATED": "Partially rated",
+      "UNRATED": "Unrated",
+      "RATING_FAILED": "Rating failed",
+      "NOT_BILLABLE": "Not billable"
+    },
+    "reportedState": {
+      "ABSENT": "Absent",
+      "REPORTED": "Reported",
+      "INVALID": "Invalid"
+    },
+    "comparisonState": {
+      "COMPARABLE": "Comparable",
+      "DIFFERENCE_ONLY": "Difference only",
+      "INCOMPARABLE": "Incomparable"
+    },
+    "comparisonReason": {
+      "LOCAL_ZERO": "Local amount is zero",
+      "LOCAL_NOT_RATED": "Local CostFact is not fully rated",
+      "REPORTED_EVIDENCE_MISSING": "Reported-cost evidence is missing",
+      "REPORTED_ABSENT": "No reported cost was present",
+      "REPORTED_INVALID": "Reported cost was invalid",
+      "CURRENCY_MISMATCH": "Currencies do not match"
+    },
+    "issue": {
+      "MISSING_BINDING": "Rate Card binding is missing",
+      "MISSING_EFFECTIVE_VERSION": "Effective Rate Card Version is missing",
+      "MISSING_USAGE": "Usage is missing",
+      "MISSING_PRICE": "Price is missing",
+      "TIER_BASIS_UNAVAILABLE": "Tier basis is unavailable",
+      "OVERFLOW": "Rating overflow",
+      "CONTEXT_RESOLUTION_FAILED": "Rating context resolution failed",
+      "INTERNAL_RATING_FAILURE": "Internal rating failure"
+    },
+    "profile": {
+      "NONE": "None",
+      "OPENROUTER_USAGE_COST_USD": "OpenRouter usage.cost (USD)"
+    }
+  },
   "modelEditPage": {
     "title": "Edit Model",
+    "buttonViewPromotions": "View Promotions",
     "createTitle": "Create Model",
     "createDescription": "Create the model and its Source Config together. You can refine either part independently later.",
     "loading": "Loading model data...",

@@ -39,16 +39,25 @@ impl From<crate::database::error::PersistenceError> for BaseError {
 
 impl IntoResponse for BaseError {
     fn into_response(self) -> Response {
+        match &self {
+            BaseError::DatabaseFatal(_) => {
+                crate::error_event!("manager.database_operation_failed");
+            }
+            BaseError::StoreError(_) => {
+                crate::error_event!("manager.store_operation_failed");
+            }
+            _ => {}
+        }
         let (status, error_code, error_message) = match self {
             BaseError::ParamInvalid(msg) => (
                 StatusCode::BAD_REQUEST,
                 1001,
                 msg.unwrap_or("request params invalid".to_string()),
             ),
-            BaseError::DatabaseFatal(msg) => (
+            BaseError::DatabaseFatal(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 1100,
-                msg.unwrap_or("database unknown error".to_string()),
+                "database operation failed".to_string(),
             ),
             BaseError::DatabaseDup(msg) => (
                 StatusCode::BAD_REQUEST,
@@ -81,10 +90,10 @@ impl IntoResponse for BaseError {
                 1003,
                 msg.unwrap_or("Unauthorized".to_string()),
             ),
-            BaseError::StoreError(msg) => (
+            BaseError::StoreError(_) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 1200, // New error code category for store errors
-                msg.unwrap_or("Application cache/store operation failed".to_string()),
+                "application cache/store operation failed".to_string(),
             ),
             BaseError::InternalServerError(msg) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -163,6 +172,26 @@ mod tests {
                     .as_str()
                     .is_some_and(|message| !message.is_empty())
             );
+        }
+
+        for (error, expected_message, forbidden) in [
+            (
+                BaseError::DatabaseFatal(Some("SQL failure in /private/database/path".to_string())),
+                "database operation failed",
+                "/private/database/path",
+            ),
+            (
+                BaseError::StoreError(Some("redis://credential@private-cache.example".to_string())),
+                "application cache/store operation failed",
+                "credential@private-cache.example",
+            ),
+        ] {
+            let response = error.into_response();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["msg"], expected_message);
+            assert!(!serde_json::to_string(&body).unwrap().contains(forbidden));
         }
     }
 }

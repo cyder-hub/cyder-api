@@ -229,9 +229,12 @@ pub async fn load_cache_model_snapshots(
                     model_kind: model.model_kind,
                     source_selection_mode: model.source_selection_mode.clone(),
                     source_bindings,
-                    rate_card_id: rate_card_bindings
-                        .get(&model.id)
-                        .map(|binding| binding.rate_card_id),
+                    rate_card_binding: rate_card_bindings.get(&model.id).map(|binding| {
+                        crate::service::cache::types::CacheModelRateCardBinding {
+                            rate_card_id: binding.rate_card_id,
+                            revision: binding.revision.get(),
+                        }
+                    }),
                     is_enabled: model.is_enabled,
                 },
             )
@@ -1405,7 +1408,8 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .rate_card_id,
+                .rate_card_binding
+                .map(|binding| binding.rate_card_id),
             Some(82_001)
         );
         assert!(
@@ -1524,7 +1528,8 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .rate_card_id,
+                .rate_card_binding
+                .map(|binding| binding.rate_card_id),
             None
         );
         let _ = catalog.get_models_catalog().await.unwrap();
@@ -1569,7 +1574,8 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .rate_card_id,
+                .rate_card_binding
+                .map(|binding| binding.rate_card_id),
             Some(no_current_card)
         );
         assert_eq!(
@@ -1581,7 +1587,8 @@ mod tests {
                 .iter()
                 .find(|candidate| candidate.id == model.id)
                 .unwrap()
-                .rate_card_id,
+                .rate_card_binding
+                .map(|binding| binding.rate_card_id),
             Some(no_current_card)
         );
 
@@ -1601,7 +1608,8 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .rate_card_id,
+                .rate_card_binding
+                .map(|binding| binding.rate_card_id),
             None
         );
         let events = runner.drain_audit_events();
@@ -1695,7 +1703,8 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .rate_card_id,
+                .rate_card_binding
+                .map(|binding| binding.rate_card_id),
             Some(quick_card)
         );
 
@@ -1814,7 +1823,8 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .rate_card_id,
+                .rate_card_binding
+                .map(|binding| binding.rate_card_id),
             Some(target_card)
         );
 

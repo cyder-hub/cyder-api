@@ -15,7 +15,16 @@ use super::{
         _sqlite_model as api_key_rollup_sqlite_model, NewApiKeyRollupDaily, NewApiKeyRollupMonthly,
         day_bucket_start, month_bucket_start,
     },
+    cost_fact::{
+        _postgres_model as cost_fact_postgres_model, _sqlite_model as cost_fact_sqlite_model,
+        encode_aggregate as encode_cost_fact_aggregate,
+    },
     error::PersistenceError,
+    reported_cost_evidence::{
+        _postgres_model as reported_cost_postgres_model,
+        _sqlite_model as reported_cost_sqlite_model,
+        encode_row as encode_reported_cost_evidence_row,
+    },
     request_artifact::{
         _postgres_model as artifact_postgres_model, _sqlite_model as artifact_sqlite_model,
         ArtifactLifecycleCursor, ArtifactLifecycleRecord, NewRequestArtifactRow,
@@ -38,15 +47,16 @@ use super::{
 
 mod envelope_postgres_model {
     pub(super) use super::{
-        api_key_rollup_postgres_model::*, artifact_postgres_model::*, diagnostic_postgres_model::*,
+        api_key_rollup_postgres_model::*, artifact_postgres_model::*, cost_fact_postgres_model::*,
+        diagnostic_postgres_model::*, reported_cost_postgres_model::*,
         usage_fact_postgres_model::*,
     };
 }
 
 mod envelope_sqlite_model {
     pub(super) use super::{
-        api_key_rollup_sqlite_model::*, artifact_sqlite_model::*, diagnostic_sqlite_model::*,
-        usage_fact_sqlite_model::*,
+        api_key_rollup_sqlite_model::*, artifact_sqlite_model::*, cost_fact_sqlite_model::*,
+        diagnostic_sqlite_model::*, reported_cost_sqlite_model::*, usage_fact_sqlite_model::*,
     };
 }
 use crate::{
@@ -61,10 +71,11 @@ use crate::{
         ArtifactCaptureOutcomeV4, ArtifactKindV4, ArtifactObjectStateV4, ArtifactStorageBackendV4,
     },
     service::request_evidence::{
-        EvidenceEnvelopeV9, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
-        RequestRecordId, UrlSnapshot,
+        EvidenceEnvelopeV10, EvidenceErrorCategory, INITIAL_COST_FACT_REVISION_V10,
+        RequestRecord as DomainRequestRecord, RequestRecordId, UrlSnapshot,
     },
     usage::UsageFact,
+    utils::ID_GENERATOR,
 };
 
 const CURSOR_VERSION: u8 = 1;
@@ -319,9 +330,16 @@ pub(crate) struct RequestRecordListPage {
 }
 
 impl RequestRecordRow {
-    #[cfg(test)]
     pub(crate) const fn record_id(&self) -> i64 {
         self.record_id
+    }
+
+    pub(crate) const fn status(&self) -> RequestRecordStatus {
+        self.status
+    }
+
+    pub(crate) const fn upstream_outcome(&self) -> UpstreamOutcome {
+        self.upstream_outcome
     }
 }
 
@@ -495,6 +513,10 @@ enum PersistEnvelopeFailpoint {
     None,
     AfterRequestRecordInsert,
     AfterUsageFactInsert,
+    AfterInitialCostFactInsert,
+    AfterInitialCostFactLineInsert,
+    AfterInitialCostFactIssueInsert,
+    AfterReportedCostEvidenceInsert,
     AfterApiKeyRollupInsert,
     AfterDiagnosticEventInsert,
     AfterDiagnosticDetailInsert(DiagnosticDetailTable),
@@ -513,7 +535,7 @@ impl RequestRecordRow {
 impl RequestRecordRepository {
     pub(crate) async fn persist_envelope(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV9,
+        envelope: &EvidenceEnvelopeV10,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, PersistEnvelopeFailpoint::None).await
     }
@@ -521,7 +543,7 @@ impl RequestRecordRepository {
     #[cfg(test)]
     async fn persist_envelope_with_failpoint(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV9,
+        envelope: &EvidenceEnvelopeV10,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, failpoint).await
@@ -529,7 +551,7 @@ impl RequestRecordRepository {
 
     async fn persist_envelope_inner(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV9,
+        envelope: &EvidenceEnvelopeV10,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         let new_record =
@@ -567,6 +589,11 @@ impl RequestRecordRepository {
                 category: EvidenceErrorCategory::Validation,
             })?;
         let usage_fact_present = usage_fact.is_some();
+        let initial_cost_fact = envelope.initial_cost_fact().cloned();
+        let reported_cost_evidence = envelope.reported_cost_evidence().cloned();
+        let initial_cost_fact_id = initial_cost_fact
+            .as_ref()
+            .map(|_| ID_GENERATOR.generate_id());
         let request_id = envelope.request_id().as_str().to_string();
         let schema_version = i32::try_from(envelope.schema_version()).map_err(|_| {
             EvidencePersistenceError::Permanent {
@@ -581,6 +608,8 @@ impl RequestRecordRepository {
         let attempt_diagnostic_events = mapped_diagnostic_events;
         let attempt_artifact_initial_manifests = artifact_initial_manifests;
         let attempt_usage_fact = usage_fact;
+        let attempt_initial_cost_fact = initial_cost_fact;
+        let attempt_reported_cost_evidence = reported_cost_evidence;
         let attempt_known_token_lower_bound =
             usage_totals.map_or(0, |totals| totals.known_token_lower_bound);
         let attempt_token_usage_gap_count =
@@ -695,6 +724,75 @@ impl RequestRecordRepository {
                                     fail_if(
                                         failpoint,
                                         PersistEnvelopeFailpoint::AfterUsageFactInsert,
+                                    )?;
+                                }
+
+                                if let Some(fact) = attempt_initial_cost_fact.as_ref() {
+                                    let cost_fact_id = initial_cost_fact_id
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                    let (parent, lines, issues) = encode_cost_fact_aggregate(
+                                        cost_fact_id,
+                                        inserted.record_id,
+                                        INITIAL_COST_FACT_REVISION_V10,
+                                        inserted.persisted_at,
+                                        fact,
+                                    )
+                                    .map_err(|_| EvidenceTransactionError::Injected)?;
+                                    let query = diesel::insert_into(cost_fact::table)
+                                        .values(CostFactRowDb::to_db(&parent));
+                                    let affected = diesel_async::RunQueryDsl::execute(
+                                        query,
+                                        &mut *conn,
+                                    )
+                                    .await?;
+                                    if affected != 1 {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterInitialCostFactInsert,
+                                    )?;
+
+                                    for line in &lines {
+                                        let query = diesel::insert_into(cost_fact_line::table)
+                                            .values(CostFactLineRowDb::to_db(line));
+                                        diesel_async::RunQueryDsl::execute(query, &mut *conn)
+                                            .await?;
+                                        fail_if(
+                                            failpoint,
+                                            PersistEnvelopeFailpoint::AfterInitialCostFactLineInsert,
+                                        )?;
+                                    }
+                                    for issue in &issues {
+                                        let query = diesel::insert_into(cost_fact_issue::table)
+                                            .values(CostFactIssueRowDb::to_db(issue));
+                                        diesel_async::RunQueryDsl::execute(query, &mut *conn)
+                                            .await?;
+                                        fail_if(
+                                            failpoint,
+                                            PersistEnvelopeFailpoint::AfterInitialCostFactIssueInsert,
+                                        )?;
+                                    }
+                                }
+
+                                if let Some(evidence) = attempt_reported_cost_evidence.as_ref() {
+                                    let row = encode_reported_cost_evidence_row(
+                                        inserted.record_id,
+                                        evidence,
+                                    );
+                                    let query = diesel::insert_into(reported_cost_evidence::table)
+                                        .values(ReportedCostEvidenceRowDb::to_db(&row));
+                                    let affected = diesel_async::RunQueryDsl::execute(
+                                        query,
+                                        &mut *conn,
+                                    )
+                                    .await?;
+                                    if affected != 1 {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterReportedCostEvidenceInsert,
                                     )?;
                                 }
 
@@ -1314,7 +1412,7 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
-        let envelope = EvidenceEnvelopeV9::try_new(
+        let envelope = EvidenceEnvelopeV10::try_new(
             record.request_id.clone(),
             record.clone(),
             Vec::new(),
@@ -1339,7 +1437,7 @@ impl RequestRecordRepository {
     }
 
     #[cfg(test)]
-    async fn insert_record_without_receipt_for_test(
+    pub(crate) async fn insert_record_without_receipt_for_test(
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
@@ -2987,10 +3085,22 @@ mod tests {
 
     use super::*;
     use crate::{
+        cost::{
+            rate_card::{
+                CurrencyCode, PriceBandCandidate, PriceItemCandidate, RateCardConfigCandidate,
+            },
+            rating::{
+                RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
+                RatingContextState, RatingEngineInput, RatingRequestOutcome, RatingTrigger,
+                ReportedCostEvidence, ReportedCostProfile, ReportedCostState, rate_cost_fact,
+            },
+        },
         database::{
             TestDatabase,
             api_key::{ApiKey, CreateApiKeyPayload},
             api_key_rollup::{ApiKeyRollupDaily, ApiKeyRollupMonthly},
+            cost_fact::CostFactRepository,
+            reported_cost_evidence::ReportedCostEvidenceRepository,
         },
         schema::enum_def::Action,
         service::artifact::{
@@ -2999,7 +3109,7 @@ mod tests {
             CompleteArtifactManifestInputV4, FailedArtifactManifestInputV4,
         },
         service::request_evidence::{
-            DiagnosticCollectorV3, ErrorFacts, EvidenceEnvelopeV9, MAX_DIAGNOSTIC_EVENTS_V3,
+            DiagnosticCollectorV3, ErrorFacts, EvidenceEnvelopeV10, MAX_DIAGNOSTIC_EVENTS_V3,
             RequestRecord, RequestRecordId, TerminalOutcome,
         },
         usage::{
@@ -3012,6 +3122,10 @@ mod tests {
     struct EvidenceStorageFacts {
         record_count: i64,
         usage_fact_count: i64,
+        cost_fact_count: i64,
+        cost_fact_line_count: i64,
+        cost_fact_issue_count: i64,
+        reported_cost_evidence_count: i64,
         receipt_count: i64,
         artifact_count: i64,
         receipt_schema_version: Option<i32>,
@@ -3056,8 +3170,8 @@ mod tests {
         success_record_fixture(request_id, received_at)
     }
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV9 {
-        EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV10 {
+        EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
             .expect("test RequestRecord should form a valid Envelope")
     }
 
@@ -3106,8 +3220,8 @@ mod tests {
             .fact
     }
 
-    fn envelope_with_usage(record: RequestRecord, fact: Option<UsageFact>) -> EvidenceEnvelopeV9 {
-        EvidenceEnvelopeV9::try_new_with_usage_fact(
+    fn envelope_with_usage(record: RequestRecord, fact: Option<UsageFact>) -> EvidenceEnvelopeV10 {
+        EvidenceEnvelopeV10::try_new_with_usage_fact(
             record.request_id.clone(),
             record,
             fact,
@@ -3115,6 +3229,110 @@ mod tests {
             Vec::new(),
         )
         .expect("usage settlement fixture should form a valid Envelope")
+    }
+
+    fn rated_envelope_with_children(
+        record: RequestRecord,
+        diagnostics: Vec<crate::service::request_evidence::DiagnosticEventV3>,
+        artifacts: Vec<ArtifactInitialManifestV4>,
+    ) -> EvidenceEnvelopeV10 {
+        let usage = usage_fact(
+            UsageProducerProfile::OpenAiGeneration,
+            &[(UsageMeter::TokenUncachedInput, 7)],
+            UsageFinality::Final,
+        );
+        let target = record.target.as_ref().expect("rated fixture target");
+        let source = target.source.as_ref().expect("rated fixture source");
+        let pricing_at = record
+            .timing
+            .received_at
+            .saturating_add(record.timing.upstream_request_sent_after_ms.unwrap_or(0));
+        let rate_card_id = 701;
+        let context = RatingContextSnapshot::try_new(
+            pricing_at,
+            target.provider.id,
+            target.model.id,
+            source.id,
+            Some(
+                RateCardBindingSnapshot::try_new(target.model.id, 3, rate_card_id)
+                    .expect("binding fixture"),
+            ),
+            Some(
+                RateCardVersionSnapshot::try_new(
+                    rate_card_id,
+                    702,
+                    1,
+                    4,
+                    target.model.model_kind,
+                    CurrencyCode::parse("USD").expect("currency fixture"),
+                    record.timing.received_at,
+                    RateCardConfigCandidate {
+                        effective_from: Some(record.timing.received_at),
+                        base: Some(PriceBandCandidate {
+                            min_total_input_tokens: 0,
+                            items: vec![
+                                PriceItemCandidate {
+                                    meter: UsageMeter::TokenUncachedInput,
+                                    amount_picos: 11,
+                                    pricing_quantity: 1,
+                                    charge_trigger: None,
+                                },
+                                PriceItemCandidate {
+                                    meter: UsageMeter::TokenOutput,
+                                    amount_picos: 13,
+                                    pricing_quantity: 1,
+                                    charge_trigger: None,
+                                },
+                            ],
+                        }),
+                        tiers: Vec::new(),
+                        tou_windows: Vec::new(),
+                    },
+                )
+                .expect("version fixture"),
+            ),
+            None,
+            RatingContextState::Resolved,
+        )
+        .expect("context fixture");
+        let cost = rate_cost_fact(RatingEngineInput {
+            trigger: RatingTrigger::Initial,
+            reason: None,
+            request_outcome: RatingRequestOutcome::Succeeded,
+            usage: &usage,
+            context: Some(&context),
+        })
+        .expect("initial rating fixture");
+        assert!(
+            !cost.lines().is_empty(),
+            "fixture must include a CostFact line"
+        );
+        assert!(
+            !cost.issues().is_empty(),
+            "fixture must include a CostFact issue"
+        );
+        let reported = ReportedCostEvidence::try_new(
+            ReportedCostProfile::None,
+            ReportedCostState::Absent,
+            None,
+            None,
+            None,
+            None,
+            None,
+            record.timing.completed_at,
+        )
+        .expect("reported-cost fixture");
+        EvidenceEnvelopeV10::try_new_with_cost_evidence(
+            record.request_id.clone(),
+            record,
+            Some(usage),
+            Some(context),
+            Some(cost),
+            Some(reported),
+            diagnostics,
+            artifacts,
+        )
+        .expect("rated V10 fixture")
     }
 
     async fn api_key_rollup_storage_facts(
@@ -3215,34 +3433,44 @@ mod tests {
         manifests
     }
 
-    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV9 {
+    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV10 {
         full_diagnostic_envelope_with_target(record, &"诊断路径.".repeat(256))
+    }
+
+    fn full_rated_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV10 {
+        let diagnostics = DiagnosticCollectorV3::full_contract_for_test(
+            record.request_id.clone(),
+            &"诊断路径.".repeat(256),
+        )
+        .into_events();
+        let artifacts = artifact_manifests(&record.request_id);
+        rated_envelope_with_children(record, diagnostics, artifacts)
     }
 
     fn full_diagnostic_envelope_with_target(
         record: RequestRecord,
         target: &str,
-    ) -> EvidenceEnvelopeV9 {
+    ) -> EvidenceEnvelopeV10 {
         let diagnostics =
             DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), target)
                 .into_events();
         assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V3);
         let artifacts = artifact_manifests(&record.request_id);
-        EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, diagnostics, artifacts)
+        EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, diagnostics, artifacts)
             .expect("full diagnostic fixture should form a valid Envelope")
     }
 
-    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV9) -> EvidenceEnvelopeV9 {
+    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV10) -> EvidenceEnvelopeV10 {
         full_diagnostic_envelope_with_target(
             envelope.request_record().clone(),
             &"different-target.".repeat(128),
         )
     }
 
-    fn conflicting_envelope(envelope: &EvidenceEnvelopeV9) -> EvidenceEnvelopeV9 {
+    fn conflicting_envelope(envelope: &EvidenceEnvelopeV10) -> EvidenceEnvelopeV10 {
         let mut record = envelope.request_record().clone();
         record.client_ip = Some("192.0.2.44".to_string());
-        EvidenceEnvelopeV9::try_new(
+        EvidenceEnvelopeV10::try_new(
             record.request_id.clone(),
             record,
             envelope.diagnostic_events().to_vec(),
@@ -3251,7 +3479,7 @@ mod tests {
         .expect("conflicting test Envelope should remain valid")
     }
 
-    fn conflicting_usage_envelope(envelope: &EvidenceEnvelopeV9) -> EvidenceEnvelopeV9 {
+    fn conflicting_usage_envelope(envelope: &EvidenceEnvelopeV10) -> EvidenceEnvelopeV10 {
         let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
         observation
             .observe_meter(
@@ -3263,7 +3491,7 @@ mod tests {
         let fact = UsageFact::freeze(observation, UsageFinality::NonFinal)
             .expect("conflicting UsageFact should freeze")
             .fact;
-        EvidenceEnvelopeV9::try_new_with_usage_fact(
+        EvidenceEnvelopeV10::try_new_with_usage_fact(
             envelope.request_id().clone(),
             envelope.request_record().clone(),
             Some(fact),
@@ -3309,6 +3537,39 @@ mod tests {
                             &mut **conn,
                         )
                         .await?;
+                        let cost_fact_count = diesel_async::RunQueryDsl::get_result::<i64>(
+                            cost_fact::table
+                                .inner_join(request_record::table)
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .count(),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let cost_fact_line_count = diesel_async::RunQueryDsl::get_result::<i64>(
+                            cost_fact_line::table
+                                .inner_join(cost_fact::table.inner_join(request_record::table))
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .count(),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let cost_fact_issue_count = diesel_async::RunQueryDsl::get_result::<i64>(
+                            cost_fact_issue::table
+                                .inner_join(cost_fact::table.inner_join(request_record::table))
+                                .filter(request_record::dsl::request_id.eq(&request_id))
+                                .count(),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let reported_cost_evidence_count =
+                            diesel_async::RunQueryDsl::get_result::<i64>(
+                                reported_cost_evidence::table
+                                    .inner_join(request_record::table)
+                                    .filter(request_record::dsl::request_id.eq(&request_id))
+                                    .count(),
+                                &mut **conn,
+                            )
+                            .await?;
                         let artifact_count = diesel_async::RunQueryDsl::get_result::<i64>(
                             request_artifact::table
                                 .inner_join(request_record::table)
@@ -3372,6 +3633,10 @@ mod tests {
                         Ok(EvidenceStorageFacts {
                             record_count,
                             usage_fact_count,
+                            cost_fact_count,
+                            cost_fact_line_count,
+                            cost_fact_issue_count,
+                            reported_cost_evidence_count,
                             receipt_count,
                             artifact_count,
                             receipt_schema_version,
@@ -3849,7 +4114,7 @@ mod tests {
     }
 
     #[test]
-    fn receipt_v9_identity_includes_fact_diagnostic_and_artifact_counts() {
+    fn receipt_v10_identity_includes_fact_diagnostic_and_artifact_counts() {
         let receipt = RequestEvidenceEnvelopeReceiptRow {
             request_id: "001cc9e5-12f7-45eb-a020-71a0b742fef0".to_string(),
             request_record_id: 7,
@@ -3978,9 +4243,11 @@ mod tests {
         let first_facts = evidence_storage_facts(&database, request_id).await;
         assert_eq!(first_facts.record_count, 1);
         assert_eq!(first_facts.usage_fact_count, 1);
+        assert_eq!(first_facts.cost_fact_count, 1);
+        assert_eq!(first_facts.reported_cost_evidence_count, 1);
         assert_eq!(first_facts.receipt_count, 1);
         assert_eq!(first_facts.artifact_count, 2);
-        assert_eq!(first_facts.receipt_schema_version, Some(9));
+        assert_eq!(first_facts.receipt_schema_version, Some(10));
         assert_eq!(first_facts.receipt_artifact_count, Some(2));
         assert_eq!(first_facts.receipt_usage_fact_present, Some(true));
         assert_eq!(
@@ -4299,30 +4566,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_persist_envelope_writes_four_manifests_fact_and_v9_receipt_atomically() {
+    async fn sqlite_persist_envelope_writes_four_manifests_fact_and_v10_receipt_atomically() {
         let database =
             TestDatabase::new_sqlite_default("evidence-four-artifact-envelope.sqlite").await;
         let runtime = database.runtime();
         let request_id = "0d1cc9e5-12f7-45eb-a020-71a0b742fefd";
         let record = models_list_record_fixture(request_id, 1_700_000_001_500);
         let manifests = four_artifact_manifests(&record.request_id);
-        let envelope = EvidenceEnvelopeV9::try_new(
+        let envelope = EvidenceEnvelopeV10::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
             manifests.clone(),
         )
-        .expect("four-Artifact Envelope V9 should be valid");
+        .expect("four-Artifact Envelope V10 should be valid");
 
         RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
             .await
-            .expect("four-Artifact Envelope V9 should persist");
+            .expect("four-Artifact Envelope V10 should persist");
         let facts = evidence_storage_facts(&database, request_id).await;
         assert_eq!(facts.record_count, 1);
         assert_eq!(facts.usage_fact_count, 0);
         assert_eq!(facts.receipt_count, 1);
         assert_eq!(facts.artifact_count, 4);
-        assert_eq!(facts.receipt_schema_version, Some(9));
+        assert_eq!(facts.receipt_schema_version, Some(10));
         assert_eq!(facts.receipt_artifact_count, Some(4));
         assert_eq!(facts.receipt_usage_fact_present, Some(false));
 
@@ -4341,6 +4608,162 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlite_v10_initial_cost_reported_and_receipt_are_atomic_and_restart_idempotent() {
+        let database = TestDatabase::new_sqlite_default("evidence-v10-initial-cost.sqlite").await;
+        let request_id = "0e1cc9e5-12f7-45eb-a020-71a0b742fefe";
+        let envelope = rated_envelope_with_children(
+            success_record(request_id, 1_700_000_001_700),
+            Vec::new(),
+            Vec::new(),
+        );
+        let runtime = database.runtime();
+        let request_record_id =
+            match RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("V10 initial aggregate should persist")
+            {
+                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                other => panic!("unexpected initial persistence outcome: {other:?}"),
+            };
+        let facts = evidence_storage_facts(&database, request_id).await;
+        assert_eq!(facts.record_count, 1);
+        assert_eq!(facts.usage_fact_count, 1);
+        assert_eq!(facts.cost_fact_count, 1);
+        assert!(facts.cost_fact_line_count > 0);
+        assert!(facts.cost_fact_issue_count > 0);
+        assert_eq!(facts.reported_cost_evidence_count, 1);
+        assert_eq!(facts.receipt_count, 1);
+        assert_eq!(facts.receipt_schema_version, Some(10));
+        assert_eq!(facts.receipt_usage_fact_present, Some(true));
+
+        let history = CostFactRepository::load_history(runtime.as_ref(), request_record_id)
+            .await
+            .expect("initial CostFact should load");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].revision, INITIAL_COST_FACT_REVISION_V10);
+        assert_eq!(history[0].fact, *envelope.initial_cost_fact().unwrap());
+        assert_eq!(
+            ReportedCostEvidenceRepository::load(runtime.as_ref(), request_record_id)
+                .await
+                .expect("reported evidence should load")
+                .unwrap()
+                .evidence,
+            *envelope.reported_cost_evidence().unwrap(),
+        );
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("same-runtime duplicate should resolve"),
+            PersistOutcome::AlreadyPersisted { request_record_id },
+        );
+
+        let restarted = DatabaseRuntime::connect(
+            database.database_url(),
+            1,
+            crate::config::DatabaseIoConfig::default(),
+        )
+        .await
+        .expect("restarted SQLite runtime should connect");
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(&restarted, &envelope)
+                .await
+                .expect("post-restart duplicate should resolve from the V10 receipt"),
+            PersistOutcome::AlreadyPersisted { request_record_id },
+        );
+        assert_eq!(
+            CostFactRepository::load_history(&restarted, request_record_id)
+                .await
+                .expect("post-restart CostFact should load")
+                .len(),
+            1,
+            "duplicate persistence must not create revision 2",
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_v10_resolution_failure_persists_queryable_rating_failed_fact() {
+        let database = TestDatabase::new_sqlite_default("evidence-v10-rating-failed.sqlite").await;
+        let record = success_record("0f1cc9e5-12f7-45eb-a020-71a0b742feff", 1_700_000_001_800);
+        let usage = usage_fact(
+            UsageProducerProfile::OpenAiGeneration,
+            &[(UsageMeter::TokenUncachedInput, 7)],
+            UsageFinality::NonFinal,
+        );
+        let target = record.target.as_ref().unwrap();
+        let source = target.source.as_ref().unwrap();
+        let context = RatingContextSnapshot::try_new(
+            record
+                .timing
+                .received_at
+                .saturating_add(record.timing.upstream_request_sent_after_ms.unwrap_or(0)),
+            target.provider.id,
+            target.model.id,
+            source.id,
+            Some(RateCardBindingSnapshot::try_new(target.model.id, 9, 901).unwrap()),
+            None,
+            None,
+            RatingContextState::ResolutionFailed,
+        )
+        .unwrap();
+        let cost = rate_cost_fact(RatingEngineInput {
+            trigger: RatingTrigger::Initial,
+            reason: None,
+            request_outcome: RatingRequestOutcome::Succeeded,
+            usage: &usage,
+            context: Some(&context),
+        })
+        .unwrap();
+        assert_eq!(
+            cost.status(),
+            crate::cost::rating::RatingStatus::RatingFailed
+        );
+        let reported = ReportedCostEvidence::try_new(
+            ReportedCostProfile::None,
+            ReportedCostState::Absent,
+            None,
+            None,
+            None,
+            None,
+            None,
+            record.timing.completed_at,
+        )
+        .unwrap();
+        let envelope = EvidenceEnvelopeV10::try_new_with_cost_evidence(
+            record.request_id.clone(),
+            record,
+            Some(usage),
+            Some(context),
+            Some(cost),
+            Some(reported),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let request_record_id =
+            match RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
+                .await
+                .unwrap()
+            {
+                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                other => panic!("unexpected rating-failed persistence outcome: {other:?}"),
+            };
+        let persisted =
+            CostFactRepository::load_latest(database.runtime().as_ref(), request_record_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(persisted.revision, 1);
+        assert_eq!(
+            persisted.fact.status(),
+            crate::cost::rating::RatingStatus::RatingFailed
+        );
+        assert_eq!(
+            persisted.fact.issues()[0].code,
+            crate::cost::rating::RatingIssueCode::ContextResolutionFailed,
+        );
+    }
+
+    #[tokio::test]
     async fn sqlite_transaction_failpoints_rollback_record_every_detail_and_receipt() {
         let database =
             TestDatabase::new_sqlite_default("evidence-transaction-rollback.sqlite").await;
@@ -4350,6 +4773,10 @@ mod tests {
         for (index, failpoint) in [
             PersistEnvelopeFailpoint::AfterRequestRecordInsert,
             PersistEnvelopeFailpoint::AfterUsageFactInsert,
+            PersistEnvelopeFailpoint::AfterInitialCostFactInsert,
+            PersistEnvelopeFailpoint::AfterInitialCostFactLineInsert,
+            PersistEnvelopeFailpoint::AfterInitialCostFactIssueInsert,
+            PersistEnvelopeFailpoint::AfterReportedCostEvidenceInsert,
             PersistEnvelopeFailpoint::AfterApiKeyRollupInsert,
             PersistEnvelopeFailpoint::AfterDiagnosticEventInsert,
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Source),
@@ -4388,8 +4815,11 @@ mod tests {
         {
             let request_id = format!("1a1cc9e5-12f7-45eb-a020-{index:012x}");
             let occurred_at = 1_700_000_002_000 + index as i64;
-            let envelope =
-                full_diagnostic_envelope(record_for_api_key(&request_id, occurred_at, api_key_id));
+            let envelope = full_rated_diagnostic_envelope(record_for_api_key(
+                &request_id,
+                occurred_at,
+                api_key_id,
+            ));
             assert_eq!(
                 RequestRecordRepository::persist_envelope_with_failpoint(
                     runtime.as_ref(),
@@ -4406,6 +4836,10 @@ mod tests {
                 EvidenceStorageFacts {
                     record_count: 0,
                     usage_fact_count: 0,
+                    cost_fact_count: 0,
+                    cost_fact_line_count: 0,
+                    cost_fact_issue_count: 0,
+                    reported_cost_evidence_count: 0,
                     receipt_count: 0,
                     artifact_count: 0,
                     receipt_schema_version: None,
@@ -4933,7 +5367,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the dedicated R4.6 PostgreSQL 17 database"]
-    async fn postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract() {
+    async fn postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract() {
         const DATABASE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
         const DATABASE_NAME: &str = "cyder_r1_migration_smoke";
         const DATABASE_USER: &str = "postgres";
@@ -4954,6 +5388,10 @@ mod tests {
         for (index, failpoint) in [
             PersistEnvelopeFailpoint::AfterRequestRecordInsert,
             PersistEnvelopeFailpoint::AfterUsageFactInsert,
+            PersistEnvelopeFailpoint::AfterInitialCostFactInsert,
+            PersistEnvelopeFailpoint::AfterInitialCostFactLineInsert,
+            PersistEnvelopeFailpoint::AfterInitialCostFactIssueInsert,
+            PersistEnvelopeFailpoint::AfterReportedCostEvidenceInsert,
             PersistEnvelopeFailpoint::AfterDiagnosticEventInsert,
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Source),
             PersistEnvelopeFailpoint::AfterDiagnosticDetailInsert(DiagnosticDetailTable::Acl),
@@ -4990,7 +5428,7 @@ mod tests {
         .enumerate()
         {
             let request_id = format!("3a1cc9e5-12f7-45eb-a020-{index:012x}");
-            let candidate = full_diagnostic_envelope(success_record(
+            let candidate = full_rated_diagnostic_envelope(success_record(
                 &request_id,
                 1_700_000_004_000 + index as i64,
             ));
@@ -5010,6 +5448,10 @@ mod tests {
                 EvidenceStorageFacts {
                     record_count: 0,
                     usage_fact_count: 0,
+                    cost_fact_count: 0,
+                    cost_fact_line_count: 0,
+                    cost_fact_issue_count: 0,
+                    reported_cost_evidence_count: 0,
                     receipt_count: 0,
                     artifact_count: 0,
                     receipt_schema_version: None,
@@ -5039,9 +5481,11 @@ mod tests {
         let first_facts = evidence_storage_facts(&database, request_id).await;
         assert_eq!(first_facts.record_count, 1);
         assert_eq!(first_facts.usage_fact_count, 1);
+        assert_eq!(first_facts.cost_fact_count, 1);
+        assert_eq!(first_facts.reported_cost_evidence_count, 1);
         assert_eq!(first_facts.receipt_count, 1);
         assert_eq!(first_facts.artifact_count, 2);
-        assert_eq!(first_facts.receipt_schema_version, Some(9));
+        assert_eq!(first_facts.receipt_schema_version, Some(10));
         assert_eq!(first_facts.receipt_artifact_count, Some(2));
         assert_eq!(first_facts.receipt_usage_fact_present, Some(true));
         assert_eq!(
@@ -5201,7 +5645,7 @@ mod tests {
         assert_eq!(conflict_facts.usage_fact_count, 0);
         assert_eq!(conflict_facts.receipt_count, 1);
         assert_eq!(conflict_facts.artifact_count, 2);
-        assert_eq!(conflict_facts.receipt_schema_version, Some(9));
+        assert_eq!(conflict_facts.receipt_schema_version, Some(10));
         assert_eq!(conflict_facts.receipt_artifact_count, Some(2));
         assert_eq!(conflict_facts.receipt_usage_fact_present, Some(false));
         assert_eq!(

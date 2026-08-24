@@ -94,6 +94,11 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
   assert.deepEqual(buildClosedRecordQuery(open.query), query);
   assert.equal(parseRecordRouteState({ request_id: "direct" }).recordTab, "overview");
   assert.equal(
+    parseRecordRouteState({ request_id: "direct", record_tab: "cost" })
+      .recordTab,
+    "cost",
+  );
+  assert.equal(
     parseRecordRouteState({ request_id: "direct", record_tab: "timeline" })
       .recordTab,
     "timeline",
@@ -136,6 +141,7 @@ test("row open, browser Back, and direct deep-link close preserve list query sta
   );
   assert.deepEqual(buildRecordTabQuery(query, "patch"), query);
   assert.equal(recordTabRequiresDiagnostics("overview"), false);
+  assert.equal(recordTabRequiresDiagnostics("cost"), false);
   assert.equal(recordTabRequiresDiagnostics("timeline"), true);
   assert.equal(recordTabRequiresDiagnostics("patch"), true);
   assert.equal(recordTabRequiresDiagnostics("transform"), true);
@@ -343,7 +349,7 @@ test("Drawer close requests are one-shot until a new open cycle", () => {
   assert.equal(closeCount, 2);
 });
 
-test("Record page implements push/back/replace restoration and the responsive five-tab Drawer", async () => {
+test("Record page implements push/back/replace restoration and the responsive six-tab Drawer", async () => {
   const [page, drawer, overview, payload] = await Promise.all([
     readSource("src/pages/record/RecordPage.vue"),
     readSource("src/pages/record/components/RecordDetailDrawer.vue"),
@@ -369,6 +375,7 @@ test("Record page implements push/back/replace restoration and the responsive fi
   assert.match(drawer, /@update:open="handleOpenChange"/);
   assert.match(drawer, /@click="requestClose"/);
   assert.match(drawer, /TabsTrigger value="overview"/);
+  assert.match(drawer, /TabsTrigger value="cost"/);
   assert.match(drawer, /TabsTrigger value="timeline"/);
   assert.match(drawer, /TabsTrigger value="patch"/);
   assert.match(drawer, /TabsTrigger value="transform"/);
@@ -392,7 +399,7 @@ test("Record page implements push/back/replace restoration and the responsive fi
   assert.doesNotMatch(overview, /Timeline|Payload|record_tab/);
 });
 
-test("stage-aware and five-tab Drawer keys exist in every locale", async () => {
+test("stage-aware and six-tab Drawer keys exist in every locale", async () => {
   const locales = await Promise.all(
     ["en", "zh"].map((locale) =>
       readSource(`src/i18n/locales/${locale}/messages.json`).then(JSON.parse),
@@ -402,6 +409,7 @@ test("stage-aware and five-tab Drawer keys exist in every locale", async () => {
     assert.ok(messages.recordPage.cursor.continue);
     assert.ok(messages.recordPage.detail.sections.identity);
     assert.ok(messages.recordPage.detail.tabs.overview);
+    assert.ok(messages.recordPage.detail.tabs.cost);
     assert.ok(messages.recordPage.detail.tabs.timeline);
     assert.ok(messages.recordPage.detail.tabs.patch);
     assert.ok(messages.recordPage.detail.tabs.transform);

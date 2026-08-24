@@ -32,6 +32,26 @@ impl UpstreamProfileType {
 }
 
 #[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum, Default, Encode, Decode,
+)]
+#[db_enum(pg_type = "reported_cost_profile_enum")]
+#[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReportedCostProfile {
+    #[default]
+    None,
+    OpenrouterUsageCostUsd,
+}
+
+impl ReportedCostProfile {
+    pub const ALL: [Self; 2] = [Self::None, Self::OpenrouterUsageCostUsd];
+
+    pub const fn is_valid_for(self, profile_type: UpstreamProfileType) -> bool {
+        matches!(self, Self::None) || matches!(profile_type, UpstreamProfileType::OpenaiCompatible)
+    }
+}
+
+#[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, DbEnum, Encode, Decode,
 )]
 #[db_enum(pg_type = "model_kind_enum")]

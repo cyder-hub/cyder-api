@@ -19,7 +19,8 @@ pub use lifecycle::{
 pub use pricing::{
     MAX_PROMOTION_MULTIPLIER_PPM, OverflowStage, PricingCoverageMode, PricingFormulaTerms,
     PricingInput, PricingInputError, PricingIssue, PricingIssueKind, PricingLine,
-    PricingPreviewResult, PricingUsage, PricingUsageValue, SelectedPriceBand, TouMatch, price,
+    PricingPreviewResult, PricingResult, PricingUsage, PricingUsageValue, SelectedPriceBand,
+    TouMatch, price, price_for_rating,
 };
 pub use types::{
     BindingExpectation, CardState, ChargeTrigger, DraftVersionSnapshot, PriceBandCandidate,

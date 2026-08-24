@@ -41,7 +41,7 @@ use crate::{
             log_writer::{finalize_streaming_evidence_context, record_streaming_completion},
         },
     },
-    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
+    schema::enum_def::{DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
     service::{
         app_state::AppState,
         artifact::{
@@ -320,6 +320,21 @@ pub(super) async fn sync_stream_usage_to_evidence_context(
     transformer: &mut StreamTransformer,
     usage_required: bool,
 ) {
+    if let Some(observation) = transformer
+        .take_reported_cost_observation(usage_required, Utc::now().timestamp_millis().max(0))
+    {
+        let context = evidence_context.lock().await;
+        if !context
+            .evidence
+            .apply_reported_cost_observation(&observation)
+        {
+            crate::warn_event!(
+                "cost.reported_stream_observation_not_applied",
+                reason = "profile_mismatch_duplicate_or_terminal",
+            );
+        }
+    }
+
     if usage_required {
         match transformer.materialized_output_image_count() {
             Ok(Some(quantity)) => {
@@ -898,6 +913,7 @@ async fn run_guarded_stream_worker(
     mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
+    reported_cost_profile: ReportedCostProfile,
     proxy_timeouts: ProxyTimeoutConfig,
     sse_response_limits: SseResponseConfig,
     response_visibility: ResponseVisibilityTracker,
@@ -931,6 +947,12 @@ async fn run_guarded_stream_worker(
 
     let mut stream = response.bytes_stream();
     let mut transformer = StreamTransformer::new(upstream_protocol, downstream_protocol);
+    if !transformer.enable_reported_cost_observation(reported_cost_profile) {
+        crate::warn_event!(
+            "cost.reported_stream_observer_not_enabled",
+            reason = "duplicate_or_incompatible_upstream_protocol",
+        );
+    }
     let mut parser = SseParser::new(sse_response_limits.clone());
     let mut upstream_body_limit =
         SseBodyLimitCounter::new(sse_response_limits.upstream_body_limit_bytes);
@@ -1744,6 +1766,7 @@ pub(super) async fn handle_streaming_response_guarded(
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
+    reported_cost_profile: ReportedCostProfile,
     proxy_timeouts: ProxyTimeoutConfig,
     sse_response_limits: SseResponseConfig,
     response_visibility: ResponseVisibilityTracker,
@@ -1802,6 +1825,7 @@ pub(super) async fn handle_streaming_response_guarded(
             api_key_request_lease.with_coordinator(coordinator.clone()),
             downstream_protocol,
             upstream_protocol,
+            reported_cost_profile,
             proxy_timeouts,
             sse_response_limits,
             response_visibility.clone(),

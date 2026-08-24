@@ -13,6 +13,7 @@ use crate::controller::BaseError;
 use crate::database::api_key::ApiKey;
 use crate::database::model::Model;
 use crate::database::model_source_binding::list_visible_by_model_id;
+use crate::database::promotion::PromotionRepository;
 use crate::database::provider::{Provider, ProviderApiKeyRepository};
 use crate::database::rate_card::RateCardRepository;
 use crate::database::request_patch::RequestPatchVariantRepository;
@@ -23,9 +24,9 @@ use crate::service::cache::memory::MemoryCacheBackend;
 use crate::service::cache::redis::RedisCacheBackend;
 use crate::service::cache::repository::{CacheRepository, DynCacheRepo};
 use crate::service::cache::types::{
-    CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog, CacheProvider, CacheProviderKey,
-    CachePublishedVersionRef, CachePublishedVersionSnapshot, CacheRateCardTimeline,
-    CacheRequestPatchVariant,
+    CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog, CachePromotionTimeline,
+    CachePromotionTimelineEntry, CacheProvider, CacheProviderKey, CachePublishedVersionRef,
+    CachePublishedVersionSnapshot, CacheRateCardTimeline, CacheRequestPatchVariant,
 };
 use crate::service::redis::{self, RedisPool};
 
@@ -35,8 +36,8 @@ use super::reload::{
 };
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r314:";
-const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r313:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r315:";
+const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r314:";
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
         + Send
@@ -66,12 +67,29 @@ pub enum CatalogRateCardResolutionError {
     SnapshotMissing { version_id: i64 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CatalogPromotionWinnerScope {
+    Provider,
+    Model,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogPromotionResolution {
+    pub provider_candidate: Option<crate::cost::promotion::PromotionSnapshot>,
+    pub model_candidate: Option<crate::cost::promotion::PromotionSnapshot>,
+    pub winner_scope: Option<CatalogPromotionWinnerScope>,
+    pub winner: Option<crate::cost::promotion::PromotionSnapshot>,
+    pub next_change_at: Option<i64>,
+}
+
 pub struct CatalogService {
     database: Arc<DatabaseRuntime>,
     api_key_cache: CacheRepo<CacheApiKey>,
     models_catalog_cache: CacheRepo<CacheModelsCatalog>,
     provider_cache: CacheRepo<CacheProvider>,
     model_cache: CacheRepo<CacheModel>,
+    promotion_timeline_cache: CacheRepo<CachePromotionTimeline>,
     rate_card_timeline_cache: CacheRepo<CacheRateCardTimeline>,
     published_rate_card_version_cache: CacheRepo<CachePublishedVersionSnapshot>,
     provider_api_keys_cache: CacheRepo<Vec<CacheProviderKey>>,
@@ -132,6 +150,7 @@ impl CatalogService {
             models_catalog_cache: Self::create_repo(ttl, pool),
             provider_cache: Self::create_repo(ttl, pool),
             model_cache: Self::create_repo(ttl, pool),
+            promotion_timeline_cache: Self::create_repo(ttl, pool),
             rate_card_timeline_cache: Self::create_repo(ttl, pool),
             published_rate_card_version_cache: Self::create_repo(ttl, pool),
             provider_api_keys_cache: Self::create_repo(ttl, pool),
@@ -157,6 +176,29 @@ impl CatalogService {
         cache: Arc<dyn DynCacheRepo<CacheRateCardTimeline>>,
     ) {
         self.rate_card_timeline_cache = cache;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_promotion_timeline_cache_for_test(
+        &mut self,
+        cache: Arc<dyn DynCacheRepo<CachePromotionTimeline>>,
+    ) {
+        self.promotion_timeline_cache = cache;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn set_published_rate_card_version_for_test(
+        &self,
+        version_id: i64,
+        snapshot: &CachePublishedVersionSnapshot,
+    ) {
+        self.published_rate_card_version_cache
+            .set_positive(
+                &CacheKey::PublishedRateCardVersion(version_id).to_compact_string(),
+                snapshot,
+            )
+            .await
+            .expect("test published Rate Card cache injection should succeed");
     }
 
     pub(crate) async fn set_provider_api_keys_invalidation_hook(
@@ -241,19 +283,19 @@ impl CatalogService {
                     "failed to load model source bindings: {error:?}"
                 ))
             })?;
-        let rate_card_id = RateCardRepository::load_bindings_for_models(&self.database, &[row.id])
-            .await
-            .map_err(|error| {
-                AppStoreError::DatabaseError(format!(
-                    "failed to load model Rate Card binding: {error:?}"
-                ))
-            })?
-            .remove(&row.id)
-            .map(|binding| binding.rate_card_id);
+        let rate_card_binding =
+            RateCardRepository::load_bindings_for_models(&self.database, &[row.id])
+                .await
+                .map_err(|error| {
+                    AppStoreError::DatabaseError(format!(
+                        "failed to load model Rate Card binding: {error:?}"
+                    ))
+                })?
+                .remove(&row.id);
         Ok(CacheModel::from_db_with_bindings_and_rate_card(
             row,
             source_bindings,
-            rate_card_id,
+            rate_card_binding,
         ))
     }
 
@@ -503,6 +545,9 @@ impl CatalogService {
         if self.model_cache.clear().await.is_err() {
             failed_repos.push("model_cache");
         }
+        if self.promotion_timeline_cache.clear().await.is_err() {
+            failed_repos.push("promotion_timeline_cache");
+        }
         if self.rate_card_timeline_cache.clear().await.is_err() {
             failed_repos.push("rate_card_timeline_cache");
         }
@@ -517,7 +562,7 @@ impl CatalogService {
         if self.provider_api_keys_cache.clear().await.is_err() {
             failed_repos.push("provider_api_keys_cache");
         }
-        let total_repo_count = 7usize;
+        let total_repo_count = 8usize;
         let failed_repo_count = failed_repos.len();
         let failed_repo_summary = summarize_repo_names(&failed_repos);
 
@@ -579,7 +624,7 @@ impl CatalogService {
         }
     }
 
-    async fn get_or_load_rate_card<T, F, Fut>(
+    async fn get_or_load_catalog_timeline<T, F, Fut>(
         &self,
         cache: &CacheRepo<T>,
         key: &str,
@@ -601,7 +646,7 @@ impl CatalogService {
             Ok(None) => {}
             Err(error) => {
                 crate::warn_event!(
-                    "cache.rate_card.read_failed",
+                    "cache.catalog.timeline_read_failed",
                     cache = cache_name,
                     error = &error.to_string(),
                 );
@@ -613,7 +658,7 @@ impl CatalogService {
             Some(item) => {
                 if let Err(error) = cache.set_positive(key, &item).await {
                     crate::warn_event!(
-                        "cache.rate_card.write_failed",
+                        "cache.catalog.timeline_write_failed",
                         cache = cache_name,
                         error = &error.to_string(),
                     );
@@ -623,7 +668,7 @@ impl CatalogService {
             None => {
                 if let Err(error) = cache.set_negative(key, self.negative_cache_ttl).await {
                     crate::warn_event!(
-                        "cache.rate_card.negative_write_failed",
+                        "cache.catalog.timeline_negative_write_failed",
                         cache = cache_name,
                         error = &error.to_string(),
                     );
@@ -638,7 +683,7 @@ impl CatalogService {
         rate_card_id: i64,
     ) -> Result<Option<Arc<CacheRateCardTimeline>>, AppStoreError> {
         let cache_key = CacheKey::RateCardTimeline(rate_card_id).to_compact_string();
-        self.get_or_load_rate_card(
+        self.get_or_load_catalog_timeline(
             &self.rate_card_timeline_cache,
             &cache_key,
             "timeline",
@@ -690,12 +735,131 @@ impl CatalogService {
         .await
     }
 
+    pub async fn get_promotion_timeline(
+        &self,
+        target: crate::cost::promotion::PromotionTarget,
+    ) -> Result<Option<Arc<CachePromotionTimeline>>, AppStoreError> {
+        let (scope, target_id) = match target {
+            crate::cost::promotion::PromotionTarget::Provider { provider_id } => {
+                ("PROVIDER", provider_id)
+            }
+            crate::cost::promotion::PromotionTarget::Model { model_id } => ("MODEL", model_id),
+        };
+        let cache_key = CacheKey::PromotionTimeline(scope, target_id).to_compact_string();
+        self.get_or_load_catalog_timeline(
+            &self.promotion_timeline_cache,
+            &cache_key,
+            "promotion_timeline",
+            || async {
+                let rows = PromotionRepository::load_timeline(&self.database, target)
+                    .await
+                    .map_err(|error| {
+                        AppStoreError::DatabaseError(format!(
+                            "failed to load {scope} Promotion timeline for {target_id}: {error}"
+                        ))
+                    })?;
+                if rows.is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some(CachePromotionTimeline {
+                    scope: scope.to_string(),
+                    target_id,
+                    entries: rows
+                        .into_iter()
+                        .map(|row| CachePromotionTimelineEntry {
+                            promotion_id: row.id,
+                            revision: row.revision,
+                            multiplier_ppm: row.multiplier.ppm(),
+                            starts_at: row.starts_at,
+                            ends_at: row.ends_at,
+                        })
+                        .collect(),
+                }))
+            },
+        )
+        .await
+    }
+
+    pub async fn resolve_effective_promotion(
+        &self,
+        provider_id: i64,
+        model_id: i64,
+        pricing_at: i64,
+    ) -> Result<CatalogPromotionResolution, AppStoreError> {
+        let provider_target = crate::cost::promotion::PromotionTarget::provider(provider_id)
+            .map_err(|error| AppStoreError::DatabaseError(error.to_string()))?;
+        let model_target = crate::cost::promotion::PromotionTarget::model(model_id)
+            .map_err(|error| AppStoreError::DatabaseError(error.to_string()))?;
+        let (provider_timeline, model_timeline) = tokio::try_join!(
+            self.get_promotion_timeline(provider_target),
+            self.get_promotion_timeline(model_target),
+        )?;
+        let provider_candidate = provider_timeline
+            .as_ref()
+            .map(|timeline| timeline.resolve(pricing_at))
+            .transpose()
+            .map_err(AppStoreError::DatabaseError)?
+            .flatten()
+            .map(|entry| entry.try_into_snapshot(provider_target))
+            .transpose()
+            .map_err(AppStoreError::DatabaseError)?;
+        let model_candidate = model_timeline
+            .as_ref()
+            .map(|timeline| timeline.resolve(pricing_at))
+            .transpose()
+            .map_err(AppStoreError::DatabaseError)?
+            .flatten()
+            .map(|entry| entry.try_into_snapshot(model_target))
+            .transpose()
+            .map_err(AppStoreError::DatabaseError)?;
+        let (winner_scope, winner) = if let Some(candidate) = model_candidate.clone() {
+            (Some(CatalogPromotionWinnerScope::Model), Some(candidate))
+        } else if let Some(candidate) = provider_candidate.clone() {
+            (Some(CatalogPromotionWinnerScope::Provider), Some(candidate))
+        } else {
+            (None, None)
+        };
+        let next_change_at = provider_timeline
+            .as_ref()
+            .and_then(|timeline| timeline.next_change_after(pricing_at))
+            .into_iter()
+            .chain(
+                model_timeline
+                    .as_ref()
+                    .and_then(|timeline| timeline.next_change_after(pricing_at)),
+            )
+            .min();
+        Ok(CatalogPromotionResolution {
+            provider_candidate,
+            model_candidate,
+            winner_scope,
+            winner,
+            next_change_at,
+        })
+    }
+
+    pub async fn invalidate_promotion_timeline(
+        &self,
+        target: crate::cost::promotion::PromotionTarget,
+    ) -> Result<(), AppStoreError> {
+        let (scope, target_id) = match target {
+            crate::cost::promotion::PromotionTarget::Provider { provider_id } => {
+                ("PROVIDER", provider_id)
+            }
+            crate::cost::promotion::PromotionTarget::Model { model_id } => ("MODEL", model_id),
+        };
+        self.promotion_timeline_cache
+            .delete(&CacheKey::PromotionTimeline(scope, target_id).to_compact_string())
+            .await?;
+        Ok(())
+    }
+
     pub async fn get_published_rate_card_version(
         &self,
         version_id: i64,
     ) -> Result<Option<Arc<CachePublishedVersionSnapshot>>, AppStoreError> {
         let cache_key = CacheKey::PublishedRateCardVersion(version_id).to_compact_string();
-        self.get_or_load_rate_card(
+        self.get_or_load_catalog_timeline(
             &self.published_rate_card_version_cache,
             &cache_key,
             "published_version",
@@ -1321,8 +1485,9 @@ mod tests {
     };
     use crate::service::cache::repository::FailingCacheRepository;
     use crate::service::cache::types::{
-        CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog, CachePublishedVersionSnapshot,
-        CacheRateCardTimeline,
+        CacheApiKey, CacheEntry, CacheModel, CacheModelRateCardBinding, CacheModelSourceBinding,
+        CacheModelsCatalog, CachePromotionTimeline, CachePromotionTimelineEntry,
+        CachePublishedVersionSnapshot, CacheRateCardTimeline,
     };
     use crate::service::catalog::keys::CacheKey;
     use chrono::Utc;
@@ -1507,13 +1672,147 @@ mod tests {
     }
 
     #[test]
-    fn catalog_cache_schema_uses_r314_and_retires_only_r313() {
-        assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r314:");
-        assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIX, "r313:");
+    fn catalog_cache_schema_uses_r315_and_retires_r314() {
+        assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r315:");
+        assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIX, "r314:");
         assert_ne!(
             CATALOG_CACHE_SCHEMA_PREFIX,
             RETIRED_CATALOG_CACHE_SCHEMA_PREFIX
         );
+    }
+
+    #[tokio::test]
+    async fn promotion_cache_memory_resolves_override_negative_and_invalidation() {
+        let database = TestDatabase::new_sqlite_default("promotion-cache-memory.sqlite").await;
+        let runtime = database.runtime();
+        let provider = seed_provider(&runtime, 70_001, "promotion-cache-provider").await;
+        let model = seed_model(&runtime, provider.id, "promotion-cache-model").await;
+        database
+            .execute_sqlite_batch(format!(
+                "INSERT INTO promotion (
+                    id, name, description, scope, provider_id, model_id,
+                    multiplier_ppm, starts_at, ends_at, revision,
+                    cancelled_at, terminated_at, created_at, updated_at
+                 ) VALUES
+                    (70101, 'Provider candidate', NULL, 'PROVIDER', {}, NULL,
+                     900000, 100, 500, 0, NULL, NULL, 1, 1),
+                    (70102, 'Model candidate', NULL, 'MODEL', NULL, {},
+                     800000, 200, 400, 0, NULL, NULL, 1, 1);",
+                provider.id, model.id
+            ))
+            .await
+            .unwrap();
+        let mut catalog = CatalogService::new(Arc::clone(&runtime), true).await;
+
+        let provider_only = catalog
+            .resolve_effective_promotion(provider.id, model.id, 150)
+            .await
+            .unwrap();
+        assert_eq!(
+            provider_only.winner_scope,
+            Some(super::CatalogPromotionWinnerScope::Provider)
+        );
+        assert_eq!(provider_only.next_change_at, Some(200));
+        assert_eq!(provider_only.winner.unwrap().id(), 70_101);
+
+        let overridden = catalog
+            .resolve_effective_promotion(provider.id, model.id, 250)
+            .await
+            .unwrap();
+        assert_eq!(overridden.provider_candidate.unwrap().id(), 70_101);
+        assert_eq!(overridden.model_candidate.unwrap().id(), 70_102);
+        assert_eq!(
+            overridden.winner_scope,
+            Some(super::CatalogPromotionWinnerScope::Model)
+        );
+        assert_eq!(overridden.next_change_at, Some(400));
+        assert_eq!(overridden.winner.unwrap().id(), 70_102);
+
+        database
+            .execute_sqlite_batch(
+                "UPDATE promotion
+                 SET cancelled_at = 150, revision = 1, updated_at = 150
+                 WHERE id = 70102;",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            catalog
+                .resolve_effective_promotion(provider.id, model.id, 250)
+                .await
+                .unwrap()
+                .winner
+                .unwrap()
+                .id(),
+            70_102,
+            "the test must observe a stale timeline before invalidation"
+        );
+        catalog
+            .invalidate_promotion_timeline(
+                crate::cost::promotion::PromotionTarget::model(model.id).unwrap(),
+            )
+            .await
+            .unwrap();
+        let refreshed = catalog
+            .resolve_effective_promotion(provider.id, model.id, 250)
+            .await
+            .unwrap();
+        assert!(refreshed.model_candidate.is_none());
+        assert_eq!(refreshed.winner.unwrap().id(), 70_101);
+
+        let missing_target = crate::cost::promotion::PromotionTarget::provider(79_999).unwrap();
+        assert!(
+            catalog
+                .get_promotion_timeline(missing_target)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let negative = catalog
+            .promotion_timeline_cache
+            .get_entry(&CacheKey::PromotionTimeline("PROVIDER", 79_999).to_compact_string())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&*negative, CacheEntry::Negative));
+        database
+            .execute_sqlite_batch(
+                "INSERT INTO promotion (
+                    id, name, description, scope, provider_id, model_id,
+                    multiplier_ppm, starts_at, ends_at, revision,
+                    cancelled_at, terminated_at, created_at, updated_at
+                 ) VALUES (
+                    79991, 'Orphan retained', NULL, 'PROVIDER', 79999, NULL,
+                    950000, 100, 200, 0, NULL, NULL, 1, 1
+                 );",
+            )
+            .await
+            .unwrap();
+        assert!(
+            catalog
+                .get_promotion_timeline(missing_target)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        catalog
+            .invalidate_promotion_timeline(missing_target)
+            .await
+            .unwrap();
+        assert!(
+            catalog
+                .get_promotion_timeline(missing_target)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        catalog.set_promotion_timeline_cache_for_test(Arc::new(FailingCacheRepository));
+        let fallback = catalog
+            .resolve_effective_promotion(provider.id, model.id, 250)
+            .await
+            .expect("cache failures must fall back to Promotion persistence");
+        assert_eq!(fallback.winner.unwrap().id(), 70_101);
     }
 
     #[tokio::test]
@@ -1706,8 +2005,11 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .rate_card_id,
-            Some(41_001)
+                .rate_card_binding,
+            Some(CacheModelRateCardBinding {
+                rate_card_id: 41_001,
+                revision: 0,
+            })
         );
         assert_eq!(
             catalog
@@ -1718,8 +2020,11 @@ mod tests {
                 .iter()
                 .find(|candidate| candidate.id == model.id)
                 .unwrap()
-                .rate_card_id,
-            Some(41_001)
+                .rate_card_binding,
+            Some(CacheModelRateCardBinding {
+                rate_card_id: 41_001,
+                revision: 0,
+            })
         );
 
         database
@@ -1744,8 +2049,11 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .rate_card_id,
-            Some(42_001)
+                .rate_card_binding,
+            Some(CacheModelRateCardBinding {
+                rate_card_id: 42_001,
+                revision: 1,
+            })
         );
         assert_eq!(
             catalog
@@ -1756,14 +2064,17 @@ mod tests {
                 .iter()
                 .find(|candidate| candidate.id == model.id)
                 .unwrap()
-                .rate_card_id,
-            Some(42_001)
+                .rate_card_binding,
+            Some(CacheModelRateCardBinding {
+                rate_card_id: 42_001,
+                revision: 1,
+            })
         );
     }
 
     #[tokio::test]
     #[ignore = "requires CYDER_TEST_REDIS_URL"]
-    async fn rate_card_cache_external_redis_matches_memory_and_clears_only_r313() {
+    async fn r7_4_redis_external() {
         use crate::service::cache::{
             memory::MemoryCacheBackend, redis::RedisCacheBackend, repository::CacheRepository,
         };
@@ -1775,7 +2086,7 @@ mod tests {
         let manager = RedisConnectionManager::new(url.as_str()).unwrap();
         let pool = Pool::builder().max_size(2).build(manager).await.unwrap();
         let unique = format!(
-            "cyder:test:r73:{}:{}:",
+            "cyder:test:r74:{}:{}:",
             std::process::id(),
             Utc::now().timestamp_micros()
         );
@@ -1783,16 +2094,30 @@ mod tests {
         let retired_prefix = format!("{unique}{RETIRED_CATALOG_CACHE_SCHEMA_PREFIX}");
         let unrelated_prefix = format!("{unique}unrelated:");
 
-        let redis: CacheRepository<CacheRateCardTimeline, _> =
-            CacheRepository::new(RedisCacheBackend::new(pool.clone(), current_prefix), None);
+        let redis: CacheRepository<CacheRateCardTimeline, _> = CacheRepository::new(
+            RedisCacheBackend::new(pool.clone(), current_prefix.clone()),
+            None,
+        );
         let memory: CacheRepository<CacheRateCardTimeline, _> =
+            CacheRepository::new(MemoryCacheBackend::new(), None);
+        let redis_promotion: CacheRepository<CachePromotionTimeline, _> = CacheRepository::new(
+            RedisCacheBackend::new(pool.clone(), current_prefix.clone()),
+            None,
+        );
+        let memory_promotion: CacheRepository<CachePromotionTimeline, _> =
             CacheRepository::new(MemoryCacheBackend::new(), None);
         let redis_snapshot: CacheRepository<CachePublishedVersionSnapshot, _> =
             CacheRepository::new(
-                RedisCacheBackend::new(pool.clone(), format!("{unique}r314:")),
+                RedisCacheBackend::new(pool.clone(), current_prefix.clone()),
                 None,
             );
         let memory_snapshot: CacheRepository<CachePublishedVersionSnapshot, _> =
+            CacheRepository::new(MemoryCacheBackend::new(), None);
+        let redis_model: CacheRepository<CacheModel, _> = CacheRepository::new(
+            RedisCacheBackend::new(pool.clone(), current_prefix.clone()),
+            None,
+        );
+        let memory_model: CacheRepository<CacheModel, _> =
             CacheRepository::new(MemoryCacheBackend::new(), None);
         let retired: CacheRepository<CacheRateCardTimeline, _> =
             CacheRepository::new(RedisCacheBackend::new(pool.clone(), retired_prefix), None);
@@ -1830,6 +2155,34 @@ mod tests {
             tiers: vec![],
             tou_windows: vec![],
         };
+        let promotion = CachePromotionTimeline {
+            scope: "MODEL".to_string(),
+            target_id: 50_201,
+            entries: vec![CachePromotionTimelineEntry {
+                promotion_id: 50_301,
+                revision: 1,
+                multiplier_ppm: 750_000,
+                starts_at: 100,
+                ends_at: Some(200),
+            }],
+        };
+        let model = CacheModel {
+            id: 50_201,
+            provider_id: 50_200,
+            model_name: "redis-rating-context".to_string(),
+            real_model_name: None,
+            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            source_selection_mode: "EXPLICIT".to_string(),
+            source_bindings: vec![CacheModelSourceBinding {
+                source_id: 50_202,
+                is_default: true,
+            }],
+            rate_card_binding: Some(CacheModelRateCardBinding {
+                rate_card_id: 50_001,
+                revision: 7,
+            }),
+            is_enabled: true,
+        };
 
         assert!(redis.get("timeline").await.unwrap().is_none());
         assert!(memory.get("timeline").await.unwrap().is_none());
@@ -1837,6 +2190,38 @@ mod tests {
         memory.set_positive("timeline", &timeline).await.unwrap();
         assert_eq!(*redis.get("timeline").await.unwrap().unwrap(), timeline);
         assert_eq!(*memory.get("timeline").await.unwrap().unwrap(), timeline);
+        redis_model.set_positive("model", &model).await.unwrap();
+        memory_model.set_positive("model", &model).await.unwrap();
+        assert_eq!(*redis_model.get("model").await.unwrap().unwrap(), model);
+        assert_eq!(*memory_model.get("model").await.unwrap().unwrap(), model);
+        redis_promotion
+            .set_positive("promotion", &promotion)
+            .await
+            .unwrap();
+        memory_promotion
+            .set_positive("promotion", &promotion)
+            .await
+            .unwrap();
+        assert_eq!(
+            *redis_promotion.get("promotion").await.unwrap().unwrap(),
+            promotion
+        );
+        assert_eq!(
+            *memory_promotion.get("promotion").await.unwrap().unwrap(),
+            promotion
+        );
+        assert_eq!(
+            redis_promotion
+                .get("promotion")
+                .await
+                .unwrap()
+                .unwrap()
+                .resolve(100)
+                .unwrap()
+                .unwrap()
+                .promotion_id,
+            50_301
+        );
         redis_snapshot
             .set_positive("version", &snapshot)
             .await

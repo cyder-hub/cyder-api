@@ -385,12 +385,14 @@ test("Drawer integrates complete responsive panels without raw JSON rendering", 
   assert.match(drawer, /isDesktop \? 'right' : 'bottom'/);
   assert.match(drawer, /h-\[calc\(100dvh-0\.5rem\)\]/);
   assert.match(drawer, /TabsTrigger value="overview"/);
+  assert.match(drawer, /TabsTrigger value="cost"/);
   assert.match(drawer, /TabsTrigger value="timeline"/);
   assert.match(drawer, /TabsTrigger value="patch"/);
   assert.match(drawer, /TabsTrigger value="transform"/);
   assert.match(drawer, /TabsTrigger value="payload"/);
-  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 5);
+  assert.equal((drawer.match(/class="overflow-y-auto"/g) || []).length, 6);
   assert.match(drawer, /RecordOverviewPanel/);
+  assert.match(drawer, /RecordCostPanel/);
   assert.match(drawer, /RecordTimelinePanel/);
   assert.match(drawer, /RecordPatchPanel/);
   assert.match(drawer, /RecordTransformPanel/);

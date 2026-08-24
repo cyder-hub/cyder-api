@@ -1,4 +1,5 @@
 import type {
+  ReportedCostProfile,
   UpstreamProfileType,
   UpstreamSource,
   UpstreamSourcePayload,
@@ -15,10 +16,16 @@ export const providerProfileTypes: readonly UpstreamProfileType[] = [
   "RESPONSES",
 ];
 
+export const reportedCostProfiles: readonly ReportedCostProfile[] = [
+  "NONE",
+  "OPENROUTER_USAGE_COST_USD",
+];
+
 export type SourceOperation = "chat_completions" | "embeddings" | "rerank";
 
 export interface ProviderSourceDraft {
   profile_type: UpstreamProfileType;
+  reported_cost_profile: ReportedCostProfile;
   base_url: string;
   use_proxy: boolean;
   chat_completions_enabled: boolean;
@@ -50,12 +57,25 @@ export const sourceSupportsOperation = (
 export const sourceBaseUrlMayBeEmpty = (profile: UpstreamProfileType) =>
   officialDefaultProfiles.has(profile);
 
+export const sourceSupportsReportedCostProfile = (profile: UpstreamProfileType) =>
+  profile === "OPENAI_COMPATIBLE";
+
+export const normalizeSourceReportedCostProfile = (draft: ProviderSourceDraft) => {
+  if (!sourceSupportsReportedCostProfile(draft.profile_type)) {
+    draft.reported_cost_profile = "NONE";
+  }
+};
+
 export const createProviderSourceDraft = (
   source?: UpstreamSource | null,
 ): ProviderSourceDraft => {
   const profile = source?.profile_type ?? "OPENAI";
   return {
     profile_type: profile,
+    reported_cost_profile:
+      profile === "OPENAI_COMPATIBLE"
+        ? (source?.reported_cost_profile ?? "NONE")
+        : "NONE",
     base_url: source?.base_url ?? "",
     use_proxy: source?.use_proxy ?? false,
     chat_completions_enabled:
@@ -78,6 +98,7 @@ export const applySourceProfileDefaults = (
 ) => {
   const defaults = createProviderSourceDraft({ profile_type: profile } as UpstreamSource);
   draft.profile_type = profile;
+  draft.reported_cost_profile = "NONE";
   draft.chat_completions_enabled = defaults.chat_completions_enabled;
   draft.chat_completions_path_override = "";
   draft.embeddings_enabled = defaults.embeddings_enabled;
@@ -104,6 +125,7 @@ export const buildSourceCreatePayload = (
     return {
       ...lifecycle,
       profile_type: profileType,
+      reported_cost_profile: "NONE",
       ...(baseUrl ? { base_url: baseUrl } : {}),
       chat_completions_enabled: draft.chat_completions_enabled,
       ...(optionalPath(draft.chat_completions_path_override)
@@ -119,6 +141,7 @@ export const buildSourceCreatePayload = (
     return {
       ...lifecycle,
       profile_type: profileType,
+      reported_cost_profile: draft.reported_cost_profile,
       base_url: baseUrl,
       chat_completions_enabled: draft.chat_completions_enabled,
       ...(optionalPath(draft.chat_completions_path_override)
@@ -137,6 +160,7 @@ export const buildSourceCreatePayload = (
   return {
     ...lifecycle,
     profile_type: profileType,
+    reported_cost_profile: "NONE",
     base_url: baseUrl,
   } as UpstreamSourcePayload;
 };
@@ -145,6 +169,9 @@ export const buildSourceUpdatePayload = (
   draft: ProviderSourceDraft,
 ): UpstreamSourceUpdatePayload => {
   const payload: UpstreamSourceUpdatePayload = {
+    reported_cost_profile: sourceSupportsReportedCostProfile(draft.profile_type)
+      ? draft.reported_cost_profile
+      : "NONE",
     base_url: draft.base_url.trim() || null,
     use_proxy: draft.use_proxy,
     is_enabled: draft.is_enabled,

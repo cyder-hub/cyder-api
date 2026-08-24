@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{convert::Infallible, time::Duration};
 
 use chrono::Utc;
 use tokio::time::{Instant, sleep_until};
@@ -48,12 +48,15 @@ impl ProxySendDeadline {
     }
 }
 
-pub(crate) async fn send_with_deadline(
+pub(crate) enum ObservedSendError<E> {
+    BeforeDispatch(E),
+    Request(ProxyError),
+}
+
+pub(crate) fn prepare_send_deadline(
     cancellation: &ProxyCancellationContext,
-    request: reqwest::RequestBuilder,
-    context: &str,
     timeouts: &ProxyTimeoutConfig,
-) -> Result<reqwest::Response, ProxyError> {
+) -> ProxySendDeadline {
     let deadline =
         ProxySendDeadline::new(Instant::now(), timeouts.request_send(), timeouts.total());
     let total_deadline_set = cancellation.set_total_deadline(deadline.total_deadline);
@@ -61,22 +64,66 @@ pub(crate) async fn send_with_deadline(
         total_deadline_set,
         "upstream send must own the request total deadline"
     );
+    deadline
+}
+
+pub(crate) async fn send_with_deadline(
+    cancellation: &ProxyCancellationContext,
+    request: reqwest::RequestBuilder,
+    context: &str,
+    timeouts: &ProxyTimeoutConfig,
+) -> Result<reqwest::Response, ProxyError> {
+    let deadline = prepare_send_deadline(cancellation, timeouts);
+    match send_with_prepared_deadline_observed(cancellation, request, context, deadline, || {
+        Ok::<(), Infallible>(())
+    })
+    .await
+    {
+        Ok(response) => Ok(response),
+        Err(ObservedSendError::Request(error)) => Err(error),
+        Err(ObservedSendError::BeforeDispatch(never)) => match never {},
+    }
+}
+
+pub(crate) async fn send_with_prepared_deadline_observed<E>(
+    cancellation: &ProxyCancellationContext,
+    request: reqwest::RequestBuilder,
+    context: &str,
+    deadline: ProxySendDeadline,
+    on_dispatch: impl FnOnce() -> Result<(), E>,
+) -> Result<reqwest::Response, ObservedSendError<E>> {
     let coordinator = cancellation.coordinator();
     let total_watchdog = coordinator.arm_total_watchdog(deadline.total_deadline);
 
     if cancellation.is_cancelled() {
-        return Err(cancellation
-            .cancellation_error(ExecutionStage::Connect, ResponseVisibility::NotVisible)
-            .await);
+        return Err(ObservedSendError::Request(
+            cancellation
+                .cancellation_error(ExecutionStage::Connect, ResponseVisibility::NotVisible)
+                .await,
+        ));
     }
     let request_send_sleep = sleep_until(deadline.request_send_deadline);
     tokio::pin!(request_send_sleep);
+    let observed_send = async {
+        on_dispatch().map_err(ObservedSendError::BeforeDispatch)?;
+        request.send().await.map_err(|err| {
+            ObservedSendError::Request(classify_reqwest_error(
+                context,
+                &err,
+                ExecutionStage::Connect,
+                ResponseVisibility::NotVisible,
+            ))
+        })
+    };
+    tokio::pin!(observed_send);
     tokio::select! {
         biased;
-        _ = cancellation.cancelled() => Err(cancellation.cancellation_error(
-            ExecutionStage::Connect,
-            ResponseVisibility::NotVisible,
-        ).await),
+        _ = cancellation.cancelled() => Err(ObservedSendError::Request(
+            cancellation.cancellation_error(
+                ExecutionStage::Connect,
+                ResponseVisibility::NotVisible,
+            ).await,
+        )),
         _ = &mut request_send_sleep => {
             let phase = deadline
                 .timeout_phase_at(Instant::now())
@@ -88,7 +135,7 @@ pub(crate) async fn send_with_deadline(
                 format!("{context} timed out during the {phase:?} phase"),
             );
             coordinator.try_terminate_error(&proxy_error);
-            Err(proxy_error)
+            Err(ObservedSendError::Request(proxy_error))
         },
         watchdog_result = total_watchdog.wait() => match watchdog_result {
             TotalWatchdogResult::Expired => {
@@ -99,14 +146,16 @@ pub(crate) async fn send_with_deadline(
                     format!("{context} exceeded the proxy total timeout"),
                 );
                 coordinator.try_terminate_error(&proxy_error);
-                Err(proxy_error)
+                Err(ObservedSendError::Request(proxy_error))
             }
             TotalWatchdogResult::Cancelled => {
                 if cancellation.is_cancelled() {
-                    Err(cancellation.cancellation_error(
-                        ExecutionStage::Connect,
-                        ResponseVisibility::NotVisible,
-                    ).await)
+                    Err(ObservedSendError::Request(
+                        cancellation.cancellation_error(
+                            ExecutionStage::Connect,
+                            ResponseVisibility::NotVisible,
+                        ).await,
+                    ))
                 } else if let Some(ProxyTerminationCause::Timeout { phase }) = coordinator.terminal() {
                     let proxy_error = ProxyError::upstream_timeout(
                         phase,
@@ -114,25 +163,18 @@ pub(crate) async fn send_with_deadline(
                         ResponseVisibility::NotVisible,
                         format!("{context} upstream send terminated at the {phase:?} phase"),
                     );
-                    Err(proxy_error)
+                    Err(ObservedSendError::Request(proxy_error))
                 } else {
-                    Err(ProxyError::upstream_timeout(
+                    Err(ObservedSendError::Request(ProxyError::upstream_timeout(
                         TimeoutPhase::Total,
                         ExecutionStage::Connect,
                         ResponseVisibility::NotVisible,
                         format!("{context} exceeded the proxy total timeout"),
-                    ))
+                    )))
                 }
             }
         },
-        result = request.send() => result.map_err(|err| {
-            classify_reqwest_error(
-                context,
-                &err,
-                ExecutionStage::Connect,
-                ResponseVisibility::NotVisible,
-            )
-        }),
+        result = &mut observed_send => result,
     }
 }
 
@@ -349,11 +391,19 @@ pub(super) async fn capture_error_response_with_deadline(
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
 
     use super::{
-        ProxySendDeadline, capture_error_response_with_deadline, classify_response_read_error,
+        ObservedSendError, ProxySendDeadline, capture_error_response_with_deadline,
+        classify_response_read_error, prepare_send_deadline,
         read_complete_response_with_cancellation, send_with_deadline,
+        send_with_prepared_deadline_observed,
     };
     use crate::config::{
         NonStreamResponseConfig, OutboundHttpConfig, ProxyRequestConfig, ProxyTimeoutConfig,
@@ -401,6 +451,34 @@ mod tests {
         ) -> ArtifactCaptureHandle {
             panic!("client supervisor must not submit Artifact captures")
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_send_does_not_open_dispatch_observation() {
+        let cancellation = ProxyCancellationContext::new();
+        let deadline = prepare_send_deadline(&cancellation, &ProxyTimeoutConfig::default());
+        cancellation.cancel_now("cancel before upstream dispatch");
+        let dispatch_observed = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&dispatch_observed);
+        let result = send_with_prepared_deadline_observed(
+            &cancellation,
+            reqwest::Client::new().post("http://127.0.0.1:1/never-sent"),
+            "cancelled request",
+            deadline,
+            move || {
+                observed.store(true, Ordering::SeqCst);
+                Ok::<(), ()>(())
+            },
+        )
+        .await;
+
+        match result {
+            Err(ObservedSendError::Request(error)) => {
+                assert_eq!(error.code(), ProxyErrorCode::ClientCancelledError);
+            }
+            _ => panic!("cancelled send must stop before dispatch observation"),
+        }
+        assert!(!dispatch_observed.load(Ordering::SeqCst));
     }
 
     fn client_bundle_with_resolver(resolver: Arc<ControlledResolver>) -> HttpClientBundle {

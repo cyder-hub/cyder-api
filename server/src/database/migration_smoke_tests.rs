@@ -41,8 +41,13 @@ const R48_S3_ARTIFACT_BACKEND_VERSION: &str = "20260821120000";
 const R71_REMOVE_LEGACY_COST_VERSION: &str = "20260822090000";
 const R72_USAGE_FACT_VERSION: &str = "20260823090000";
 const R73_RATE_CARD_VERSION: &str = "20260823180000";
+const R74_COST_FACT_VERSION: &str = "20260824090000";
 
 fn discard_r72_sqlite(migrations: &mut Vec<Box<dyn Migration<Sqlite>>>) {
+    let r74 = migrations
+        .pop()
+        .expect("R7.4 sqlite migration should exist");
+    assert_eq!(r74.name().version().to_string(), R74_COST_FACT_VERSION);
     let r73 = migrations
         .pop()
         .expect("R7.3 sqlite migration should exist");
@@ -54,6 +59,10 @@ fn discard_r72_sqlite(migrations: &mut Vec<Box<dyn Migration<Sqlite>>>) {
 }
 
 fn discard_r72_postgres(migrations: &mut Vec<Box<dyn Migration<Pg>>>) {
+    let r74 = migrations
+        .pop()
+        .expect("R7.4 postgres migration should exist");
+    assert_eq!(r74.name().version().to_string(), R74_COST_FACT_VERSION);
     let r73 = migrations
         .pop()
         .expect("R7.3 postgres migration should exist");

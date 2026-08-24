@@ -482,7 +482,7 @@ pub fn source_binding(source_id: i64, is_default: bool) -> CacheModelSourceBindi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
+    use crate::schema::enum_def::{ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType};
 
     fn source(
         id: i64,
@@ -500,6 +500,7 @@ mod tests {
         CacheUpstreamSource {
             id,
             profile_type,
+            reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
             base_url: format!("https://source-{id}.example.com"),
             use_proxy: false,
             chat_completions_enabled,
@@ -533,7 +534,7 @@ mod tests {
             model_kind: crate::schema::enum_def::ModelKind::Chat,
             source_selection_mode: mode.to_string(),
             source_bindings: bindings,
-            rate_card_id: None,
+            rate_card_binding: None,
             is_enabled: true,
         }
     }
@@ -560,6 +561,23 @@ mod tests {
                 eligible_count: 2,
                 protocol_match_count: 1,
             }
+        );
+    }
+
+    #[test]
+    fn selection_preserves_reported_cost_profile_in_execution_snapshot() {
+        let mut compatible = source(7, UpstreamProfileType::OpenaiCompatible, true, true);
+        compatible.reported_cost_profile = ReportedCostProfile::OpenrouterUsageCostUsd;
+        let selected = select_source(
+            &provider(vec![compatible]),
+            &model("INHERIT_ALL", vec![]),
+            DownstreamProtocol::Openai,
+        )
+        .expect("compatible Source should be selected");
+
+        assert_eq!(
+            selected.source.reported_cost_profile,
+            ReportedCostProfile::OpenrouterUsageCostUsd
         );
     }
 

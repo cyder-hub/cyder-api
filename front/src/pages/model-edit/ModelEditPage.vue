@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
 
 import PageHeader from "@/components/PageHeader.vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Loader2 } from "lucide-vue-next";
+import { BadgePercent, Loader2 } from "lucide-vue-next";
 import ModelBaseInfoForm from "./components/ModelBaseInfoForm.vue";
 import ModelRequestPatchPanel from "./components/ModelRequestPatchPanel.vue";
 import ModelRateCardPanel from "./components/ModelRateCardPanel.vue";
@@ -12,6 +13,7 @@ import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourc
 import { useModelEdit } from "./composables/useModelEdit";
 
 const { t } = useI18n();
+const router = useRouter();
 const {
   modelId,
   isLoading,
@@ -33,6 +35,19 @@ const {
   handleNavigateToModels,
   handleNavigateToProviders,
 } = useModelEdit();
+
+const openPromotions = () => {
+  if (!editingData.value?.id) return;
+  void router.push({
+    name: "Promotion",
+    query: {
+      scope: "MODEL",
+      target_id: String(editingData.value.id),
+      page: "1",
+      page_size: "20",
+    },
+  });
+};
 </script>
 
 <template>
@@ -40,6 +55,10 @@ const {
     <div class="app-page-shell app-page-shell--narrow">
       <PageHeader :title="t('modelEditPage.title')" actions-class="sm:flex-col">
         <template #actions>
+          <Button v-if="editingData?.id" variant="outline" @click="openPromotions">
+            <BadgePercent class="h-4 w-4" />
+            {{ t("modelEditPage.buttonViewPromotions") }}
+          </Button>
           <Button variant="outline" @click="handleNavigateToModels">
             {{ t("modelEditPage.buttonBackToModels") }}
           </Button>

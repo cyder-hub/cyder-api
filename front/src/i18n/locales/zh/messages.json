@@ -233,6 +233,7 @@
     "providerRuntime": "渠道 Runtime",
     "apiKey": "API密钥",
     "rateCard": "Rate Cards",
+    "promotion": "Promotion",
     "accessControlPolicy": "访问控制",
     "security": "安全",
     "sections": {
@@ -477,6 +478,228 @@
         "noFact": "无事实",
         "knownLowerBound": "≥ {value}",
         "gap": "有缺口"
+      }
+    },
+    "cost": {
+      "title": "成本事实",
+      "description": "查看该请求不可变的本地计价 revision，以及独立的上游报告成本证据。下列金额全部来自服务端持久化事实。",
+      "loading": "正在加载成本事实……",
+      "latest": "最新",
+      "latestSummary": "最新 revision 摘要",
+      "revision": "Revision {revision}",
+      "history": "Revision 历史（{count}）",
+      "appendOnly": "仅追加，最新在前",
+      "knownSubtotalHelp": "已知小计不是总额。",
+      "contextMissing": "该 revision 没有冻结的计价上下文。",
+      "snapshotLinkHelp": "即使当前 Rate Card 链接已经失效，此快照仍是权威证据。",
+      "baseBand": "基础价格档",
+      "tierBand": "总输入 Token 从 {threshold} 起的阶梯",
+      "perQuantity": "每 {quantity}",
+      "actions": {
+        "rerate": "重新计价请求",
+        "confirmRerate": "追加重新计价 revision",
+        "openRateCard": "打开当前 Rate Card"
+      },
+      "empty": {
+        "title": "没有 CostFact revision",
+        "description": "该请求没有可用的不可变本地成本事实。报告成本证据和全局 Evidence Writer 状态彼此独立。",
+        "noRevisions": "仅追加 revision 历史为空。"
+      },
+      "errors": {
+        "title": "成本事实当前不可用",
+        "fetch": "加载成本事实失败",
+        "runtime": "加载 Evidence Writer runtime 失败",
+        "rerate": "重新计价该请求失败"
+      },
+      "runtime": {
+        "loading": "正在加载全局 Evidence Writer 健康状态……",
+        "unavailable": "全局 Evidence Writer 健康状态不可用",
+        "attention": "全局 Evidence Writer 需要关注",
+        "healthy": "全局 Evidence Writer 正在接收事实",
+        "summary": "生命周期 {lifecycle}；累计 gap {gaps}；永久失败 {permanent}；重试耗尽 {exhausted}。",
+        "schema": "Evidence V{version}",
+        "globalHelp": "这些是进程级全局计数，不能证明该请求存在或导致了 Evidence gap。"
+      },
+      "reported": {
+        "title": "上游报告成本",
+        "description": "报告成本证据与本地计价相互独立，绝不会用于替代或重算本地 CostFact。",
+        "details": "有界的报告成本证据详情"
+      },
+      "comparison": {
+        "title": "服务端比较",
+        "serverRatio": "服务端比率 {ratio}",
+        "state": {
+          "COMPARABLE": "可比较",
+          "DIFFERENCE_ONLY": "仅有差额",
+          "INCOMPARABLE": "不可比较"
+        },
+        "reason": {
+          "LOCAL_ZERO": "本地计价金额为零，因此比率无定义",
+          "LOCAL_NOT_RATED": "本地 revision 未完整计价",
+          "REPORTED_EVIDENCE_MISSING": "未持久化报告成本证据",
+          "REPORTED_ABSENT": "已配置生产者未观测到报告金额",
+          "REPORTED_INVALID": "已配置生产者观测到无效报告金额",
+          "CURRENCY_MISMATCH": "本地与报告成本币种不同"
+        }
+      },
+      "reportedState": {
+        "MISSING": "没有证据",
+        "ABSENT": "缺失",
+        "REPORTED": "已报告",
+        "INVALID": "无效"
+      },
+      "status": {
+        "RATED": "已计价",
+        "PARTIALLY_RATED": "部分计价",
+        "UNRATED": "未计价",
+        "RATING_FAILED": "计价失败",
+        "NOT_BILLABLE": "不可计费"
+      },
+      "trigger": {
+        "INITIAL": "初始计价",
+        "MANUAL_RERATE": "手动重新计价"
+      },
+      "contextState": {
+        "RESOLVED": "已解析",
+        "MISSING_BINDING": "缺少绑定",
+        "MISSING_EFFECTIVE_VERSION": "缺少生效 Version",
+        "RESOLUTION_FAILED": "解析失败"
+      },
+      "usageSource": {
+        "PROVIDER_REPORTED": "Provider 报告",
+        "DERIVED_EXACT": "精确派生",
+        "UNAVAILABLE": "不可用"
+      },
+      "chargeTrigger": {
+        "UPSTREAM_SUCCESS": "上游成功",
+        "UPSTREAM_DISPATCHED": "已发送上游"
+      },
+      "scope": {
+        "PROVIDER": "Provider",
+        "MODEL": "模型"
+      },
+      "meters": {
+        "token": {
+          "uncached_input": "未缓存输入 Token",
+          "cache_write": "缓存写入 Token",
+          "cache_read": "缓存读取 Token",
+          "output": "输出 Token"
+        },
+        "request": {
+          "count": "上游请求数"
+        },
+        "image": {
+          "input_count": "输入图片数",
+          "output_count": "输出图片数"
+        }
+      },
+      "issueCodes": {
+        "MISSING_BINDING": "缺少绑定",
+        "MISSING_EFFECTIVE_VERSION": "缺少生效 Version",
+        "MISSING_USAGE": "缺少用量",
+        "MISSING_PRICE": "缺少价格",
+        "TIER_BASIS_UNAVAILABLE": "阶梯基数不可用",
+        "OVERFLOW": "算术溢出",
+        "CONTEXT_RESOLUTION_FAILED": "上下文解析失败",
+        "INTERNAL_RATING_FAILURE": "内部计价失败"
+      },
+      "sections": {
+        "context": "冻结的计价上下文",
+        "bindingSnapshot": "绑定快照",
+        "versionSnapshot": "已发布 Version 快照",
+        "promotionSnapshot": "Promotion 快照",
+        "pricingSnapshot": "冻结的价格配置",
+        "touWindows": "分时窗口",
+        "lines": "计价明细（{count}）",
+        "issues": "计价问题（{count}）"
+      },
+      "fields": {
+        "calculated": "计价金额",
+        "knownSubtotal": "已知小计",
+        "lineCount": "计价明细数",
+        "issueCount": "问题数",
+        "reason": "审计原因",
+        "schemaVersion": "事实 Schema",
+        "engineVersion": "计价引擎",
+        "fingerprint": "输入指纹",
+        "contextState": "上下文状态",
+        "pricingAt": "计价时间",
+        "providerId": "Provider ID",
+        "modelId": "模型 ID",
+        "sourceId": "Source ID",
+        "rateCardId": "Rate Card ID",
+        "bindingRevision": "绑定 revision",
+        "versionId": "Version ID",
+        "versionNumber": "Version 编号",
+        "versionRevision": "Version revision",
+        "modelKind": "模型类型",
+        "currency": "币种",
+        "effectiveFrom": "生效时间",
+        "promotionId": "Promotion ID",
+        "promotionRevision": "Promotion revision",
+        "promotionTarget": "Promotion 目标",
+        "promotionMultiplier": "Promotion 乘数",
+        "startsAt": "开始时间",
+        "endsAt": "结束时间",
+        "cancelledAt": "取消时间",
+        "terminatedAt": "终止时间",
+        "weekday": "UTC 星期",
+        "startMinute": "开始分钟",
+        "endMinute": "结束分钟",
+        "multiplier": "乘数",
+        "usageQuantity": "用量数量",
+        "usageSource": "用量来源",
+        "band": "价格档",
+        "quotedAmount": "报价金额",
+        "pricingQuantity": "计价数量",
+        "chargeTrigger": "计费触发",
+        "triggerMatched": "触发已满足",
+        "touWindow": "分时窗口",
+        "touMultiplier": "分时乘数",
+        "meter": "计量项",
+        "ruleId": "规则 ID",
+        "profile": "报告成本生产者",
+        "reportedAmount": "报告金额",
+        "comparisonState": "比较状态",
+        "difference": "报告金额减本地金额",
+        "differenceRatio": "服务端差异比率",
+        "comparisonReason": "不可比较原因",
+        "rawScalar": "原始标量",
+        "jsonPath": "JSON 路径",
+        "errorCode": "证据错误码",
+        "observedAt": "观测时间",
+        "originalSize": "原始字节数",
+        "truncated": "详情已截断",
+        "sha256": "详情 SHA-256"
+      },
+      "values": {
+        "unavailable": "不可用",
+        "unsafeInteger": "超出浏览器安全整数范围",
+        "none": "无",
+        "yes": "是",
+        "no": "否",
+        "initialReason": "网关初始计价",
+        "target": "{scope} #{id}",
+        "base": "基础档",
+        "tier": "从 {threshold} 起的阶梯",
+        "noLines": "该 revision 没有计价明细。",
+        "noIssues": "该 revision 没有计价问题。"
+      },
+      "rerate": {
+        "title": "重新计价该请求",
+        "description": "按原计价时间使用当前模型绑定规则。该操作只会追加或复用不可变 revision，不会编辑历史。",
+        "reason": "审计原因",
+        "reasonHelp": "必填，最多 500 个字符；不接受控制字符。",
+        "unavailableEvidence": "服务端缺少必需的不可变请求证据，无法重新计价。",
+        "validation": {
+          "REQUIRED": "请输入审计原因。",
+          "TOO_LONG": "最多使用 500 个字符。",
+          "CONTROL": "请移除原因中的控制字符。"
+        },
+        "outcome": {
+          "CREATED": "已追加新的不可变重新计价 revision，并刷新历史。",
+          "REUSED": "未产生新指纹；已复用现有不可变 revision，并刷新历史。"
+        }
       }
     },
     "diagnostics": {
@@ -1123,6 +1346,7 @@
       "tabs": {
         "label": "请求详情视图",
         "overview": "概览",
+        "cost": "成本",
         "timeline": "时间线",
         "patch": "Patch",
         "transform": "转换",
@@ -1989,6 +2213,7 @@
     "titleEdit": "编辑渠道",
     "titleAdd": "新增渠道",
     "loadingData": "正在加载渠道数据...",
+    "buttonViewPromotions": "查看 Promotion",
     "buttonSaveOnly": "仅保存",
     "buttonSaveAndTest": "保存并测试",
     "alert": {
@@ -2134,11 +2359,11 @@
     "buttonBackToList": "返回列表",
     "sources": {
       "title": "Provider Sources",
-      "description": "管理这个 Provider 所有上游 Source 的 Base URL、操作能力和持久启用/默认状态。",
+      "description": "管理这个 Provider 所有上游 Source 的 Base URL、操作能力、报告成本生产者和持久启用/默认状态。",
       "add": "添加 Source",
       "addTitle": "添加 Source",
       "editTitle": "编辑 Source",
-      "drawerDescription": "Source 创建后 Profile 固定；这里只更新 Base URL、操作能力、代理和运行标记。",
+      "drawerDescription": "Source 创建后 Profile 固定；这里只更新报告成本生产者、Base URL、操作能力、代理和运行标记。",
       "createHint": "请先在基础标签页保存渠道。初始 Source 会随 bootstrap 表单一起提交。",
       "zeroWarning": "这个 Provider 没有 Source。",
       "zeroDescription": "没有启用的 Source 时请求无法执行。现在可以添加 Source；删除最后一个 Source 也是允许的。",
@@ -2148,6 +2373,15 @@
       "officialDefault": "官方默认值",
       "officialDefaultPlaceholder": "留空使用官方 Base URL",
       "officialDefaultHelp": "留空时使用并持久化该 Profile 的官方 Base URL；如需代理或透明中转，可填写自定义地址。",
+      "reportedCost": {
+        "label": "报告成本生产者",
+        "help": "OpenRouter 会读取上游终帧的 usage.cost，作为 USD 报告成本证据。该设置不会改变下游响应，也不会影响本地 Rate Card 定价。",
+        "compatibleOnly": "只有 OpenAI 兼容 Source 可以选择 OpenRouter 生产者；其他 Profile 固定为“无”。",
+        "options": {
+          "NONE": "无",
+          "OPENROUTER_USAGE_COST_USD": "OpenRouter usage.cost（USD）"
+        }
+      },
       "operationPathOverride": "路径覆盖",
       "operationPathPlaceholder": "可选，例如 /v1/embeddings",
       "operations": {
@@ -2171,6 +2405,7 @@
       "table": {
         "profile": "Profile",
         "baseUrl": "Base URL",
+        "reportedCost": "报告成本",
         "state": "状态"
       },
       "editAction": "编辑 Source",
@@ -2465,8 +2700,175 @@
     "tier_basis_unavailable": "Tier basis 不可用",
     "overflow": "安全整数溢出"
   },
+  "promotionPage": {
+    "title": "Promotion",
+    "subtitle": "使用服务端判定的 UTC 状态管理渠道和模型优惠时间线。",
+    "helpLabel": "Promotion 时间线帮助",
+    "loading": "正在加载 Promotion...",
+    "catalogError": "无法加载渠道与模型目标。",
+    "empty": "当前筛选条件下没有 Promotion。",
+    "emptyHint": "可新建 Promotion，或重置筛选查看其他时间线。",
+    "openEnded": "无结束时间",
+    "localTime": "本地时间辅助",
+    "scope": "范围",
+    "revisionShort": "revision",
+    "table": {
+      "identity": "Promotion",
+      "target": "目标",
+      "discount": "优惠",
+      "interval": "UTC 区间",
+      "phase": "服务端阶段"
+    },
+    "actions": {
+      "create": "新建 Promotion",
+      "editNamed": "编辑 Promotion {name}",
+      "cancelNamed": "取消 Promotion {name}",
+      "terminateNamed": "立即终止 Promotion {name}",
+      "openTarget": "打开目标 {target}",
+      "none": "无可用操作",
+      "cancel": "取消 Promotion",
+      "terminate": "立即终止"
+    },
+    "filters": {
+      "scope": "范围",
+      "target": "目标",
+      "phase": "阶段",
+      "allScopes": "全部范围",
+      "allTargets": "全部目标",
+      "allPhases": "全部阶段",
+      "activeAt": "在此时生效（UTC）",
+      "pageSize": "每页行数",
+      "reset": "重置筛选",
+      "utcHint": "阶段与生效时点均由服务端判定。本页日期时间输入按 UTC 解释，本地时间只作显示辅助。"
+    },
+    "pagination": {
+      "summary": "共 {total} 个 Promotion · 第 {page}/{pages} 页",
+      "previous": "上一页",
+      "next": "下一页"
+    },
+    "form": {
+      "createTitle": "新建 Promotion",
+      "editTitle": "编辑未来 Promotion",
+      "description": "重叠检查、阶段、操作能力与 UTC 判定均以服务端为准。",
+      "name": "名称",
+      "descriptionLabel": "说明",
+      "target": "目标",
+      "targetPlaceholder": "选择目标",
+      "immutableTarget": "创建后不可修改范围与目标。",
+      "discount": "优惠百分比",
+      "discountHelp": "请输入 0–100，最多四位小数；系统以无浮点方式精确生成 API multiplier。",
+      "startsAt": "开始时间（UTC）",
+      "endsAt": "结束时间（UTC，可选）",
+      "localHelper": "本地时间：{value}",
+      "serverNow": "新建时留空将使用服务端当前 UTC 时间。"
+    },
+    "validation": {
+      "REQUIRED": "此字段必填。",
+      "TOO_LONG": "内容超过允许长度。",
+      "CONTROL_CHARACTER": "不允许控制字符。",
+      "INVALID_INTEGER": "请选择一个有效目标。",
+      "INVALID_PERCENT": "请输入 0 到 100、最多四位小数的优惠百分比。",
+      "INVALID_UTC": "请输入有效的 UTC 日期时间。",
+      "BACKDATED_START": "新 Promotion 不能从过去开始。",
+      "END_NOT_AFTER_START": "结束时间必须晚于开始时间。",
+      "STALE_IDENTITY": "当前视图中已找不到被编辑的 Promotion，请刷新后重试。"
+    },
+    "preview": {
+      "title": "生效 Promotion 预览",
+      "description": "在一个精确 UTC 计价时点解析两个候选项和最终胜出 Promotion。",
+      "provider": "渠道",
+      "providerPlaceholder": "选择渠道",
+      "model": "模型",
+      "modelPlaceholder": "选择模型",
+      "pricingAt": "计价时点（UTC）",
+      "action": "预览胜出项",
+      "validation": "请选择渠道、属于该渠道的模型和有效 UTC 计价时点。",
+      "providerCandidate": "渠道候选项",
+      "modelCandidate": "模型候选项",
+      "winner": "胜出项",
+      "evaluatedAt": "判定时点 {utc} · 本地时间辅助 {local}"
+    },
+    "confirm": {
+      "cancelTitle": "取消未来 Promotion {name}？",
+      "cancelDescription": "目标：{target}。区间：{interval}。该记录将作为不可变的 Cancelled 历史保留。",
+      "terminateTitle": "立即终止当前 Promotion {name}？",
+      "terminateDescription": "目标：{target}。区间：{interval}。服务端会把结束时间设为其当前 UTC 时间。"
+    },
+    "messages": {
+      "created": "Promotion 已创建。",
+      "updated": "Promotion 已更新。",
+      "saveFailed": "无法保存 Promotion。",
+      "revisionReloaded": "Promotion 已在服务端发生变化，现已加载最新 revision；请复核后再保存。",
+      "cancelled": "未来 Promotion 已取消。",
+      "terminated": "当前 Promotion 已终止。",
+      "actionFailed": "Promotion 操作失败。"
+    }
+  },
+  "promotion": {
+    "scope": {
+      "PROVIDER": "渠道",
+      "MODEL": "模型"
+    },
+    "phase": {
+      "FUTURE": "未来",
+      "CURRENT": "当前",
+      "HISTORICAL": "历史",
+      "CANCELLED": "已取消"
+    },
+    "overrideReason": {
+      "NO_EFFECTIVE_PROMOTION": "没有生效的 Promotion",
+      "PROVIDER_ONLY": "应用渠道 Promotion",
+      "MODEL_ONLY": "应用模型 Promotion",
+      "MODEL_OVERRIDES_PROVIDER": "模型 Promotion 覆盖渠道 Promotion"
+    }
+  },
+  "costFact": {
+    "title": "CostFact",
+    "knownSubtotal": "已知小计",
+    "reported": "上游报告成本",
+    "status": {
+      "RATED": "已计价",
+      "PARTIALLY_RATED": "部分计价",
+      "UNRATED": "未计价",
+      "RATING_FAILED": "计价失败",
+      "NOT_BILLABLE": "不可计费"
+    },
+    "reportedState": {
+      "ABSENT": "不存在",
+      "REPORTED": "已报告",
+      "INVALID": "无效"
+    },
+    "comparisonState": {
+      "COMPARABLE": "可比较",
+      "DIFFERENCE_ONLY": "仅有差额",
+      "INCOMPARABLE": "不可比较"
+    },
+    "comparisonReason": {
+      "LOCAL_ZERO": "本地金额为零",
+      "LOCAL_NOT_RATED": "本地 CostFact 未完整计价",
+      "REPORTED_EVIDENCE_MISSING": "缺少上游报告成本证据",
+      "REPORTED_ABSENT": "上游未报告成本",
+      "REPORTED_INVALID": "上游报告成本无效",
+      "CURRENCY_MISMATCH": "币种不一致"
+    },
+    "issue": {
+      "MISSING_BINDING": "缺少 Rate Card 绑定",
+      "MISSING_EFFECTIVE_VERSION": "缺少生效的 Rate Card Version",
+      "MISSING_USAGE": "缺少 Usage",
+      "MISSING_PRICE": "缺少价格",
+      "TIER_BASIS_UNAVAILABLE": "Tier basis 不可用",
+      "OVERFLOW": "计价溢出",
+      "CONTEXT_RESOLUTION_FAILED": "计价上下文解析失败",
+      "INTERNAL_RATING_FAILURE": "内部计价失败"
+    },
+    "profile": {
+      "NONE": "无",
+      "OPENROUTER_USAGE_COST_USD": "OpenRouter usage.cost（USD）"
+    }
+  },
   "modelEditPage": {
     "title": "编辑模型",
+    "buttonViewPromotions": "查看 Promotion",
     "createTitle": "新建模型",
     "createDescription": "同时创建模型和 Source 配置；之后仍可分别独立调整两部分内容。",
     "loading": "正在加载模型数据...",

@@ -11,6 +11,7 @@ import {
   buildSourceCreatePayload,
   buildSourceUpdatePayload,
   createProviderSourceDraft,
+  normalizeSourceReportedCostProfile,
   sourceBaseUrlMayBeEmpty,
   type ProviderSourceDraft,
 } from "./sourceProfileContract";
@@ -24,6 +25,7 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
   const isDrawerOpen = ref(false);
   const editingSourceId = ref<number | null>(null);
   const isSaving = ref(false);
+  const saveError = ref("");
   const busySourceId = ref<number | null>(null);
   const draft = reactive<ProviderSourceDraft>(createProviderSourceDraft());
 
@@ -111,17 +113,20 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
   const closeDrawer = () => {
     isDrawerOpen.value = false;
     editingSourceId.value = null;
+    saveError.value = "";
     Object.assign(draft, createProviderSourceDraft());
   };
 
   const openCreate = () => {
     editingSourceId.value = null;
+    saveError.value = "";
     Object.assign(draft, createProviderSourceDraft());
     isDrawerOpen.value = true;
   };
 
   const openEdit = (source: EditingProviderSource) => {
     editingSourceId.value = source.id;
+    saveError.value = "";
     Object.assign(draft, createProviderSourceDraft(source));
     isDrawerOpen.value = true;
   };
@@ -132,14 +137,17 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
       if (profile !== previous && editingSourceId.value === null) {
         applySourceProfileDefaults(draft, profile);
       }
+      normalizeSourceReportedCostProfile(draft);
     },
   );
 
   const save = async () => {
     const providerId = editingData.value.id;
     if (!providerId) return;
+    saveError.value = "";
     if (!sourceBaseUrlMayBeEmpty(draft.profile_type) && !draft.base_url.trim()) {
-      toastController.warn(t("providerEditPage.sources.baseUrlRequired"));
+      saveError.value = t("providerEditPage.sources.baseUrlRequired");
+      toastController.warn(saveError.value);
       return;
     }
 
@@ -218,10 +226,11 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
       closeDrawer();
     } catch (error) {
       await recoverAfterMutationFailure();
+      saveError.value = t("providerEditPage.sources.saveFailed", {
+        error: (error as Error).message || t("common.unknownError"),
+      });
       toastController.error(
-        t("providerEditPage.sources.saveFailed", {
-          error: (error as Error).message || t("common.unknownError"),
-        }),
+        saveError.value,
       );
     } finally {
       isSaving.value = false;
@@ -316,6 +325,7 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
     isDrawerOpen,
     isEditing,
     isSaving,
+    saveError,
     busySourceId,
     closeDrawer,
     deleteSource,

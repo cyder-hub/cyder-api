@@ -20,9 +20,12 @@ import {
   buildSourceCreatePayload,
   buildSourceUpdatePayload,
   createProviderSourceDraft,
+  normalizeSourceReportedCostProfile,
   providerProfileTypes,
+  reportedCostProfiles,
   sourceBaseUrlMayBeEmpty,
   sourceSupportsOperation,
+  sourceSupportsReportedCostProfile,
 } from "../src/pages/provider-edit/composables/sourceProfileContract.ts";
 
 test("Source profile contract exposes the seven supported profiles and profile-specific fields", () => {
@@ -41,12 +44,16 @@ test("Source profile contract exposes the seven supported profiles and profile-s
   assert.equal(sourceSupportsOperation("OPENAI", "rerank"), false);
   assert.equal(sourceSupportsOperation("OPENAI_COMPATIBLE", "rerank"), true);
   assert.equal(sourceSupportsOperation("ANTHROPIC", "chat_completions"), false);
+  assert.deepEqual(reportedCostProfiles, ["NONE", "OPENROUTER_USAGE_COST_USD"]);
+  assert.equal(sourceSupportsReportedCostProfile("OPENAI_COMPATIBLE"), true);
+  assert.equal(sourceSupportsReportedCostProfile("OPENAI"), false);
 });
 
 test("Source payloads preserve official defaults and operation overrides", () => {
   const official = createProviderSourceDraft();
   assert.deepEqual(buildSourceCreatePayload(official), {
     profile_type: "OPENAI",
+    reported_cost_profile: "NONE",
     use_proxy: false,
     is_enabled: true,
     is_default: false,
@@ -56,9 +63,11 @@ test("Source payloads preserve official defaults and operation overrides", () =>
 
   applySourceProfileDefaults(official, "OPENAI_COMPATIBLE");
   official.base_url = " https://relay.example.com/v1/ ";
+  official.reported_cost_profile = "OPENROUTER_USAGE_COST_USD";
   official.rerank_enabled = true;
   official.rerank_path_override = " /rerank ";
   assert.deepEqual(buildSourceUpdatePayload(official), {
+    reported_cost_profile: "OPENROUTER_USAGE_COST_USD",
     base_url: "https://relay.example.com/v1/",
     use_proxy: false,
     is_enabled: true,
@@ -72,10 +81,38 @@ test("Source payloads preserve official defaults and operation overrides", () =>
   });
 });
 
+test("reported-cost producer round-trips explicitly without URL inference", () => {
+  const draft = createProviderSourceDraft();
+  applySourceProfileDefaults(draft, "OPENAI_COMPATIBLE");
+  draft.base_url = "https://not-openrouter.example/v1";
+  draft.reported_cost_profile = "OPENROUTER_USAGE_COST_USD";
+
+  assert.equal(
+    buildSourceCreatePayload(draft).reported_cost_profile,
+    "OPENROUTER_USAGE_COST_USD",
+  );
+
+  draft.base_url = "https://openrouter.ai/api/v1";
+  draft.reported_cost_profile = "NONE";
+  assert.equal(buildSourceCreatePayload(draft).reported_cost_profile, "NONE");
+
+  const hydrated = createProviderSourceDraft({
+    profile_type: "OPENAI_COMPATIBLE",
+    reported_cost_profile: "OPENROUTER_USAGE_COST_USD",
+  });
+  assert.equal(hydrated.reported_cost_profile, "OPENROUTER_USAGE_COST_USD");
+
+  hydrated.profile_type = "ANTHROPIC";
+  normalizeSourceReportedCostProfile(hydrated);
+  assert.equal(hydrated.reported_cost_profile, "NONE");
+  assert.equal(buildSourceUpdatePayload(hydrated).reported_cost_profile, "NONE");
+});
+
 test("buildProviderBootstrapPayload trims values and keeps bootstrap flags", () => {
   const payload = buildProviderBootstrapPayload(
     {
       profile_type: "  VERTEX  ",
+      reported_cost_profile: "OPENROUTER_USAGE_COST_USD",
       base_url: "  https://api.example.com/v1  ",
       api_key: "  secret-key  ",
       model_name: "  gemini-1.5-pro  ",
@@ -92,6 +129,7 @@ test("buildProviderBootstrapPayload trims values and keeps bootstrap flags", () 
   assert.deepEqual(payload, {
     initial_source: {
       profile_type: "VERTEX",
+      reported_cost_profile: "NONE",
       base_url: "https://api.example.com/v1",
       use_proxy: true,
       is_enabled: true,
@@ -111,6 +149,7 @@ test("buildProviderBootstrapPayload trims values and keeps bootstrap flags", () 
 test("buildProviderBootstrapPreview requires explicit provider key", () => {
   const preview = buildProviderBootstrapPreview({
     profile_type: "openai",
+    reported_cost_profile: "NONE",
     base_url: "https://api.example.com/v1",
     api_key: "",
     model_name: "gpt-4o",
@@ -335,6 +374,7 @@ test("syncProviderBootstrapFormState copies saved provider identity into the edi
 
   assert.deepEqual(form, {
     profile_type: "ANTHROPIC",
+    reported_cost_profile: "NONE",
     base_url: "https://anthropic.example.com/v1",
     chat_completions_enabled: false,
     chat_completions_path_override: "",

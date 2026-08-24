@@ -28,12 +28,14 @@ use crate::{
         util::json_top_level_field_count_from_bytes,
         utility::{UtilityResponseKind, observe_gemini_count_tokens_response},
     },
+    schema::enum_def::ReportedCostProfile,
     service::{
         artifact::{
             ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactContentEncodingV4,
             ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
             ArtifactPlaintextReservation, ArtifactStore, FailedArtifactManifestInputV4,
         },
+        reported_cost::observe_non_stream_body,
         request_evidence::{RequestEvidenceHandle, RequestRecordId, TransformSegmentV3},
         transform::{
             ResponseApplicationOutcome, TransformAction, TransformDiagnosticCollector,
@@ -189,6 +191,21 @@ fn observe_wire_usage(
     }
 }
 
+fn observe_reported_cost(
+    evidence: &RequestEvidenceHandle,
+    profile: ReportedCostProfile,
+    body: &[u8],
+    observed_at: i64,
+) {
+    let observation = observe_non_stream_body(profile, body, observed_at.max(0));
+    if !evidence.apply_reported_cost_observation(&observation) {
+        crate::warn_event!(
+            "cost.reported_observation_not_applied",
+            reason = "profile_mismatch_duplicate_or_terminal",
+        );
+    }
+}
+
 fn observe_materialized_output_image_count(
     evidence: &RequestEvidenceHandle,
     output_image_count: Option<i64>,
@@ -295,6 +312,7 @@ pub(super) async fn handle_non_streaming_response(
     url: &str,
     mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     response_mode: ProxyResponseMode,
+    reported_cost_profile: ReportedCostProfile,
     upstream_error_body_limit_bytes: usize,
     non_stream_response_limits: &NonStreamResponseConfig,
     response_visibility: ResponseVisibilityTracker,
@@ -414,6 +432,12 @@ pub(super) async fn handle_non_streaming_response(
                 ),
             );
             observe_wire_usage(&context.evidence, response_mode, &decompressed_body, true);
+            observe_reported_cost(
+                &context.evidence,
+                reported_cost_profile,
+                &decompressed_body,
+                completed_at,
+            );
             observe_materialized_output_image_count(&context.evidence, output_image_count);
             observe_explicit_wire_outcome(&context.evidence, response_mode, &decompressed_body);
             context.evidence.mark_usage_final();
@@ -661,6 +685,12 @@ pub(super) async fn handle_non_streaming_response(
         let complete_body_observed = complete_usage_body.is_some();
         if let Some(usage_body) = complete_usage_body {
             observe_wire_usage(&context.evidence, response_mode, &usage_body, true);
+            observe_reported_cost(
+                &context.evidence,
+                reported_cost_profile,
+                &usage_body,
+                completed_at,
+            );
         }
         if complete_body_observed {
             context

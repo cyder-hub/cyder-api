@@ -9,6 +9,7 @@ use auth::create_auth_router;
 use axum::{http, middleware, response::IntoResponse};
 use metrics::create_metrics_router;
 use model::create_model_controller_router;
+use promotion::create_promotion_router;
 use provider::create_provider_router;
 use provider_runtime::create_provider_runtime_router;
 use rate_card::create_rate_card_router;
@@ -27,6 +28,7 @@ mod metrics;
 
 mod api_key;
 mod model;
+mod promotion;
 mod provider;
 mod provider_runtime;
 mod rate_card;
@@ -66,6 +68,7 @@ fn create_manager_router_with_public_dir(
             .merge(create_request_record_router())
             .merge(create_provider_router())
             .merge(create_provider_runtime_router())
+            .merge(create_promotion_router())
             .merge(create_api_key_management_router())
             .merge(create_model_controller_router())
             .merge(create_rate_card_router())
@@ -375,6 +378,174 @@ mod tests {
             )
             .await;
             assert_eq!(response.status(), StatusCode::OK);
+            assert_no_store(&response);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    "/manager/api/request-evidence/runtime",
+                    Some(&tokens.access_token),
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_no_store(&response);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    "/manager/api/request-evidence/runtime",
+                    None,
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_no_store(&response);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    "/manager/api/provider/list",
+                    Some(&tokens.access_token),
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_no_store(&response);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    "/manager/api/provider/list",
+                    None,
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_no_store(&response);
+
+            let cost_facts_uri = "/manager/api/request-records/00000000-0000-0000-0000-000000000099/cost-facts";
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    cost_facts_uri,
+                    Some(&tokens.access_token),
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_no_store(&response);
+
+            let response = send(
+                &app_state,
+                request(Method::GET, cost_facts_uri, None, Body::empty()),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_no_store(&response);
+
+            let rerate_uri = "/manager/api/request-records/00000000-0000-0000-0000-000000000099/cost-facts/rerate";
+            let response = send(
+                &app_state,
+                request(
+                    Method::POST,
+                    rerate_uri,
+                    Some(&tokens.access_token),
+                    Body::from(r#"{"reason":"review","manual_amount_override":1}"#),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_no_store(&response);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::POST,
+                    rerate_uri,
+                    None,
+                    Body::from(r#"{"reason":"review"}"#),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_no_store(&response);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::POST,
+                    "/manager/api/promotion",
+                    Some(&tokens.access_token),
+                    Body::from("{"),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_no_store(&response);
+
+            for (method, uri) in [
+                (Method::DELETE, "/manager/api/promotion/1"),
+                (Method::POST, "/manager/api/promotion/bulk"),
+                (Method::GET, "/manager/api/cost"),
+                (Method::GET, "/manager/api/cost-catalog"),
+                (
+                    Method::POST,
+                    "/manager/api/request-records/00000000-0000-0000-0000-000000000099/cost-facts/bulk",
+                ),
+                (
+                    Method::POST,
+                    "/manager/api/request-records/00000000-0000-0000-0000-000000000099/cost-facts/override",
+                ),
+            ] {
+                let response = send(
+                    &app_state,
+                    request(
+                        method.clone(),
+                        uri,
+                        Some(&tokens.access_token),
+                        Body::empty(),
+                    ),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+                assert_no_store(&response);
+            }
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    "/manager/api/promotion/list",
+                    Some(&tokens.access_token),
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_no_store(&response);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    "/manager/api/promotion/list",
+                    None,
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_no_store(&response);
 
             let response = send(

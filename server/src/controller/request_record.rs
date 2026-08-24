@@ -1,7 +1,7 @@
 use axum::{
     Json,
     body::Body,
-    extract::{Path, Query, RawQuery, State},
+    extract::{Path, Query, RawQuery, State, rejection::JsonRejection},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
@@ -10,7 +10,7 @@ use axum::{
         },
     },
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -33,6 +33,7 @@ use crate::{
         UpstreamProfileType, UpstreamProtocol,
     },
     service::{
+        admin::cost_fact::{CostFactAdminError, CostFactHistory, RerateCostFactResult},
         app_state::{AppState, StateRouter},
         artifact::{
             ARTIFACT_SCHEMA_VERSION_V4, ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV4,
@@ -42,7 +43,8 @@ use crate::{
             ArtifactStorageFormatV1,
         },
         request_evidence::{
-            DiagnosticDetailV3, DiagnosticEventKindV3, DiagnosticScopeV3, MAX_DIAGNOSTIC_EVENTS_V3,
+            DiagnosticDetailV3, DiagnosticEventKindV3, DiagnosticScopeV3,
+            EVIDENCE_ENVELOPE_SCHEMA_VERSION_V10, EvidenceGapReason, MAX_DIAGNOSTIC_EVENTS_V3,
             RequestRecordId, TransformSegmentV3,
         },
         transform::protocols_share_wire_format,
@@ -55,6 +57,94 @@ use crate::{
 };
 
 use super::error::BaseError;
+
+#[derive(Debug)]
+struct CostFactHttpError {
+    status: StatusCode,
+    code: usize,
+    message: String,
+}
+
+impl CostFactHttpError {
+    fn validation(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: 1514,
+            message: message.into(),
+        }
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: 1515,
+            message: message.into(),
+        }
+    }
+
+    fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: 1516,
+            message: message.into(),
+        }
+    }
+
+    fn internal() -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: 1100,
+            message: "CostFact operation failed".to_string(),
+        }
+    }
+}
+
+impl From<CostFactAdminError> for CostFactHttpError {
+    fn from(error: CostFactAdminError) -> Self {
+        use crate::database::cost_fact::CostFactRepositoryError;
+
+        match error {
+            CostFactAdminError::InvalidReason => Self::validation(error.to_string()),
+            CostFactAdminError::RequestNotFound { .. } => Self::not_found(error.to_string()),
+            CostFactAdminError::InitialCostFactMissing
+            | CostFactAdminError::UsageFactMissing
+            | CostFactAdminError::InitialContextMissing
+            | CostFactAdminError::ModelUnavailable
+            | CostFactAdminError::TargetMismatch => Self::unavailable(error.to_string()),
+            CostFactAdminError::CostFactRepository(
+                CostFactRepositoryError::RequestRecordNotFound(_),
+            ) => Self::not_found("RequestRecord was not found"),
+            CostFactAdminError::CostFactRepository(CostFactRepositoryError::InitialMissing(_)) => {
+                Self::unavailable("RequestRecord has no R7.4 initial CostFact")
+            }
+            CostFactAdminError::ContextResolutionFailed
+            | CostFactAdminError::CostFactRepository(_)
+            | CostFactAdminError::ReportedRepository(_)
+            | CostFactAdminError::Rating(_)
+            | CostFactAdminError::Store(_)
+            | CostFactAdminError::Database => Self::internal(),
+        }
+    }
+}
+
+impl IntoResponse for CostFactHttpError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({
+                "code": self.code,
+                "msg": self.message,
+            })),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RerateCostFactRequest {
+    reason: String,
+}
 
 pub(crate) const DIAGNOSTICS_API_SCHEMA_VERSION_V3: u16 = 3;
 
@@ -97,6 +187,43 @@ struct RequestArtifactRuntimeResponse {
     accepting: bool,
     backend_errors_by_class: BTreeMap<&'static str, u64>,
     last_backend_error_class: Option<&'static str>,
+    last_error_at: Option<i64>,
+    last_recovery_at: Option<i64>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct RequestEvidenceRuntimeResponse {
+    evidence_schema_version: u32,
+    lifecycle: &'static str,
+    accepting: bool,
+    degraded: bool,
+    queue_capacity: usize,
+    queue_depth: usize,
+    queue_high_water: usize,
+    max_buffered_bytes: usize,
+    buffered_bytes: usize,
+    buffered_bytes_high_water: usize,
+    admission_waiters: usize,
+    admission_waiters_high_water: usize,
+    in_flight: usize,
+    in_flight_high_water: usize,
+    enqueued: u64,
+    inserted: u64,
+    already_persisted: u64,
+    conflicts: u64,
+    retry_attempts: u64,
+    retry_exhausted: u64,
+    permanent_failures: u64,
+    gap_total: u64,
+    gaps_by_reason: BTreeMap<&'static str, u64>,
+    notification_pending: usize,
+    notification_completed: u64,
+    notification_deferred: u64,
+    notification_failed: u64,
+    finalizations_active: usize,
+    finalizations_high_water: usize,
+    worker_panics: u64,
+    last_success_at: Option<i64>,
     last_error_at: Option<i64>,
     last_recovery_at: Option<i64>,
 }
@@ -1823,6 +1950,69 @@ async fn get_request_artifact_runtime(
     }))
 }
 
+async fn get_request_evidence_runtime(
+    State(app_state): State<std::sync::Arc<AppState>>,
+    RawQuery(raw_query): RawQuery,
+) -> Result<HttpResult<RequestEvidenceRuntimeResponse>, BaseError> {
+    if raw_query.is_some_and(|query| !query.is_empty()) {
+        return Err(BaseError::ParamInvalid(Some(
+            "request evidence runtime does not accept query parameters".to_string(),
+        )));
+    }
+    let snapshot = app_state.evidence_writer.snapshot();
+    let degraded = snapshot.gap_total > 0
+        || snapshot.retry_exhausted > 0
+        || snapshot.permanent_failures > 0
+        || snapshot.worker_panics > 0
+        || matches!(
+            snapshot.lifecycle,
+            crate::service::request_evidence::EvidenceWriterLifecycle::Failed
+        );
+    Ok(HttpResult::new(RequestEvidenceRuntimeResponse {
+        evidence_schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V10,
+        lifecycle: snapshot.lifecycle.as_str(),
+        accepting: snapshot.lifecycle.accepting(),
+        degraded,
+        queue_capacity: snapshot.queue_capacity,
+        queue_depth: snapshot.queue_depth,
+        queue_high_water: snapshot.queue_high_water,
+        max_buffered_bytes: snapshot.max_buffered_bytes,
+        buffered_bytes: snapshot.buffered_bytes,
+        buffered_bytes_high_water: snapshot.buffered_bytes_high_water,
+        admission_waiters: snapshot.admission_waiters,
+        admission_waiters_high_water: snapshot.admission_waiters_high_water,
+        in_flight: snapshot.in_flight,
+        in_flight_high_water: snapshot.in_flight_high_water,
+        enqueued: snapshot.enqueued,
+        inserted: snapshot.inserted,
+        already_persisted: snapshot.already_persisted,
+        conflicts: snapshot.conflicts,
+        retry_attempts: snapshot.retry_attempts,
+        retry_exhausted: snapshot.retry_exhausted,
+        permanent_failures: snapshot.permanent_failures,
+        gap_total: snapshot.gap_total,
+        gaps_by_reason: EvidenceGapReason::ALL
+            .into_iter()
+            .map(|reason| {
+                (
+                    reason.as_str(),
+                    snapshot.gaps_by_reason.get(&reason).copied().unwrap_or(0),
+                )
+            })
+            .collect(),
+        notification_pending: snapshot.notification_pending,
+        notification_completed: snapshot.notification_completed,
+        notification_deferred: snapshot.notification_deferred,
+        notification_failed: snapshot.notification_failed,
+        finalizations_active: snapshot.finalizations_active,
+        finalizations_high_water: snapshot.finalizations_high_water,
+        worker_panics: snapshot.worker_panics,
+        last_success_at: snapshot.last_success_at,
+        last_error_at: snapshot.last_error_at,
+        last_recovery_at: snapshot.last_recovery_at,
+    }))
+}
+
 async fn list_request_records(
     State(app_state): State<std::sync::Arc<AppState>>,
     Query(params): Query<RequestRecordQueryParams>,
@@ -1857,6 +2047,45 @@ async fn get_request_record(
     Ok(HttpResult::new(row.try_into()?))
 }
 
+async fn get_request_record_cost_facts(
+    State(app_state): State<std::sync::Arc<AppState>>,
+    Path(request_id): Path<String>,
+    RawQuery(raw_query): RawQuery,
+) -> Result<HttpResult<CostFactHistory>, CostFactHttpError> {
+    if raw_query.is_some_and(|query| !query.is_empty()) {
+        return Err(CostFactHttpError::validation(
+            "cost-facts does not accept query parameters",
+        ));
+    }
+    let request_id = RequestRecordId::parse(&request_id)
+        .map_err(|error| CostFactHttpError::validation(error.to_string()))?;
+    let history = app_state
+        .admin
+        .cost_fact
+        .history(request_id.as_str())
+        .await
+        .map_err(CostFactHttpError::from)?;
+    Ok(HttpResult::new(history))
+}
+
+async fn rerate_request_record_cost_facts(
+    State(app_state): State<std::sync::Arc<AppState>>,
+    Path(request_id): Path<String>,
+    payload: Result<Json<RerateCostFactRequest>, JsonRejection>,
+) -> Result<HttpResult<RerateCostFactResult>, CostFactHttpError> {
+    let request_id = RequestRecordId::parse(&request_id)
+        .map_err(|error| CostFactHttpError::validation(error.to_string()))?;
+    let Json(request) = payload
+        .map_err(|error| CostFactHttpError::validation(format!("invalid JSON body: {error}")))?;
+    let result = app_state
+        .admin
+        .cost_fact
+        .rerate(request_id.as_str(), request.reason)
+        .await
+        .map_err(CostFactHttpError::from)?;
+    Ok(HttpResult::new(result))
+}
+
 async fn get_request_record_diagnostics(
     State(app_state): State<std::sync::Arc<AppState>>,
     Path(request_id): Path<String>,
@@ -1880,11 +2109,23 @@ async fn get_request_record_diagnostics(
 pub fn create_request_record_router() -> StateRouter {
     StateRouter::new()
         .route(
+            "/request-evidence/runtime",
+            get(get_request_evidence_runtime),
+        )
+        .route(
             "/request-artifacts/runtime",
             get(get_request_artifact_runtime),
         )
         .route("/request-records", get(list_request_records))
         .route("/request-records/{request_id}", get(get_request_record))
+        .route(
+            "/request-records/{request_id}/cost-facts",
+            get(get_request_record_cost_facts),
+        )
+        .route(
+            "/request-records/{request_id}/cost-facts/rerate",
+            post(rerate_request_record_cost_facts),
+        )
         .route(
             "/request-records/{request_id}/artifacts",
             get(get_request_record_artifacts),
@@ -1906,7 +2147,7 @@ mod tests {
     use axum::{
         body::{Body, to_bytes},
         http::{
-            HeaderMap, HeaderValue, Request, StatusCode,
+            HeaderMap, HeaderValue, Method, Request, StatusCode,
             header::{
                 self, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING,
                 CONTENT_LENGTH, CONTENT_TYPE,
@@ -1927,8 +2168,12 @@ mod tests {
         response_transform_status,
     };
     use crate::{
+        cost::rating::{
+            RatingEngineInput, RatingRequestOutcome, RatingStatus, RatingTrigger, rate_cost_fact,
+        },
         database::{
             TestDatabase,
+            cost_fact::CostFactRepository,
             request_diagnostic::RequestDiagnosticRecordContext,
             request_record::{
                 RequestRecordRepository, models_list_record_fixture, parse_error_record_fixture,
@@ -1950,8 +2195,9 @@ mod tests {
                 ArtifactStreamFinalOutcomeV4, FailedArtifactManifestInputV4,
             },
             request_evidence::{
-                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticCollectorV3, EvidenceEnvelopeV9,
-                MAX_DIAGNOSTIC_EVENTS_V3, RequestRecordId, TransformSegmentV3,
+                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticCollectorV3, EvidenceEnvelopeV10,
+                EvidenceErrorCategory, EvidenceGapReason, MAX_DIAGNOSTIC_EVENTS_V3,
+                RequestRecordId, TransformSegmentV3,
             },
         },
         usage::{
@@ -2032,6 +2278,26 @@ mod tests {
             .expect("request record router should respond")
     }
 
+    async fn send_json(
+        app_state: &Arc<AppState>,
+        method: Method,
+        uri: &str,
+        body: Value,
+    ) -> axum::response::Response {
+        create_request_record_router()
+            .with_state(Arc::clone(app_state))
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("request record router should respond")
+    }
+
     async fn json_body(response: axum::response::Response) -> Value {
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -2100,7 +2366,7 @@ mod tests {
         }
         manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
         let record = success_record_fixture(request_id, 1_700_000_009_000);
-        let envelope = EvidenceEnvelopeV9::try_new(
+        let envelope = EvidenceEnvelopeV10::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -2142,7 +2408,7 @@ mod tests {
         record.stream_mode = RequestStreamMode::Streaming;
         record.actual_response_mode = ActualResponseMode::Streaming;
         record.outcome.visibility = ResponseVisibility::BodyStarted;
-        let envelope = EvidenceEnvelopeV9::try_new(
+        let envelope = EvidenceEnvelopeV10::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -2188,6 +2454,188 @@ mod tests {
         assert!(body["code"].is_number());
         assert!(body["msg"].as_str().is_some_and(|msg| !msg.is_empty()));
         assert_eq!(body.as_object().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn http_cost_fact_history_and_rerate_errors_are_typed_and_safe() {
+        let database =
+            TestDatabase::new_sqlite_default("request-record-controller-cost-fact.sqlite").await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let request_id = "00000000-0000-0000-0000-000000000041";
+        RequestRecordRepository::insert_record_without_receipt_for_test(
+            &database,
+            &success_record_fixture(request_id, 1_700_000_001_000),
+        )
+        .await
+        .unwrap();
+
+        let response = send(
+            &app_state,
+            &format!("/request-records/{request_id}/cost-facts"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], 0);
+        assert_eq!(body["data"]["request_id"], request_id);
+        assert_eq!(body["data"]["latest"], Value::Null);
+        assert_eq!(body["data"]["history"], json!([]));
+        assert_eq!(body["data"]["reported"], Value::Null);
+        assert_eq!(body["data"]["comparison"]["state"], "INCOMPARABLE");
+        assert_eq!(body["data"]["comparison"]["reason"], "LOCAL_NOT_RATED");
+
+        let response = send_json(
+            &app_state,
+            Method::POST,
+            &format!("/request-records/{request_id}/cost-facts/rerate"),
+            json!({"reason": "operator review"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(json_body(response).await["code"], 1516);
+
+        for body in [
+            json!({"reason": ""}),
+            json!({"reason": "ok", "extra": true}),
+        ] {
+            let response = send_json(
+                &app_state,
+                Method::POST,
+                &format!("/request-records/{request_id}/cost-facts/rerate"),
+                body,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(json_body(response).await["code"], 1514);
+        }
+
+        for uri in [
+            format!("/request-records/{request_id}/cost-facts?latest=true"),
+            "/request-records/not-a-uuid/cost-facts".to_string(),
+        ] {
+            let response = send(&app_state, &uri).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(json_body(response).await["code"], 1514);
+        }
+        let response = send(
+            &app_state,
+            "/request-records/00000000-0000-0000-0000-000000000099/cost-facts",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(json_body(response).await["code"], 1515);
+
+        database
+            .execute_sqlite_batch("ALTER TABLE cost_fact RENAME TO cost_fact_unavailable;")
+            .await
+            .unwrap();
+        let response = send(
+            &app_state,
+            &format!("/request-records/{request_id}/cost-facts"),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], 1100);
+        assert_eq!(body["msg"], "CostFact operation failed");
+        assert_eq!(body.as_object().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn http_not_billable_rerate_returns_full_existing_history_without_append() {
+        let database = TestDatabase::new_sqlite_default(
+            "request-record-controller-cost-fact-not-billable.sqlite",
+        )
+        .await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let request_id = "00000000-0000-0000-0000-000000000042";
+        let row = RequestRecordRepository::insert_record_without_receipt_for_test(
+            &database,
+            &success_record_fixture(request_id, 1_700_000_001_000),
+        )
+        .await
+        .unwrap();
+        let observation = UsageObservation::dispatched(UsageProducerProfile::GeminiCountTokens);
+        let usage = UsageFact::freeze(observation, UsageFinality::Final)
+            .unwrap()
+            .fact;
+        let initial = rate_cost_fact(RatingEngineInput {
+            trigger: RatingTrigger::Initial,
+            reason: None,
+            request_outcome: RatingRequestOutcome::Succeeded,
+            usage: &usage,
+            context: None,
+        })
+        .unwrap();
+        assert_eq!(initial.status(), RatingStatus::NotBillable);
+        CostFactRepository::append_initial(&database, row.record_id(), &initial)
+            .await
+            .unwrap();
+
+        let response = send_json(
+            &app_state,
+            Method::POST,
+            &format!("/request-records/{request_id}/cost-facts/rerate"),
+            json!({"reason": "operator review"}),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["data"]["created"], false);
+        assert_eq!(body["data"]["request_id"], request_id);
+        assert_eq!(body["data"]["history"].as_array().unwrap().len(), 1);
+        assert_eq!(body["data"]["latest"]["revision"], 1);
+        assert_eq!(body["data"]["latest"]["fact"]["status"], "NOT_BILLABLE");
+        assert_eq!(body["data"]["latest"]["fact"]["lines"], json!([]));
+        assert_eq!(body["data"]["latest"]["fact"]["issues"], json!([]));
+        assert_eq!(body["data"]["comparison"]["reason"], "LOCAL_NOT_RATED");
+    }
+
+    #[tokio::test]
+    async fn cost_fact_router_has_no_legacy_bulk_override_or_mutating_history_routes() {
+        let database = TestDatabase::new_sqlite_default(
+            "request-record-controller-cost-fact-negative-routes.sqlite",
+        )
+        .await;
+        let app_state = create_test_app_state(database).await;
+        let request_id = "00000000-0000-0000-0000-000000000043";
+        for (method, uri, expected) in [
+            (Method::GET, "/cost", StatusCode::NOT_FOUND),
+            (Method::GET, "/cost-catalog", StatusCode::NOT_FOUND),
+            (
+                Method::POST,
+                &format!("/request-records/{request_id}/cost-facts/bulk"),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                Method::POST,
+                &format!("/request-records/{request_id}/cost-facts/override"),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                Method::PUT,
+                &format!("/request-records/{request_id}/cost-facts"),
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                Method::DELETE,
+                &format!("/request-records/{request_id}/cost-facts"),
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+        ] {
+            let response = create_request_record_router()
+                .with_state(Arc::clone(&app_state))
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {uri}");
+        }
     }
 
     #[test]
@@ -2428,6 +2876,100 @@ mod tests {
             1001,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn evidence_runtime_projection_is_bounded_low_cardinality_and_rejects_queries() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-runtime-projection.sqlite").await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let sequence = app_state.evidence_writer.allocate_submission_sequence();
+        let request_id = RequestRecordId::parse("3a1cc9e5-12f7-45eb-a020-71a0b742fef3")
+            .expect("runtime gap fixture request ID should be valid");
+        app_state.evidence_writer.complete_freeze_gap(
+            sequence,
+            &request_id,
+            EvidenceGapReason::WriterNotAccepting,
+            EvidenceErrorCategory::Shutdown,
+        );
+
+        let response = send(&app_state, "/request-evidence/runtime").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(body["code"], 0);
+        let data = body["data"].as_object().unwrap();
+        let mut fields = data.keys().map(String::as_str).collect::<Vec<_>>();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            [
+                "accepting",
+                "admission_waiters",
+                "admission_waiters_high_water",
+                "already_persisted",
+                "buffered_bytes",
+                "buffered_bytes_high_water",
+                "conflicts",
+                "degraded",
+                "enqueued",
+                "evidence_schema_version",
+                "finalizations_active",
+                "finalizations_high_water",
+                "gap_total",
+                "gaps_by_reason",
+                "in_flight",
+                "in_flight_high_water",
+                "inserted",
+                "last_error_at",
+                "last_recovery_at",
+                "last_success_at",
+                "lifecycle",
+                "max_buffered_bytes",
+                "notification_completed",
+                "notification_deferred",
+                "notification_failed",
+                "notification_pending",
+                "permanent_failures",
+                "queue_capacity",
+                "queue_depth",
+                "queue_high_water",
+                "retry_attempts",
+                "retry_exhausted",
+                "worker_panics",
+            ]
+        );
+        assert_eq!(data["evidence_schema_version"], 10);
+        assert_eq!(data["lifecycle"], "OPEN");
+        assert_eq!(data["accepting"], true);
+        assert_eq!(data["degraded"], true);
+        assert_eq!(data["gap_total"], 1);
+        let gaps = data["gaps_by_reason"].as_object().unwrap();
+        assert_eq!(gaps.len(), EvidenceGapReason::ALL.len());
+        assert_eq!(gaps["writer_not_accepting"], 1);
+        assert_eq!(gaps["permanent_persistence_error"], 0);
+        assert!(data["last_error_at"].as_i64().is_some());
+        assert_eq!(data["last_recovery_at"], Value::Null);
+
+        let serialized = serde_json::to_string(&body).unwrap();
+        for forbidden in [
+            request_id.as_str(),
+            "request_id",
+            "model_name",
+            "endpoint_url",
+            "base_url",
+            "raw_cost",
+            "amount_picos",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "runtime response leaked forbidden value {forbidden}"
+            );
+        }
+
+        let invalid = send(&app_state, "/request-evidence/runtime?include=recent_gaps").await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        let invalid = json_body(invalid).await;
+        assert_eq!(invalid["code"], 1001);
     }
 
     #[tokio::test]
@@ -2828,7 +3370,7 @@ mod tests {
                 captured_at: 1_700_000_020_101,
             })
             .unwrap();
-        let failed_envelope = EvidenceEnvelopeV9::try_new(
+        let failed_envelope = EvidenceEnvelopeV10::try_new(
             failed_record.request_id.clone(),
             failed_record,
             Vec::new(),
@@ -3200,7 +3742,7 @@ mod tests {
         let app_state = create_test_app_state(database.clone()).await;
         let request_id = "4a1cc9e5-12f7-45eb-a020-71a0b742fef4";
         let record = success_record_fixture(request_id, 1_700_000_000_400);
-        let envelope = EvidenceEnvelopeV9::try_new_with_usage_fact(
+        let envelope = EvidenceEnvelopeV10::try_new_with_usage_fact(
             record.request_id.clone(),
             record,
             Some(complete_openai_usage_fact()),
@@ -3274,7 +3816,7 @@ mod tests {
 
         let partial_request_id = "4b1cc9e5-12f7-45eb-a020-71a0b742fef4";
         let partial_record = success_record_fixture(partial_request_id, 1_700_000_000_401);
-        let partial_envelope = EvidenceEnvelopeV9::try_new_with_usage_fact(
+        let partial_envelope = EvidenceEnvelopeV10::try_new_with_usage_fact(
             partial_record.request_id.clone(),
             partial_record,
             Some(partial_openai_usage_fact()),
@@ -3619,9 +4161,13 @@ mod tests {
         )
         .into_events();
         assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V3);
-        let envelope =
-            EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
-                .expect("diagnostic controller fixture should be valid");
+        let envelope = EvidenceEnvelopeV10::try_new(
+            record.request_id.clone(),
+            record,
+            diagnostics,
+            Vec::new(),
+        )
+        .expect("diagnostic controller fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
             .expect("diagnostic controller fixture should persist");
@@ -4063,9 +4609,13 @@ mod tests {
         let diagnostics =
             DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
-        let envelope =
-            EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
-                .expect("actual-mode diagnostics fixture should be valid");
+        let envelope = EvidenceEnvelopeV10::try_new(
+            record.request_id.clone(),
+            record,
+            diagnostics,
+            Vec::new(),
+        )
+        .expect("actual-mode diagnostics fixture should be valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
             .expect("actual-mode diagnostics fixture should persist");
@@ -4098,9 +4648,13 @@ mod tests {
         let diagnostics =
             DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
-        let envelope =
-            EvidenceEnvelopeV9::try_new(record.request_id.clone(), record, diagnostics, Vec::new())
-                .expect("inconsistent fixture should start valid");
+        let envelope = EvidenceEnvelopeV10::try_new(
+            record.request_id.clone(),
+            record,
+            diagnostics,
+            Vec::new(),
+        )
+        .expect("inconsistent fixture should start valid");
         RequestRecordRepository::persist_envelope(&app_state.database, &envelope)
             .await
             .expect("inconsistent fixture should persist");
@@ -4138,21 +4692,164 @@ mod tests {
         ))
         .expect("manager RequestRecord OpenAPI should parse");
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.6"));
+        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.8"));
         assert_eq!(
             document["x-cyder-diagnostics-event-limit"].as_u64(),
             Some(128)
         );
 
         for path in [
+            "/ai/manager/api/request-evidence/runtime",
             "/ai/manager/api/request-artifacts/runtime",
             "/ai/manager/api/request-records",
             "/ai/manager/api/request-records/{request_id}",
+            "/ai/manager/api/request-records/{request_id}/cost-facts",
             "/ai/manager/api/request-records/{request_id}/diagnostics",
             "/ai/manager/api/request-records/{request_id}/artifacts",
             "/ai/manager/api/request-records/{request_id}/artifacts/{artifact_kind}/content",
         ] {
             assert!(document["paths"][path]["get"].is_mapping());
+        }
+        let operation_count = document["paths"]
+            .as_mapping()
+            .unwrap()
+            .values()
+            .map(|path| {
+                path.as_mapping()
+                    .unwrap()
+                    .keys()
+                    .filter_map(serde_yaml::Value::as_str)
+                    .filter(|method| matches!(*method, "get" | "post" | "put" | "delete"))
+                    .count()
+            })
+            .sum::<usize>();
+        assert_eq!(operation_count, 9);
+        let evidence_runtime_operation =
+            &document["paths"]["/ai/manager/api/request-evidence/runtime"]["get"];
+        assert_eq!(
+            evidence_runtime_operation["operationId"].as_str(),
+            Some("getRequestEvidenceRuntime")
+        );
+        assert!(evidence_runtime_operation.get("parameters").is_none());
+        for status in ["200", "400", "401", "500", "503"] {
+            assert!(evidence_runtime_operation["responses"][status].is_mapping());
+        }
+        let runtime = &document["components"]["schemas"]["RequestEvidenceRuntime"];
+        assert_eq!(
+            runtime["properties"]["evidence_schema_version"]["const"].as_u64(),
+            Some(10)
+        );
+        assert_eq!(
+            document["components"]["schemas"]["EvidenceGapReasonCounts"]["required"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            EvidenceGapReason::ALL.len()
+        );
+        let runtime_schema = serde_yaml::to_string(runtime).unwrap();
+        for forbidden in [
+            "request_id",
+            "model_name",
+            "endpoint_url",
+            "base_url",
+            "amount_picos",
+            "recent_gaps",
+            "raw_error",
+        ] {
+            assert!(!runtime_schema.contains(forbidden));
+        }
+        let cost_fact_operation =
+            &document["paths"]["/ai/manager/api/request-records/{request_id}/cost-facts"]["get"];
+        assert_eq!(
+            cost_fact_operation["operationId"].as_str(),
+            Some("getRequestRecordCostFacts")
+        );
+        assert!(cost_fact_operation.get("parameters").is_none());
+        for status in ["200", "400", "401", "404", "500", "503"] {
+            assert!(cost_fact_operation["responses"][status].is_mapping());
+        }
+        let rerate_operation = &document["paths"]["/ai/manager/api/request-records/{request_id}/cost-facts/rerate"]
+            ["post"];
+        assert_eq!(
+            rerate_operation["operationId"].as_str(),
+            Some("rerateRequestRecordCostFacts")
+        );
+        assert!(rerate_operation.get("parameters").is_none());
+        for status in ["200", "400", "401", "404", "409", "500", "503"] {
+            assert!(rerate_operation["responses"][status].is_mapping());
+        }
+        let reason =
+            &document["components"]["schemas"]["RerateCostFactRequest"]["properties"]["reason"];
+        assert_eq!(reason["minLength"].as_u64(), Some(1));
+        assert_eq!(reason["maxLength"].as_u64(), Some(500));
+        assert_eq!(
+            document["components"]["schemas"]["CostFact"]["properties"]["schema_version"]["const"]
+                .as_u64(),
+            Some(1)
+        );
+        for amount_owner in ["MoneyPicos", "CostFactLine", "ReportedCostEvidence"] {
+            assert!(
+                document["components"]["schemas"][amount_owner]["properties"]["amount_picos"]
+                    .is_mapping()
+            );
+        }
+        assert_eq!(
+            document["components"]["schemas"]["CostFact"]["properties"]["status"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(
+            document["components"]["schemas"]["CostFactHistory"]["properties"]["history"]["type"]
+                .as_str(),
+            Some("array")
+        );
+        assert!(
+            document["components"]["schemas"]["ReportedCostEvidence"]["properties"]["amount_picos"]
+                ["type"]
+                .as_sequence()
+                .unwrap()
+                .contains(&serde_yaml::Value::from("null"))
+        );
+        for snapshot in [
+            "RatingContextSnapshot",
+            "RateCardBindingSnapshot",
+            "RateCardVersionSnapshot",
+            "PromotionSnapshot",
+        ] {
+            assert!(document["components"]["schemas"][snapshot].is_mapping());
+        }
+        for child in ["CostFactLine", "CostFactIssue"] {
+            assert!(document["components"]["schemas"][child].is_mapping());
+        }
+        let revision = &document["components"]["schemas"]["CostFactRevision"];
+        for forbidden in ["id", "request_record_id"] {
+            assert!(revision["properties"][forbidden].is_null());
+        }
+        assert_eq!(
+            document["components"]["schemas"]["ReportedCostEvidence"]["properties"]
+                ["raw_scalar"]["maxLength"]
+                .as_u64(),
+            Some(128)
+        );
+        assert_eq!(
+            document["components"]["schemas"]["ReportedCostDetails"]["properties"]["json"]
+                ["maxLength"]
+                .as_u64(),
+            Some(16_384)
+        );
+        let rerate_text = serde_yaml::to_string(rerate_operation).unwrap();
+        for forbidden in ["batch", "job", "auto-rerate", "manual amount override"] {
+            assert!(rerate_text.contains(forbidden));
+        }
+        for path in [
+            "/ai/manager/api/cost",
+            "/ai/manager/api/cost-catalog",
+            "/ai/manager/api/request-records/{request_id}/cost-facts/bulk",
+            "/ai/manager/api/request-records/{request_id}/cost-facts/override",
+        ] {
+            assert!(document["paths"][path].is_null());
         }
         let diagnostics_operation =
             &document["paths"]["/ai/manager/api/request-records/{request_id}/diagnostics"]["get"];

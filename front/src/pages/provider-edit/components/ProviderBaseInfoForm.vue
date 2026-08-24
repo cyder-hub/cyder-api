@@ -30,8 +30,9 @@
 
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div class="space-y-1.5">
-          <Label class="text-gray-700">{{ $t("providerEditPage.labelName") }}</Label>
+          <Label for="provider_name" class="text-gray-700">{{ $t("providerEditPage.labelName") }}</Label>
           <Input
+            id="provider_name"
             v-model="quickStart.provider_name"
             class="font-mono text-sm"
             :placeholder="$t('providerEditPage.quickStart.placeholderProviderName')"
@@ -39,11 +40,12 @@
         </div>
 
         <div class="space-y-1.5">
-          <Label class="text-gray-700">
+          <Label for="provider_key" class="text-gray-700">
             {{ $t("providerEditPage.labelProviderKey") }}
             <span v-if="!editingData.id" class="ml-0.5 text-red-500">*</span>
           </Label>
           <Input
+            id="provider_key"
             v-model="quickStart.provider_key"
             class="font-mono text-sm"
             :disabled="!!editingData.id"
@@ -62,9 +64,9 @@
         </div>
 
         <div v-if="editingData.id" class="space-y-1.5">
-          <Label class="text-gray-700">{{ $t("providerEditPage.labelApiKeyMode") }}</Label>
+          <Label for="provider_api_key_mode" class="text-gray-700">{{ $t("providerEditPage.labelApiKeyMode") }}</Label>
           <Select v-model="editingData.provider_api_key_mode">
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="provider_api_key_mode" class="w-full">
               <SelectValue :placeholder="$t('providerEditPage.placeholderApiKeyMode')" />
             </SelectTrigger>
             <SelectContent>
@@ -76,11 +78,12 @@
         </div>
 
         <div v-if="!editingData.id" class="space-y-1.5">
-          <Label class="text-gray-700">
+          <Label for="provider_bootstrap_api_key" class="text-gray-700">
             {{ $t("providerEditPage.quickStart.labelApiKey") }}
             <span class="ml-0.5 text-red-500">*</span>
           </Label>
           <Input
+            id="provider_bootstrap_api_key"
             v-model="quickStart.api_key"
             type="password"
             class="font-mono text-sm"
@@ -89,20 +92,20 @@
         </div>
 
         <div v-if="!editingData.id" class="space-y-1.5">
-          <Label class="text-gray-700">
+          <Label for="provider_bootstrap_model_name" class="text-gray-700">
             {{ $t("providerEditPage.quickStart.labelModelName") }}
             <span class="ml-0.5 text-red-500">*</span>
           </Label>
-          <Input v-model="quickStart.model_name" class="font-mono text-sm" />
+          <Input id="provider_bootstrap_model_name" v-model="quickStart.model_name" class="font-mono text-sm" />
         </div>
 
         <div v-if="!editingData.id" class="space-y-1.5">
-          <Label class="text-gray-700">
+          <Label for="provider_bootstrap_model_kind" class="text-gray-700">
             {{ $t("modelEditPage.labelModelKind") }}
             <span class="ml-0.5 text-red-500">*</span>
           </Label>
           <Select v-model="quickStart.model_kind">
-            <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+            <SelectTrigger id="provider_bootstrap_model_kind" class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem v-for="kind in ['CHAT', 'EMBEDDING', 'RERANK']" :key="kind" :value="kind">
                 {{ $t(`modelKinds.${kind}`) }}
@@ -112,10 +115,11 @@
         </div>
 
         <div v-if="!editingData.id" class="space-y-1.5 sm:col-span-2">
-          <Label class="text-gray-700">
+          <Label for="provider_bootstrap_api_key_description" class="text-gray-700">
             {{ $t("providerEditPage.quickStart.labelApiKeyDescription") }}
           </Label>
           <Input
+            id="provider_bootstrap_api_key_description"
             v-model="quickStart.api_key_description"
             :placeholder="$t('providerEditPage.quickStart.placeholderApiKeyDescription')"
           />
@@ -138,12 +142,12 @@
 
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div class="space-y-1.5">
-          <Label class="text-gray-700">
+          <Label for="provider_bootstrap_profile_type" class="text-gray-700">
             {{ $t("providerEditPage.labelProfileType") }}
             <span class="ml-0.5 text-red-500">*</span>
           </Label>
           <Select v-model="quickStart.profile_type">
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="provider_bootstrap_profile_type" class="w-full">
               <SelectValue :placeholder="$t('providerEditPage.placeholderProfileType')" />
             </SelectTrigger>
             <SelectContent>
@@ -154,12 +158,58 @@
           </Select>
         </div>
 
+        <div class="space-y-1.5">
+          <Label
+            :id="sourceSupportsReportedCostProfile(quickStart.profile_type) ? undefined : 'bootstrap-reported-cost-readonly-label'"
+            :for="sourceSupportsReportedCostProfile(quickStart.profile_type) ? 'bootstrap_reported_cost_profile' : undefined"
+            class="text-gray-700"
+          >
+            {{ $t("providerEditPage.sources.reportedCost.label") }}
+          </Label>
+          <Select
+            v-if="sourceSupportsReportedCostProfile(quickStart.profile_type)"
+            v-model="quickStart.reported_cost_profile"
+          >
+            <SelectTrigger id="bootstrap_reported_cost_profile" class="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem
+                v-for="profile in reportedCostProfiles"
+                :key="profile"
+                :value="profile"
+              >
+                {{ reportedCostProfileLabel(profile) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <div
+            v-else
+            aria-labelledby="bootstrap-reported-cost-readonly-label"
+            class="flex h-9 items-center rounded-md border border-gray-200 bg-gray-50 px-3"
+          >
+            <span class="text-sm font-medium text-gray-600">
+              {{ reportedCostProfileLabel("NONE") }}
+            </span>
+          </div>
+          <p class="text-xs leading-5 text-gray-500">
+            {{ $t("providerEditPage.sources.reportedCost.help") }}
+          </p>
+          <p
+            v-if="!sourceSupportsReportedCostProfile(quickStart.profile_type)"
+            class="text-xs leading-5 text-gray-500"
+          >
+            {{ $t("providerEditPage.sources.reportedCost.compatibleOnly") }}
+          </p>
+        </div>
+
         <div class="space-y-1.5 sm:col-span-2">
-          <Label class="text-gray-700">
+          <Label for="provider_bootstrap_base_url" class="text-gray-700">
             {{ $t("providerEditPage.labelBaseUrl") }}
             <span v-if="!sourceBaseUrlMayBeEmpty(quickStart.profile_type)" class="ml-0.5 text-red-500">*</span>
           </Label>
           <Input
+            id="provider_bootstrap_base_url"
             v-model="quickStart.base_url"
             class="font-mono text-sm"
             :placeholder="sourceBaseUrlMayBeEmpty(quickStart.profile_type) ? $t('providerEditPage.sources.officialDefaultPlaceholder') : ''"
@@ -185,7 +235,11 @@
             </div>
             <Checkbox :id="`quick-source-${operation.key}`" v-model="quickStart[operation.enabledKey]" />
           </div>
+          <Label :for="`quick-source-path-${operation.key}`" class="text-xs text-gray-600">
+            {{ $t("providerEditPage.sources.operationPathOverride") }}
+          </Label>
           <Input
+            :id="`quick-source-path-${operation.key}`"
             v-model="quickStart[operation.pathKey]"
             class="font-mono text-sm"
             :placeholder="$t('providerEditPage.sources.operationPathPlaceholder')"
@@ -280,7 +334,7 @@ import { useAuthStore } from "@/store/authStore";
 import { toastController } from "@/services/uiFeedback";
 import SectionHeader from "@/components/SectionHeader.vue";
 import type { EditingProviderData } from "../types";
-import type { ProviderBootstrapResponse } from "@/services/types";
+import type { ProviderBootstrapResponse, ReportedCostProfile } from "@/services/types";
 import type { ProviderBootstrapFormState } from "../composables/providerEditState";
 import {
   buildProviderUpdatePayload,
@@ -307,8 +361,10 @@ import { Loader2 } from "lucide-vue-next";
 import {
   applySourceProfileDefaults,
   providerProfileTypes,
+  reportedCostProfiles,
   sourceBaseUrlMayBeEmpty,
   sourceSupportsOperation,
+  sourceSupportsReportedCostProfile,
 } from "../composables/sourceProfileContract";
 
 const providerApiKeyModes = ["QUEUE", "RANDOM"];
@@ -319,6 +375,9 @@ const authStore = useAuthStore();
 const editingData = defineModel<EditingProviderData>("editingData", {
   required: true,
 });
+
+const reportedCostProfileLabel = (profile: ReportedCostProfile) =>
+  $t(`providerEditPage.sources.reportedCost.options.${profile}`);
 
 const quickStart = reactive<ProviderBootstrapFormState>(
   createProviderBootstrapFormState(editingData.value),

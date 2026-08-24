@@ -5,6 +5,7 @@ import type {
   RequestArtifactContentResponse,
   RequestArtifactList,
   RequestArtifactPathKind,
+  RequestEvidenceRuntime,
   RequestRecordDetail,
   RequestRecordListPage,
   RequestRecordListParams,
@@ -30,6 +31,12 @@ export function getRequestRecordDetail(
   return request.get(
     `/ai/manager/api/request-records/${encodeURIComponent(requestId)}`,
   );
+}
+
+export function getRequestEvidenceRuntime(
+  signal?: AbortSignal,
+): Promise<RequestEvidenceRuntime> {
+  return request.get("/ai/manager/api/request-evidence/runtime", { signal });
 }
 
 export function getRequestRecordDiagnostics(

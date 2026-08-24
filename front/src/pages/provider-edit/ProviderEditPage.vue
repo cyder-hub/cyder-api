@@ -3,6 +3,10 @@
     <div class="app-page-shell app-page-shell--narrow">
       <PageHeader :title="pageTitle" actions-class="sm:flex-col">
         <template #actions>
+          <Button v-if="editingData?.id" variant="outline" @click="openPromotions">
+            <BadgePercent class="h-4 w-4 mr-1.5" />
+            {{ $t("providerEditPage.buttonViewPromotions") }}
+          </Button>
           <Button variant="outline" @click="router.push('/provider')">
             <ArrowLeft class="h-4 w-4 mr-1.5" />
             {{ $t("providerEditPage.buttonBackToList") }}
@@ -123,6 +127,7 @@ import PageHeader from "@/components/PageHeader.vue";
 import { Button } from "@/components/ui/button";
 import {
   ArrowLeft,
+  BadgePercent,
   Loader2,
   AlertCircle,
 } from "lucide-vue-next";
@@ -145,6 +150,19 @@ const {
   editingData,
   pageTitle,
 } = useProviderEdit();
+
+const openPromotions = () => {
+  if (!editingData.value?.id) return;
+  void router.push({
+    name: "Promotion",
+    query: {
+      scope: "PROVIDER",
+      target_id: String(editingData.value.id),
+      page: "1",
+      page_size: "20",
+    },
+  });
+};
 
 const selectedSourceId = ref<number | null>(null);
 const isRequestPatchOpen = ref(false);

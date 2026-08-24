@@ -6,6 +6,10 @@ use std::{
     time::Instant,
 };
 
+use crate::cost::rating::{
+    OPENROUTER_REPORTED_COST_JSON_PATH, RatingContextSnapshot, ReportedCostEvidence,
+    ReportedCostProfile, ReportedCostState, ReportedCostValidationError,
+};
 use crate::schema::enum_def::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode,
     ResponseVisibility, UpstreamOutcome,
@@ -19,7 +23,7 @@ use crate::usage::{
 
 use super::{
     ApiKeySnapshot, DiagnosticCollectorV3, DiagnosticDetailV3, DiagnosticValidationError,
-    ErrorFacts, EvidenceEnvelopeV9, EvidenceEnvelopeValidationError, EvidenceErrorCategory,
+    ErrorFacts, EvidenceEnvelopeV10, EvidenceEnvelopeValidationError, EvidenceErrorCategory,
     EvidenceFinalizer, EvidenceGapReason, EvidenceWriter, FrozenRequestEvidence, ModelSnapshot,
     PatchConflictDetailV1, PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
     PatchRuleOverriddenDetailV1, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
@@ -92,6 +96,10 @@ struct RequestEvidenceDraft {
     timing: RequestEvidenceTimingFacts,
     usage_observation: Option<UsageObservation>,
     usage_finality: UsageFinality,
+    reported_cost_profile: Option<ReportedCostProfile>,
+    reported_cost_observation: Option<ReportedCostEvidence>,
+    rating_context_frozen: bool,
+    rating_context: Option<RatingContextSnapshot>,
     diagnostics: DiagnosticCollectorV3,
 }
 
@@ -237,6 +245,10 @@ impl RequestEvidenceHandle {
                     timing: RequestEvidenceTimingFacts::default(),
                     usage_observation: None,
                     usage_finality: UsageFinality::NonFinal,
+                    reported_cost_profile: None,
+                    reported_cost_observation: None,
+                    rating_context_frozen: false,
+                    rating_context: None,
                     diagnostics,
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
@@ -536,6 +548,56 @@ impl RequestEvidenceHandle {
         draft.usage_finality = UsageFinality::NonFinal;
         draft.upstream_outcome = UpstreamOutcome::Indeterminate;
         Ok(true)
+    }
+
+    pub(crate) fn begin_reported_cost_observation(&self, profile: ReportedCostProfile) -> bool {
+        self.mutate(|draft| {
+            if draft.reported_cost_profile.is_some() || draft.reported_cost_observation.is_some() {
+                return false;
+            }
+            draft.reported_cost_profile = Some(profile);
+            true
+        })
+    }
+
+    pub(crate) fn freeze_rating_context(&self, context: Option<RatingContextSnapshot>) -> bool {
+        self.mutate(|draft| {
+            if draft.rating_context_frozen {
+                return false;
+            }
+            draft.rating_context_frozen = true;
+            draft.rating_context = context;
+            true
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rating_context_snapshot(&self) -> (bool, Option<RatingContextSnapshot>) {
+        let draft = self.lock_draft();
+        (draft.rating_context_frozen, draft.rating_context.clone())
+    }
+
+    pub(crate) fn apply_reported_cost_observation(&self, evidence: &ReportedCostEvidence) -> bool {
+        self.mutate(|draft| {
+            if draft.reported_cost_profile != Some(evidence.profile())
+                || draft.reported_cost_observation.is_some()
+            {
+                return false;
+            }
+            draft.reported_cost_observation = Some(evidence.clone());
+            true
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reported_cost_observation_snapshot(
+        &self,
+    ) -> (Option<ReportedCostProfile>, Option<ReportedCostEvidence>) {
+        let draft = self.lock_draft();
+        (
+            draft.reported_cost_profile,
+            draft.reported_cost_observation.clone(),
+        )
     }
 
     pub(crate) fn observe_usage_meter(
@@ -979,6 +1041,7 @@ impl RequestEvidenceHandle {
             Ok(timing) => timing,
             Err(error) => return Err(self.invalid_snapshot(&request_id, error)),
         };
+        let completed_at = timing.completed_at;
         let input = RequestRecordInput {
             request_id: draft.request_id,
             client_request_id: draft.client_request_id,
@@ -1046,8 +1109,30 @@ impl RequestEvidenceHandle {
             }
             None => None,
         };
+        let reported_cost_evidence =
+            match (draft.reported_cost_profile, draft.reported_cost_observation) {
+                (_, Some(evidence)) => Some(evidence),
+                (Some(profile), None) => {
+                    let path = (profile == ReportedCostProfile::OpenrouterUsageCostUsd)
+                        .then(|| OPENROUTER_REPORTED_COST_JSON_PATH.to_string());
+                    Some(
+                        ReportedCostEvidence::try_new(
+                            profile,
+                            ReportedCostState::Absent,
+                            None,
+                            None,
+                            path,
+                            None,
+                            None,
+                            completed_at,
+                        )
+                        .map_err(|error| self.invalid_reported_cost(&request_id, error))?,
+                    )
+                }
+                (None, None) => None,
+            };
         let diagnostic_events = diagnostics.into_events();
-        EvidenceEnvelopeV9::validate_frozen_parts(
+        EvidenceEnvelopeV10::validate_request_parts(
             &request_id,
             &record,
             usage_fact.as_ref(),
@@ -1066,6 +1151,8 @@ impl RequestEvidenceHandle {
             request_id,
             request_record: record,
             usage_fact,
+            rating_context: draft.rating_context,
+            reported_cost_evidence,
             diagnostic_events,
             artifact_captures,
         })
@@ -1133,6 +1220,14 @@ impl RequestEvidenceHandle {
         error: UsageDomainError,
     ) -> RequestEvidenceFinish {
         self.invalid_domain_snapshot(request_id, "usage_fact", &error.to_string())
+    }
+
+    fn invalid_reported_cost(
+        &self,
+        request_id: &RequestRecordId,
+        error: ReportedCostValidationError,
+    ) -> RequestEvidenceFinish {
+        self.invalid_domain_snapshot(request_id, "reported_cost_evidence", &error.to_string())
     }
 
     fn invalid_diagnostic(
@@ -1369,6 +1464,32 @@ mod tests {
         }
     }
 
+    fn freeze_test_dispatch_cost(
+        handle: &RequestEvidenceHandle,
+        profile: UsageProducerProfile,
+        target_id: i64,
+    ) {
+        assert!(handle.begin_reported_cost_observation(ReportedCostProfile::None));
+        let context = if profile.billability() == UsageBillability::Billable {
+            Some(
+                RatingContextSnapshot::try_new(
+                    1_700_000_000_001,
+                    target_id,
+                    target_id,
+                    target_id,
+                    None,
+                    None,
+                    None,
+                    crate::cost::rating::RatingContextState::MissingBinding,
+                )
+                .expect("dispatch RatingContext fixture"),
+            )
+        } else {
+            None
+        };
+        assert!(handle.freeze_rating_context(context));
+    }
+
     fn error_facts() -> ErrorFacts {
         ErrorFacts::try_new(
             ProxyErrorCode::ServerError,
@@ -1411,6 +1532,174 @@ mod tests {
         })
         .await
         .expect("writer snapshot condition should become true");
+    }
+
+    #[tokio::test]
+    async fn reported_cost_observation_is_profile_scoped_and_single_assignment() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-reported-cost-observation.sqlite")
+                .await;
+        let handle = RequestEvidenceHandle::try_new(
+            Arc::new(EvidenceWriter::new(database.runtime())),
+            start("8f1cc9e5-12f7-45eb-a020-71a0b742fef8"),
+        )
+        .expect("handle should construct");
+        assert!(
+            handle.begin_reported_cost_observation(ReportedCostProfile::OpenrouterUsageCostUsd)
+        );
+        assert!(!handle.begin_reported_cost_observation(ReportedCostProfile::None));
+
+        let observation = crate::service::reported_cost::observe_non_stream_body(
+            ReportedCostProfile::OpenrouterUsageCostUsd,
+            br#"{"usage":{"cost":0.5}}"#,
+            1_700_000_000_010,
+        );
+        assert!(handle.apply_reported_cost_observation(&observation));
+        assert!(!handle.apply_reported_cost_observation(&observation));
+        let (profile, observed) = handle.reported_cost_observation_snapshot();
+        assert_eq!(profile, Some(ReportedCostProfile::OpenrouterUsageCostUsd));
+        assert_eq!(observed.unwrap(), observation);
+
+        let none_handle = RequestEvidenceHandle::try_new(
+            Arc::new(EvidenceWriter::new(database.runtime())),
+            start("7f1cc9e5-12f7-45eb-a020-71a0b742fef7"),
+        )
+        .expect("second handle should construct");
+        assert!(none_handle.begin_reported_cost_observation(ReportedCostProfile::None));
+        assert!(!none_handle.apply_reported_cost_observation(&observation));
+        assert!(none_handle.reported_cost_observation_snapshot().1.is_none());
+    }
+
+    #[tokio::test]
+    async fn rating_context_is_frozen_once_and_not_billable_freezes_no_snapshot() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-rating-context.sqlite").await;
+        let handle = RequestEvidenceHandle::try_new(
+            Arc::new(EvidenceWriter::new(database.runtime())),
+            start("6f1cc9e5-12f7-45eb-a020-71a0b742fef6"),
+        )
+        .expect("handle should construct");
+        let first = RatingContextSnapshot::try_new(
+            1_700_000_000_010,
+            1,
+            2,
+            3,
+            None,
+            None,
+            None,
+            crate::cost::rating::RatingContextState::MissingBinding,
+        )
+        .unwrap();
+        let second = RatingContextSnapshot::try_new(
+            1_700_000_000_011,
+            1,
+            2,
+            3,
+            None,
+            None,
+            None,
+            crate::cost::rating::RatingContextState::MissingBinding,
+        )
+        .unwrap();
+        assert!(handle.freeze_rating_context(Some(first.clone())));
+        assert!(!handle.freeze_rating_context(Some(second)));
+        assert_eq!(handle.rating_context_snapshot(), (true, Some(first)));
+        let _ = handle.finish_success(ResponseVisibility::NotVisible);
+        assert!(!handle.freeze_rating_context(None));
+
+        let not_billable = RequestEvidenceHandle::try_new(
+            Arc::new(EvidenceWriter::new(database.runtime())),
+            start("5f1cc9e5-12f7-45eb-a020-71a0b742fef5"),
+        )
+        .expect("second handle should construct");
+        assert!(not_billable.freeze_rating_context(None));
+        assert!(!not_billable.freeze_rating_context(None));
+        assert_eq!(not_billable.rating_context_snapshot(), (true, None));
+    }
+
+    #[tokio::test]
+    async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap() {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-rating-domain-failed.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let request_id = "4a1cc9e5-12f7-45eb-a020-71a0b742fef4";
+        let handle = RequestEvidenceHandle::try_new(
+            Arc::clone(&writer),
+            metered_start(request_id, RequestOperation::Generation),
+        )
+        .expect("rating-failed handle should construct");
+        assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
+        assert!(handle.record_target(metered_target(1, UpstreamProtocol::Openai, ModelKind::Chat)));
+        assert!(handle.record_upstream_request(
+            Some("POST".to_string()),
+            normalize_url("https://upstream.example/v1/chat/completions"),
+        ));
+        assert_eq!(
+            handle.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),
+            Ok(true),
+        );
+        assert!(handle.begin_reported_cost_observation(ReportedCostProfile::None));
+        assert!(
+            handle.freeze_rating_context(Some(
+                RatingContextSnapshot::try_new(
+                    1_700_000_000_001,
+                    1,
+                    1,
+                    1,
+                    None,
+                    None,
+                    None,
+                    crate::cost::rating::RatingContextState::ResolutionFailed,
+                )
+                .expect("resolution-failed RatingContext should remain a valid frozen snapshot"),
+            ))
+        );
+        assert!(handle.record_timing(RequestEvidenceTimingFacts {
+            upstream_request_sent_after_ms: Some(1),
+            upstream_response_headers_after_ms: Some(2),
+            upstream_first_body_chunk_after_ms: Some(3),
+            first_response_body_after_ms: Some(3),
+            max_upstream_response_idle_ms: Some(1),
+            ..RequestEvidenceTimingFacts::default()
+        }));
+        assert!(handle.record_upstream_status(200));
+        assert!(handle.record_upstream_outcome(UpstreamOutcome::Succeeded));
+        assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
+        assert_eq!(
+            handle
+                .finish_success_async(ResponseVisibility::HeadersCommitted)
+                .await,
+            RequestEvidenceFinish::Submitted,
+        );
+        writer
+            .flush()
+            .await
+            .expect("queryable rating failure should flush");
+
+        let row = RequestRecordRepository::get_by_request_id(&database, request_id)
+            .await
+            .expect("rating-failed RequestRecord should persist");
+        let history = crate::database::cost_fact::CostFactRepository::load_history(
+            &database,
+            row.internal_record_id(),
+        )
+        .await
+        .expect("rating-failed CostFact should query");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].revision, 1);
+        assert_eq!(
+            history[0].fact.status(),
+            crate::cost::rating::RatingStatus::RatingFailed
+        );
+        assert_eq!(
+            history[0].fact.issues()[0].code,
+            crate::cost::rating::RatingIssueCode::ContextResolutionFailed
+        );
+        let runtime = writer.snapshot();
+        assert_eq!(runtime.inserted, 1);
+        assert_eq!(runtime.gap_total, 0);
+        assert!(runtime.recent_gaps.is_empty());
+        writer.close_and_drain().await;
     }
 
     #[tokio::test]
@@ -1521,6 +1810,7 @@ mod tests {
                 handle.begin_usage_observation(profile, image_count),
                 Ok(true),
             );
+            freeze_test_dispatch_cost(&handle, profile, index as i64 + 1);
             assert_eq!(
                 handle.begin_usage_observation(profile, image_count),
                 Ok(false),
@@ -1656,6 +1946,7 @@ mod tests {
             handle.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),
             Ok(true),
         );
+        freeze_test_dispatch_cost(&handle, UsageProducerProfile::OpenAiGeneration, 1);
         assert!(handle.record_timing(RequestEvidenceTimingFacts {
             upstream_request_sent_after_ms: Some(1),
             upstream_response_headers_after_ms: Some(2),

@@ -199,7 +199,7 @@ fn event_may_contain_usage(protocol: UpstreamProtocol, data: &str) -> bool {
     data.contains(wire_key)
 }
 
-fn is_openai_final_usage_snapshot(value: &Value) -> bool {
+pub(crate) fn is_openai_final_usage_snapshot(value: &Value) -> bool {
     value.get("usage").is_some_and(|usage| !usage.is_null())
         && value
             .get("choices")

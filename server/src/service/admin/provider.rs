@@ -15,7 +15,9 @@ use crate::database::request_patch::RequestPatchVariantRepository;
 use crate::database::upstream_source::{
     NewUpstreamSource, UpdateUpstreamSourceData, UpstreamSource,
 };
-use crate::schema::enum_def::{ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+use crate::schema::enum_def::{
+    ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
+};
 use crate::service::admin::model::load_cache_model_snapshots;
 use crate::service::cache::types::{CacheModel, CacheProvider};
 use crate::service::provider_http::{normalize_operation_path, normalize_source_base_url};
@@ -48,6 +50,7 @@ pub struct ProviderUpdateInput {
 #[derive(Debug, Clone)]
 pub struct UpstreamSourceCreateInput {
     pub profile_type: UpstreamProfileType,
+    pub reported_cost_profile: ReportedCostProfile,
     pub base_url: Option<String>,
     pub use_proxy: bool,
     pub chat_completions_enabled: Option<bool>,
@@ -62,6 +65,7 @@ pub struct UpstreamSourceCreateInput {
 
 #[derive(Debug, Clone)]
 pub struct UpstreamSourceUpdateInput {
+    pub reported_cost_profile: Option<ReportedCostProfile>,
     pub base_url: Option<Option<String>>,
     pub use_proxy: Option<bool>,
     pub chat_completions_enabled: Option<bool>,
@@ -259,11 +263,25 @@ fn normalize_source_operations(
     }
 }
 
+fn validate_reported_cost_profile(
+    profile_type: UpstreamProfileType,
+    reported_cost_profile: ReportedCostProfile,
+) -> Result<(), BaseError> {
+    if reported_cost_profile.is_valid_for(profile_type) {
+        Ok(())
+    } else {
+        Err(BaseError::ParamInvalid(Some(
+            "OPENROUTER_USAGE_COST_USD requires an OPENAI_COMPATIBLE upstream Source".to_string(),
+        )))
+    }
+}
+
 fn new_upstream_source(
     provider_id: i64,
     input: UpstreamSourceCreateInput,
     now: i64,
 ) -> Result<NewUpstreamSource, BaseError> {
+    validate_reported_cost_profile(input.profile_type, input.reported_cost_profile)?;
     let base_url = normalize_source_base_url(&input.profile_type, input.base_url.as_deref())
         .map_err(|error| {
             BaseError::ParamInvalid(Some(format!("upstream source base URL {error}")))
@@ -279,6 +297,7 @@ fn new_upstream_source(
         id: ID_GENERATOR.generate_id(),
         provider_id,
         profile_type: input.profile_type,
+        reported_cost_profile: input.reported_cost_profile,
         base_url,
         use_proxy: input.use_proxy,
         chat_completions_enabled: operations.chat_completions_enabled,
@@ -311,6 +330,9 @@ fn normalize_source_update(
 
     let merged = UpstreamSourceCreateInput {
         profile_type: before.profile_type,
+        reported_cost_profile: input
+            .reported_cost_profile
+            .unwrap_or(before.reported_cost_profile),
         base_url: None,
         use_proxy: input.use_proxy.unwrap_or(before.use_proxy),
         chat_completions_enabled: input
@@ -347,6 +369,7 @@ fn normalize_source_update(
         is_enabled: input.is_enabled.unwrap_or(before.is_enabled),
         is_default: input.is_default.unwrap_or(before.is_default),
     };
+    validate_reported_cost_profile(merged.profile_type, merged.reported_cost_profile)?;
     let operations = normalize_source_operations(&merged)?;
     let base_url = input
         .base_url
@@ -358,6 +381,7 @@ fn normalize_source_update(
         .transpose()?;
 
     Ok(UpdateUpstreamSourceData {
+        reported_cost_profile: input.reported_cost_profile,
         base_url,
         use_proxy: input.use_proxy,
         chat_completions_enabled: input
@@ -1082,6 +1106,10 @@ fn source_audit_event(action: &'static str, source: &UpstreamSource) -> AdminAud
             AdminAuditField::new("provider_id", source.provider_id),
             AdminAuditField::new("source_id", source.id),
             AdminAuditField::new("profile_type", format!("{:?}", source.profile_type)),
+            AdminAuditField::new(
+                "reported_cost_profile",
+                format!("{:?}", source.reported_cost_profile),
+            ),
             AdminAuditField::new("is_enabled", source.is_enabled),
             AdminAuditField::new("is_default", source.is_default),
         ],
@@ -1369,6 +1397,7 @@ mod tests {
                     9201,
                     9202,
                     UpstreamSourceUpdateInput {
+                        reported_cost_profile: None,
                         base_url: None,
                         use_proxy: None,
                         chat_completions_enabled: None,
@@ -1399,6 +1428,148 @@ mod tests {
                     .len(),
                 1
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn reported_cost_profile_flows_through_admin_and_exact_catalog_invalidation() {
+        let database =
+            TestDatabase::new_sqlite_default("admin-source-reported-cost-profile-cache.sqlite")
+                .await;
+        let runtime = database.runtime();
+        (async {
+            Provider::create_optional(
+                &runtime,
+                &NewProvider {
+                    id: 9251,
+                    provider_key: "reported-cost-admin".to_string(),
+                    name: "Reported Cost Admin".to_string(),
+                    is_enabled: true,
+                    created_at: 1,
+                    updated_at: 1,
+                    provider_api_key_mode: ProviderApiKeyMode::Queue,
+                },
+                None,
+            )
+            .await
+            .expect("provider should be seeded without a Source");
+
+            let catalog = Arc::new(CatalogService::new(runtime, true).await);
+            let (_runner, service) = provider_admin_service(Arc::clone(&catalog));
+            let primed = catalog
+                .get_provider_by_id(9251)
+                .await
+                .expect("provider cache should load")
+                .expect("provider should exist");
+            assert!(primed.upstream_sources.is_empty());
+
+            let created = service
+                .create_source(
+                    9251,
+                    UpstreamSourceCreateInput {
+                        profile_type: UpstreamProfileType::OpenaiCompatible,
+                        reported_cost_profile: ReportedCostProfile::OpenrouterUsageCostUsd,
+                        base_url: Some("https://openrouter.example/api/v1/".to_string()),
+                        use_proxy: false,
+                        chat_completions_enabled: Some(true),
+                        chat_completions_path_override: None,
+                        embeddings_enabled: Some(false),
+                        embeddings_path_override: None,
+                        rerank_enabled: Some(false),
+                        rerank_path_override: None,
+                        is_enabled: true,
+                        is_default: true,
+                    },
+                )
+                .await
+                .expect("admin create should accept the compatible producer profile");
+            assert_eq!(
+                created.reported_cost_profile,
+                ReportedCostProfile::OpenrouterUsageCostUsd
+            );
+
+            let refreshed = catalog
+                .get_provider_by_id(9251)
+                .await
+                .expect("invalidated provider cache should reload")
+                .expect("provider should exist");
+            assert_eq!(refreshed.upstream_sources.len(), 1);
+            assert_eq!(
+                refreshed.upstream_sources[0].reported_cost_profile,
+                ReportedCostProfile::OpenrouterUsageCostUsd
+            );
+            let encoded = bincode::encode_to_vec(&*refreshed, bincode::config::standard())
+                .expect("provider execution snapshot should encode");
+            let (decoded, consumed) = bincode::decode_from_slice::<
+                crate::service::cache::types::CacheProvider,
+                _,
+            >(&encoded, bincode::config::standard())
+            .expect("provider execution snapshot should decode");
+            assert_eq!(consumed, encoded.len());
+            assert_eq!(
+                decoded.upstream_sources[0].reported_cost_profile,
+                ReportedCostProfile::OpenrouterUsageCostUsd
+            );
+
+            let updated = service
+                .update_source(
+                    9251,
+                    created.id,
+                    UpstreamSourceUpdateInput {
+                        reported_cost_profile: Some(ReportedCostProfile::None),
+                        base_url: None,
+                        use_proxy: None,
+                        chat_completions_enabled: None,
+                        chat_completions_path_override: None,
+                        embeddings_enabled: None,
+                        embeddings_path_override: None,
+                        rerank_enabled: None,
+                        rerank_path_override: None,
+                        is_enabled: None,
+                        is_default: None,
+                    },
+                )
+                .await
+                .expect("admin update should disable reported-cost observation");
+            assert_eq!(updated.reported_cost_profile, ReportedCostProfile::None);
+            assert_eq!(
+                catalog
+                    .get_provider_by_id(9251)
+                    .await
+                    .expect("updated provider cache should reload")
+                    .expect("provider should exist")
+                    .upstream_sources[0]
+                    .reported_cost_profile,
+                ReportedCostProfile::None
+            );
+
+            let invalid = service
+                .create_source(
+                    9251,
+                    UpstreamSourceCreateInput {
+                        profile_type: UpstreamProfileType::Responses,
+                        reported_cost_profile: ReportedCostProfile::OpenrouterUsageCostUsd,
+                        base_url: Some("https://responses.example/v1".to_string()),
+                        use_proxy: false,
+                        chat_completions_enabled: None,
+                        chat_completions_path_override: None,
+                        embeddings_enabled: None,
+                        embeddings_path_override: None,
+                        rerank_enabled: None,
+                        rerank_path_override: None,
+                        is_enabled: true,
+                        is_default: false,
+                    },
+                )
+                .await
+                .expect_err("admin must reject a producer profile on a non-compatible Source");
+            assert!(matches!(
+                invalid,
+                BaseError::ParamInvalid(Some(ref message))
+                    if message
+                        == "OPENROUTER_USAGE_COST_USD requires an OPENAI_COMPATIBLE upstream Source"
+            ));
         })
         .await;
     }
@@ -1537,7 +1708,7 @@ mod tests {
                     crate::service::source_selector::source_binding(10, true),
                     crate::service::source_selector::source_binding(20, false),
                 ],
-                rate_card_id: None,
+                rate_card_binding: None,
                 is_enabled: true,
             },
         )]);

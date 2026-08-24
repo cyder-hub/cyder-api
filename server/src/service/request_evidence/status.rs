@@ -35,7 +35,6 @@ pub(crate) enum EvidenceGapReason {
 }
 
 impl EvidenceGapReason {
-    #[cfg(test)]
     pub(crate) const ALL: [Self; 13] = [
         Self::FreezeInvalid,
         Self::CanonicalEncodingFailed,
@@ -68,6 +67,28 @@ impl EvidenceGapReason {
             Self::WorkerPanicked => "worker_panicked",
             Self::AdmissionTaskUnavailable => "admission_task_unavailable",
         }
+    }
+
+    pub(crate) const fn is_writer_rejection(self) -> bool {
+        matches!(
+            self,
+            Self::EnvelopeExceedsBufferBudget
+                | Self::BufferBudgetExhausted
+                | Self::AdmissionWaitersFull
+                | Self::AdmissionTimeout
+                | Self::WriterNotAccepting
+                | Self::AdmissionTaskUnavailable
+        )
+    }
+
+    pub(crate) const fn is_database_gap(self) -> bool {
+        matches!(
+            self,
+            Self::RetryExhausted
+                | Self::PermanentPersistenceError
+                | Self::ConflictingTerminal
+                | Self::RecordWithoutReceipt
+        )
     }
 }
 
@@ -161,6 +182,21 @@ pub(crate) enum EvidenceWriterLifecycle {
     Draining,
     Closed,
     Failed,
+}
+
+impl EvidenceWriterLifecycle {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Draining => "DRAINING",
+            Self::Closed => "CLOSED",
+            Self::Failed => "FAILED",
+        }
+    }
+
+    pub(crate) const fn accepting(self) -> bool {
+        matches!(self, Self::Open)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,5 +299,14 @@ mod tests {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
         }));
         assert_eq!(RECENT_EVIDENCE_GAP_LIMIT, 128);
+        assert!(EvidenceGapReason::WriterNotAccepting.is_writer_rejection());
+        assert!(!EvidenceGapReason::WriterNotAccepting.is_database_gap());
+        assert!(EvidenceGapReason::RetryExhausted.is_database_gap());
+        assert!(!EvidenceGapReason::RetryExhausted.is_writer_rejection());
+        assert!(!EvidenceGapReason::FreezeInvalid.is_database_gap());
+        assert!(!EvidenceGapReason::FreezeInvalid.is_writer_rejection());
+        assert_eq!(EvidenceWriterLifecycle::Open.as_str(), "OPEN");
+        assert!(EvidenceWriterLifecycle::Open.accepting());
+        assert!(!EvidenceWriterLifecycle::Failed.accepting());
     }
 }

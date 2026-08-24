@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 
+use chrono::Utc;
 use serde_json::Value;
 
 use super::output_images::OutputImageStreamReducer;
 use super::session::{SessionContext, StreamTransformContext};
 use super::usage::{UsageMergeStrategy, WireUsageStreamReducer};
+use crate::cost::rating::{ReportedCostEvidence, ReportedCostProfile};
 use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
+use crate::service::reported_cost::ReportedCostStreamReducer;
 use crate::service::transform::adapter::{
     DecodedSourceStreamFrame, DownstreamAdapter, UpstreamAdapter, downstream_adapter_for,
     upstream_adapter_for,
@@ -28,6 +31,7 @@ pub struct StreamTransformer {
     pub(in crate::service::transform) downstream_protocol: DownstreamProtocol,
     pub(in crate::service::transform) session: SessionContext,
     usage_reducer: WireUsageStreamReducer,
+    reported_cost_reducer: Option<ReportedCostStreamReducer>,
     output_image_reducer: OutputImageStreamReducer,
     last_meaningful_output_observed: bool,
     terminal_failure: Option<crate::service::transform::TransformFailure>,
@@ -196,11 +200,36 @@ impl StreamTransformer {
             downstream_protocol,
             session: SessionContext::default(),
             usage_reducer: WireUsageStreamReducer::new(upstream_protocol),
+            reported_cost_reducer: None,
             output_image_reducer: OutputImageStreamReducer::new(upstream_protocol),
             last_meaningful_output_observed: false,
             terminal_failure: None,
             stream_summary: Default::default(),
         }
+    }
+
+    pub(crate) fn enable_reported_cost_observation(
+        &mut self,
+        profile: ReportedCostProfile,
+    ) -> bool {
+        if self.reported_cost_reducer.is_some()
+            || (profile == ReportedCostProfile::OpenrouterUsageCostUsd
+                && self.upstream_protocol != UpstreamProtocol::Openai)
+        {
+            return false;
+        }
+        self.reported_cost_reducer = Some(ReportedCostStreamReducer::new(profile));
+        true
+    }
+
+    pub(crate) fn take_reported_cost_observation(
+        &mut self,
+        observation_required: bool,
+        observed_at: i64,
+    ) -> Option<ReportedCostEvidence> {
+        self.reported_cost_reducer
+            .as_mut()
+            .and_then(|reducer| reducer.take_observation(observation_required, observed_at))
     }
 
     pub fn transform_event_with_observation(
@@ -604,6 +633,9 @@ impl StreamTransformer {
             return Err(failure.clone());
         }
 
+        if let Some(reducer) = self.reported_cost_reducer.as_mut() {
+            reducer.observe_event(&event, Utc::now().timestamp_millis().max(0));
+        }
         self.output_image_reducer.observe_event(&event);
         let usage_frame = self.usage_reducer.observe_event(&event);
         if usage_frame.usage_observed {

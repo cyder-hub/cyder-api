@@ -26,7 +26,7 @@ use crate::service::admin::provider::{
 use crate::service::app_state::{AppState, StateRouter, create_state_router}; // Added AppState
 use axum::{
     Extension,
-    extract::{Json, Path, State}, // Added State
+    extract::{Json, Path, State, rejection::JsonRejection}, // Added State
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
@@ -43,7 +43,7 @@ use crate::utils::{HttpResult, ID_GENERATOR, auth::ManagerAuthContext};
 
 use super::{BaseError, auth::authorize_secret_governance_command};
 use crate::schema::enum_def::{
-    ModelKind, ProviderApiKeyMode, UpstreamProfileType, UpstreamProtocol,
+    ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType, UpstreamProtocol,
 };
 use crate::service::cache::types::{CacheModel, CacheProvider, RuntimeResolvedRequestPatch};
 use crate::service::provider_credential::{
@@ -79,6 +79,7 @@ struct SourceCommonResponse {
     provider_id: i64,
     base_url: String,
     base_url_is_default: bool,
+    reported_cost_profile: ReportedCostProfile,
     use_proxy: bool,
     is_enabled: bool,
     is_default: bool,
@@ -148,6 +149,7 @@ impl From<UpstreamSource> for UpstreamSourceResponse {
             provider_id: source.provider_id,
             base_url: source.base_url.clone(),
             base_url_is_default: base_url_is_default(&source.profile_type, &source.base_url),
+            reported_cost_profile: source.reported_cost_profile,
             use_proxy: source.use_proxy,
             is_enabled: source.is_enabled,
             is_default: source.is_default,
@@ -255,6 +257,8 @@ async fn provider_model_details(
 #[serde(deny_unknown_fields)]
 struct SourceLifecyclePayload {
     #[serde(default)]
+    reported_cost_profile: ReportedCostProfile,
+    #[serde(default)]
     use_proxy: bool,
     #[serde(default = "default_enabled")]
     is_enabled: bool,
@@ -264,6 +268,12 @@ struct SourceLifecyclePayload {
 
 fn default_enabled() -> bool {
     true
+}
+
+fn provider_json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, BaseError> {
+    payload
+        .map(|Json(payload)| payload)
+        .map_err(|_| BaseError::ParamInvalid(Some("invalid JSON body".to_string())))
 }
 
 #[derive(Debug, Deserialize)]
@@ -328,6 +338,7 @@ impl UpstreamSourcePayload {
             }
             Self::OpenaiCompatible(payload) => UpstreamSourceCreateInput {
                 profile_type: UpstreamProfileType::OpenaiCompatible,
+                reported_cost_profile: payload.lifecycle.reported_cost_profile,
                 base_url: Some(payload.base_url),
                 use_proxy: payload.lifecycle.use_proxy,
                 chat_completions_enabled: payload.chat_completions_enabled,
@@ -357,6 +368,7 @@ fn openai_source_input(
 ) -> UpstreamSourceCreateInput {
     UpstreamSourceCreateInput {
         profile_type,
+        reported_cost_profile: payload.lifecycle.reported_cost_profile,
         base_url: payload.base_url,
         use_proxy: payload.lifecycle.use_proxy,
         chat_completions_enabled: payload.chat_completions_enabled,
@@ -376,6 +388,7 @@ fn native_source_input(
 ) -> UpstreamSourceCreateInput {
     UpstreamSourceCreateInput {
         profile_type,
+        reported_cost_profile: payload.lifecycle.reported_cost_profile,
         base_url: Some(payload.base_url),
         use_proxy: payload.lifecycle.use_proxy,
         chat_completions_enabled: None,
@@ -500,6 +513,7 @@ struct UpdateProviderPayload {
 #[serde(deny_unknown_fields)]
 struct UpdateSourcePayload {
     profile_type: Option<UpstreamProfileType>,
+    reported_cost_profile: Option<ReportedCostProfile>,
     #[serde(default, with = "serde_with::rust::double_option")]
     base_url: Option<Option<String>>,
     use_proxy: Option<bool>,
@@ -528,8 +542,9 @@ fn source_create_input(payload: UpstreamSourcePayload) -> UpstreamSourceCreateIn
 
 async fn insert(
     State(app_state): State<Arc<AppState>>,
-    Json(payload): Json<InserPayload>,
+    payload: Result<Json<InserPayload>, JsonRejection>,
 ) -> DbResult<HttpResult<ProviderAggregateResponse>> {
+    let payload = provider_json_payload(payload)?;
     let created_provider = app_state
         .admin
         .provider
@@ -586,8 +601,9 @@ async fn delete_provider(
 async fn create_source(
     State(app_state): State<Arc<AppState>>,
     Path(provider_id): Path<i64>,
-    Json(payload): Json<UpstreamSourcePayload>,
+    payload: Result<Json<UpstreamSourcePayload>, JsonRejection>,
 ) -> Result<HttpResult<UpstreamSourceResponse>, BaseError> {
+    let payload = provider_json_payload(payload)?;
     let source = app_state
         .admin
         .provider
@@ -599,8 +615,9 @@ async fn create_source(
 async fn update_source(
     State(app_state): State<Arc<AppState>>,
     Path((provider_id, source_id)): Path<(i64, i64)>,
-    Json(payload): Json<UpdateSourcePayload>,
+    payload: Result<Json<UpdateSourcePayload>, JsonRejection>,
 ) -> Result<HttpResult<UpstreamSourceResponse>, BaseError> {
+    let payload = provider_json_payload(payload)?;
     if payload.profile_type.is_some() {
         return Err(BaseError::ParamInvalid(Some(
             "upstream source profile_type is immutable after creation".to_string(),
@@ -613,6 +630,7 @@ async fn update_source(
             provider_id,
             source_id,
             UpstreamSourceUpdateInput {
+                reported_cost_profile: payload.reported_cost_profile,
                 base_url: payload.base_url,
                 use_proxy: payload.use_proxy,
                 chat_completions_enabled: payload.chat_completions_enabled,
@@ -879,6 +897,7 @@ async fn build_provider_check_request_pre_auth(
     let cache_source = crate::service::cache::types::CacheUpstreamSource {
         id: source.id,
         profile_type: source.profile_type,
+        reported_cost_profile: source.reported_cost_profile,
         base_url: source.base_url.clone(),
         use_proxy: source.use_proxy,
         chat_completions_enabled: source.chat_completions_enabled,
@@ -1393,8 +1412,9 @@ async fn check_provider(
 
 async fn bootstrap_provider(
     State(app_state): State<Arc<AppState>>,
-    Json(payload): Json<BootstrapProviderPayload>,
+    payload: Result<Json<BootstrapProviderPayload>, JsonRejection>,
 ) -> Result<HttpResult<BootstrapProviderResponse>, BaseError> {
+    let payload = provider_json_payload(payload)?;
     let initial_source = payload.initial_source.into_input();
     let effective_base_url = normalize_source_base_url(
         &initial_source.profile_type,
@@ -3822,7 +3842,8 @@ mod tests {
                     "/provider/bootstrap",
                     json!({
                         "initial_source": {
-                            "profile_type": "OPENAI",
+                            "profile_type": "OPENAI_COMPATIBLE",
+                            "reported_cost_profile": "OPENROUTER_USAGE_COST_USD",
                             "base_url": format!("http://{address}/v1"),
                             "use_proxy": false,
                             "is_enabled": true,
@@ -3840,6 +3861,10 @@ mod tests {
             assert_eq!(chat.status(), StatusCode::OK);
             let chat_body = response_json(chat).await;
             assert_eq!(chat_body["data"]["check_result"]["status"], "success");
+            assert_eq!(
+                chat_body["data"]["provider"]["upstream_sources"][0]["reported_cost_profile"],
+                "OPENROUTER_USAGE_COST_USD"
+            );
             assert!(!chat_body.to_string().contains(chat_secret));
             assert_eq!(chat_body["data"]["created_model"]["model_kind"], "CHAT");
 
@@ -4046,10 +4071,8 @@ mod tests {
                 ),
             )
             .await;
-            assert_eq!(
-                legacy_flat_response.status(),
-                StatusCode::UNPROCESSABLE_ENTITY
-            );
+            assert_eq!(legacy_flat_response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response_json(legacy_flat_response).await["code"], 1001);
             assert!(
                 Provider::list_all(&test_db_context,)
                     .await
@@ -4385,6 +4408,7 @@ mod tests {
             assert_eq!(source_response.status(), StatusCode::OK);
             let source_body = response_json(source_response).await;
             assert_eq!(source_body["data"]["profile_type"], "OPENAI");
+            assert_eq!(source_body["data"]["reported_cost_profile"], "NONE");
             assert_eq!(source_body["data"]["base_url"], "https://api.openai.com/v1");
             assert_eq!(source_body["data"]["base_url_is_default"], true);
             assert_eq!(source_body["data"]["chat_completions_enabled"], true);
@@ -4393,6 +4417,29 @@ mod tests {
             let source_id = source_body["data"]["id"]
                 .as_i64()
                 .expect("source id should be returned");
+
+            let invalid_reported_cost_profile = send(
+                &app_state,
+                json_request(
+                    Method::PUT,
+                    &format!("/provider/{provider_id}/sources/{source_id}"),
+                    json!({
+                        "reported_cost_profile": "OPENROUTER_USAGE_COST_USD"
+                    }),
+                ),
+            )
+            .await;
+            assert_eq!(
+                invalid_reported_cost_profile.status(),
+                StatusCode::BAD_REQUEST
+            );
+            let invalid_reported_cost_profile_body =
+                response_json(invalid_reported_cost_profile).await;
+            assert_eq!(invalid_reported_cost_profile_body["code"], 1001);
+            assert_eq!(
+                invalid_reported_cost_profile_body["msg"],
+                "OPENROUTER_USAGE_COST_USD requires an OPENAI_COMPATIBLE upstream Source"
+            );
 
             let immutable_profile_response = send(
                 &app_state,
@@ -4512,7 +4559,11 @@ mod tests {
             .await;
             assert_eq!(
                 missing_compatible_base_url.status(),
-                StatusCode::UNPROCESSABLE_ENTITY
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                response_json(missing_compatible_base_url).await["code"],
+                1001
             );
 
             let compatible_source = send(
@@ -4522,6 +4573,7 @@ mod tests {
                     &format!("/provider/{second_provider_id}/sources"),
                     json!({
                         "profile_type": "OPENAI_COMPATIBLE",
+                        "reported_cost_profile": "OPENROUTER_USAGE_COST_USD",
                         "base_url": "https://compat.example.test/api/",
                         "rerank_enabled": true,
                         "rerank_path_override": "rerank/v2/",
@@ -4538,8 +4590,67 @@ mod tests {
                 "https://compat.example.test/api"
             );
             assert_eq!(compatible_body["data"]["base_url_is_default"], false);
+            assert_eq!(
+                compatible_body["data"]["reported_cost_profile"],
+                "OPENROUTER_USAGE_COST_USD"
+            );
             assert_eq!(compatible_body["data"]["rerank_enabled"], true);
             assert_eq!(compatible_body["data"]["rerank_path_override"], "rerank/v2");
+            let compatible_source_id = compatible_body["data"]["id"]
+                .as_i64()
+                .expect("compatible source id should be returned");
+
+            let disable_reported_cost = send(
+                &app_state,
+                json_request(
+                    Method::PUT,
+                    &format!("/provider/{second_provider_id}/sources/{compatible_source_id}"),
+                    json!({"reported_cost_profile": "NONE"}),
+                ),
+            )
+            .await;
+            assert_eq!(disable_reported_cost.status(), StatusCode::OK);
+            assert_eq!(
+                response_json(disable_reported_cost).await["data"]["reported_cost_profile"],
+                "NONE"
+            );
+
+            let restore_reported_cost = send(
+                &app_state,
+                json_request(
+                    Method::PUT,
+                    &format!("/provider/{second_provider_id}/sources/{compatible_source_id}"),
+                    json!({
+                        "reported_cost_profile": "OPENROUTER_USAGE_COST_USD",
+                        "is_enabled": false,
+                        "is_default": false
+                    }),
+                ),
+            )
+            .await;
+            assert_eq!(restore_reported_cost.status(), StatusCode::OK);
+            assert_eq!(
+                response_json(restore_reported_cost).await["data"]["reported_cost_profile"],
+                "OPENROUTER_USAGE_COST_USD"
+            );
+
+            let provider_detail = send(
+                &app_state,
+                empty_request(Method::GET, &format!("/provider/{second_provider_id}")),
+            )
+            .await;
+            assert_eq!(provider_detail.status(), StatusCode::OK);
+            let provider_detail_body = response_json(provider_detail).await;
+            let detailed_source = provider_detail_body["data"]["upstream_sources"]
+                .as_array()
+                .expect("provider detail sources should be an array")
+                .iter()
+                .find(|source| source["id"] == compatible_source_id)
+                .expect("compatible Source should be present in provider detail");
+            assert_eq!(
+                detailed_source["reported_cost_profile"],
+                "OPENROUTER_USAGE_COST_USD"
+            );
 
             let native_operation_field = send(
                 &app_state,
@@ -4554,10 +4665,8 @@ mod tests {
                 ),
             )
             .await;
-            assert_eq!(
-                native_operation_field.status(),
-                StatusCode::UNPROCESSABLE_ENTITY
-            );
+            assert_eq!(native_operation_field.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response_json(native_operation_field).await["code"], 1001);
 
             let wrong_owner_response = send(
                 &app_state,
@@ -4600,6 +4709,18 @@ mod tests {
                 removed_source_discovery_response.status(),
                 StatusCode::NOT_FOUND
             );
+            for uri in [
+                format!("/provider/{provider_id}/sources/{source_id}/price"),
+                format!("/provider/{provider_id}/sources/{source_id}/promotion"),
+            ] {
+                assert_eq!(
+                    send(&app_state, empty_request(Method::GET, &uri))
+                        .await
+                        .status(),
+                    StatusCode::NOT_FOUND,
+                    "{uri}"
+                );
+            }
 
             let delete_response = send(
                 &app_state,
@@ -4628,10 +4749,8 @@ mod tests {
                 ),
             )
             .await;
-            assert_eq!(
-                bootstrap_without_source.status(),
-                StatusCode::UNPROCESSABLE_ENTITY
-            );
+            assert_eq!(bootstrap_without_source.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(response_json(bootstrap_without_source).await["code"], 1001);
         })
         .await;
     }
@@ -4673,7 +4792,7 @@ mod tests {
         ))
         .expect("manager Provider OpenAPI should parse");
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.5"));
+        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.6"));
         assert_eq!(
             document["x-cyder-default-cache-control"].as_str(),
             Some("no-store")
@@ -4764,6 +4883,23 @@ mod tests {
                 Some("#/components/headers/NoStore")
             );
         }
+        for (path, method) in [
+            ("/ai/manager/api/provider", "post"),
+            ("/ai/manager/api/provider/bootstrap", "post"),
+            ("/ai/manager/api/provider/{id}/sources", "post"),
+            ("/ai/manager/api/provider/{id}/sources/{source_id}", "put"),
+        ] {
+            let operation = &document["paths"][path][method];
+            let codes = operation["x-cyder-error-codes"]
+                .as_sequence()
+                .expect("R7.4 Source operation error codes should be explicit");
+            assert!(codes.contains(&serde_yaml::Value::from(1001)));
+            assert!(codes.contains(&serde_yaml::Value::from(1431)));
+            for status in ["200", "400", "401", "404", "500", "503"] {
+                assert!(operation["responses"][status].is_mapping());
+            }
+            assert!(operation["responses"]["422"].is_null());
+        }
 
         let model_operations = [
             ("/ai/manager/api/model", "post"),
@@ -4818,6 +4954,40 @@ mod tests {
         assert_eq!(profile_values.len(), 7);
         assert!(profile_values.contains(&serde_yaml::Value::from("OPENAI_COMPATIBLE")));
         assert!(!profile_values.contains(&serde_yaml::Value::from("VERTEX_OPENAI")));
+        let reported_cost_profile_values = document["components"]["schemas"]["ReportedCostProfile"]
+            ["enum"]
+            .as_sequence()
+            .expect("reported-cost Profile enum should exist");
+        assert_eq!(reported_cost_profile_values.len(), 2);
+        assert!(reported_cost_profile_values.contains(&serde_yaml::Value::from("NONE")));
+        assert!(
+            reported_cost_profile_values
+                .contains(&serde_yaml::Value::from("OPENROUTER_USAGE_COST_USD"))
+        );
+        assert_eq!(
+            document["components"]["schemas"]["OpenAiCompatibleSourceInput"]["allOf"][1]
+                ["properties"]
+                ["reported_cost_profile"]["default"]
+                .as_str(),
+            Some("NONE")
+        );
+        for schema in [
+            "OpenAiSourceInput",
+            "GeminiOpenAiSourceInput",
+            "NativeSourceInput",
+        ] {
+            assert_eq!(
+                document["components"]["schemas"][schema]["allOf"][1]["properties"]
+                    ["reported_cost_profile"]["const"]
+                    .as_str(),
+                Some("NONE")
+            );
+        }
+        assert!(
+            document["components"]["schemas"]["UpstreamSourceUpdate"]["properties"]
+                ["reported_cost_profile"]
+                .is_mapping()
+        );
 
         let provider_check = &document["components"]["schemas"]["ProviderCheck"];
         assert_eq!(
@@ -4895,6 +5065,7 @@ mod tests {
                 .as_mapping()
                 .expect("compatible Source properties should exist");
         for field in [
+            "reported_cost_profile",
             "chat_completions_enabled",
             "chat_completions_path_override",
             "embeddings_enabled",
@@ -4903,6 +5074,21 @@ mod tests {
             "rerank_path_override",
         ] {
             assert!(compatible_properties.contains_key(serde_yaml::Value::from(field)));
+        }
+        for schema in ["OpenAiSource", "GeminiOpenAiSource", "NativeSource"] {
+            assert_eq!(
+                document["components"]["schemas"][schema]["allOf"][1]["properties"]
+                    ["reported_cost_profile"]["const"]
+                    .as_str(),
+                Some("NONE")
+            );
+        }
+        for path in [
+            "/ai/manager/api/cost",
+            "/ai/manager/api/cost-catalog",
+            "/ai/manager/api/provider/{id}/sources/{source_id}/price",
+        ] {
+            assert!(document["paths"][path].is_null());
         }
         assert!(document["components"]["schemas"]["ProviderAggregate"]["properties"]
             ["upstream_sources"]

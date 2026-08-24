@@ -225,6 +225,30 @@ pub struct PricingLine {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PricingResult {
+    pub rate_card_id: i64,
+    pub version_id: i64,
+    pub version_number: i64,
+    pub currency: CurrencyCode,
+    pub pricing_at: i64,
+    pub coverage: PricingCoverageMode,
+    pub complete: bool,
+    pub tier_basis_total_input_tokens: Option<i64>,
+    pub selected_band: Option<SelectedPriceBand>,
+    pub matched_tou: Option<TouMatch>,
+    pub tou_multiplier_ppm: i64,
+    pub promotion_multiplier_ppm: i64,
+    pub lines: Vec<PricingLine>,
+    /// Sum of successfully formed pricing lines while the subtotal itself stays
+    /// representable. This remains available when gaps or failures prevent a total.
+    pub known_subtotal_amount_picos: Option<i64>,
+    pub total_amount_picos: Option<i64>,
+    pub issues: Vec<PricingIssue>,
+}
+
+/// Backward-compatible R7.3 Preview projection. The rating-only known subtotal
+/// remains an internal kernel output and is not added to the Manager DTO.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PricingPreviewResult {
     pub rate_card_id: i64,
     pub version_id: i64,
@@ -243,7 +267,36 @@ pub struct PricingPreviewResult {
     pub issues: Vec<PricingIssue>,
 }
 
+impl From<PricingResult> for PricingPreviewResult {
+    fn from(result: PricingResult) -> Self {
+        Self {
+            rate_card_id: result.rate_card_id,
+            version_id: result.version_id,
+            version_number: result.version_number,
+            currency: result.currency,
+            pricing_at: result.pricing_at,
+            coverage: result.coverage,
+            complete: result.complete,
+            tier_basis_total_input_tokens: result.tier_basis_total_input_tokens,
+            selected_band: result.selected_band,
+            matched_tou: result.matched_tou,
+            tou_multiplier_ppm: result.tou_multiplier_ppm,
+            promotion_multiplier_ppm: result.promotion_multiplier_ppm,
+            lines: result.lines,
+            total_amount_picos: result.total_amount_picos,
+            issues: result.issues,
+        }
+    }
+}
+
 pub fn price(snapshot: &PublishedVersionSnapshot, input: &PricingInput) -> PricingPreviewResult {
+    price_for_rating(snapshot, input).into()
+}
+
+pub fn price_for_rating(
+    snapshot: &PublishedVersionSnapshot,
+    input: &PricingInput,
+) -> PricingResult {
     let config = snapshot.config().config();
     let base = config
         .base
@@ -251,7 +304,7 @@ pub fn price(snapshot: &PublishedVersionSnapshot, input: &PricingInput) -> Prici
         .expect("validated published Rate Card always has a base band");
     let coverage = coverage_mode(base);
     let (matched_tou, tou_multiplier_ppm) = match_tou(config, input.pricing_at);
-    let mut result = PricingPreviewResult {
+    let mut result = PricingResult {
         rate_card_id: snapshot.rate_card_id(),
         version_id: snapshot.version_id(),
         version_number: snapshot.version_number().get(),
@@ -265,6 +318,7 @@ pub fn price(snapshot: &PublishedVersionSnapshot, input: &PricingInput) -> Prici
         tou_multiplier_ppm,
         promotion_multiplier_ppm: input.promotion_multiplier_ppm,
         lines: Vec::new(),
+        known_subtotal_amount_picos: None,
         total_amount_picos: None,
         issues: Vec::new(),
     };
@@ -291,29 +345,29 @@ pub fn price(snapshot: &PublishedVersionSnapshot, input: &PricingInput) -> Prici
         ));
     }
 
-    if result.issues.is_empty() {
-        let mut total = 0_i128;
-        for line in &result.lines {
-            let amount = i128::from(
-                line.amount_picos
-                    .expect("a complete pricing line always has an amount"),
-            );
-            let Some(next) = total.checked_add(amount) else {
-                result
-                    .issues
-                    .push(PricingIssue::overflow(None, OverflowStage::TotalAmount));
-                return result;
-            };
-            total = next;
-        }
-        match i64::try_from(total) {
-            Ok(total) => {
-                result.total_amount_picos = Some(total);
-                result.complete = true;
-            }
-            Err(_) => result
+    let mut subtotal = 0_i64;
+    let mut has_successful_line = false;
+    for line in &result.lines {
+        let Some(amount) = line.amount_picos else {
+            continue;
+        };
+        has_successful_line = true;
+        let Some(next) = subtotal.checked_add(amount) else {
+            result
                 .issues
-                .push(PricingIssue::overflow(None, OverflowStage::TotalAmount)),
+                .push(PricingIssue::overflow(None, OverflowStage::TotalAmount));
+            break;
+        };
+        subtotal = next;
+        result.known_subtotal_amount_picos = Some(subtotal);
+    }
+    if has_successful_line && result.known_subtotal_amount_picos.is_none() {
+        result.known_subtotal_amount_picos = Some(0);
+    }
+    if result.issues.is_empty() {
+        if let Some(total) = result.known_subtotal_amount_picos {
+            result.total_amount_picos = Some(total);
+            result.complete = true;
         }
     }
     result
@@ -389,35 +443,12 @@ fn collect_missing_prices(
         .map(|item| (item.meter, item))
         .collect::<BTreeMap<_, _>>();
     let applicable = applicable_meters(snapshot.model_kind());
-    let pure_image_sample = applicable
-        .iter()
-        .filter(|meter| {
-            matches!(
-                meter,
-                UsageMeter::ImageInputCount | UsageMeter::ImageOutputCount
-            )
-        })
-        .any(|meter| {
-            input
-                .usage
-                .get(*meter)
-                .quantity()
-                .is_some_and(|quantity| quantity > 0)
-        })
-        && applicable
-            .iter()
-            .filter(|meter| UsageMeter::TOKEN_METERS.contains(meter))
-            .all(|meter| input.usage.get(*meter).quantity() == Some(0));
     for meter in applicable {
         if *meter == UsageMeter::RequestCount || priced.contains_key(meter) {
             continue;
         }
         let usage = input.usage.get(*meter);
-        let pure_image_token_declaration_required =
-            pure_image_sample && UsageMeter::TOKEN_METERS.contains(meter);
-        if pure_image_token_declaration_required
-            || usage.quantity().is_some_and(|quantity| quantity > 0)
-        {
+        if usage.quantity().is_some_and(|quantity| quantity > 0) {
             issues.push(PricingIssue::gap(PricingIssueKind::MissingPrice, *meter));
         }
     }
@@ -669,6 +700,31 @@ mod tests {
     }
 
     #[test]
+    fn preview_adapter_keeps_r73_shape_while_rating_receives_known_subtotal() {
+        let snapshot = complete_token_snapshot(3, 1);
+        let mut usage = PricingUsage::all_known_zero();
+        usage.set_known(UsageMeter::TokenUncachedInput, 2).unwrap();
+        let input = input(
+            usage,
+            MONDAY_0100,
+            RequestOutcome::UpstreamSuccess,
+            MULTIPLIER_SCALE,
+        );
+        let detailed = price_for_rating(&snapshot, &input);
+        let preview = price(&snapshot, &input);
+
+        assert_eq!(detailed.known_subtotal_amount_picos, Some(6));
+        assert_eq!(preview.total_amount_picos, Some(6));
+        assert!(
+            serde_json::to_value(preview)
+                .unwrap()
+                .get("known_subtotal_amount_picos")
+                .is_none(),
+            "the R7.3 Manager Preview DTO must not gain a rating-only field"
+        );
+    }
+
+    #[test]
     fn request_triggers_distinguish_success_from_dispatched_only() {
         for trigger in [
             ChargeTrigger::UpstreamSuccess,
@@ -849,8 +905,8 @@ mod tests {
     }
 
     #[test]
-    fn pure_image_sample_requires_explicit_zero_token_declarations() {
-        let incomplete = snapshot(
+    fn pure_image_sample_does_not_require_prices_for_known_zero_token_meters() {
+        let image_only = snapshot(
             ModelKind::Chat,
             band(0, vec![item(UsageMeter::ImageInputCount, 5, 1, None)]),
             Vec::new(),
@@ -859,7 +915,7 @@ mod tests {
         let mut usage = PricingUsage::all_known_zero();
         usage.set_known(UsageMeter::ImageInputCount, 1).unwrap();
         let result = price(
-            &incomplete,
+            &image_only,
             &input(
                 usage.clone(),
                 MONDAY_0100,
@@ -867,39 +923,16 @@ mod tests {
                 MULTIPLIER_SCALE,
             ),
         );
+        assert!(result.complete);
+        assert_eq!(result.total_amount_picos, Some(5));
         for meter in UsageMeter::TOKEN_METERS {
-            assert!(has_issue(
+            assert!(!has_issue(
                 &result,
                 PricingIssueKind::MissingPrice,
                 Some(meter),
                 None,
             ));
         }
-
-        let complete = snapshot(
-            ModelKind::Chat,
-            band(
-                0,
-                UsageMeter::TOKEN_METERS
-                    .into_iter()
-                    .map(|meter| item(meter, 0, 1, None))
-                    .chain([item(UsageMeter::ImageInputCount, 5, 1, None)])
-                    .collect(),
-            ),
-            Vec::new(),
-            Vec::new(),
-        );
-        let result = price(
-            &complete,
-            &input(
-                usage,
-                MONDAY_0100,
-                RequestOutcome::UpstreamSuccess,
-                MULTIPLIER_SCALE,
-            ),
-        );
-        assert!(result.complete);
-        assert_eq!(result.total_amount_picos, Some(5));
     }
 
     #[test]
@@ -1233,6 +1266,21 @@ mod tests {
             Some(OverflowStage::TotalAmount),
         ));
         assert_eq!(total.total_amount_picos, None);
+        let detailed = price_for_rating(
+            &total_snapshot,
+            &input(
+                {
+                    let mut usage = PricingUsage::all_known_zero();
+                    usage.set_known(UsageMeter::TokenUncachedInput, 1).unwrap();
+                    usage.set_known(UsageMeter::TokenOutput, 1).unwrap();
+                    usage
+                },
+                MONDAY_0100,
+                RequestOutcome::UpstreamSuccess,
+                MULTIPLIER_SCALE,
+            ),
+        );
+        assert_eq!(detailed.known_subtotal_amount_picos, Some(i64::MAX));
     }
 
     #[test]

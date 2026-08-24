@@ -77,9 +77,10 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     let resolve = finalizer
         .find("resolve_for_finalization(shutdown).await")
         .expect("Artifact handles resolve in the finalizer");
-    let sequence = finalizer
+    let sequence = finalizer[resolve..]
         .find("let sequence = writer.allocate_submission_sequence()")
-        .expect("sequence allocation follows Artifact resolution");
+        .map(|position| resolve + position)
+        .expect("successful sequence allocation follows Artifact resolution");
     let admission = finalizer
         .find(".admit_submission(EvidenceSubmission::new(sequence, envelope))")
         .expect("finalized Envelope reaches the reliable writer");
@@ -348,9 +349,9 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
-    assert!(production.contains("EvidenceEnvelopeV9"));
-    assert!(!production.contains("EvidenceEnvelopeV2"));
-    assert!(!production.contains("EvidenceEnvelopeV1"));
+    assert!(production.contains("EvidenceEnvelopeV10"));
+    assert!(!production.contains("struct EvidenceEnvelopeV2 {"));
+    assert!(!production.contains("struct EvidenceEnvelopeV1 {"));
     assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V3: usize = 128"));
     assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V3: usize = 44"));
     assert!(controller.contains("/request-records/{request_id}/diagnostics"));

@@ -221,6 +221,10 @@ impl TestDatabase {
         Arc::clone(&self.inner.runtime)
     }
 
+    pub(crate) fn database_url(&self) -> &str {
+        &self.inner.db_url
+    }
+
     pub(crate) fn startup_connection(&self) -> StartupDatabaseConnection {
         StartupDatabaseConnection::establish(
             &self.inner.db_url,
@@ -253,6 +257,87 @@ impl TestDatabase {
                             "SQLite test fixture statement failed: {error}"
                         )))
                     })
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn insert_request_record_fixture(&self, record_id: i64) {
+        assert!(record_id > 0 && record_id <= 0xffff_ffff_ffff);
+        let statement = format!(
+            "INSERT INTO request_record (
+                record_id, request_id, api_key_id, api_key_name, api_key_prefix,
+                api_key_last4, operation, downstream_protocol, stream_mode,
+                downstream_method, upstream_outcome, status, terminal_stage,
+                visibility, error_code, error_http_status, error_summary,
+                error_summary_truncated, error_summary_original_bytes,
+                received_at, completed_at, total_duration_ms,
+                actual_response_mode
+             ) VALUES (
+                {record_id}, '00000000-0000-0000-0000-{record_id:012x}',
+                1, 'test-key', 'cyde', 'last', 'GENERATION', 'OPENAI',
+                'UNKNOWN', 'POST', 'NOT_DISPATCHED', 'ERROR', 'parse',
+                'not_visible', 'invalid_request_error', 400, 'invalid',
+                FALSE, 7, 100, 110, 10, 'NOT_FORMED'
+             )"
+        );
+        self.inner
+            .runtime
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    match connection {
+                        RuntimeConnection::Postgres(connection) => {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query(statement),
+                                &mut **connection,
+                            )
+                            .await
+                            .map(|_| ())
+                            .map_err(crate::controller::BaseError::from)
+                        }
+                        RuntimeConnection::Sqlite(connection) => {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query(statement),
+                                &mut **connection,
+                            )
+                            .await
+                            .map(|_| ())
+                            .map_err(crate::controller::BaseError::from)
+                        }
+                    }
+                })
+            })
+            .await
+            .expect("RequestRecord repository fixture should insert");
+    }
+
+    pub(crate) async fn execute_batch(
+        &self,
+        statement: impl Into<String>,
+    ) -> crate::database::DbResult<()> {
+        let statement = statement.into();
+        self.inner
+            .runtime
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    match connection {
+                        RuntimeConnection::Postgres(connection) => {
+                            diesel_async::SimpleAsyncConnection::batch_execute(
+                                &mut **connection,
+                                &statement,
+                            )
+                            .await
+                            .map_err(crate::controller::BaseError::from)
+                        }
+                        RuntimeConnection::Sqlite(connection) => {
+                            diesel_async::SimpleAsyncConnection::batch_execute(
+                                &mut **connection,
+                                &statement,
+                            )
+                            .await
+                            .map_err(crate::controller::BaseError::from)
+                        }
+                    }
                 })
             })
             .await

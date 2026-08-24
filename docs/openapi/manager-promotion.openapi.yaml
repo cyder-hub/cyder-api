@@ -1,0 +1,418 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager Promotion Living Contract
+  version: 1.0.0-pre.1
+  description: Promotion timeline lifecycle and effective-selection preview for the single-manager control plane.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-default-cache-control: no-store
+x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
+x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
+paths:
+  /ai/manager/api/promotion/list:
+    get:
+      operationId: listPromotions
+      description: Returns a stable page ordered by updated_at descending and id descending. Phase is evaluated using server UTC time; active_at tests the half-open effective interval at the supplied UTC millisecond timestamp.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1510]
+      parameters:
+        - name: scope
+          in: query
+          schema: { $ref: "#/components/schemas/PromotionScope" }
+        - name: target_id
+          in: query
+          description: Requires scope and filters that exact Provider or Model target.
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: phase
+          in: query
+          schema: { $ref: "#/components/schemas/PromotionPhase" }
+        - name: active_at
+          in: query
+          schema: { $ref: "#/components/schemas/UtcMillis" }
+        - name: page
+          in: query
+          schema: { type: integer, format: int64, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200": { $ref: "#/components/responses/PromotionListSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/promotion:
+    post:
+      operationId: createPromotion
+      description: Creates one non-overlapping Provider- or Model-scoped Promotion. When starts_at is omitted, transaction UTC time is used.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1510, 1511, 1513]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreatePromotionRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PromotionDetailSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/promotion/{id}:
+    parameters:
+      - $ref: "#/components/parameters/PromotionId"
+    get:
+      operationId: getPromotion
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1510, 1511]
+      responses:
+        "200": { $ref: "#/components/responses/PromotionDetailSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+    put:
+      operationId: updateFuturePromotion
+      description: Updates only a future Promotion using optimistic revision matching. Its target scope and target id are immutable.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1510, 1511, 1512, 1513]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePromotionRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PromotionDetailSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/promotion/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/PromotionId"
+    post:
+      operationId: cancelFuturePromotion
+      description: Cancels only a future Promotion using optimistic revision matching.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1510, 1511, 1512, 1513]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PromotionRevisionRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PromotionDetailSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/promotion/{id}/terminate:
+    parameters:
+      - $ref: "#/components/parameters/PromotionId"
+    post:
+      operationId: terminateCurrentPromotion
+      description: Ends only a current Promotion at server UTC time using optimistic revision matching.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1510, 1511, 1512, 1513]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PromotionRevisionRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/PromotionDetailSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/promotion/effective:
+    get:
+      operationId: previewEffectivePromotion
+      description: Resolves both candidates at pricing_at. A Model candidate deterministically overrides a Provider candidate.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1510, 1511]
+      parameters:
+        - name: provider_id
+          in: query
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: model_id
+          in: query
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: pricing_at
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/UtcMillis" }
+      responses:
+        "200": { $ref: "#/components/responses/EffectivePromotionSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+components:
+  securitySchemes:
+    managerAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque-manager-access-token
+  headers:
+    NoStore:
+      description: Manager API responses must not be cached.
+      schema:
+        type: string
+        const: no-store
+  parameters:
+    PromotionId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64, minimum: 1 }
+  responses:
+    PromotionListSuccess:
+      description: Promotion page
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PromotionList" }
+    PromotionDetailSuccess:
+      description: Promotion detail
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PromotionDetail" }
+    EffectivePromotionSuccess:
+      description: Effective Promotion selection
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/EffectivePromotion" }
+    ManagerError:
+      description: Stable manager error envelope. Domain codes are declared per operation.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  schemas:
+    SuccessEnvelope:
+      type: object
+      required: [code]
+      properties:
+        code: { type: integer, const: 0 }
+    ErrorEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, msg]
+      properties:
+        code: { type: integer }
+        msg: { type: string }
+    UtcMillis:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Representable UTC Unix timestamp in milliseconds.
+    NullableUtcMillis:
+      type: [integer, "null"]
+      format: int64
+      minimum: 0
+    PromotionMultiplier:
+      type: string
+      pattern: "^(0(\\.[0-9]{1,6})?|1(\\.0{1,6})?)$"
+      description: Exact decimal string between 0 and 1 inclusive. Responses are canonicalized.
+      examples: ["0", "0.75", "1"]
+    PromotionScope:
+      type: string
+      enum: [PROVIDER, MODEL]
+    PromotionPhase:
+      type: string
+      enum: [FUTURE, CURRENT, HISTORICAL, CANCELLED]
+    PromotionTarget:
+      oneOf:
+        - $ref: "#/components/schemas/ProviderPromotionTarget"
+        - $ref: "#/components/schemas/ModelPromotionTarget"
+      discriminator:
+        propertyName: scope
+        mapping:
+          PROVIDER: "#/components/schemas/ProviderPromotionTarget"
+          MODEL: "#/components/schemas/ModelPromotionTarget"
+    ProviderPromotionTarget:
+      type: object
+      additionalProperties: false
+      required: [scope, provider_id]
+      properties:
+        scope: { type: string, const: PROVIDER }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+    ModelPromotionTarget:
+      type: object
+      additionalProperties: false
+      required: [scope, model_id]
+      properties:
+        scope: { type: string, const: MODEL }
+        model_id: { type: integer, format: int64, minimum: 1 }
+    PromotionTargetSummary:
+      oneOf:
+        - $ref: "#/components/schemas/ProviderPromotionTargetSummary"
+        - $ref: "#/components/schemas/ModelPromotionTargetSummary"
+      discriminator:
+        propertyName: scope
+        mapping:
+          PROVIDER: "#/components/schemas/ProviderPromotionTargetSummary"
+          MODEL: "#/components/schemas/ModelPromotionTargetSummary"
+    ProviderPromotionTargetSummary:
+      type: object
+      additionalProperties: false
+      required: [scope, provider_id, target_exists, provider_key, provider_name]
+      properties:
+        scope: { type: string, const: PROVIDER }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        target_exists: { type: boolean }
+        provider_key: { type: [string, "null"] }
+        provider_name: { type: [string, "null"] }
+    ModelPromotionTargetSummary:
+      type: object
+      additionalProperties: false
+      required: [scope, model_id, target_exists, model_name, provider_id, provider_key, provider_name]
+      properties:
+        scope: { type: string, const: MODEL }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        target_exists: { type: boolean }
+        model_name: { type: [string, "null"] }
+        provider_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        provider_key: { type: [string, "null"] }
+        provider_name: { type: [string, "null"] }
+    PromotionCapabilities:
+      type: object
+      additionalProperties: false
+      required: [can_update, can_cancel, can_terminate]
+      properties:
+        can_update: { type: boolean }
+        can_cancel: { type: boolean }
+        can_terminate: { type: boolean }
+    PromotionDetail:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, target, multiplier, starts_at, ends_at, revision, cancelled_at, terminated_at, created_at, updated_at, phase_evaluated_at, phase, capabilities, target_summary]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, "null"], maxLength: 1000 }
+        target: { $ref: "#/components/schemas/PromotionTarget" }
+        multiplier: { $ref: "#/components/schemas/PromotionMultiplier" }
+        starts_at: { $ref: "#/components/schemas/UtcMillis" }
+        ends_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        revision: { type: integer, format: int64, minimum: 0 }
+        cancelled_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        terminated_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        created_at: { $ref: "#/components/schemas/UtcMillis" }
+        updated_at: { $ref: "#/components/schemas/UtcMillis" }
+        phase_evaluated_at: { $ref: "#/components/schemas/UtcMillis" }
+        phase: { $ref: "#/components/schemas/PromotionPhase" }
+        capabilities: { $ref: "#/components/schemas/PromotionCapabilities" }
+        target_summary: { $ref: "#/components/schemas/PromotionTargetSummary" }
+    PromotionSnapshot:
+      type: object
+      additionalProperties: false
+      required: [id, revision, target, multiplier, starts_at, ends_at, cancelled_at, terminated_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        target: { $ref: "#/components/schemas/PromotionTarget" }
+        multiplier: { $ref: "#/components/schemas/PromotionMultiplier" }
+        starts_at: { $ref: "#/components/schemas/UtcMillis" }
+        ends_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        cancelled_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        terminated_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+    CreatePromotionRequest:
+      type: object
+      additionalProperties: false
+      required: [name, target, multiplier]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, "null"], maxLength: 1000 }
+        target: { $ref: "#/components/schemas/PromotionTarget" }
+        multiplier: { $ref: "#/components/schemas/PromotionMultiplier" }
+        starts_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+        ends_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+    UpdatePromotionRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, name, multiplier, starts_at]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: [string, "null"], maxLength: 1000 }
+        multiplier: { $ref: "#/components/schemas/PromotionMultiplier" }
+        starts_at: { $ref: "#/components/schemas/UtcMillis" }
+        ends_at: { $ref: "#/components/schemas/NullableUtcMillis" }
+    PromotionRevisionRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+    PromotionList:
+      type: object
+      additionalProperties: false
+      required: [page, page_size, total, items]
+      properties:
+        page: { type: integer, format: int64, minimum: 1 }
+        page_size: { type: integer, format: int64, minimum: 1, maximum: 100 }
+        total: { type: integer, format: int64, minimum: 0 }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/PromotionDetail" }
+    PromotionWinnerScope:
+      type: [string, "null"]
+      enum: [PROVIDER, MODEL, null]
+    PromotionOverrideReason:
+      type: string
+      enum: [NO_EFFECTIVE_PROMOTION, PROVIDER_ONLY, MODEL_ONLY, MODEL_OVERRIDES_PROVIDER]
+    EffectivePromotion:
+      type: object
+      additionalProperties: false
+      required: [provider_id, model_id, pricing_at, provider_candidate, model_candidate, winner_scope, winner, override_reason]
+      properties:
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        model_id: { type: integer, format: int64, minimum: 1 }
+        pricing_at: { $ref: "#/components/schemas/UtcMillis" }
+        provider_candidate:
+          oneOf:
+            - $ref: "#/components/schemas/PromotionSnapshot"
+            - type: "null"
+        model_candidate:
+          oneOf:
+            - $ref: "#/components/schemas/PromotionSnapshot"
+            - type: "null"
+        winner_scope: { $ref: "#/components/schemas/PromotionWinnerScope" }
+        winner:
+          oneOf:
+            - $ref: "#/components/schemas/PromotionSnapshot"
+            - type: "null"
+        override_reason: { $ref: "#/components/schemas/PromotionOverrideReason" }

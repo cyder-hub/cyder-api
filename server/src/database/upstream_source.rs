@@ -9,7 +9,7 @@ use crate::database::{
     },
 };
 use crate::db_object;
-use crate::schema::enum_def::UpstreamProfileType;
+use crate::schema::enum_def::{ReportedCostProfile, UpstreamProfileType};
 
 db_object! {
     #[derive(Queryable, Selectable, Identifiable, AsChangeset)]
@@ -18,6 +18,7 @@ db_object! {
         pub id: i64,
         pub provider_id: i64,
         pub profile_type: UpstreamProfileType,
+        pub reported_cost_profile: ReportedCostProfile,
         pub base_url: String,
         pub use_proxy: bool,
         pub chat_completions_enabled: Option<bool>,
@@ -39,6 +40,7 @@ db_object! {
         pub id: i64,
         pub provider_id: i64,
         pub profile_type: UpstreamProfileType,
+        pub reported_cost_profile: ReportedCostProfile,
         pub base_url: String,
         pub use_proxy: bool,
         pub chat_completions_enabled: Option<bool>,
@@ -56,6 +58,7 @@ db_object! {
     #[derive(AsChangeset, Clone)]
     #[diesel(table_name = upstream_source)]
     pub struct UpdateUpstreamSourceData {
+        pub reported_cost_profile: Option<ReportedCostProfile>,
         pub base_url: Option<String>,
         pub use_proxy: Option<bool>,
         pub chat_completions_enabled: Option<bool>,
@@ -198,6 +201,7 @@ impl UpstreamSource {
                 "a default upstream source must be enabled".to_string(),
             )));
         }
+        validate_reported_cost_profile(new_source.profile_type, new_source.reported_cost_profile)?;
         let new_source = new_source.clone();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
@@ -255,6 +259,8 @@ impl UpstreamSource {
                                     upstream_source::dsl::id.eq(new_source.id),
                                     upstream_source::dsl::provider_id.eq(new_source.provider_id),
                                     upstream_source::dsl::profile_type.eq(new_source.profile_type),
+                                    upstream_source::dsl::reported_cost_profile
+                                        .eq(new_source.reported_cost_profile),
                                     upstream_source::dsl::base_url.eq(new_source.base_url),
                                     upstream_source::dsl::use_proxy.eq(new_source.use_proxy),
                                     upstream_source::dsl::chat_completions_enabled
@@ -367,6 +373,13 @@ impl UpstreamSource {
                                 ))),
                             })?;
                             let is_enabled = update.is_enabled.unwrap_or(current.is_enabled);
+                            let reported_cost_profile = update
+                                .reported_cost_profile
+                                .unwrap_or(current.reported_cost_profile);
+                            validate_reported_cost_profile(
+                                current.profile_type,
+                                reported_cost_profile,
+                            )?;
                             if update.is_default == Some(true) && !is_enabled {
                                 return Err(BaseError::ParamInvalid(Some(
                                     "a default upstream source must be enabled".to_string(),
@@ -410,6 +423,8 @@ impl UpstreamSource {
                                 ),
                             )
                             .set((
+                                upstream_source::dsl::reported_cost_profile
+                                    .eq(reported_cost_profile),
                                 upstream_source::dsl::base_url
                                     .eq(update.base_url.unwrap_or(current.base_url)),
                                 upstream_source::dsl::use_proxy
@@ -583,10 +598,24 @@ fn map_source_write_error(action: &'static str, error: diesel::result::Error) ->
     }
 }
 
+fn validate_reported_cost_profile(
+    profile_type: UpstreamProfileType,
+    reported_cost_profile: ReportedCostProfile,
+) -> DbResult<()> {
+    if reported_cost_profile.is_valid_for(profile_type) {
+        Ok(())
+    } else {
+        Err(BaseError::ParamInvalid(Some(
+            "OPENROUTER_USAGE_COST_USD requires an OPENAI_COMPATIBLE upstream Source".to_string(),
+        )))
+    }
+}
+
 #[cfg(test)]
 impl UpdateUpstreamSourceData {
     pub(crate) fn test_defaults() -> Self {
         Self {
+            reported_cost_profile: None,
             base_url: None,
             use_proxy: None,
             chat_completions_enabled: None,
@@ -624,6 +653,7 @@ impl NewUpstreamSource {
             id: 0,
             provider_id: 0,
             profile_type: profile_type.clone(),
+            reported_cost_profile: ReportedCostProfile::None,
             base_url: "https://example.test/v1".to_string(),
             use_proxy: false,
             chat_completions_enabled,
@@ -655,6 +685,8 @@ impl UpstreamSource {
                     async_db_execute!(connection as conn, {
                         let query = diesel::update(upstream_source::table.find(source_id)).set((
                             upstream_source::dsl::profile_type.eq(profile_type),
+                            upstream_source::dsl::reported_cost_profile
+                                .eq(ReportedCostProfile::None),
                             upstream_source::dsl::base_url.eq(base_url),
                             upstream_source::dsl::updated_at.eq(updated_at),
                         ));
@@ -701,6 +733,7 @@ impl UpstreamSource {
             id: seed.id,
             provider_id: seed.provider_id,
             profile_type: seed.profile_type,
+            reported_cost_profile: seed.reported_cost_profile,
             base_url: seed.base_url,
             use_proxy: seed.use_proxy,
             chat_completions_enabled: seed.chat_completions_enabled,
@@ -727,7 +760,8 @@ mod tests {
         RequestPatchRuleInput, RequestPatchVariantInput, RequestPatchVariantRepository,
     };
     use crate::schema::enum_def::{
-        ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
+        ProviderApiKeyMode, ReportedCostProfile, RequestPatchOperation, RequestPatchPlacement,
+        UpstreamProfileType,
     };
     use serde_json::json;
 
@@ -783,6 +817,7 @@ mod tests {
             )
             .await
             .expect("default OpenAI source should create");
+            assert_eq!(openai.reported_cost_profile, ReportedCostProfile::None);
             let responses = UpstreamSource::create(
                 &database,
                 &source(12, 1, UpstreamProfileType::Responses, true, false),
@@ -987,6 +1022,126 @@ mod tests {
                     .upstream_sources
                     .len(),
                 2
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn reported_cost_profile_is_typed_validated_and_retained_across_source_lifecycle() {
+        let database =
+            TestDatabase::new_sqlite_default("upstream-source-reported-cost-profile.sqlite").await;
+        (async {
+            Provider::create_optional(&database, &provider(21), None)
+                .await
+                .expect("compatible provider should create");
+            Provider::create_optional(&database, &provider(22), None)
+                .await
+                .expect("native provider should create");
+
+            let mut compatible = source(211, 21, UpstreamProfileType::OpenaiCompatible, true, true);
+            compatible.reported_cost_profile = ReportedCostProfile::OpenrouterUsageCostUsd;
+            let created = UpstreamSource::create(&database, &compatible)
+                .await
+                .expect("OpenAI-compatible Source should accept OpenRouter reported cost");
+            assert_eq!(
+                created.reported_cost_profile,
+                ReportedCostProfile::OpenrouterUsageCostUsd
+            );
+            assert_eq!(
+                Provider::get_by_id(&database, 21)
+                    .await
+                    .expect("provider detail should load")
+                    .upstream_sources[0]
+                    .reported_cost_profile,
+                ReportedCostProfile::OpenrouterUsageCostUsd
+            );
+
+            let disabled = UpstreamSource::update(
+                &database,
+                created.id,
+                21,
+                &UpdateUpstreamSourceData {
+                    is_enabled: Some(false),
+                    updated_at: 2,
+                    ..UpdateUpstreamSourceData::test_defaults()
+                },
+            )
+            .await
+            .expect("reported-cost Source should disable");
+            assert_eq!(
+                disabled.reported_cost_profile,
+                ReportedCostProfile::OpenrouterUsageCostUsd
+            );
+
+            let reenabled = UpstreamSource::update(
+                &database,
+                created.id,
+                21,
+                &UpdateUpstreamSourceData {
+                    is_enabled: Some(true),
+                    is_default: Some(true),
+                    updated_at: 3,
+                    ..UpdateUpstreamSourceData::test_defaults()
+                },
+            )
+            .await
+            .expect("reported-cost Source should re-enable");
+            assert_eq!(
+                reenabled.reported_cost_profile,
+                ReportedCostProfile::OpenrouterUsageCostUsd
+            );
+
+            let deleted = UpstreamSource::delete(&database, created.id, 21)
+                .await
+                .expect("reported-cost Source should soft-delete");
+            assert_eq!(
+                deleted.reported_cost_profile,
+                ReportedCostProfile::OpenrouterUsageCostUsd
+            );
+
+            let mut native = source(221, 22, UpstreamProfileType::Openai, true, true);
+            native.reported_cost_profile = ReportedCostProfile::OpenrouterUsageCostUsd;
+            let create_error = UpstreamSource::create(&database, &native)
+                .await
+                .expect_err("native OpenAI Source must reject OpenRouter reported cost");
+            assert!(matches!(
+                create_error,
+                crate::controller::BaseError::ParamInvalid(Some(ref message))
+                    if message
+                        == "OPENROUTER_USAGE_COST_USD requires an OPENAI_COMPATIBLE upstream Source"
+            ));
+
+            let native = UpstreamSource::create(
+                &database,
+                &source(222, 22, UpstreamProfileType::Openai, true, true),
+            )
+            .await
+            .expect("native OpenAI Source with NONE should create");
+            let update_error = UpstreamSource::update(
+                &database,
+                native.id,
+                22,
+                &UpdateUpstreamSourceData {
+                    reported_cost_profile: Some(ReportedCostProfile::OpenrouterUsageCostUsd),
+                    updated_at: 4,
+                    ..UpdateUpstreamSourceData::test_defaults()
+                },
+            )
+            .await
+            .expect_err("native OpenAI Source update must reject OpenRouter reported cost");
+            assert!(matches!(
+                update_error,
+                crate::controller::BaseError::ParamInvalid(Some(ref message))
+                    if message
+                        == "OPENROUTER_USAGE_COST_USD requires an OPENAI_COMPATIBLE upstream Source"
+            ));
+            assert_eq!(
+                UpstreamSource::get_active_by_id_for_provider(&database, native.id, 22)
+                    .await
+                    .expect("failed update must leave Source readable")
+                    .reported_cost_profile,
+                ReportedCostProfile::None
             );
         })
         .await;

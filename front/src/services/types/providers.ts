@@ -9,6 +9,7 @@ export type UpstreamProfileType =
   | "VERTEX"
   | "ANTHROPIC"
   | "RESPONSES";
+export type ReportedCostProfile = "NONE" | "OPENROUTER_USAGE_COST_USD";
 
 // ========== Provider Types ==========
 export interface ProviderBase {
@@ -39,6 +40,7 @@ interface UpstreamSourceCommon {
 export type UpstreamSource =
   | (UpstreamSourceCommon & {
       profile_type: "OPENAI" | "GEMINI_OPENAI";
+      reported_cost_profile: "NONE";
       chat_completions_enabled: boolean;
       chat_completions_path_override: string | null;
       embeddings_enabled: boolean;
@@ -48,6 +50,7 @@ export type UpstreamSource =
     })
   | (UpstreamSourceCommon & {
       profile_type: "OPENAI_COMPATIBLE";
+      reported_cost_profile: ReportedCostProfile;
       chat_completions_enabled: boolean;
       chat_completions_path_override: string | null;
       embeddings_enabled: boolean;
@@ -57,6 +60,7 @@ export type UpstreamSource =
     })
   | (UpstreamSourceCommon & {
       profile_type: "GEMINI" | "VERTEX" | "ANTHROPIC" | "RESPONSES";
+      reported_cost_profile: "NONE";
       chat_completions_enabled?: never;
       chat_completions_path_override?: never;
       embeddings_enabled?: never;
@@ -74,6 +78,7 @@ interface SourceLifecyclePayload {
 export type UpstreamSourcePayload =
   | (SourceLifecyclePayload & {
       profile_type: "OPENAI" | "GEMINI_OPENAI";
+      reported_cost_profile?: "NONE";
       base_url?: string | null;
       chat_completions_enabled?: boolean;
       chat_completions_path_override?: string;
@@ -82,6 +87,7 @@ export type UpstreamSourcePayload =
     })
   | (SourceLifecyclePayload & {
       profile_type: "OPENAI_COMPATIBLE";
+      reported_cost_profile?: ReportedCostProfile;
       base_url: string;
       chat_completions_enabled?: boolean;
       chat_completions_path_override?: string;
@@ -92,10 +98,12 @@ export type UpstreamSourcePayload =
     })
   | (SourceLifecyclePayload & {
       profile_type: "GEMINI" | "VERTEX" | "ANTHROPIC" | "RESPONSES";
+      reported_cost_profile?: "NONE";
       base_url: string;
     });
 
 export interface UpstreamSourceUpdatePayload {
+  reported_cost_profile?: ReportedCostProfile;
   base_url?: string | null;
   use_proxy?: boolean;
   chat_completions_enabled?: boolean;

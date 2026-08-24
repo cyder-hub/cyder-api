@@ -65,6 +65,7 @@ mod tests {
             upstream_sources: vec![CacheUpstreamSource {
                 id: 2,
                 profile_type: UpstreamProfileType::GeminiOpenai,
+                reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
                 base_url: "https://example.com".to_string(),
                 use_proxy: false,
                 chat_completions_enabled: Some(true),

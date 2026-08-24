@@ -58,6 +58,9 @@ pub enum AdminCatalogInvalidation {
     RequestPatchModel {
         model_id: i64,
     },
+    PromotionTimeline {
+        target: crate::cost::promotion::PromotionTarget,
+    },
     RateCardTimeline {
         rate_card_id: i64,
     },
@@ -77,6 +80,7 @@ impl AdminCatalogInvalidation {
             Self::ApiKeyId { .. } => "api_key_id",
             Self::ApiKeyHash { .. } => "api_key_hash",
             Self::RequestPatchModel { .. } => "request_patch_model",
+            Self::PromotionTimeline { .. } => "promotion_timeline",
             Self::RateCardTimeline { .. } => "rate_card_timeline",
             Self::PublishedRateCardVersion { .. } => "published_rate_card_version",
         }
@@ -162,6 +166,10 @@ impl AdminMutationRunner {
 
     pub(crate) fn database(&self) -> Arc<DatabaseRuntime> {
         self.catalog.database()
+    }
+
+    pub(crate) fn catalog(&self) -> Arc<CatalogService> {
+        Arc::clone(&self.catalog)
     }
 
     pub(crate) async fn execute(&self, effects: &[AdminMutationEffect]) -> AdminMutationReport {
@@ -291,6 +299,9 @@ impl AdminMutationRunner {
             }
             AdminCatalogInvalidation::RequestPatchModel { model_id } => {
                 self.catalog.invalidate_request_patch_model(*model_id).await
+            }
+            AdminCatalogInvalidation::PromotionTimeline { target } => {
+                self.catalog.invalidate_promotion_timeline(*target).await
             }
             AdminCatalogInvalidation::RateCardTimeline { rate_card_id } => {
                 self.catalog

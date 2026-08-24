@@ -45,12 +45,15 @@ use crate::{
         ClientIdentityConfig, DatabaseIoConfig, EvidenceWriterConfig, OutboundHttpConfig,
         ProxyRequestConfig, ProxyTimeoutConfig,
     },
+    cost::rating::{RatingStatus, RatingTrigger, ReportedCostState},
     database::{
         TestDatabase,
         api_key::{ApiKey, CreateApiKeyPayload},
+        cost_fact::CostFactRepository,
         model::{Model, UpdateModelData},
         model_source_binding::{ModelSourceBindingInput, ModelSourceConfig, replace_for_model},
         provider::{Provider, ProviderApiKeyRepository, UpdateProviderApiKeyMetadata},
+        reported_cost_evidence::ReportedCostEvidenceRepository,
         request_patch::{
             RequestPatchRuleInput, RequestPatchVariantInput, RequestPatchVariantRepository,
         },
@@ -61,8 +64,9 @@ use crate::{
     ingress::client_identity::ClientIdentityResolver,
     schema::enum_def::{
         Action, ActualResponseMode, DownstreamProtocol, ModelKind, ProviderApiKeyMode,
-        RequestOperation, RequestPatchOperation, RequestPatchPlacement, RequestRecordStatus,
-        RequestStreamMode, UpstreamOutcome, UpstreamProfileType, UpstreamProtocol,
+        ReportedCostProfile, RequestOperation, RequestPatchOperation, RequestPatchPlacement,
+        RequestRecordStatus, RequestStreamMode, UpstreamOutcome, UpstreamProfileType,
+        UpstreamProtocol,
     },
     service::{
         admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
@@ -1485,6 +1489,7 @@ impl RouterFixture {
                 name: provider_name.clone(),
                 source: crate::service::admin::provider::UpstreamSourceCreateInput {
                     profile_type: fixture.profile_type.clone(),
+                    reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
                     base_url: Some(endpoint),
                     use_proxy: false,
                     chat_completions_enabled: None,
@@ -2220,6 +2225,79 @@ async fn assert_single_persisted_terminal_fact(
     );
     assert_eq!(contexts[0].final_error_stage, Some(expected_stage));
     assert_eq!(contexts[0].response_visibility, expected_visibility);
+}
+
+async fn assert_initial_cost_evidence(
+    app_state: &AppState,
+    record: &RequestRecordRow,
+    expected_status: RatingStatus,
+    expected_reported_profile: ReportedCostProfile,
+    expected_reported_state: ReportedCostState,
+    case_name: &str,
+) {
+    let history =
+        CostFactRepository::load_history(&app_state.database, record.internal_record_id())
+            .await
+            .expect("initial CostFact history should load");
+    assert_eq!(
+        history.len(),
+        1,
+        "{case_name}: exactly one CostFact revision"
+    );
+    assert_eq!(history[0].revision, 1, "{case_name}: initial revision");
+    assert_eq!(
+        history[0].fact.trigger(),
+        RatingTrigger::Initial,
+        "{case_name}: initial trigger"
+    );
+    assert_eq!(
+        history[0].fact.status(),
+        expected_status,
+        "{case_name}: local rating status"
+    );
+    let reported =
+        ReportedCostEvidenceRepository::load(&app_state.database, record.internal_record_id())
+            .await
+            .expect("reported cost evidence should load")
+            .expect("a dispatched request must persist one reported-cost observation");
+    assert_eq!(
+        reported.evidence.profile(),
+        expected_reported_profile,
+        "{case_name}: reported producer profile"
+    );
+    assert_eq!(
+        reported.evidence.state(),
+        expected_reported_state,
+        "{case_name}: reported producer state"
+    );
+}
+
+async fn assert_pre_dispatch_has_no_cost_evidence(
+    app_state: &AppState,
+    record: &RequestRecordRow,
+    case_name: &str,
+) {
+    let usage = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        &app_state.database,
+        record.internal_record_id(),
+    )
+    .await
+    .expect("pre-dispatch UsageFact lookup should succeed");
+    assert!(usage.is_none(), "{case_name}: no pre-dispatch UsageFact");
+    assert!(
+        CostFactRepository::load_history(&app_state.database, record.internal_record_id())
+            .await
+            .expect("pre-dispatch CostFact history should load")
+            .is_empty(),
+        "{case_name}: no pre-dispatch CostFact"
+    );
+    assert!(
+        ReportedCostEvidenceRepository::load(&app_state.database, record.internal_record_id())
+            .await
+            .expect("pre-dispatch reported cost lookup should succeed")
+            .is_none(),
+        "{case_name}: no pre-dispatch reported cost evidence"
+    );
 }
 
 async fn wait_for_evidence_writer_gauges(
@@ -7924,6 +8002,15 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                     UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
                     "{case_name}: dispatch count remains exact",
                 );
+                assert_initial_cost_evidence(
+                    &router.app_state,
+                    &log,
+                    RatingStatus::NotBillable,
+                    ReportedCostProfile::None,
+                    ReportedCostState::Absent,
+                    &case_name,
+                )
+                .await;
                 router.wait_for_api_key_lease_release().await;
                 router.assert_no_api_key_usage_charge(&case_name).await;
                 assert_eq!(router.request_records().await.len(), 1, "{case_name}");
@@ -10514,6 +10601,15 @@ async fn assert_stream_failure_retains_usage_fact(
         UsageValue::known(1, UsageEvidenceSource::DerivedExact).unwrap(),
         "{case_name}: the exact dispatch count must survive failure",
     );
+    assert_initial_cost_evidence(
+        &router.app_state,
+        log,
+        RatingStatus::Unrated,
+        ReportedCostProfile::None,
+        ReportedCostState::Absent,
+        case_name,
+    )
+    .await;
 }
 
 async fn assert_anthropic_usage_fact(
@@ -14588,6 +14684,7 @@ fn typed_source_failure_is_protocol_stable_and_never_calls_upstream() {
             assert_eq!(record.model_id, Some(router.model_id), "{name}");
             assert!(record.source_id.is_none(), "{name}");
             assert_eq!(record.terminal_stage, ExecutionStage::Capability, "{name}");
+            assert_pre_dispatch_has_no_cost_evidence(&router.app_state, &record, name).await;
 
             let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
                 &router.app_state.database,
@@ -15756,6 +15853,15 @@ fn direct_execution_regression_non_stream_request_response_usage_and_log_golden(
             assert_request_record_common(&router, &fixture, &record);
             assert_request_record_timing_order(&record);
             assert_eq!(record.upstream_http_status, Some(200));
+            assert_initial_cost_evidence(
+                &router.app_state,
+                &record,
+                RatingStatus::Unrated,
+                ReportedCostProfile::None,
+                ReportedCostState::Absent,
+                name,
+            )
+            .await;
             upstream.shutdown().await;
         });
     }
@@ -18042,6 +18148,8 @@ fn upstream_stream_body_limit_rejects_the_crossing_record_as_one_unit() {
             record.error_code.as_deref(),
             Some("upstream_response_error")
         );
+        assert_stream_failure_retains_usage_fact(&router, &record, "upstream stream body limit")
+            .await;
         assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
@@ -18387,6 +18495,12 @@ fn request_record_stream_interruption_finishes_error_once() {
             record.error_code.as_deref(),
             Some("upstream_response_error")
         );
+        assert_stream_failure_retains_usage_fact(
+            &router,
+            &record,
+            "indeterminate stream interruption",
+        )
+        .await;
         assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
@@ -18449,6 +18563,15 @@ fn request_record_body_drop_finishes_cancelled_once() {
         .expect("cancelled stream UsageFact should load")
         .expect("a dispatched cancelled stream must retain a UsageFact");
         assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::NonFinal);
+        assert_initial_cost_evidence(
+            &router.app_state,
+            &record,
+            RatingStatus::Unrated,
+            ReportedCostProfile::None,
+            ReportedCostState::Absent,
+            "body drop",
+        )
+        .await;
         assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
@@ -18542,6 +18665,15 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         .expect("explicitly cancelled stream UsageFact should load")
         .expect("a dispatched explicitly cancelled stream must retain a UsageFact");
         assert_eq!(usage_fact.finality(), crate::usage::UsageFinality::NonFinal);
+        assert_initial_cost_evidence(
+            &router.app_state,
+            &record,
+            RatingStatus::Unrated,
+            ReportedCostProfile::None,
+            ReportedCostState::Absent,
+            "explicit cancellation",
+        )
+        .await;
         assert_stream_response_facts_with_registered_response_artifacts(
             &router.app_state,
             &request_id,
@@ -19870,6 +20002,8 @@ fn ollama_openai_compatible_recipe_streams_v1_chat_once() {
 fn assert_openai_compatible_terminal_choice_usage(
     case_name: &'static str,
     terminal_data: Value,
+    reported_cost_profile: ReportedCostProfile,
+    expected_reported_state: ReportedCostState,
     expected_uncached_input: i64,
     expected_output: i64,
     expected_reasoning: i64,
@@ -19906,6 +20040,15 @@ fn assert_openai_compatible_terminal_choice_usage(
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        if reported_cost_profile != ReportedCostProfile::None {
+            router
+                .update_source_operation(UpdateUpstreamSourceData {
+                    reported_cost_profile: Some(reported_cost_profile),
+                    updated_at: chrono::Utc::now().timestamp_millis(),
+                    ..UpdateUpstreamSourceData::test_defaults()
+                })
+                .await;
+        }
 
         let response = router
             .send(&fixture, true, &fixture.stream.downstream_request)
@@ -19950,13 +20093,22 @@ fn assert_openai_compatible_terminal_choice_usage(
             usage_fact.details().get(UsageDetail::ReasoningOutputTokens),
             UsageValue::known(expected_reasoning, UsageEvidenceSource::ProviderReported).unwrap(),
         );
+        assert_initial_cost_evidence(
+            &router.app_state,
+            &log,
+            RatingStatus::Unrated,
+            reported_cost_profile,
+            expected_reported_state,
+            case_name,
+        )
+        .await;
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
 }
 
 #[test]
-fn deepseek_openai_compatible_stream_persists_usage_from_terminal_choice_frame() {
+fn unprofiled_openai_compatible_stream_ignores_usage_cost_and_persists_token_usage() {
     assert_openai_compatible_terminal_choice_usage(
         "deepseek-openai-compatible-terminal-choice-usage",
         json!({
@@ -19975,12 +20127,16 @@ fn deepseek_openai_compatible_stream_persists_usage_from_terminal_choice_frame()
             "prompt_tokens": 91,
             "completion_tokens": 98,
             "total_tokens": 189,
+            "cost": 999.99,
+            "cost_details": {"upstream_inference_cost": 999.99},
             "prompt_tokens_details": {"cached_tokens": 0},
             "completion_tokens_details": {"reasoning_tokens": 88},
             "prompt_cache_hit_tokens": 0,
             "prompt_cache_miss_tokens": 91
         }
         }),
+        ReportedCostProfile::None,
+        ReportedCostState::Absent,
         91,
         98,
         88,
@@ -20028,6 +20184,39 @@ fn openrouter_openai_compatible_stream_persists_usage_from_terminal_choice_frame
                 }
             }
         }),
+        ReportedCostProfile::OpenrouterUsageCostUsd,
+        ReportedCostState::Reported,
+        18,
+        13,
+        0,
+    );
+}
+
+#[test]
+fn openrouter_invalid_reported_cost_does_not_change_response_or_local_cost() {
+    assert_openai_compatible_terminal_choice_usage(
+        "openrouter-openai-compatible-invalid-reported-cost",
+        json!({
+            "id": "gen-invalid-cost",
+            "object": "chat.completion.chunk",
+            "created": 1787536475,
+            "model": "openai/gpt-5.6-luna",
+            "choices": [{
+                "index": 0,
+                "delta": {"content": "", "role": "assistant"},
+                "finish_reason": "stop"
+            }],
+            "usage": {
+                "prompt_tokens": 18,
+                "completion_tokens": 13,
+                "total_tokens": 31,
+                "cost": "invalid-provider-cost",
+                "prompt_tokens_details": {"cached_tokens": 0},
+                "completion_tokens_details": {"reasoning_tokens": 0}
+            }
+        }),
+        ReportedCostProfile::OpenrouterUsageCostUsd,
+        ReportedCostState::Invalid,
         18,
         13,
         0,
@@ -21037,6 +21226,15 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
                 Some(router.provider_key_id),
                 "{name}"
             );
+            assert_initial_cost_evidence(
+                &router.app_state,
+                &record,
+                RatingStatus::Unrated,
+                ReportedCostProfile::None,
+                ReportedCostState::Absent,
+                name,
+            )
+            .await;
             let sent = record
                 .upstream_request_sent_after_ms
                 .expect("stream send timing");

@@ -7,8 +7,8 @@ use crate::database::model_source_binding::ModelSourceBinding;
 use crate::database::request_patch::RequestPatchVariantAggregate;
 use crate::database::{api_key::ApiKey, api_key_acl_rule::ApiKeyAclRule};
 use crate::schema::enum_def::{
-    Action, ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope,
-    UpstreamProfileType,
+    Action, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RequestPatchOperation,
+    RequestPatchPlacement, RuleScope, UpstreamProfileType,
 };
 use serde::{Deserialize, Serialize, de};
 use serde_with::serde_as;
@@ -50,6 +50,12 @@ pub struct CacheModelSourceBinding {
     pub is_default: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CacheModelRateCardBinding {
+    pub rate_card_id: i64,
+    pub revision: i64,
+}
+
 /// Cached model with only fields needed by selection and execution.
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheModel {
@@ -60,7 +66,7 @@ pub struct CacheModel {
     pub model_kind: ModelKind,
     pub source_selection_mode: String,
     pub source_bindings: Vec<CacheModelSourceBinding>,
-    pub rate_card_id: Option<i64>,
+    pub rate_card_binding: Option<CacheModelRateCardBinding>,
     pub is_enabled: bool,
 }
 
@@ -79,6 +85,85 @@ pub struct CacheRateCardTimeline {
     pub model_kind: ModelKind,
     pub currency_code: String,
     pub versions: Vec<CachePublishedVersionRef>,
+}
+
+/// Arbitrary-time Promotion timeline. Phase and effective winner are deliberately
+/// derived by callers for each pricing timestamp and are never cached.
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CachePromotionTimelineEntry {
+    pub promotion_id: i64,
+    pub revision: i64,
+    pub multiplier_ppm: i64,
+    pub starts_at: i64,
+    pub ends_at: Option<i64>,
+}
+
+impl CachePromotionTimelineEntry {
+    pub fn try_into_snapshot(
+        self,
+        target: crate::cost::promotion::PromotionTarget,
+    ) -> Result<crate::cost::promotion::PromotionSnapshot, String> {
+        let multiplier = crate::cost::promotion::PromotionMultiplier::from_ppm(self.multiplier_ppm)
+            .map_err(|error| error.to_string())?;
+        crate::cost::promotion::PromotionSnapshot::try_new(
+            self.promotion_id,
+            self.revision,
+            target,
+            multiplier,
+            self.starts_at,
+            self.ends_at,
+            None,
+            None,
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CachePromotionTimeline {
+    pub scope: String,
+    pub target_id: i64,
+    pub entries: Vec<CachePromotionTimelineEntry>,
+}
+
+impl CachePromotionTimeline {
+    pub fn target(&self) -> Result<crate::cost::promotion::PromotionTarget, String> {
+        match self.scope.as_str() {
+            "PROVIDER" => crate::cost::promotion::PromotionTarget::provider(self.target_id)
+                .map_err(|error| error.to_string()),
+            "MODEL" => crate::cost::promotion::PromotionTarget::model(self.target_id)
+                .map_err(|error| error.to_string()),
+            _ => Err("cached Promotion timeline has an unknown scope".to_string()),
+        }
+    }
+
+    pub fn resolve(&self, pricing_at: i64) -> Result<Option<CachePromotionTimelineEntry>, String> {
+        let target = self.target()?;
+        let mut winner = None;
+        for entry in &self.entries {
+            let snapshot = entry.clone().try_into_snapshot(target)?;
+            if snapshot.is_effective_at(pricing_at)
+                && winner
+                    .as_ref()
+                    .is_none_or(|selected: &CachePromotionTimelineEntry| {
+                        (entry.starts_at, entry.promotion_id)
+                            > (selected.starts_at, selected.promotion_id)
+                    })
+            {
+                winner = Some(entry.clone());
+            }
+        }
+        Ok(winner)
+    }
+
+    pub fn next_change_after(&self, pricing_at: i64) -> Option<i64> {
+        self.entries
+            .iter()
+            .flat_map(|entry| [Some(entry.starts_at), entry.ends_at])
+            .flatten()
+            .filter(|boundary| *boundary > pricing_at)
+            .min()
+    }
 }
 
 impl CacheRateCardTimeline {
@@ -291,6 +376,7 @@ pub struct CacheProvider {
 pub struct CacheUpstreamSource {
     pub id: i64,
     pub profile_type: UpstreamProfileType,
+    pub reported_cost_profile: ReportedCostProfile,
     pub base_url: String,
     pub use_proxy: bool,
     pub chat_completions_enabled: Option<bool>,
@@ -308,6 +394,7 @@ impl From<crate::database::upstream_source::UpstreamSource> for CacheUpstreamSou
         Self {
             id: source.id,
             profile_type: source.profile_type,
+            reported_cost_profile: source.reported_cost_profile,
             base_url: source.base_url,
             use_proxy: source.use_proxy,
             chat_completions_enabled: source.chat_completions_enabled,
@@ -617,7 +704,7 @@ impl CacheModel {
     pub fn from_db_with_bindings_and_rate_card(
         db: crate::database::model::Model,
         source_bindings: Vec<ModelSourceBinding>,
-        rate_card_id: Option<i64>,
+        rate_card_binding: Option<crate::database::rate_card::PersistedModelRateCardBinding>,
     ) -> Self {
         Self {
             id: db.id,
@@ -633,7 +720,10 @@ impl CacheModel {
                     is_default: binding.is_default,
                 })
                 .collect(),
-            rate_card_id,
+            rate_card_binding: rate_card_binding.map(|binding| CacheModelRateCardBinding {
+                rate_card_id: binding.rate_card_id,
+                revision: binding.revision.get(),
+            }),
             is_enabled: db.is_enabled,
         }
     }
@@ -642,10 +732,51 @@ impl CacheModel {
 #[cfg(test)]
 mod tests {
     use super::{
-        CacheModel, CacheModelSourceBinding, CachePublishedVersionRef,
-        CachePublishedVersionSnapshot, CacheRateCardPriceBand, CacheRateCardPriceItem,
-        CacheRateCardTimeline, CacheRateCardTouWindow,
+        CacheModel, CacheModelRateCardBinding, CacheModelSourceBinding, CachePromotionTimeline,
+        CachePromotionTimelineEntry, CachePublishedVersionRef, CachePublishedVersionSnapshot,
+        CacheRateCardPriceBand, CacheRateCardPriceItem, CacheRateCardTimeline,
+        CacheRateCardTouWindow,
     };
+
+    #[test]
+    fn promotion_timeline_roundtrips_and_resolves_half_open_boundaries() {
+        let timeline = CachePromotionTimeline {
+            scope: "MODEL".to_string(),
+            target_id: 42,
+            entries: vec![
+                CachePromotionTimelineEntry {
+                    promotion_id: 101,
+                    revision: 2,
+                    multiplier_ppm: 900_000,
+                    starts_at: 100,
+                    ends_at: Some(200),
+                },
+                CachePromotionTimelineEntry {
+                    promotion_id: 102,
+                    revision: 0,
+                    multiplier_ppm: 800_000,
+                    starts_at: 200,
+                    ends_at: None,
+                },
+            ],
+        };
+        let encoded = bincode::encode_to_vec(&timeline, bincode::config::standard()).unwrap();
+        let (decoded, consumed) = bincode::decode_from_slice::<CachePromotionTimeline, _>(
+            &encoded,
+            bincode::config::standard(),
+        )
+        .unwrap();
+        assert_eq!(decoded, timeline);
+        assert_eq!(consumed, encoded.len());
+        assert!(decoded.resolve(99).unwrap().is_none());
+        assert_eq!(decoded.resolve(100).unwrap().unwrap().promotion_id, 101);
+        assert_eq!(decoded.resolve(199).unwrap().unwrap().promotion_id, 101);
+        assert_eq!(decoded.resolve(200).unwrap().unwrap().promotion_id, 102);
+        assert_eq!(
+            decoded.resolve(i64::MAX).unwrap().unwrap().promotion_id,
+            102
+        );
+    }
 
     #[test]
     fn cache_model_roundtrip_preserves_source_selection_snapshot() {
@@ -660,7 +791,10 @@ mod tests {
                 source_id: 3,
                 is_default: true,
             }],
-            rate_card_id: Some(4),
+            rate_card_binding: Some(CacheModelRateCardBinding {
+                rate_card_id: 4,
+                revision: 5,
+            }),
             is_enabled: true,
         };
         let encoded = bincode::encode_to_vec(&model, bincode::config::standard())

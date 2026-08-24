@@ -110,7 +110,7 @@ evidence:
   - id: r4-4-relational-security
     kind: test
     reference: "proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed"
-    summary: "Pins the active Evidence V9 and Diagnostic V3 relational model, validates the historical R4.4 receipt boundary and cascade deletion, and preserves a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts."
+    summary: "Pins the active Evidence V10 and Diagnostic V3 relational model, validates the historical R4.4 receipt boundary and cascade deletion, and preserves a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts."
   - id: r4-4-sqlite-migration
     kind: test
     reference: "database::r4_4_migration_tests::sqlite_r44_clean_populated_constraints_cascade_and_up_down_up_are_exact"
@@ -121,8 +121,8 @@ evidence:
     summary: "Executes the equivalent R4.4 clean/populated/Up-Down-Up/negative/rollback contract against real PostgreSQL 17."
   - id: r4-4-envelope-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Executes the current Evidence V9 RequestRecord/Diagnostic V3/UsageFact/Artifact/receipt transaction, including canonical idempotency, rollback, and first-writer-wins races while retaining the historical R4.4 relational guarantees."
+    reference: "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Executes the current Evidence V10 RequestRecord/Diagnostic V3/UsageFact/CostFact/reported-cost/Artifact/receipt transaction, including canonical idempotency, rollback, and first-writer-wins races while retaining the historical R4.4 relational guarantees."
   - id: r4-4-writer-runtime
     kind: test
     reference: "service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract"
@@ -201,8 +201,8 @@ evidence:
     summary: "Executes the equivalent R4.5 migration and constraint contract against real PostgreSQL 17."
   - id: r4-5-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the current Evidence V9, Diagnostic V3, UsageFact, and Artifact V4 envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while retaining the historical request Artifact guarantees."
+    reference: "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V10, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while retaining the historical request Artifact guarantees."
   - id: r4-5-local-path-safety
     kind: test
     reference: "service::artifact::local::root::tests::production_local_adapter_uses_only_safe_rustix_path_primitives"
@@ -257,8 +257,8 @@ evidence:
     summary: "Executes the equivalent R4.6 migration and constraint contract against real PostgreSQL 17."
   - id: r4-6-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the current Evidence V9, actual response facts, Diagnostic V3, UsageFact, and Artifact V4 manifests to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races."
+    reference: "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V10, actual response facts, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 manifests to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races."
   - id: r4-6-plaintext-reservation
     kind: test
     reference: "service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting"
@@ -313,8 +313,8 @@ evidence:
     summary: "Executes the equivalent R4.7 migration, lifecycle, and constraint contract against real PostgreSQL 17."
   - id: r4-7-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v9_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the current Evidence V9, Diagnostic V3, UsageFact, and Artifact V4 manifests including PARTIAL reasons to one atomic PostgreSQL transaction."
+    reference: "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V10, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 manifests including PARTIAL reasons to one atomic PostgreSQL transaction."
   - id: r4-7-incremental-single-member
     kind: test
     reference: "service::artifact::local::writer::tests::incremental_stream_is_byte_identical_to_one_shot_single_member_gzip"
@@ -1159,10 +1159,10 @@ evidence:
     kind: test
     reference: "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage"
     summary: "Proves CountTokens dispatch is not billable and never becomes Generation token consumption."
-  - id: r7-2-evidence-v9
+  - id: r7-2-evidence-v10
     kind: test
-    reference: "service::request_evidence::envelope::tests::canonical_v9_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
-    summary: "Pins UsageFact presence, quantity, source, and status into the sole Evidence V9 canonical digest."
+    reference: "service::request_evidence::envelope::tests::canonical_v10_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
+    summary: "Pins UsageFact presence, quantity, source, and status into the sole Evidence V10 canonical digest."
   - id: r7-2-diagnostic-v3
     kind: test
     reference: "service::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping"
@@ -1323,7 +1323,7 @@ gemini_wire_contract:
 usage_fact_contract:
   owner: R7.2
   schema_version: 1
-  evidence_schema_version: 9
+  evidence_schema_version: 10
   diagnostic_schema_version: 3
   storage: request_record_shared_primary_key_wide_row
   fact_source: upstream_wire_observation_only
@@ -1377,7 +1377,7 @@ usage_fact_contract:
       kind: non_additive_detail
       producers: [GEMINI_GENERATION]
       evidence: [r7-2-gemini-usage-producer]
-  evidence: [r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-evidence-v9, r7-2-diagnostic-v3, r7-2-manager-usage-contract, r7-2-manager-openapi, r7-2-sqlite-migration, r7-2-postgres-migration]
+  evidence: [r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-evidence-v10, r7-2-diagnostic-v3, r7-2-manager-usage-contract, r7-2-manager-openapi, r7-2-sqlite-migration, r7-2-postgres-migration]
 
 routes:
   - downstream_protocol: OPENAI

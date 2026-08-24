@@ -52,6 +52,9 @@
                 {{ $t("providerEditPage.sources.table.baseUrl") }}
               </TableHead>
               <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+                {{ $t("providerEditPage.sources.table.reportedCost") }}
+              </TableHead>
+              <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
                 {{ $t("providerEditPage.sources.table.state") }}
               </TableHead>
               <TableHead class="text-right text-xs font-medium uppercase tracking-wider text-gray-500">
@@ -78,6 +81,11 @@
                     {{ $t("providerEditPage.sources.officialDefault") }}
                   </Badge>
                 </div>
+              </TableCell>
+              <TableCell>
+                <Badge variant="secondary" class="font-mono text-[10px]" :title="source.reported_cost_profile">
+                  {{ reportedCostProfileLabel(source.reported_cost_profile) }}
+                </Badge>
               </TableCell>
               <TableCell>
                 <div class="flex flex-wrap gap-1.5">
@@ -203,6 +211,12 @@
               <span>{{ $t("providerEditPage.sources.table.profile") }}</span>
               <span class="font-mono text-gray-700">{{ source.profile_type }} · #{{ source.id }}</span>
             </div>
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-gray-100 px-3 py-2.5">
+              <span>{{ $t("providerEditPage.sources.table.reportedCost") }}</span>
+              <span class="text-right font-medium text-gray-700" :title="source.reported_cost_profile">
+                {{ reportedCostProfileLabel(source.reported_cost_profile) }}
+              </span>
+            </div>
           </div>
           <template #actions>
             <Button variant="ghost" size="sm" class="w-full justify-center text-gray-600" :disabled="isBusy(source.id)" @click="emit('checkSource', source.id)">
@@ -212,6 +226,10 @@
             <Button variant="ghost" size="sm" class="w-full justify-center" :disabled="isBusy(source.id)" @click="openEdit(source)">
               <Pencil class="mr-1.5 h-3.5 w-3.5" />
               {{ $t("common.edit") }}
+            </Button>
+            <Button variant="ghost" size="sm" class="w-full justify-center text-gray-600" :disabled="isBusy(source.id)" @click="toggleEnabled(source)">
+              <Power class="mr-1.5 h-3.5 w-3.5" />
+              {{ source.is_enabled ? $t("providerEditPage.sources.disableAction") : $t("providerEditPage.sources.enableAction") }}
             </Button>
             <Button variant="outline" size="sm" class="w-full justify-center" :disabled="isBusy(source.id)" @click="emit('requestPatch', source.id)">
               {{ $t("providerEditPage.sources.requestPatchAction") }}
@@ -246,17 +264,27 @@
       </DrawerHeader>
 
       <div class="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6">
+        <div
+          v-if="saveError"
+          ref="saveErrorElement"
+          role="alert"
+          tabindex="-1"
+          class="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm leading-6 text-red-700 outline-none focus:ring-2 focus:ring-red-500/30"
+        >
+          {{ saveError }}
+        </div>
+
         <div v-if="isEditing" class="space-y-1.5">
-          <Label class="text-gray-700">{{ $t("providerEditPage.sources.profile") }}</Label>
-          <div class="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
+          <Label id="source-profile-readonly-label" class="text-gray-700">{{ $t("providerEditPage.sources.profile") }}</Label>
+          <div aria-labelledby="source-profile-readonly-label" class="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
             <Badge variant="outline" class="font-mono text-[10px]">{{ draft.profile_type }}</Badge>
             <span class="font-mono text-xs text-gray-500">#{{ editingSourceId }}</span>
           </div>
         </div>
         <div v-else class="space-y-1.5">
-          <Label class="text-gray-700">{{ $t("providerEditPage.sources.profile") }}</Label>
+          <Label for="source_profile_type" class="text-gray-700">{{ $t("providerEditPage.sources.profile") }}</Label>
           <Select v-model="draft.profile_type">
-            <SelectTrigger class="w-full">
+            <SelectTrigger id="source_profile_type" class="w-full">
               <SelectValue :placeholder="$t('providerEditPage.sources.profilePlaceholder')" />
             </SelectTrigger>
             <SelectContent>
@@ -268,11 +296,57 @@
         </div>
 
         <div class="space-y-1.5">
-          <Label class="text-gray-700">
+          <Label
+            :id="sourceSupportsReportedCostProfile(draft.profile_type) ? undefined : 'source-reported-cost-readonly-label'"
+            :for="sourceSupportsReportedCostProfile(draft.profile_type) ? 'source_reported_cost_profile' : undefined"
+            class="text-gray-700"
+          >
+            {{ $t("providerEditPage.sources.reportedCost.label") }}
+          </Label>
+          <Select
+            v-if="sourceSupportsReportedCostProfile(draft.profile_type)"
+            v-model="draft.reported_cost_profile"
+          >
+            <SelectTrigger id="source_reported_cost_profile" class="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem
+                v-for="profile in reportedCostProfiles"
+                :key="profile"
+                :value="profile"
+              >
+                {{ reportedCostProfileLabel(profile) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <div
+            v-else
+            aria-labelledby="source-reported-cost-readonly-label"
+            class="flex h-9 items-center rounded-md border border-gray-200 bg-gray-50 px-3"
+          >
+            <span class="text-sm font-medium text-gray-600">
+              {{ reportedCostProfileLabel("NONE") }}
+            </span>
+          </div>
+          <p class="text-xs leading-5 text-gray-500">
+            {{ $t("providerEditPage.sources.reportedCost.help") }}
+          </p>
+          <p
+            v-if="!sourceSupportsReportedCostProfile(draft.profile_type)"
+            class="text-xs leading-5 text-gray-500"
+          >
+            {{ $t("providerEditPage.sources.reportedCost.compatibleOnly") }}
+          </p>
+        </div>
+
+        <div class="space-y-1.5">
+          <Label for="source_base_url" class="text-gray-700">
             {{ $t("providerEditPage.sources.baseUrl") }}
             <span v-if="!sourceBaseUrlMayBeEmpty(draft.profile_type)" class="ml-0.5 text-red-500">*</span>
           </Label>
           <Input
+            id="source_base_url"
             v-model="draft.base_url"
             class="font-mono text-sm"
             :placeholder="sourceBaseUrlMayBeEmpty(draft.profile_type) ? $t('providerEditPage.sources.officialDefaultPlaceholder') : ''"
@@ -302,10 +376,11 @@
             />
           </div>
           <div class="space-y-1.5">
-            <Label class="text-xs text-gray-600">
+            <Label :for="`source-operation-path-${operation.key}`" class="text-xs text-gray-600">
               {{ $t("providerEditPage.sources.operationPathOverride") }}
             </Label>
             <Input
+              :id="`source-operation-path-${operation.key}`"
               v-model="draft[operation.pathKey]"
               class="font-mono text-sm"
               :placeholder="$t('providerEditPage.sources.operationPathPlaceholder')"
@@ -352,7 +427,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMediaQuery } from "@vueuse/core";
 import { Check, Loader2, Network, Pencil, Plus, Power, Star, Trash2 } from "lucide-vue-next";
@@ -360,7 +435,11 @@ import { Check, Loader2, Network, Pencil, Plus, Power, Star, Trash2 } from "luci
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import SectionHeader from "@/components/SectionHeader.vue";
 import * as providerRuntimeService from "@/services/providerRuntime";
-import type { ProviderRuntimeItem, ProviderRuntimeLevel } from "@/services/types";
+import type {
+  ProviderRuntimeItem,
+  ProviderRuntimeLevel,
+  ReportedCostProfile,
+} from "@/services/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -391,7 +470,12 @@ import {
 } from "@/components/ui/table";
 import type { EditingProviderData } from "../types";
 import { providerProfileTypes, useProviderSources } from "../composables/useProviderSources";
-import { sourceBaseUrlMayBeEmpty, sourceSupportsOperation } from "../composables/sourceProfileContract";
+import {
+  reportedCostProfiles,
+  sourceBaseUrlMayBeEmpty,
+  sourceSupportsOperation,
+  sourceSupportsReportedCostProfile,
+} from "../composables/sourceProfileContract";
 
 const { t: $t } = useI18n();
 const isDesktop = useMediaQuery("(min-width: 768px)");
@@ -406,6 +490,7 @@ const {
   isDrawerOpen,
   isEditing,
   isSaving,
+  saveError,
   busySourceId,
   closeDrawer,
   deleteSource,
@@ -415,6 +500,16 @@ const {
   toggleDefault,
   toggleEnabled,
 } = useProviderSources(editingData);
+
+const saveErrorElement = ref<HTMLElement | null>(null);
+watch(saveError, async (error) => {
+  if (!error) return;
+  await nextTick();
+  saveErrorElement.value?.focus();
+});
+
+const reportedCostProfileLabel = (profile: ReportedCostProfile) =>
+  $t(`providerEditPage.sources.reportedCost.options.${profile}`);
 
 const enabledClass = computed(() => "border-emerald-200 bg-emerald-50 text-emerald-700");
 const disabledClass = computed(() => "border-gray-200 bg-gray-100 text-gray-500");

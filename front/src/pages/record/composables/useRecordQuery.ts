@@ -15,6 +15,7 @@ import type { RecordFilters } from "../types";
 export const DEFAULT_RECORD_LIMIT = 50;
 export const RECORD_TABS = [
   "overview",
+  "cost",
   "timeline",
   "patch",
   "transform",

@@ -52,6 +52,17 @@ const router = createRouter({
           },
         },
         {
+          path: "promotion",
+          name: "Promotion",
+          component: () => import("@/pages/promotion/PromotionPage.vue"),
+          meta: {
+            titleKey: "promotionPage.title",
+            navKey: "promotion",
+            navGroup: "governance",
+            operatorPriority: "secondary",
+          },
+        },
+        {
           path: "security",
           name: "Security",
           component: () => import("@/pages/security/SecurityPage.vue"),

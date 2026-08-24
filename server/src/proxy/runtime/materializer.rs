@@ -505,6 +505,7 @@ mod tests {
         CacheUpstreamSource {
             id: 1,
             profile_type,
+            reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
             base_url: base_url.to_string(),
             use_proxy: false,
             chat_completions_enabled: Some(false),

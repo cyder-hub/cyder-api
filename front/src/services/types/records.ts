@@ -189,6 +189,60 @@ export interface RequestRecordDetail {
   usage_fact: RequestUsageFact | null;
 }
 
+export type RequestEvidenceLifecycle = "OPEN" | "DRAINING" | "CLOSED" | "FAILED";
+
+export interface EvidenceGapReasonCounts {
+  freeze_invalid: number;
+  canonical_encoding_failed: number;
+  envelope_exceeds_buffer_budget: number;
+  buffer_budget_exhausted: number;
+  admission_waiters_full: number;
+  admission_timeout: number;
+  writer_not_accepting: number;
+  retry_exhausted: number;
+  permanent_persistence_error: number;
+  conflicting_terminal: number;
+  record_without_receipt: number;
+  worker_panicked: number;
+  admission_task_unavailable: number;
+}
+
+export interface RequestEvidenceRuntime {
+  evidence_schema_version: 10;
+  lifecycle: RequestEvidenceLifecycle;
+  accepting: boolean;
+  degraded: boolean;
+  queue_capacity: number;
+  queue_depth: number;
+  queue_high_water: number;
+  max_buffered_bytes: number;
+  buffered_bytes: number;
+  buffered_bytes_high_water: number;
+  admission_waiters: number;
+  admission_waiters_high_water: number;
+  in_flight: number;
+  in_flight_high_water: number;
+  enqueued: number;
+  inserted: number;
+  already_persisted: number;
+  conflicts: number;
+  retry_attempts: number;
+  retry_exhausted: number;
+  permanent_failures: number;
+  gap_total: number;
+  gaps_by_reason: EvidenceGapReasonCounts;
+  notification_pending: number;
+  notification_completed: number;
+  notification_deferred: number;
+  notification_failed: number;
+  finalizations_active: number;
+  finalizations_high_water: number;
+  worker_panics: number;
+  last_success_at: number | null;
+  last_error_at: number | null;
+  last_recovery_at: number | null;
+}
+
 export type RequestArtifactKind =
   | "DOWNSTREAM_REQUEST"
   | "UPSTREAM_REQUEST"

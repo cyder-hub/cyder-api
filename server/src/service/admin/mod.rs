@@ -5,8 +5,10 @@ use crate::service::secret_encryption::SecretEncryptionService;
 
 use self::api_key::ApiKeyAdminService;
 use self::auth::ManagerAuthService;
+use self::cost_fact::CostFactAdminService;
 use self::model::ModelAdminService;
 use self::mutation::AdminMutationRunner;
+use self::promotion::PromotionAdminService;
 use self::provider::ProviderAdminService;
 use self::rate_card::RateCardAdminService;
 use self::request_patch::RequestPatchAdminService;
@@ -14,8 +16,10 @@ use self::request_patch::RequestPatchAdminService;
 pub mod api_key;
 pub mod audit;
 pub mod auth;
+pub mod cost_fact;
 pub mod model;
 pub mod mutation;
+pub mod promotion;
 pub mod provider;
 pub mod rate_card;
 pub mod request_patch;
@@ -34,6 +38,8 @@ where
 pub struct AdminServices {
     pub auth: Arc<ManagerAuthService>,
     pub provider: Arc<ProviderAdminService>,
+    pub cost_fact: Arc<CostFactAdminService>,
+    pub promotion: Arc<PromotionAdminService>,
     pub api_key: Arc<ApiKeyAdminService>,
     pub model: Arc<ModelAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
@@ -55,6 +61,8 @@ impl AdminServices {
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
             )),
+            cost_fact: Arc::new(CostFactAdminService::new(Arc::clone(&mutation_runner))),
+            promotion: Arc::new(PromotionAdminService::new(Arc::clone(&mutation_runner))),
             api_key: Arc::new(ApiKeyAdminService::new(
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
@@ -89,6 +97,14 @@ mod tests {
         let services =
             AdminServices::new(Arc::clone(&catalog), Arc::clone(&secret_encryption)).await;
 
+        assert!(Arc::ptr_eq(
+            services.provider.mutation_runner(),
+            services.cost_fact.mutation_runner(),
+        ));
+        assert!(Arc::ptr_eq(
+            services.provider.mutation_runner(),
+            services.promotion.mutation_runner(),
+        ));
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
             services.api_key.mutation_runner(),

@@ -39,6 +39,16 @@
       :detail-loading="detail.loading.value"
       :detail-error="detail.error.value"
       :record="detail.record.value"
+      :cost-history-loading="cost.historyLoading.value"
+      :cost-history-error="cost.historyError.value"
+      :cost-history="cost.history.value"
+      :cost-runtime-loading="cost.runtimeLoading.value"
+      :cost-runtime-error="cost.runtimeError.value"
+      :cost-runtime="cost.runtime.value"
+      :cost-rerate-loading="cost.rerateLoading.value"
+      :cost-rerate-error="cost.rerateError.value"
+      :cost-rerate-unavailable="cost.rerateUnavailable.value"
+      :cost-rerate-outcome="cost.rerateOutcome.value"
       :diagnostics-loading="diagnostics.loading.value"
       :diagnostics-error="diagnostics.error.value"
       :diagnostics="diagnostics.diagnostics.value"
@@ -60,6 +70,10 @@
       @close="closeRecord"
       @update-tab="changeRecordTab"
       @retry-detail="detail.retry"
+      @retry-cost="cost.retry"
+      @retry-cost-runtime="cost.retryRuntime"
+      @rerate-cost="cost.rerate"
+      @clear-cost-rerate="cost.clearRerateState"
       @retry-diagnostics="diagnostics.retry"
       @retry-payload-metadata="payload.retryMetadata"
       @update-payload-stage="changePayloadStage"
@@ -79,12 +93,14 @@ import { useI18n } from "vue-i18n";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
 import * as recordService from "@/services/records";
+import * as costFactService from "@/services/costFacts";
 import { downloadManagerArtifact } from "@/services/managerArtifactRuntime";
 import { useAuthStore } from "@/store/authStore";
 import RecordDetailDrawer from "./components/RecordDetailDrawer.vue";
 import RecordFilters from "./components/RecordFilters.vue";
 import RecordTable from "./components/RecordTable.vue";
 import { useRecordDetail } from "./composables/useRecordDetail";
+import { useRecordCost } from "./composables/useRecordCost";
 import { useRecordDiagnostics } from "./composables/useRecordDiagnostics";
 import { useRecordList } from "./composables/useRecordList";
 import { useRecordPayload } from "./composables/useRecordPayload";
@@ -145,6 +161,11 @@ const {
   store,
 } = list;
 const detail = useRecordDetail(t, recordService);
+const cost = useRecordCost(t, {
+  getRequestCostFacts: costFactService.getRequestCostFacts,
+  rerateRequestCostFacts: costFactService.rerateRequestCostFacts,
+  getRequestEvidenceRuntime: recordService.getRequestEvidenceRuntime,
+});
 const diagnostics = useRecordDiagnostics(t, recordService);
 const payload = useRecordPayload(t, recordService);
 const payloadAnalysis = useRecordPayloadAnalysis({
@@ -217,8 +238,10 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
   activePayloadStage.value = parsed.payloadStage;
   activePayloadMode.value = parsed.payloadMode;
   let detailRequest: Promise<void> | undefined;
+  let costRequest: Promise<void> | undefined;
   let diagnosticsRequest: Promise<void> | undefined;
   if (parsed.selectedRequestId && parsed.selectedRequestId !== previousRequestId) {
+    cost.reset();
     diagnostics.reset();
     payload.reset();
     payloadOutput.reset();
@@ -226,12 +249,16 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
     detailRequest = detail.load(parsed.selectedRequestId);
   } else if (!parsed.selectedRequestId && previousRequestId) {
     detail.reset();
+    cost.reset();
     diagnostics.reset();
     payload.reset();
     payloadOutput.reset();
     payloadAnalysis.reset("drawer-close");
     await restoreScroll();
   } else if (parsed.selectedRequestId) {
+    if (previousTab === "cost" && parsed.recordTab !== "cost") {
+      cost.reset();
+    }
     if (previousTab === "payload" && parsed.recordTab !== "payload") {
       changePayloadContext("tab-exit");
     } else if (
@@ -247,12 +274,15 @@ const applyRouteState = async ({ forceListRefresh = false } = {}) => {
   ) {
     diagnosticsRequest = diagnostics.load(parsed.selectedRequestId);
   }
+  if (parsed.selectedRequestId && parsed.recordTab === "cost") {
+    costRequest = cost.load(parsed.selectedRequestId);
+  }
 
   const listRequest =
     forceListRefresh || !matchesCache(parsed.filters, parsed.cursor, parsed.limit)
       ? loadFirst(parsed.filters, parsed.cursor, parsed.limit)
       : undefined;
-  await Promise.all([detailRequest, diagnosticsRequest, listRequest]);
+  await Promise.all([detailRequest, costRequest, diagnosticsRequest, listRequest]);
 };
 
 const updateDraftFilter = (key: keyof RecordFilterState, value: string) => {
@@ -289,6 +319,7 @@ const openRecord = async (requestId: string) => {
 };
 
 const closeRecord = async () => {
+  cost.reset();
   diagnostics.reset();
   payload.reset();
   payloadOutput.reset();
@@ -390,6 +421,7 @@ watch(
   () => authStore.lifecycle,
   (lifecycle) => {
     if (lifecycle === "anonymous") {
+      cost.reset();
       payloadAnalysis.reset("auth-revoked");
       payload.reset();
       payloadOutput.reset();
@@ -418,6 +450,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  cost.reset();
   payload.reset();
   payloadAnalysis.dispose();
   payloadOutput.dispose();

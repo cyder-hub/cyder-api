@@ -5,13 +5,17 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
+    cost::rating::{
+        CostFactDraft, RatingContextSnapshot, RatingEngineInput, RatingRequestOutcome,
+        RatingTrigger, ReportedCostEvidence, rate_cost_fact,
+    },
     schema::enum_def::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
         RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
         UpstreamOutcome, UpstreamProfileType, UpstreamProtocol,
     },
     service::artifact::{ArtifactInitialManifestV4, ArtifactKindV4, ArtifactOwnershipGuard},
-    usage::{UsageFact, UsageProducerProfile},
+    usage::{UsageBillability, UsageFact, UsageProducerProfile},
 };
 
 use super::{
@@ -21,7 +25,8 @@ use super::{
     validate_actual_response,
 };
 
-pub(crate) const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V9: u32 = 9;
+pub(crate) const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V10: u32 = 10;
+pub(crate) const INITIAL_COST_FACT_REVISION_V10: i64 = 1;
 pub(crate) const MAX_ARTIFACT_INITIAL_MANIFESTS_V4: usize = 4;
 
 /// Immutable, process-local payload admitted by the reliable evidence writer.
@@ -29,10 +34,13 @@ pub(crate) const MAX_ARTIFACT_INITIAL_MANIFESTS_V4: usize = 4;
 /// The canonical representation is streamed into a counter and SHA-256. The
 /// writer never retains a second full canonical byte buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EvidenceEnvelopeV9 {
+pub(crate) struct EvidenceEnvelopeV10 {
     request_id: RequestRecordId,
     request_record: RequestRecord,
     usage_fact: Option<UsageFact>,
+    rating_context: Option<RatingContextSnapshot>,
+    initial_cost_fact: Option<CostFactDraft>,
+    reported_cost_evidence: Option<ReportedCostEvidence>,
     diagnostic_events: Vec<DiagnosticEventV3>,
     artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
     _artifact_ownership: Vec<ArtifactOwnershipGuard>,
@@ -41,7 +49,7 @@ pub(crate) struct EvidenceEnvelopeV9 {
     _sealed: (),
 }
 
-impl EvidenceEnvelopeV9 {
+impl EvidenceEnvelopeV10 {
     #[cfg(test)]
     pub(crate) fn try_new(
         request_id: RequestRecordId,
@@ -59,6 +67,7 @@ impl EvidenceEnvelopeV9 {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn try_new_with_usage_fact(
         request_id: RequestRecordId,
         request_record: RequestRecord,
@@ -66,18 +75,55 @@ impl EvidenceEnvelopeV9 {
         diagnostic_events: Vec<DiagnosticEventV3>,
         artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
     ) -> Result<Self, EvidenceEnvelopeValidationError> {
-        Self::validate_frozen_parts(
+        Self::validate_request_parts(
             &request_id,
             &request_record,
             usage_fact.as_ref(),
             &diagnostic_events,
         )?;
-        validate_artifact_initial_manifests(&request_id, &artifact_initial_manifests)?;
+        let (rating_context, initial_cost_fact, reported_cost_evidence) =
+            test_cost_evidence_for_record(&request_record, usage_fact.as_ref())?;
+        Self::try_new_with_cost_evidence(
+            request_id,
+            request_record,
+            usage_fact,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )
+    }
 
-        let canonical = CanonicalEnvelopeV9::new(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_new_with_cost_evidence(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        usage_fact: Option<UsageFact>,
+        rating_context: Option<RatingContextSnapshot>,
+        initial_cost_fact: Option<CostFactDraft>,
+        reported_cost_evidence: Option<ReportedCostEvidence>,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        Self::validate_frozen_parts(
             &request_id,
             &request_record,
             usage_fact.as_ref(),
+            rating_context.as_ref(),
+            initial_cost_fact.as_ref(),
+            reported_cost_evidence.as_ref(),
+            &diagnostic_events,
+        )?;
+        validate_artifact_initial_manifests(&request_id, &artifact_initial_manifests)?;
+
+        let canonical = CanonicalEnvelopeV10::new(
+            &request_id,
+            &request_record,
+            usage_fact.as_ref(),
+            rating_context.as_ref(),
+            initial_cost_fact.as_ref(),
+            reported_cost_evidence.as_ref(),
             &diagnostic_events,
             &artifact_initial_manifests,
         );
@@ -90,6 +136,9 @@ impl EvidenceEnvelopeV9 {
             request_id,
             request_record,
             usage_fact,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
             diagnostic_events,
             artifact_initial_manifests,
             _artifact_ownership: Vec::new(),
@@ -100,6 +149,25 @@ impl EvidenceEnvelopeV9 {
     }
 
     pub(crate) fn validate_frozen_parts(
+        request_id: &RequestRecordId,
+        request_record: &RequestRecord,
+        usage_fact: Option<&UsageFact>,
+        rating_context: Option<&RatingContextSnapshot>,
+        initial_cost_fact: Option<&CostFactDraft>,
+        reported_cost_evidence: Option<&ReportedCostEvidence>,
+        diagnostic_events: &[DiagnosticEventV3],
+    ) -> Result<(), EvidenceEnvelopeValidationError> {
+        Self::validate_request_parts(request_id, request_record, usage_fact, diagnostic_events)?;
+        validate_cost_evidence(
+            request_record,
+            usage_fact,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+        )
+    }
+
+    pub(crate) fn validate_request_parts(
         request_id: &RequestRecordId,
         request_record: &RequestRecord,
         usage_fact: Option<&UsageFact>,
@@ -122,7 +190,7 @@ impl EvidenceEnvelopeV9 {
     }
 
     pub(crate) const fn schema_version(&self) -> u32 {
-        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V9
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V10
     }
 
     pub(crate) fn request_record(&self) -> &RequestRecord {
@@ -131,6 +199,19 @@ impl EvidenceEnvelopeV9 {
 
     pub(crate) fn usage_fact(&self) -> Option<&UsageFact> {
         self.usage_fact.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rating_context(&self) -> Option<&RatingContextSnapshot> {
+        self.rating_context.as_ref()
+    }
+
+    pub(crate) fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
+        self.initial_cost_fact.as_ref()
+    }
+
+    pub(crate) fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
+        self.reported_cost_evidence.as_ref()
     }
 
     pub(crate) fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
@@ -164,14 +245,17 @@ impl EvidenceEnvelopeV9 {
 
     #[cfg(test)]
     fn canonical_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&CanonicalEnvelopeV9::new(
+        serde_json::to_vec(&CanonicalEnvelopeV10::new(
             &self.request_id,
             &self.request_record,
             self.usage_fact.as_ref(),
+            self.rating_context.as_ref(),
+            self.initial_cost_fact.as_ref(),
+            self.reported_cost_evidence.as_ref(),
             &self.diagnostic_events,
             &self.artifact_initial_manifests,
         ))
-        .expect("canonical V9 test encoding should succeed")
+        .expect("canonical V10 test encoding should succeed")
     }
 }
 
@@ -183,6 +267,12 @@ pub(crate) enum EvidenceEnvelopeValidationError {
     ActualResponseFactsInvalid,
     #[error("evidence envelope UsageFact is incompatible with the immutable request facts")]
     UsageFactInvalid,
+    #[error("evidence envelope rating context is incompatible with the immutable request facts")]
+    RatingContextInvalid,
+    #[error("evidence envelope initial CostFact is missing or does not match deterministic rating")]
+    InitialCostFactInvalid,
+    #[error("evidence envelope reported cost evidence presence is invalid")]
+    ReportedCostEvidenceInvalid,
     #[error("evidence envelope diagnostic event count exceeds the V3 collection bound")]
     DiagnosticEventCountTooLarge,
     #[error("evidence envelope diagnostic event request_id does not match the envelope")]
@@ -232,6 +322,79 @@ fn validate_usage_fact(
         .map_err(|_| EvidenceEnvelopeValidationError::UsageFactInvalid)
 }
 
+fn validate_cost_evidence(
+    request_record: &RequestRecord,
+    usage_fact: Option<&UsageFact>,
+    rating_context: Option<&RatingContextSnapshot>,
+    initial_cost_fact: Option<&CostFactDraft>,
+    reported_cost_evidence: Option<&ReportedCostEvidence>,
+) -> Result<(), EvidenceEnvelopeValidationError> {
+    let Some(usage_fact) = usage_fact else {
+        if rating_context.is_some()
+            || initial_cost_fact.is_some()
+            || reported_cost_evidence.is_some()
+        {
+            return Err(EvidenceEnvelopeValidationError::InitialCostFactInvalid);
+        }
+        return Ok(());
+    };
+
+    if reported_cost_evidence.is_none() {
+        return Err(EvidenceEnvelopeValidationError::ReportedCostEvidenceInvalid);
+    }
+    match usage_fact.billability() {
+        UsageBillability::Billable => {
+            let context =
+                rating_context.ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+            let target = request_record
+                .target
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+            let source = target
+                .source
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+            if context.provider_id() != target.provider.id
+                || context.model_id() != target.model.id
+                || context.upstream_source_id() != source.id
+            {
+                return Err(EvidenceEnvelopeValidationError::RatingContextInvalid);
+            }
+        }
+        UsageBillability::NotBillable if rating_context.is_some() => {
+            return Err(EvidenceEnvelopeValidationError::RatingContextInvalid);
+        }
+        UsageBillability::NotBillable => {}
+    }
+
+    let fact = initial_cost_fact.ok_or(EvidenceEnvelopeValidationError::InitialCostFactInvalid)?;
+    let expected = rate_cost_fact(RatingEngineInput {
+        trigger: RatingTrigger::Initial,
+        reason: None,
+        request_outcome: rating_request_outcome(request_record),
+        usage: usage_fact,
+        context: rating_context,
+    })
+    .map_err(|_| EvidenceEnvelopeValidationError::InitialCostFactInvalid)?;
+    if fact != &expected || fact.trigger() != RatingTrigger::Initial {
+        return Err(EvidenceEnvelopeValidationError::InitialCostFactInvalid);
+    }
+    Ok(())
+}
+
+pub(crate) fn rating_request_outcome(record: &RequestRecord) -> RatingRequestOutcome {
+    match record.outcome.status {
+        crate::schema::enum_def::RequestRecordStatus::Success => RatingRequestOutcome::Succeeded,
+        crate::schema::enum_def::RequestRecordStatus::Cancelled => RatingRequestOutcome::Cancelled,
+        crate::schema::enum_def::RequestRecordStatus::Error
+            if record.upstream_outcome == UpstreamOutcome::Indeterminate =>
+        {
+            RatingRequestOutcome::Indeterminate
+        }
+        crate::schema::enum_def::RequestRecordStatus::Error => RatingRequestOutcome::Failed,
+    }
+}
+
 #[cfg(test)]
 fn test_usage_fact_for_record(
     request_record: &RequestRecord,
@@ -258,6 +421,74 @@ fn test_usage_fact_for_record(
     UsageFact::freeze(observation, crate::usage::UsageFinality::NonFinal)
         .map(|frozen| Some(frozen.fact))
         .map_err(|_| EvidenceEnvelopeValidationError::UsageFactInvalid)
+}
+
+#[cfg(test)]
+fn test_cost_evidence_for_record(
+    request_record: &RequestRecord,
+    usage_fact: Option<&UsageFact>,
+) -> Result<
+    (
+        Option<RatingContextSnapshot>,
+        Option<CostFactDraft>,
+        Option<ReportedCostEvidence>,
+    ),
+    EvidenceEnvelopeValidationError,
+> {
+    let Some(usage_fact) = usage_fact else {
+        return Ok((None, None, None));
+    };
+    let rating_context = if usage_fact.billability() == UsageBillability::Billable {
+        let target = request_record
+            .target
+            .as_ref()
+            .ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+        let source = target
+            .source
+            .as_ref()
+            .ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+        let pricing_at = request_record.timing.received_at.saturating_add(
+            request_record
+                .timing
+                .upstream_request_sent_after_ms
+                .unwrap_or(0),
+        );
+        Some(
+            RatingContextSnapshot::try_new(
+                pricing_at,
+                target.provider.id,
+                target.model.id,
+                source.id,
+                None,
+                None,
+                None,
+                crate::cost::rating::RatingContextState::MissingBinding,
+            )
+            .map_err(|_| EvidenceEnvelopeValidationError::RatingContextInvalid)?,
+        )
+    } else {
+        None
+    };
+    let cost_fact = rate_cost_fact(RatingEngineInput {
+        trigger: RatingTrigger::Initial,
+        reason: None,
+        request_outcome: rating_request_outcome(request_record),
+        usage: usage_fact,
+        context: rating_context.as_ref(),
+    })
+    .map_err(|_| EvidenceEnvelopeValidationError::InitialCostFactInvalid)?;
+    let reported = ReportedCostEvidence::try_new(
+        crate::schema::enum_def::ReportedCostProfile::None,
+        crate::cost::rating::ReportedCostState::Absent,
+        None,
+        None,
+        None,
+        None,
+        None,
+        request_record.timing.completed_at,
+    )
+    .map_err(|_| EvidenceEnvelopeValidationError::ReportedCostEvidenceInvalid)?;
+    Ok((rating_context, Some(cost_fact), Some(reported)))
 }
 
 fn validate_artifact_initial_manifests(
@@ -348,28 +579,40 @@ impl Write for DigestCountingWriter {
 }
 
 #[derive(Serialize)]
-struct CanonicalEnvelopeV9<'a> {
+struct CanonicalEnvelopeV10<'a> {
     schema_version: u32,
     request_id: &'a str,
-    request_record: CanonicalRequestRecordV9<'a>,
+    request_record: CanonicalRequestRecordV10<'a>,
     usage_fact: Option<&'a UsageFact>,
+    rating_context: Option<&'a RatingContextSnapshot>,
+    initial_cost_fact: Option<CanonicalInitialCostFactV10<'a>>,
+    reported_cost_evidence: Option<&'a ReportedCostEvidence>,
     diagnostic_events: &'a [DiagnosticEventV3],
     artifact_initial_manifests: &'a [ArtifactInitialManifestV4],
 }
 
-impl<'a> CanonicalEnvelopeV9<'a> {
+impl<'a> CanonicalEnvelopeV10<'a> {
     fn new(
         request_id: &'a RequestRecordId,
         record: &'a RequestRecord,
         usage_fact: Option<&'a UsageFact>,
+        rating_context: Option<&'a RatingContextSnapshot>,
+        initial_cost_fact: Option<&'a CostFactDraft>,
+        reported_cost_evidence: Option<&'a ReportedCostEvidence>,
         diagnostic_events: &'a [DiagnosticEventV3],
         artifact_initial_manifests: &'a [ArtifactInitialManifestV4],
     ) -> Self {
         Self {
-            schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V9,
+            schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V10,
             request_id: request_id.as_str(),
-            request_record: CanonicalRequestRecordV9::from(record),
+            request_record: CanonicalRequestRecordV10::from(record),
             usage_fact,
+            rating_context,
+            initial_cost_fact: initial_cost_fact.map(|fact| CanonicalInitialCostFactV10 {
+                revision: INITIAL_COST_FACT_REVISION_V10,
+                fact,
+            }),
+            reported_cost_evidence,
             diagnostic_events,
             artifact_initial_manifests,
         }
@@ -377,25 +620,31 @@ impl<'a> CanonicalEnvelopeV9<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalRequestRecordV9<'a> {
-    identity: CanonicalIdentityV9<'a>,
-    request: CanonicalRequestV9<'a>,
-    target: Option<CanonicalTargetV9<'a>>,
-    upstream: Option<CanonicalUpstreamV9<'a>>,
-    outcome: CanonicalOutcomeV9<'a>,
-    timing: CanonicalTimingV9,
+struct CanonicalInitialCostFactV10<'a> {
+    revision: i64,
+    fact: &'a CostFactDraft,
 }
 
-impl<'a> From<&'a RequestRecord> for CanonicalRequestRecordV9<'a> {
+#[derive(Serialize)]
+struct CanonicalRequestRecordV10<'a> {
+    identity: CanonicalIdentityV10<'a>,
+    request: CanonicalRequestV10<'a>,
+    target: Option<CanonicalTargetV10<'a>>,
+    upstream: Option<CanonicalUpstreamV10<'a>>,
+    outcome: CanonicalOutcomeV10<'a>,
+    timing: CanonicalTimingV10,
+}
+
+impl<'a> From<&'a RequestRecord> for CanonicalRequestRecordV10<'a> {
     fn from(record: &'a RequestRecord) -> Self {
         Self {
-            identity: CanonicalIdentityV9 {
+            identity: CanonicalIdentityV10 {
                 request_id: record.request_id.as_str(),
                 client_request_id: record.client_request_id.as_deref(),
-                api_key: CanonicalApiKeyV9::from(&record.api_key),
+                api_key: CanonicalApiKeyV10::from(&record.api_key),
                 client_ip: record.client_ip.as_deref(),
             },
-            request: CanonicalRequestV9 {
+            request: CanonicalRequestV10 {
                 operation: record.operation,
                 downstream_protocol: record.downstream_protocol,
                 stream_mode: record.stream_mode,
@@ -403,36 +652,36 @@ impl<'a> From<&'a RequestRecord> for CanonicalRequestRecordV9<'a> {
                 downstream_request_url: record
                     .downstream_request_url
                     .as_ref()
-                    .map(CanonicalUrlV9::from),
+                    .map(CanonicalUrlV10::from),
                 requested_model_name: record.requested_model_name.as_deref(),
                 base_requested_model_name: record.base_requested_model_name.as_deref(),
                 resolved_patch_suffix: record.resolved_patch_suffix.as_deref(),
             },
-            target: record.target.as_ref().map(CanonicalTargetV9::from),
-            upstream: record.upstream.as_ref().map(CanonicalUpstreamV9::from),
-            outcome: CanonicalOutcomeV9::from(record),
-            timing: CanonicalTimingV9::from(&record.timing),
+            target: record.target.as_ref().map(CanonicalTargetV10::from),
+            upstream: record.upstream.as_ref().map(CanonicalUpstreamV10::from),
+            outcome: CanonicalOutcomeV10::from(record),
+            timing: CanonicalTimingV10::from(&record.timing),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalIdentityV9<'a> {
+struct CanonicalIdentityV10<'a> {
     request_id: &'a str,
     client_request_id: Option<&'a str>,
-    api_key: CanonicalApiKeyV9<'a>,
+    api_key: CanonicalApiKeyV10<'a>,
     client_ip: Option<&'a str>,
 }
 
 #[derive(Serialize)]
-struct CanonicalApiKeyV9<'a> {
+struct CanonicalApiKeyV10<'a> {
     id: i64,
     name: &'a str,
     key_prefix: &'a str,
     key_last4: &'a str,
 }
 
-impl<'a> From<&'a ApiKeySnapshot> for CanonicalApiKeyV9<'a> {
+impl<'a> From<&'a ApiKeySnapshot> for CanonicalApiKeyV10<'a> {
     fn from(value: &'a ApiKeySnapshot) -> Self {
         Self {
             id: value.id,
@@ -444,25 +693,25 @@ impl<'a> From<&'a ApiKeySnapshot> for CanonicalApiKeyV9<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalRequestV9<'a> {
+struct CanonicalRequestV10<'a> {
     operation: RequestOperation,
     downstream_protocol: DownstreamProtocol,
     stream_mode: RequestStreamMode,
     downstream_method: &'a str,
-    downstream_request_url: Option<CanonicalUrlV9<'a>>,
+    downstream_request_url: Option<CanonicalUrlV10<'a>>,
     requested_model_name: Option<&'a str>,
     base_requested_model_name: Option<&'a str>,
     resolved_patch_suffix: Option<&'a str>,
 }
 
 #[derive(Serialize)]
-struct CanonicalUrlV9<'a> {
+struct CanonicalUrlV10<'a> {
     value: &'a str,
     truncated: bool,
     original_bytes: usize,
 }
 
-impl<'a> From<&'a UrlSnapshot> for CanonicalUrlV9<'a> {
+impl<'a> From<&'a UrlSnapshot> for CanonicalUrlV10<'a> {
     fn from(value: &'a UrlSnapshot) -> Self {
         Self {
             value: value.value(),
@@ -473,30 +722,30 @@ impl<'a> From<&'a UrlSnapshot> for CanonicalUrlV9<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalTargetV9<'a> {
-    provider: CanonicalProviderV9<'a>,
-    model: CanonicalModelV9<'a>,
-    source: Option<CanonicalSourceV9<'a>>,
+struct CanonicalTargetV10<'a> {
+    provider: CanonicalProviderV10<'a>,
+    model: CanonicalModelV10<'a>,
+    source: Option<CanonicalSourceV10<'a>>,
 }
 
-impl<'a> From<&'a TargetSnapshot> for CanonicalTargetV9<'a> {
+impl<'a> From<&'a TargetSnapshot> for CanonicalTargetV10<'a> {
     fn from(value: &'a TargetSnapshot) -> Self {
         Self {
-            provider: CanonicalProviderV9::from(&value.provider),
-            model: CanonicalModelV9::from(&value.model),
-            source: value.source.as_ref().map(CanonicalSourceV9::from),
+            provider: CanonicalProviderV10::from(&value.provider),
+            model: CanonicalModelV10::from(&value.model),
+            source: value.source.as_ref().map(CanonicalSourceV10::from),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalProviderV9<'a> {
+struct CanonicalProviderV10<'a> {
     id: i64,
     provider_key: &'a str,
     name: &'a str,
 }
 
-impl<'a> From<&'a ProviderSnapshot> for CanonicalProviderV9<'a> {
+impl<'a> From<&'a ProviderSnapshot> for CanonicalProviderV10<'a> {
     fn from(value: &'a ProviderSnapshot) -> Self {
         Self {
             id: value.id,
@@ -507,14 +756,14 @@ impl<'a> From<&'a ProviderSnapshot> for CanonicalProviderV9<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalModelV9<'a> {
+struct CanonicalModelV10<'a> {
     id: i64,
     name: &'a str,
     real_model_name: &'a str,
     model_kind: ModelKind,
 }
 
-impl<'a> From<&'a ModelSnapshot> for CanonicalModelV9<'a> {
+impl<'a> From<&'a ModelSnapshot> for CanonicalModelV10<'a> {
     fn from(value: &'a ModelSnapshot) -> Self {
         Self {
             id: value.id,
@@ -526,39 +775,39 @@ impl<'a> From<&'a ModelSnapshot> for CanonicalModelV9<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalSourceV9<'a> {
+struct CanonicalSourceV10<'a> {
     id: i64,
     profile_type: UpstreamProfileType,
-    base_url: Option<CanonicalUrlV9<'a>>,
+    base_url: Option<CanonicalUrlV10<'a>>,
     upstream_protocol: UpstreamProtocol,
     selection_reason: &'static str,
-    provider_key: Option<CanonicalProviderKeyV9<'a>>,
+    provider_key: Option<CanonicalProviderKeyV10<'a>>,
 }
 
-impl<'a> From<&'a SourceSnapshot> for CanonicalSourceV9<'a> {
+impl<'a> From<&'a SourceSnapshot> for CanonicalSourceV10<'a> {
     fn from(value: &'a SourceSnapshot) -> Self {
         Self {
             id: value.id,
             profile_type: value.profile_type,
-            base_url: value.base_url.as_ref().map(CanonicalUrlV9::from),
+            base_url: value.base_url.as_ref().map(CanonicalUrlV10::from),
             upstream_protocol: value.upstream_protocol,
             selection_reason: value.selection_reason.as_key(),
             provider_key: value
                 .provider_key
                 .as_ref()
-                .map(CanonicalProviderKeyV9::from),
+                .map(CanonicalProviderKeyV10::from),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalProviderKeyV9<'a> {
+struct CanonicalProviderKeyV10<'a> {
     id: i64,
     key_prefix: &'a str,
     key_last4: &'a str,
 }
 
-impl<'a> From<&'a ProviderKeySnapshot> for CanonicalProviderKeyV9<'a> {
+impl<'a> From<&'a ProviderKeySnapshot> for CanonicalProviderKeyV10<'a> {
     fn from(value: &'a ProviderKeySnapshot) -> Self {
         Self {
             id: value.id,
@@ -569,34 +818,34 @@ impl<'a> From<&'a ProviderKeySnapshot> for CanonicalProviderKeyV9<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalUpstreamV9<'a> {
+struct CanonicalUpstreamV10<'a> {
     method: Option<&'a str>,
-    request_url: Option<CanonicalUrlV9<'a>>,
+    request_url: Option<CanonicalUrlV10<'a>>,
     http_status: Option<u16>,
 }
 
-impl<'a> From<&'a UpstreamSnapshot> for CanonicalUpstreamV9<'a> {
+impl<'a> From<&'a UpstreamSnapshot> for CanonicalUpstreamV10<'a> {
     fn from(value: &'a UpstreamSnapshot) -> Self {
         Self {
             method: value.method.as_deref(),
-            request_url: value.request_url.as_ref().map(CanonicalUrlV9::from),
+            request_url: value.request_url.as_ref().map(CanonicalUrlV10::from),
             http_status: value.http_status,
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalOutcomeV9<'a> {
+struct CanonicalOutcomeV10<'a> {
     status: RequestRecordStatus,
     stage: ExecutionStage,
     visibility: ResponseVisibility,
     upstream_outcome: UpstreamOutcome,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<u16>,
-    error: Option<CanonicalErrorV9<'a>>,
+    error: Option<CanonicalErrorV10<'a>>,
 }
 
-impl<'a> From<&'a RequestRecord> for CanonicalOutcomeV9<'a> {
+impl<'a> From<&'a RequestRecord> for CanonicalOutcomeV10<'a> {
     fn from(record: &'a RequestRecord) -> Self {
         Self {
             status: record.outcome.status,
@@ -605,40 +854,40 @@ impl<'a> From<&'a RequestRecord> for CanonicalOutcomeV9<'a> {
             upstream_outcome: record.upstream_outcome,
             actual_response_mode: record.actual_response_mode,
             downstream_http_status: record.downstream_http_status,
-            error: record.outcome.error.as_ref().map(CanonicalErrorV9::from),
+            error: record.outcome.error.as_ref().map(CanonicalErrorV10::from),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalErrorV9<'a> {
+struct CanonicalErrorV10<'a> {
     code: ProxyErrorCode,
     http_status: u16,
     timeout_phase: Option<TimeoutPhase>,
     retry_after_seconds: Option<u64>,
-    summary: CanonicalNormalizedTextV9<'a>,
+    summary: CanonicalNormalizedTextV10<'a>,
 }
 
-impl<'a> From<&'a ErrorFacts> for CanonicalErrorV9<'a> {
+impl<'a> From<&'a ErrorFacts> for CanonicalErrorV10<'a> {
     fn from(value: &'a ErrorFacts) -> Self {
         Self {
             code: value.code,
             http_status: value.http_status,
             timeout_phase: value.timeout_phase,
             retry_after_seconds: value.retry_after_seconds,
-            summary: CanonicalNormalizedTextV9::from(&value.summary),
+            summary: CanonicalNormalizedTextV10::from(&value.summary),
         }
     }
 }
 
 #[derive(Serialize)]
-struct CanonicalNormalizedTextV9<'a> {
+struct CanonicalNormalizedTextV10<'a> {
     value: &'a str,
     truncated: bool,
     original_bytes: usize,
 }
 
-impl<'a> From<&'a NormalizedText> for CanonicalNormalizedTextV9<'a> {
+impl<'a> From<&'a NormalizedText> for CanonicalNormalizedTextV10<'a> {
     fn from(value: &'a NormalizedText) -> Self {
         Self {
             value: value.value(),
@@ -649,7 +898,7 @@ impl<'a> From<&'a NormalizedText> for CanonicalNormalizedTextV9<'a> {
 }
 
 #[derive(Serialize)]
-struct CanonicalTimingV9 {
+struct CanonicalTimingV10 {
     received_at: i64,
     completed_at: i64,
     total_duration_ms: i64,
@@ -661,7 +910,7 @@ struct CanonicalTimingV9 {
     max_upstream_response_idle_ms: Option<i64>,
 }
 
-impl From<&RequestTiming> for CanonicalTimingV9 {
+impl From<&RequestTiming> for CanonicalTimingV10 {
     fn from(value: &RequestTiming) -> Self {
         Self {
             received_at: value.received_at,
@@ -705,15 +954,15 @@ mod tests {
 
     const REQUEST_ID: &str = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV9 {
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV10 {
         envelope_with_events(record, Vec::new())
     }
 
     fn envelope_with_events(
         record: RequestRecord,
         diagnostic_events: Vec<DiagnosticEventV3>,
-    ) -> EvidenceEnvelopeV9 {
-        EvidenceEnvelopeV9::try_new(
+    ) -> EvidenceEnvelopeV10 {
+        EvidenceEnvelopeV10::try_new(
             RequestRecordId::parse(REQUEST_ID).expect("request id should parse"),
             record,
             diagnostic_events,
@@ -725,8 +974,8 @@ mod tests {
     fn envelope_with_artifacts(
         record: RequestRecord,
         artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
-    ) -> EvidenceEnvelopeV9 {
-        EvidenceEnvelopeV9::try_new(
+    ) -> EvidenceEnvelopeV10 {
+        EvidenceEnvelopeV10::try_new(
             RequestRecordId::parse(REQUEST_ID).expect("request id should parse"),
             record,
             Vec::new(),
@@ -937,29 +1186,29 @@ mod tests {
     }
 
     #[test]
-    fn canonical_v9_zero_artifact_golden_bytes_and_digest_are_stable() {
+    fn canonical_v10_zero_artifact_golden_bytes_and_digest_are_stable() {
         let envelope = envelope(models_list_record_fixture(REQUEST_ID, 1_700_000_000_000));
         let bytes = envelope.canonical_bytes();
 
         assert_eq!(
             std::str::from_utf8(&bytes).expect("canonical JSON should be UTF-8"),
-            r#"{"schema_version":9,"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","request_record":{"identity":{"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","client_request_id":null,"api_key":{"id":101,"name":"deleted-later-api-key","key_prefix":"cyde","key_last4":"last"},"client_ip":"127.0.0.1"},"request":{"operation":"MODELS_LIST","downstream_protocol":"OPENAI","stream_mode":"NON_STREAMING","downstream_method":"GET","downstream_request_url":{"value":"/ai/openai/v1/models","truncated":false,"original_bytes":20},"requested_model_name":null,"base_requested_model_name":null,"resolved_patch_suffix":null},"target":null,"upstream":null,"outcome":{"status":"SUCCESS","stage":"downstream_send","visibility":"headers_committed","upstream_outcome":"NOT_DISPATCHED","actual_response_mode":"NON_STREAMING","downstream_http_status":200,"error":null},"timing":{"received_at":1700000000000,"completed_at":1700000000025,"total_duration_ms":25,"upstream_request_sent_after_ms":null,"upstream_response_headers_after_ms":null,"upstream_first_body_chunk_after_ms":null,"first_response_body_after_ms":null,"first_token_after_ms":null,"max_upstream_response_idle_ms":null}},"usage_fact":null,"diagnostic_events":[],"artifact_initial_manifests":[]}"#
+            r#"{"schema_version":10,"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","request_record":{"identity":{"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","client_request_id":null,"api_key":{"id":101,"name":"deleted-later-api-key","key_prefix":"cyde","key_last4":"last"},"client_ip":"127.0.0.1"},"request":{"operation":"MODELS_LIST","downstream_protocol":"OPENAI","stream_mode":"NON_STREAMING","downstream_method":"GET","downstream_request_url":{"value":"/ai/openai/v1/models","truncated":false,"original_bytes":20},"requested_model_name":null,"base_requested_model_name":null,"resolved_patch_suffix":null},"target":null,"upstream":null,"outcome":{"status":"SUCCESS","stage":"downstream_send","visibility":"headers_committed","upstream_outcome":"NOT_DISPATCHED","actual_response_mode":"NON_STREAMING","downstream_http_status":200,"error":null},"timing":{"received_at":1700000000000,"completed_at":1700000000025,"total_duration_ms":25,"upstream_request_sent_after_ms":null,"upstream_response_headers_after_ms":null,"upstream_first_body_chunk_after_ms":null,"first_response_body_after_ms":null,"first_token_after_ms":null,"max_upstream_response_idle_ms":null}},"usage_fact":null,"rating_context":null,"initial_cost_fact":null,"reported_cost_evidence":null,"diagnostic_events":[],"artifact_initial_manifests":[]}"#
         );
         assert_eq!(
             envelope.content_sha256(),
-            "ee1c53a0dee778b3a67389b09271084d3831d9ac179fcbf00f7adebf02577f8b"
+            "fb393855aba83cf25190d0c8dadaf6465ab6cd6d3b5ae32fd3412224c055f886"
         );
-        assert_eq!(envelope.schema_version(), 9);
+        assert_eq!(envelope.schema_version(), 10);
         assert!(envelope.diagnostic_events().is_empty());
         assert_eq!(envelope.canonical_size_bytes(), bytes.len());
     }
 
     #[test]
-    fn canonical_v9_usage_fact_presence_quantity_source_and_status_are_digest_sensitive() {
+    fn canonical_v10_usage_fact_presence_quantity_source_and_status_are_digest_sensitive() {
         let record = success_record_fixture(REQUEST_ID, 1_700_000_000_000);
         let request_id = record.request_id.clone();
         let build = |fact| {
-            EvidenceEnvelopeV9::try_new_with_usage_fact(
+            EvidenceEnvelopeV10::try_new_with_usage_fact(
                 request_id.clone(),
                 record.clone(),
                 Some(fact),
@@ -1010,7 +1259,7 @@ mod tests {
         );
 
         assert_eq!(
-            EvidenceEnvelopeV9::try_new_with_usage_fact(
+            EvidenceEnvelopeV10::try_new_with_usage_fact(
                 request_id.clone(),
                 record,
                 None,
@@ -1022,7 +1271,7 @@ mod tests {
         );
         let models = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
         assert_eq!(
-            EvidenceEnvelopeV9::try_new_with_usage_fact(
+            EvidenceEnvelopeV10::try_new_with_usage_fact(
                 models.request_id.clone(),
                 models,
                 baseline.usage_fact().cloned(),
@@ -1031,6 +1280,182 @@ mod tests {
             )
             .unwrap_err(),
             EvidenceEnvelopeValidationError::UsageFactInvalid,
+        );
+    }
+
+    #[test]
+    fn v10_cost_evidence_invariants_and_canonical_order_are_enforced() {
+        let record = success_record_fixture(REQUEST_ID, 1_700_000_000_000);
+        let usage = complete_openai_usage_fact(
+            7,
+            UsageEvidenceSource::ProviderReported,
+            UsageFinality::Final,
+            true,
+        );
+        let (context, cost, reported) =
+            test_cost_evidence_for_record(&record, Some(&usage)).expect("V10 cost fixtures");
+        let build = |context, cost, reported| {
+            EvidenceEnvelopeV10::try_new_with_cost_evidence(
+                record.request_id.clone(),
+                record.clone(),
+                Some(usage.clone()),
+                context,
+                cost,
+                reported,
+                Vec::new(),
+                Vec::new(),
+            )
+        };
+        let valid = build(context.clone(), cost.clone(), reported.clone()).unwrap();
+        let canonical = String::from_utf8(valid.canonical_bytes()).unwrap();
+        let context_position = canonical.find("\"rating_context\":{").unwrap();
+        let cost_position = canonical
+            .find("\"initial_cost_fact\":{\"revision\":1,\"fact\":{")
+            .unwrap();
+        let lines_position = canonical.find("\"lines\":").unwrap();
+        let issues_position = canonical.find("\"issues\":").unwrap();
+        let reported_position = canonical.find("\"reported_cost_evidence\":{").unwrap();
+        assert!(context_position < cost_position);
+        assert!(cost_position < lines_position && lines_position < issues_position);
+        assert!(issues_position < reported_position);
+        assert_eq!(valid.rating_context(), context.as_ref());
+        assert_eq!(valid.initial_cost_fact(), cost.as_ref());
+        assert_eq!(valid.reported_cost_evidence(), reported.as_ref());
+
+        assert_eq!(
+            build(None, cost.clone(), reported.clone()).unwrap_err(),
+            EvidenceEnvelopeValidationError::RatingContextInvalid,
+        );
+        assert_eq!(
+            build(context.clone(), None, reported.clone()).unwrap_err(),
+            EvidenceEnvelopeValidationError::InitialCostFactInvalid,
+        );
+        assert_eq!(
+            build(context.clone(), cost.clone(), None).unwrap_err(),
+            EvidenceEnvelopeValidationError::ReportedCostEvidenceInvalid,
+        );
+
+        let mismatched_cost = rate_cost_fact(RatingEngineInput {
+            trigger: RatingTrigger::Initial,
+            reason: None,
+            request_outcome: RatingRequestOutcome::Failed,
+            usage: &usage,
+            context: context.as_ref(),
+        })
+        .unwrap();
+        assert_eq!(
+            build(context.clone(), Some(mismatched_cost), reported.clone()).unwrap_err(),
+            EvidenceEnvelopeValidationError::InitialCostFactInvalid,
+        );
+
+        let changed_reported = ReportedCostEvidence::try_new(
+            crate::schema::enum_def::ReportedCostProfile::None,
+            crate::cost::rating::ReportedCostState::Absent,
+            None,
+            None,
+            None,
+            None,
+            None,
+            record.timing.completed_at.saturating_sub(1),
+        )
+        .unwrap();
+        let changed = build(context, cost, Some(changed_reported)).unwrap();
+        assert_ne!(valid.content_sha256(), changed.content_sha256());
+        assert_ne!(valid.canonical_size_bytes(), 0);
+        assert_eq!(valid.canonical_size_bytes(), valid.canonical_bytes().len());
+    }
+
+    #[test]
+    fn v10_not_billable_and_not_dispatched_shapes_are_explicit() {
+        let mut count_tokens = success_record_fixture(REQUEST_ID, 1_700_000_000_000);
+        count_tokens.operation = RequestOperation::CountTokens;
+        count_tokens
+            .target
+            .as_mut()
+            .unwrap()
+            .source
+            .as_mut()
+            .unwrap()
+            .upstream_protocol = UpstreamProtocol::Gemini;
+        let usage = UsageFact::freeze(
+            crate::usage::UsageObservation::dispatched(UsageProducerProfile::GeminiCountTokens),
+            UsageFinality::Final,
+        )
+        .unwrap()
+        .fact;
+        let (context, cost, reported) =
+            test_cost_evidence_for_record(&count_tokens, Some(&usage)).unwrap();
+        assert!(context.is_none());
+        assert_eq!(
+            cost.as_ref().unwrap().status(),
+            crate::cost::rating::RatingStatus::NotBillable
+        );
+        let valid = EvidenceEnvelopeV10::try_new_with_cost_evidence(
+            count_tokens.request_id.clone(),
+            count_tokens.clone(),
+            Some(usage.clone()),
+            None,
+            cost.clone(),
+            reported.clone(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(valid.rating_context().is_none());
+
+        let target = count_tokens.target.as_ref().unwrap();
+        let source = target.source.as_ref().unwrap();
+        let illegal_context = RatingContextSnapshot::try_new(
+            count_tokens.timing.received_at,
+            target.provider.id,
+            target.model.id,
+            source.id,
+            None,
+            None,
+            None,
+            crate::cost::rating::RatingContextState::MissingBinding,
+        )
+        .unwrap();
+        assert_eq!(
+            EvidenceEnvelopeV10::try_new_with_cost_evidence(
+                count_tokens.request_id.clone(),
+                count_tokens,
+                Some(usage),
+                Some(illegal_context),
+                cost,
+                reported,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap_err(),
+            EvidenceEnvelopeValidationError::RatingContextInvalid,
+        );
+
+        let models = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
+        let stray_reported = ReportedCostEvidence::try_new(
+            crate::schema::enum_def::ReportedCostProfile::None,
+            crate::cost::rating::ReportedCostState::Absent,
+            None,
+            None,
+            None,
+            None,
+            None,
+            models.timing.completed_at,
+        )
+        .unwrap();
+        assert_eq!(
+            EvidenceEnvelopeV10::try_new_with_cost_evidence(
+                models.request_id.clone(),
+                models,
+                None,
+                None,
+                None,
+                Some(stray_reported),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap_err(),
+            EvidenceEnvelopeValidationError::InitialCostFactInvalid,
         );
     }
 
@@ -1044,7 +1469,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_v9_one_complete_artifact_golden_bytes_and_digest_are_stable() {
+    fn canonical_v10_one_complete_artifact_golden_bytes_and_digest_are_stable() {
         let manifest = complete_manifest(
             REQUEST_ID,
             ArtifactKindV4::DownstreamRequest,
@@ -1064,13 +1489,13 @@ mod tests {
         );
         assert_eq!(
             envelope.content_sha256(),
-            "3a54cdc54cf4151f7acbb3b403b1f50421c4bdcb1b05f8d7c65365f575d6679b"
+            "ce7d6399c24eb7bbaf095d8e74f1c779391a25b1f3afc49d9b2ed34fa304910e"
         );
         assert_eq!(envelope.artifact_initial_manifests().len(), 1);
     }
 
     #[test]
-    fn canonical_v9_digest_is_storage_backend_sensitive() {
+    fn canonical_v10_digest_is_storage_backend_sensitive() {
         let record = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
         let local = envelope_with_artifacts(
             record.clone(),
@@ -1100,7 +1525,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_v9_two_mixed_artifact_golden_bytes_and_digest_are_stable() {
+    fn canonical_v10_two_mixed_artifact_golden_bytes_and_digest_are_stable() {
         let downstream = failed_manifest(
             REQUEST_ID,
             ArtifactKindV4::DownstreamRequest,
@@ -1126,7 +1551,7 @@ mod tests {
         );
         assert_eq!(
             envelope.content_sha256(),
-            "95b53ed6c42f3b1349de8266ec83594bc4b6a9b7a0723765a9a251298ae9c5f0"
+            "0d88ec446a95945fd46e3b523ef521cc99e7c6e0c7ced4b0debff4fdeb9462ce"
         );
         for current_state_field in [
             "object_state",
@@ -1138,9 +1563,9 @@ mod tests {
     }
 
     #[test]
-    fn canonical_v9_full_diagnostic_and_artifact_golden_is_stable() {
+    fn canonical_v10_full_diagnostic_and_artifact_golden_is_stable() {
         let record = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
-        let envelope = EvidenceEnvelopeV9::try_new(
+        let envelope = EvidenceEnvelopeV10::try_new(
             record.request_id.clone(),
             record,
             diagnostic_events(true, 3),
@@ -1157,7 +1582,7 @@ mod tests {
                 ),
             ],
         )
-        .expect("full Diagnostic/Artifact Envelope V9 should be valid");
+        .expect("full Diagnostic/Artifact Envelope V10 should be valid");
         let expected_diagnostics = concat!(
             r#"[{"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","sequence":1,"scope":"API_KEY_GOVERNANCE","stage":"governance","kind":"GOVERNANCE_ADMITTED","event_schema_version":3,"occurred_after_ms":0,"summary":{"value":"API Key governance admitted the request.","truncated":false,"original_bytes":40},"detail":{"detail_kind":"GOVERNANCE_ADMITTED"}},{"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5","sequence":2,"scope":"PROVIDER_KEY","stage":"governance","kind":"PROVIDER_KEY_SELECTED","event_schema_version":3,"occurred_after_ms":1,"summary":{"value":"Selected Provider Key 17 using QUEUE from 3 eligible keys.","truncated":false,"original_bytes":58},"detail":{"detail_kind":"PROVIDER_KEY_SELECTED","detail":{"strategy":"QUEUE","eligible_count":3,"provider_key_id":17}}}]"#,
         );
@@ -1176,14 +1601,14 @@ mod tests {
         );
         assert_eq!(
             envelope.content_sha256(),
-            "efac4d77d94dfe3cd52c25ca56ac9df7dcf7786f14779dfb91ad92f5fff44f8b"
+            "2e0a2365aafb036bbb488f6c2dd7bed763d4251969ec4ae0118f8c13f5af4be4"
         );
         assert_eq!(envelope.diagnostic_events().len(), 2);
         assert_eq!(envelope.artifact_initial_manifests().len(), 2);
     }
 
     #[test]
-    fn canonical_v9_partial_reason_is_stable_and_participates_in_the_digest() {
+    fn canonical_v10_partial_reason_is_stable_and_participates_in_the_digest() {
         let record = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
         let timeout = envelope_with_artifacts(
             record.clone(),
@@ -1214,12 +1639,12 @@ mod tests {
         assert_ne!(timeout.content_sha256(), cancelled.content_sha256());
         assert_eq!(
             timeout.content_sha256(),
-            "37525f0a9015fc226749f391fb2f3697a4684f75904855b43efed415724cca35"
+            "70cc6865da6ab3115fd2236a553a52a9cd59d81f26493d3cb5047ec2a544f211"
         );
     }
 
     #[test]
-    fn canonical_v9_four_artifact_golden_digest_order_and_count_are_stable() {
+    fn canonical_v10_four_artifact_golden_digest_order_and_count_are_stable() {
         let manifests = [
             ArtifactKindV4::DownstreamRequest,
             ArtifactKindV4::UpstreamRequest,
@@ -1236,7 +1661,7 @@ mod tests {
         );
         let canonical = String::from_utf8(envelope.canonical_bytes()).unwrap();
 
-        assert_eq!(envelope.schema_version(), 9);
+        assert_eq!(envelope.schema_version(), 10);
         assert_eq!(envelope.artifact_initial_manifests().len(), 4);
         let positions = [
             "\"artifact_kind\":\"DOWNSTREAM_REQUEST\"",
@@ -1252,7 +1677,7 @@ mod tests {
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(
             envelope.content_sha256(),
-            "6f7f82d53ebfbec6fb3a92b8e0464303a369b11393812480460ef19edd74f105",
+            "d593ea5e5d03eb1fa3a7d0fa1dc3078e608fb1d070d822ed3a24deade02aacbd",
         );
     }
 
@@ -1272,7 +1697,7 @@ mod tests {
         );
 
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(
+            EvidenceEnvelopeV10::try_new(
                 request_id.clone(),
                 record.clone(),
                 Vec::new(),
@@ -1282,7 +1707,7 @@ mod tests {
             EvidenceEnvelopeValidationError::ArtifactInitialManifestKindDuplicate,
         );
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(
+            EvidenceEnvelopeV10::try_new(
                 request_id.clone(),
                 record.clone(),
                 Vec::new(),
@@ -1292,7 +1717,7 @@ mod tests {
             EvidenceEnvelopeValidationError::ArtifactInitialManifestOrderInvalid,
         );
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(
+            EvidenceEnvelopeV10::try_new(
                 request_id.clone(),
                 record.clone(),
                 Vec::new(),
@@ -1322,7 +1747,7 @@ mod tests {
             1_700_000_000_030,
         );
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(request_id, record, Vec::new(), vec![wrong_request])
+            EvidenceEnvelopeV10::try_new(request_id, record, Vec::new(), vec![wrong_request])
                 .unwrap_err(),
             EvidenceEnvelopeValidationError::ArtifactInitialManifestRequestIdMismatch,
         );
@@ -1340,7 +1765,7 @@ mod tests {
             record.actual_response_mode = mode;
             record.downstream_http_status = status;
             assert_eq!(
-                EvidenceEnvelopeV9::try_new(request_id.clone(), record, Vec::new(), Vec::new(),)
+                EvidenceEnvelopeV10::try_new(request_id.clone(), record, Vec::new(), Vec::new(),)
                     .unwrap_err(),
                 EvidenceEnvelopeValidationError::ActualResponseFactsInvalid,
             );
@@ -1361,7 +1786,7 @@ mod tests {
         for database_generated_field in ["request_record_id", "event_id", "persisted_at"] {
             assert!(
                 !canonical.contains(database_generated_field),
-                "database-generated field leaked into canonical V9: {database_generated_field}"
+                "database-generated field leaked into canonical V10: {database_generated_field}"
             );
         }
     }
@@ -1382,7 +1807,7 @@ mod tests {
         assert_ne!(
             without_origin.content_sha256(),
             with_origin.content_sha256(),
-            "failure_origin must participate in the canonical V9 digest",
+            "failure_origin must participate in the canonical V10 digest",
         );
     }
 
@@ -1401,7 +1826,7 @@ mod tests {
         );
 
         let envelope = envelope_with_events(
-            models_list_record_fixture(REQUEST_ID, 1_700_000_000_000),
+            success_record_fixture(REQUEST_ID, 1_700_000_000_000),
             events,
         );
         assert!(
@@ -1409,12 +1834,16 @@ mod tests {
             "the bounded full-contract fixture should still exercise a large canonical payload",
         );
         assert_eq!(envelope.content_sha256().len(), 64);
+        assert!(
+            envelope.canonical_size_bytes() < 268_435_456,
+            "the bounded full V10 fixture must fit the default writer byte budget",
+        );
 
         let source = include_str!("envelope.rs");
         let constructor = source
             .split("pub(crate) fn try_new(")
             .nth(1)
-            .expect("V9 constructor should exist")
+            .expect("V10 constructor should exist")
             .split("pub(crate) fn request_id")
             .next()
             .expect("constructor should precede accessors");
@@ -1433,7 +1862,7 @@ mod tests {
             RequestRecordId::parse("6f1cc9e5-12f7-45eb-a020-71a0b742fef6").unwrap(),
         );
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(
+            EvidenceEnvelopeV10::try_new(
                 request_id.clone(),
                 record.clone(),
                 wrong_request,
@@ -1446,7 +1875,7 @@ mod tests {
         let mut wrong_sequence = valid.clone();
         wrong_sequence[0].set_sequence_for_test(2);
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(
+            EvidenceEnvelopeV10::try_new(
                 request_id.clone(),
                 record.clone(),
                 wrong_sequence,
@@ -1459,7 +1888,7 @@ mod tests {
         let mut wrong_version = valid.clone();
         wrong_version[0].set_schema_version_for_test(1);
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(
+            EvidenceEnvelopeV10::try_new(
                 request_id.clone(),
                 record.clone(),
                 wrong_version,
@@ -1472,7 +1901,7 @@ mod tests {
         let mut wrong_mapping = valid.clone();
         wrong_mapping[0].set_scope_for_test(DiagnosticScopeV3::Source);
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(
+            EvidenceEnvelopeV10::try_new(
                 request_id.clone(),
                 record.clone(),
                 wrong_mapping,
@@ -1484,7 +1913,7 @@ mod tests {
 
         let too_many = vec![valid[0].clone(); MAX_DIAGNOSTIC_EVENTS_V3 + 1];
         assert_eq!(
-            EvidenceEnvelopeV9::try_new(request_id, record, too_many, Vec::new()).unwrap_err(),
+            EvidenceEnvelopeV10::try_new(request_id, record, too_many, Vec::new()).unwrap_err(),
             EvidenceEnvelopeValidationError::DiagnosticEventCountTooLarge
         );
     }
@@ -1492,7 +1921,7 @@ mod tests {
     #[test]
     fn request_id_mismatch_is_rejected() {
         let record = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
-        let error = EvidenceEnvelopeV9::try_new(
+        let error = EvidenceEnvelopeV10::try_new(
             RequestRecordId::parse("6f1cc9e5-12f7-45eb-a020-71a0b742fef6").unwrap(),
             record,
             Vec::new(),
@@ -1538,7 +1967,7 @@ mod tests {
             assert_ne!(
                 envelope(changed).content_sha256(),
                 original_digest,
-                "a persisted fact group was omitted from canonical V9"
+                "a persisted fact group was omitted from canonical V10"
             );
         }
     }

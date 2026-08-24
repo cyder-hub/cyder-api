@@ -279,13 +279,14 @@ diesel::table! {
 }
 
 diesel::table! {
-    use crate::schema::enum_def::UpstreamProfileTypeMapping;
+    use crate::schema::enum_def::{ReportedCostProfileMapping, UpstreamProfileTypeMapping};
     use diesel::sql_types::{BigInt, Text, Bool, Nullable};
 
     upstream_source (id) {
         id -> BigInt,
         provider_id -> BigInt,
         profile_type -> UpstreamProfileTypeMapping,
+        reported_cost_profile -> ReportedCostProfileMapping,
         base_url -> Text,
         use_proxy -> Bool,
         chat_completions_enabled -> Nullable<Bool>,
@@ -297,6 +298,27 @@ diesel::table! {
         is_enabled -> Bool,
         is_default -> Bool,
         deleted_at -> Nullable<BigInt>,
+        created_at -> BigInt,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{BigInt, Nullable, Text};
+
+    promotion (id) {
+        id -> BigInt,
+        name -> Text,
+        description -> Nullable<Text>,
+        scope -> Text,
+        provider_id -> Nullable<BigInt>,
+        model_id -> Nullable<BigInt>,
+        multiplier_ppm -> BigInt,
+        starts_at -> BigInt,
+        ends_at -> Nullable<BigInt>,
+        revision -> BigInt,
+        cancelled_at -> Nullable<BigInt>,
+        terminated_at -> Nullable<BigInt>,
         created_at -> BigInt,
         updated_at -> BigInt,
     }
@@ -681,6 +703,106 @@ diesel::table! {
 }
 
 diesel::table! {
+    use crate::schema::enum_def::ModelKindMapping;
+    use diesel::sql_types::{BigInt, Nullable, SmallInt, Text};
+
+    cost_fact (id) {
+        id -> BigInt,
+        request_record_id -> BigInt,
+        revision -> BigInt,
+        trigger -> Text,
+        reason -> Nullable<Text>,
+        status -> Text,
+        pricing_at -> Nullable<BigInt>,
+        schema_version -> SmallInt,
+        engine_version -> SmallInt,
+        input_fingerprint -> Text,
+        context_state -> Nullable<Text>,
+        provider_id -> Nullable<BigInt>,
+        model_id -> Nullable<BigInt>,
+        source_id -> Nullable<BigInt>,
+        binding_revision -> Nullable<BigInt>,
+        rate_card_id -> Nullable<BigInt>,
+        version_id -> Nullable<BigInt>,
+        version_number -> Nullable<BigInt>,
+        version_revision -> Nullable<BigInt>,
+        version_model_kind -> Nullable<ModelKindMapping>,
+        version_currency_code -> Nullable<Text>,
+        version_effective_from -> Nullable<BigInt>,
+        version_config_json -> Nullable<Text>,
+        promotion_id -> Nullable<BigInt>,
+        promotion_revision -> Nullable<BigInt>,
+        promotion_scope -> Nullable<Text>,
+        promotion_target_id -> Nullable<BigInt>,
+        promotion_multiplier_ppm -> Nullable<BigInt>,
+        promotion_starts_at -> Nullable<BigInt>,
+        promotion_ends_at -> Nullable<BigInt>,
+        calculated_currency_code -> Nullable<Text>,
+        calculated_amount_picos -> Nullable<BigInt>,
+        known_subtotal_currency_code -> Nullable<Text>,
+        known_subtotal_amount_picos -> Nullable<BigInt>,
+        created_at -> BigInt,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{BigInt, Bool, Nullable, SmallInt, Text};
+
+    cost_fact_line (cost_fact_id, ordinal) {
+        cost_fact_id -> BigInt,
+        ordinal -> SmallInt,
+        meter -> Text,
+        usage_quantity -> Nullable<BigInt>,
+        usage_source -> Nullable<Text>,
+        band_min_total_input_tokens -> BigInt,
+        band_is_tier -> Bool,
+        quoted_amount_picos -> BigInt,
+        pricing_quantity -> BigInt,
+        charge_trigger -> Nullable<Text>,
+        trigger_matched -> Nullable<Bool>,
+        tou_weekday -> Nullable<SmallInt>,
+        tou_start_minute -> Nullable<SmallInt>,
+        tou_end_minute -> Nullable<SmallInt>,
+        tou_multiplier_ppm -> BigInt,
+        promotion_multiplier_ppm -> BigInt,
+        currency_code -> Text,
+        amount_picos -> BigInt,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{BigInt, Nullable, SmallInt, Text};
+
+    cost_fact_issue (cost_fact_id, ordinal) {
+        cost_fact_id -> BigInt,
+        ordinal -> SmallInt,
+        code -> Text,
+        meter -> Nullable<Text>,
+        rule_id -> Nullable<BigInt>,
+        safe_message -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{BigInt, Bool, Nullable, Text};
+
+    reported_cost_evidence (request_record_id) {
+        request_record_id -> BigInt,
+        profile -> Text,
+        state -> Text,
+        amount_picos -> Nullable<BigInt>,
+        raw_scalar -> Nullable<Text>,
+        json_path -> Nullable<Text>,
+        details_json -> Nullable<Text>,
+        details_original_size_bytes -> Nullable<BigInt>,
+        details_sha256 -> Nullable<Text>,
+        details_truncated -> Bool,
+        error_code -> Nullable<Text>,
+        observed_at -> BigInt,
+    }
+}
+
+diesel::table! {
     use diesel::sql_types::{BigInt, SmallInt, Nullable};
 
     usage_fact (request_record_id) {
@@ -798,6 +920,9 @@ diesel::joinable!(api_key_acl_rule -> model (model_id));
 diesel::joinable!(api_key_acl_rule -> provider (provider_id));
 diesel::joinable!(api_key_rollup_daily -> api_key (api_key_id));
 diesel::joinable!(api_key_rollup_monthly -> api_key (api_key_id));
+diesel::joinable!(cost_fact -> request_record (request_record_id));
+diesel::joinable!(cost_fact_issue -> cost_fact (cost_fact_id));
+diesel::joinable!(cost_fact_line -> cost_fact (cost_fact_id));
 diesel::joinable!(model -> provider (provider_id));
 diesel::joinable!(model_rate_card_binding -> model (model_id));
 diesel::joinable!(model_rate_card_binding -> rate_card (rate_card_id));
@@ -823,6 +948,7 @@ diesel::joinable!(request_diagnostic_truncation -> request_diagnostic_event (eve
 diesel::joinable!(request_patch_rule -> request_patch_variant (variant_id));
 diesel::joinable!(request_patch_variant -> model (model_id));
 diesel::joinable!(request_patch_variant -> upstream_source (source_id));
+diesel::joinable!(reported_cost_evidence -> request_record (request_record_id));
 diesel::joinable!(rate_card_price_band -> rate_card_version (version_id));
 diesel::joinable!(rate_card_price_item -> rate_card_price_band (price_band_id));
 diesel::joinable!(rate_card_tou_window -> rate_card_version (version_id));
@@ -835,6 +961,9 @@ diesel::allow_tables_to_appear_in_same_query!(
     api_key_acl_rule,
     api_key_rollup_daily,
     api_key_rollup_monthly,
+    cost_fact,
+    cost_fact_issue,
+    cost_fact_line,
     manager_auth_instance,
     manager_credential,
     manager_totp_recovery_code,
@@ -846,6 +975,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     model_source_binding,
     provider,
     provider_api_key,
+    promotion,
     rate_card,
     rate_card_price_band,
     rate_card_price_item,
@@ -869,6 +999,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     request_evidence_envelope_receipt,
     request_record,
     request_patch_rule,
+    reported_cost_evidence,
     upstream_source,
     usage_fact,
 );

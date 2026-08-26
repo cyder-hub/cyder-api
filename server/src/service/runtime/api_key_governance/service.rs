@@ -431,7 +431,7 @@ mod tests {
             TestDatabase::new_sqlite_default("api-key-governance-service-baseline.sqlite").await;
 
         (async {
-            let created = ApiKey::create(
+            let created = ApiKey::create_test_aggregate(
                 &test_db_context,
                 &CreateApiKeyPayload {
                     name: "runtime-baseline".to_string(),
@@ -445,6 +445,9 @@ mod tests {
                     quota_daily_tokens: None,
                     quota_monthly_tokens: None,
                     acl_rules: None,
+                    credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                        crate::credit::AccountCurrency::Cny,
+                    ),
                 },
             )
             .await

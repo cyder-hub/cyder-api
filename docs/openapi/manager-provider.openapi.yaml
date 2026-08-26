@@ -769,12 +769,13 @@ components:
     ProviderBootstrap:
       type: object
       additionalProperties: false
-      required: [initial_source, api_key, model_name, model_kind, key]
+      required: [initial_source, api_key, model_name, model_kind, billing_mode, key]
       properties:
         initial_source: { $ref: "#/components/schemas/UpstreamSourceInput" }
         api_key: { type: string, minLength: 1 }
         model_name: { type: string, minLength: 1 }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
         name: { type: [string, "null"] }
         key: { type: string, minLength: 1 }
         real_model_name: { type: [string, "null"] }
@@ -836,6 +837,59 @@ components:
     ModelKind:
       type: string
       enum: [CHAT, EMBEDDING, RERANK]
+    BillingMode:
+      type: string
+      enum: [FREE, METERED]
+      description: Explicit Model charging policy. Existing request history is never reclassified when this value changes.
+    ModelBillingReadiness:
+      type: string
+      enum: [FREE, METERED_READY, RATE_CARD_NOT_READY, FX_NOT_READY]
+      description: Server-owned readiness projection for future requests. FREE never requires a Rate Card; METERED_READY requires a current Rate Card version and global FX readiness.
+    CardState:
+      type: string
+      enum: [ACTIVE, ARCHIVED]
+    VersionState:
+      type: string
+      enum: [DRAFT, PUBLISHED, CANCELLED]
+    VersionPhase:
+      type: string
+      enum: [DRAFT, FUTURE, CURRENT, HISTORICAL, CANCELLED]
+    RateCardWarning:
+      type: string
+      enum: [ARCHIVED, NO_CURRENT_VERSION, FUTURE_ONLY, DRAFT_PRESENT, RELOAD_ON_REVISION_CONFLICT]
+    RateCardVersionSummary:
+      type: object
+      additionalProperties: false
+      required: [id, version_number, state, phase, revision, effective_from]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        version_number: { type: integer, format: int64, minimum: 1 }
+        state: { $ref: "#/components/schemas/VersionState" }
+        phase: { $ref: "#/components/schemas/VersionPhase" }
+        revision: { type: integer, format: int64, minimum: 0 }
+        effective_from: { type: [integer, "null"], format: int64 }
+    ModelRateCardSummary:
+      type: object
+      additionalProperties: false
+      required: [rate_card_id, binding_revision, name, currency_code, state, current_version, next_future_version, warnings]
+      properties:
+        rate_card_id: { type: integer, format: int64, minimum: 1 }
+        binding_revision: { type: integer, format: int64, minimum: 0 }
+        name: { type: string }
+        currency_code: { type: string, pattern: "^[A-Z]{3}$" }
+        state: { $ref: "#/components/schemas/CardState" }
+        current_version:
+          oneOf:
+            - { $ref: "#/components/schemas/RateCardVersionSummary" }
+            - { type: "null" }
+        next_future_version:
+          oneOf:
+            - { $ref: "#/components/schemas/RateCardVersionSummary" }
+            - { type: "null" }
+        warnings:
+          type: array
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/RateCardWarning" }
     ModelSourceBinding:
       type: object
       additionalProperties: false
@@ -935,33 +989,36 @@ components:
     ModelCreate:
       type: object
       additionalProperties: false
-      required: [provider_id, model_name, model_kind]
+      required: [provider_id, model_name, model_kind, billing_mode]
       properties:
         provider_id: { type: integer, format: int64 }
         model_name: { type: string, minLength: 1 }
         real_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
         is_enabled: { type: boolean, default: true }
         source_config: { $ref: "#/components/schemas/ModelSourceConfig" }
     ModelUpdate:
       type: object
       additionalProperties: false
-      required: [model_name, is_enabled]
+      required: [model_name, billing_mode, is_enabled]
       properties:
         model_name: { type: string, minLength: 1 }
         real_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind", description: Immutable; the server rejects this field when present. }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
         is_enabled: { type: boolean }
     Model:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, source_selection_mode, deleted_at, is_enabled, created_at, updated_at]
+      required: [id, provider_id, model_name, real_model_name, model_kind, billing_mode, source_selection_mode, deleted_at, is_enabled, created_at, updated_at]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
         model_name: { type: string }
         real_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         deleted_at: { type: [integer, "null"], format: int64 }
         is_enabled: { type: boolean }
@@ -970,23 +1027,29 @@ components:
     ModelResponse:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, source_selection_mode, deleted_at, is_enabled, created_at, updated_at, source_config]
+      required: [id, provider_id, model_name, real_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, deleted_at, is_enabled, created_at, updated_at, source_config, rate_card]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
         model_name: { type: string }
         real_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
+        billing_readiness: { $ref: "#/components/schemas/ModelBillingReadiness" }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         deleted_at: { type: [integer, "null"], format: int64 }
         is_enabled: { type: boolean }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
         source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
+        rate_card:
+          oneOf:
+            - { $ref: "#/components/schemas/ModelRateCardSummary" }
+            - { type: "null" }
     ModelSummary:
       type: object
       additionalProperties: false
-      required: [id, provider_id, provider_key, provider_name, model_name, real_model_name, model_kind, source_selection_mode, is_enabled, source_config]
+      required: [id, provider_id, provider_key, provider_name, model_name, real_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, is_enabled, source_config, rate_card]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
@@ -995,9 +1058,15 @@ components:
         model_name: { type: string }
         real_model_name: { type: [string, "null"] }
         model_kind: { $ref: "#/components/schemas/ModelKind" }
+        billing_mode: { $ref: "#/components/schemas/BillingMode" }
+        billing_readiness: { $ref: "#/components/schemas/ModelBillingReadiness" }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         is_enabled: { type: boolean }
         source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
+        rate_card:
+          oneOf:
+            - { $ref: "#/components/schemas/ModelRateCardSummary" }
+            - { type: "null" }
     RequestPatchPlacement:
       type: string
       enum: [HEADER, QUERY, BODY]
@@ -1253,13 +1322,18 @@ components:
     ModelDetail:
       type: object
       additionalProperties: false
-      required: [model, request_patch_variants, source_config]
+      required: [model, request_patch_variants, source_config, rate_card, billing_readiness]
       properties:
         model: { $ref: "#/components/schemas/Model" }
         request_patch_variants:
           type: array
           items: { $ref: "#/components/schemas/RequestPatchVariantAggregate" }
         source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
+        rate_card:
+          oneOf:
+            - { $ref: "#/components/schemas/ModelRateCardSummary" }
+            - { type: "null" }
+        billing_readiness: { $ref: "#/components/schemas/ModelBillingReadiness" }
     ProviderModelDetail:
       allOf:
         - $ref: "#/components/schemas/ModelDetail"

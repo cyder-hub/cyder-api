@@ -16,6 +16,7 @@ const SQLITE_BASELINE: EmbeddedMigrations = embed_migrations!("migrations/sqlite
 const POSTGRES_MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations/postgres");
 const POSTGRES_BASELINE: EmbeddedMigrations = embed_migrations!("migrations/postgres_clean");
 const R75_VERSION: &str = "20260825090000";
+const R76_VERSION: &str = "20260825180000";
 const POSTGRES_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
 const POSTGRES_DATABASE: &str = "cyder_r75_migration_test";
 const PROJECTION_SECONDARY_INDEX_COUNT: i64 = 17;
@@ -172,6 +173,11 @@ fn sqlite_to_r74(connection: &mut SqliteConnection) -> Box<dyn Migration<Sqlite>
     connection.run_pending_migrations(SQLITE_BASELINE).unwrap();
     record_sqlite_versions(connection);
     let mut pending = connection.pending_migrations(SQLITE_MIGRATIONS).unwrap();
+    let r76_index = pending
+        .iter()
+        .position(|migration| migration.name().version().to_string() == R76_VERSION)
+        .expect("R7.6 SQLite migration should exist");
+    pending.remove(r76_index);
     let index = pending
         .iter()
         .position(|migration| migration.name().version().to_string() == R75_VERSION)
@@ -187,6 +193,11 @@ fn postgres_to_r74(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
         .unwrap();
     record_postgres_versions(connection);
     let mut pending = connection.pending_migrations(POSTGRES_MIGRATIONS).unwrap();
+    let r76_index = pending
+        .iter()
+        .position(|migration| migration.name().version().to_string() == R76_VERSION)
+        .expect("R7.6 PostgreSQL migration should exist");
+    pending.remove(r76_index);
     let index = pending
         .iter()
         .position(|migration| migration.name().version().to_string() == R75_VERSION)
@@ -558,9 +569,8 @@ fn assert_postgres_append_only(connection: &mut PgConnection) {
 #[test]
 fn sqlite_r7_5_clean_populated_up_down_up_and_projection_contract() {
     let (_clean_dir, mut clean) = open_sqlite("r75-clean.sqlite");
-    clean.run_pending_migrations(SQLITE_BASELINE).unwrap();
-    record_sqlite_versions(&mut clean);
-    clean.run_pending_migrations(SQLITE_MIGRATIONS).unwrap();
+    let clean_r75 = sqlite_to_r74(&mut clean);
+    clean.run_migration(clean_r75.as_ref()).unwrap();
     assert_sqlite_schema(&mut clean);
 
     clean.revert_last_migration(SQLITE_MIGRATIONS).unwrap();
@@ -576,7 +586,7 @@ fn sqlite_r7_5_clean_populated_up_down_up_and_projection_contract() {
             0
         );
     }
-    clean.run_pending_migrations(SQLITE_MIGRATIONS).unwrap();
+    clean.run_migration(clean_r75.as_ref()).unwrap();
     assert_sqlite_schema(&mut clean);
 
     let (_populated_dir, mut populated) = open_sqlite("r75-populated.sqlite");
@@ -703,20 +713,13 @@ fn postgres_r7_5_clean_populated_reset_and_projection_contract() {
     connection
         .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         .unwrap();
-    connection
-        .run_pending_migrations(POSTGRES_BASELINE)
-        .unwrap();
-    record_postgres_versions(&mut connection);
-    connection
-        .run_pending_migrations(POSTGRES_MIGRATIONS)
-        .unwrap();
+    let clean_r75 = postgres_to_r74(&mut connection);
+    connection.run_migration(clean_r75.as_ref()).unwrap();
     assert_postgres_schema(&mut connection);
     connection
         .revert_last_migration(POSTGRES_MIGRATIONS)
         .unwrap();
-    connection
-        .run_pending_migrations(POSTGRES_MIGRATIONS)
-        .unwrap();
+    connection.run_migration(clean_r75.as_ref()).unwrap();
     assert_postgres_schema(&mut connection);
 
     connection

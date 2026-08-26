@@ -7,7 +7,9 @@ use crate::database::api_key::{
     ApiKey, ApiKeyDetail, ApiKeyDetailWithSecret, ApiKeyIssuance, ApiKeyReveal, ApiKeySummary,
     CreateApiKeyPayload, UpdateApiKeyMetadataPayload, build_reveal, generate_api_key_secret,
 };
+use crate::database::credit_account::CreditAccountRepository;
 use crate::logging::event_message_with_fields;
+use crate::service::runtime::credit::CreditRuntimeService;
 use crate::service::secret_encryption::{
     EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
 };
@@ -21,16 +23,22 @@ use super::mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutati
 pub struct ApiKeyAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
     secret_encryption: Arc<SecretEncryptionService>,
+    replenishment_timezone: chrono_tz::Tz,
+    credit_runtime: Arc<CreditRuntimeService>,
 }
 
 impl ApiKeyAdminService {
     pub(crate) fn new(
         mutation_runner: Arc<AdminMutationRunner>,
         secret_encryption: Arc<SecretEncryptionService>,
+        replenishment_timezone: chrono_tz::Tz,
+        credit_runtime: Arc<CreditRuntimeService>,
     ) -> Self {
         Self {
             mutation_runner,
             secret_encryption,
+            replenishment_timezone,
+            credit_runtime,
         }
     }
 
@@ -48,7 +56,20 @@ impl ApiKeyAdminService {
         let database = self.mutation_runner.database();
         let mut summaries = ApiKey::list_summary(&database).await?;
         let metadata = ApiKey::list_reveal_metadata(&database).await?;
-        for summary in &mut summaries {
+        let in_flight_counts = futures::future::join_all(summaries.iter().map(|summary| {
+            let credit_runtime = Arc::clone(&self.credit_runtime);
+            let account_id = summary.credit_account.id;
+            async move { credit_runtime.in_flight_count(account_id).await }
+        }))
+        .await;
+        for (summary, in_flight_count) in summaries.iter_mut().zip(in_flight_counts) {
+            summary.credit_account.in_flight_count =
+                u64::from(in_flight_count.map_err(|error| {
+                    BaseError::StoreError(Some(format!(
+                        "failed to load credit runtime count for account {}: {error}",
+                        summary.credit_account.id
+                    )))
+                })?);
             if let Some(secret) = metadata.iter().find(|secret| secret.id == summary.id) {
                 summary.can_reveal = self.secret_encryption.can_reveal(
                     secret.secret_tuple_complete,
@@ -90,7 +111,9 @@ impl ApiKeyAdminService {
         let encrypted = self.encrypt_for_current_mode(id, &secret)?;
         let issuance = ApiKeyIssuance::new(id, secret.expose(), encrypted);
         let database = self.mutation_runner.database();
-        let mut detail = ApiKey::create_issued(&database, &payload, &issuance).await?;
+        let mut detail =
+            ApiKey::create_issued(&database, &payload, &issuance, self.replenishment_timezone)
+                .await?;
         detail.can_reveal = issuance.has_encrypted_secret();
         let reveal = ApiKeyReveal {
             id: detail.id,
@@ -102,12 +125,11 @@ impl ApiKeyAdminService {
             can_reveal: detail.can_reveal,
         };
         let created = ApiKeyDetailWithSecret { detail, reveal };
-        self.run_post_commit_effects(vec![AdminMutationEffect::audit(api_key_audit_event(
-            "create",
-            created.detail.id,
-            &created.detail.name,
-            Some(created.detail.is_enabled),
-        ))])
+        self.publish_credit_runtime(created.detail.credit_account.id)
+            .await;
+        self.run_post_commit_effects(vec![AdminMutationEffect::audit(
+            api_key_create_audit_event(&created.detail),
+        )])
         .await;
         Ok(created)
     }
@@ -240,8 +262,17 @@ impl ApiKeyAdminService {
     async fn delete_api_key_owned(&self, id: i64) -> Result<(), BaseError> {
         let database = self.mutation_runner.database();
         let existing = ApiKey::get_by_id(&database, id).await?;
+        let account = CreditAccountRepository::load_by_api_key(&database, id)
+            .await
+            .map_err(|error| BaseError::DatabaseFatal(Some(error.to_string())))?
+            .ok_or_else(|| {
+                BaseError::DatabaseFatal(Some(format!(
+                    "API key {id} is missing its required credit account"
+                )))
+            })?;
         let api_key_hash = existing.api_key_hash.clone();
         ApiKey::delete(&database, id).await?;
+        self.publish_credit_runtime(account.id).await;
 
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyHash {
@@ -261,6 +292,17 @@ impl ApiKeyAdminService {
 
     async fn run_post_commit_effects(&self, effects: Vec<AdminMutationEffect>) {
         let _ = self.mutation_runner.execute(&effects).await;
+    }
+
+    async fn publish_credit_runtime(&self, account_id: i64) {
+        if let Err(error) = self.credit_runtime.publish_account(account_id).await {
+            crate::warn_event!(
+                "credit_runtime.post_commit_publish_failed",
+                source = "manager_api_key",
+                credit_account_id = account_id,
+                error = error.to_string(),
+            );
+        }
     }
 
     async fn apply_can_reveal(&self, detail: &mut ApiKeyDetail) -> Result<(), BaseError> {
@@ -332,6 +374,31 @@ fn api_key_audit_event(
     AdminAuditEvent::with_fields(event_name, fields)
 }
 
+fn api_key_create_audit_event(detail: &ApiKeyDetail) -> AdminAuditEvent {
+    AdminAuditEvent::with_fields(
+        "manager.api_key_created",
+        [
+            AdminAuditField::new("action", "create"),
+            AdminAuditField::new("api_key_id", detail.id),
+            AdminAuditField::new("api_key_name", &detail.name),
+            AdminAuditField::new("is_enabled", detail.is_enabled),
+            AdminAuditField::new("credit_account_id", detail.credit_account.id),
+            AdminAuditField::new(
+                "credit_account_currency",
+                detail.credit_account.currency_code,
+            ),
+            AdminAuditField::new(
+                "opening_available_micros",
+                detail.credit_account.available_amount_micros,
+            ),
+            AdminAuditField::new(
+                "replenishment_plan_present",
+                detail.credit_account.replenishment_plan_revision.is_some(),
+            ),
+        ],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::{env, sync::Arc, time::Duration};
@@ -339,9 +406,14 @@ mod tests {
     use crate::config::SecretEncryptionConfig;
     use crate::controller::BaseError;
     use crate::database::TestDatabase;
-    use crate::database::api_key::{ApiKey, CreateApiKeyPayload, hash_api_key};
-    use crate::schema::enum_def::Action;
+    use crate::database::api_key::{ApiKey, CreateApiKeyPayload, RequiredNullable, hash_api_key};
+    use crate::database::credit_account::CreditAccountRepository;
+    use crate::database::credit_replenishment::CreditReplenishmentPlanPayload;
+    use crate::schema::enum_def::{
+        Action, CreditAccountStatus, CreditReplenishmentInterval, CreditReplenishmentMode,
+    };
     use crate::service::catalog::CatalogService;
+    use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
     use crate::service::secret_encryption::SecretEncryptionService;
 
     use super::{AdminMutationRunner, ApiKeyAdminService, UpdateApiKeyMetadataPayload};
@@ -375,8 +447,17 @@ mod tests {
         let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
         let encryption = Arc::new(SecretEncryptionService::from_config(&config(mode)));
         let mutation_runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+        let credit_runtime = Arc::new(CreditRuntimeService::new(
+            database.runtime(),
+            Arc::new(MemoryCreditRuntimeStore::default()),
+        ));
         (
-            ApiKeyAdminService::new(mutation_runner, Arc::clone(&encryption)),
+            ApiKeyAdminService::new(
+                mutation_runner,
+                Arc::clone(&encryption),
+                chrono_tz::UTC,
+                credit_runtime,
+            ),
             catalog,
             encryption,
         )
@@ -395,6 +476,10 @@ mod tests {
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
             acl_rules: None,
+            credit_account:
+                crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::credit::AccountCurrency::Cny,
+                ),
         }
     }
 
@@ -628,6 +713,7 @@ mod tests {
                 .await
                 .expect("key should create");
             let id = created.detail.id;
+            let credit_account_id = created.detail.credit_account.id;
             let old_raw = created.reveal.api_key;
             assert!(
                 catalog
@@ -678,8 +764,53 @@ mod tests {
                 load_secret_tuple(&database, id).await,
                 (None, None, None, None)
             );
+            assert_eq!(
+                CreditAccountRepository::load(database.runtime().as_ref(), credit_account_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                CreditAccountStatus::Closed
+            );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn api_key_list_enriches_credit_summaries_with_live_in_flight_counts() {
+        let database = TestDatabase::new_sqlite_default("api-key-list-in-flight.sqlite").await;
+        let (service, _, _) = service("recoverable", &database).await;
+        let created = service
+            .create_api_key(payload("list-in-flight"))
+            .await
+            .expect("key should create");
+        let account_id = created.detail.credit_account.id;
+        let mut runtime_account =
+            CreditAccountRepository::load(database.runtime().as_ref(), account_id)
+                .await
+                .unwrap()
+                .unwrap();
+        runtime_account.projection.revision = 1;
+        runtime_account.projection.available_amount_picos = 1;
+        runtime_account.projection.last_transaction_id = Some(account_id + 1);
+        service
+            .credit_runtime
+            .publish_snapshot(&runtime_account)
+            .await
+            .unwrap();
+        let lease = service.credit_runtime.admit(account_id).await.unwrap();
+
+        let listed = service.list_api_keys().await.unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .find(|summary| summary.id == created.detail.id)
+                .unwrap()
+                .credit_account
+                .in_flight_count,
+            1
+        );
+        lease.release().await;
     }
 
     #[tokio::test]
@@ -776,6 +907,49 @@ mod tests {
                         .expect("API keys should list")
                         .into_iter()
                         .filter(|api_key| api_key.name == "create-must-rollback")
+                        .count(),
+                    0,
+                );
+
+                execute_sql(&database,
+                    "CREATE TRIGGER fail_credit_projection_create BEFORE INSERT ON credit_balance_projection BEGIN SELECT RAISE(ABORT, 'blocked credit projection create'); END;",
+                ).await;
+                assert!(service
+                    .create_api_key(payload("account-must-rollback"))
+                    .await
+                    .is_err());
+                execute_sql(&database, "DROP TRIGGER fail_credit_projection_create;").await;
+                assert_eq!(
+                    ApiKey::list_all_active(&database)
+                        .await
+                        .expect("API keys should list")
+                        .into_iter()
+                        .filter(|api_key| api_key.name == "account-must-rollback")
+                        .count(),
+                    0,
+                );
+
+                let mut planned = payload("plan-must-rollback");
+                planned.credit_account.replenishment_plan = RequiredNullable(Some(
+                    CreditReplenishmentPlanPayload {
+                        mode: CreditReplenishmentMode::FixedGrant,
+                        interval: CreditReplenishmentInterval::Daily,
+                        grant_amount_micros: Some(10),
+                        cap_amount_micros: Some(20),
+                        target_amount_micros: None,
+                    },
+                ));
+                execute_sql(&database,
+                    "CREATE TRIGGER fail_credit_plan_version_create BEFORE INSERT ON credit_replenishment_plan_version BEGIN SELECT RAISE(ABORT, 'blocked credit plan version create'); END;",
+                ).await;
+                assert!(service.create_api_key(planned).await.is_err());
+                execute_sql(&database, "DROP TRIGGER fail_credit_plan_version_create;").await;
+                assert_eq!(
+                    ApiKey::list_all_active(&database)
+                        .await
+                        .expect("API keys should list")
+                        .into_iter()
+                        .filter(|api_key| api_key.name == "plan-must-rollback")
                         .count(),
                     0,
                 );

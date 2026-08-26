@@ -58,7 +58,6 @@ db_object_no_default! {
         pub(crate) request_record_id: i64,
         pub(crate) projection_epoch: i64,
         pub(crate) source_fingerprint: String,
-        pub(crate) source_cost_fact_revision: i64,
         pub(crate) source_changed_at: i64,
         pub(crate) projected_at: i64,
         pub(crate) request_id: String,
@@ -128,7 +127,6 @@ db_object_no_default! {
         pub(crate) request_record_id: i64,
         pub(crate) ordinal: i16,
         pub(crate) projection_epoch: i64,
-        pub(crate) source_cost_fact_revision: i64,
         pub(crate) code: String,
         pub(crate) meter: Option<String>,
         pub(crate) rule_id: Option<i64>,
@@ -215,7 +213,6 @@ pub(crate) enum ProjectionWriteOutcome {
     Inserted,
     Replaced,
     NoOp,
-    SkippedLowerRevision,
     SkippedStaleEpoch,
 }
 
@@ -225,7 +222,6 @@ impl ProjectionWriteOutcome {
             Self::Inserted => "inserted",
             Self::Replaced => "replaced",
             Self::NoOp => "no_op",
-            Self::SkippedLowerRevision => "skipped_lower_revision",
             Self::SkippedStaleEpoch => "skipped_stale_epoch",
         }
     }
@@ -504,15 +500,10 @@ impl CostAnalysisRepository {
             .map(i64::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let latest_cost_facts_sql = format!(
-            "SELECT latest.* FROM cost_fact latest \
-             WHERE latest.request_record_id IN ({ids_sql}) \
-               AND NOT EXISTS (\
-                   SELECT 1 FROM cost_fact newer \
-                   WHERE newer.request_record_id = latest.request_record_id \
-                     AND newer.revision > latest.revision\
-               ) \
-             ORDER BY latest.request_record_id ASC"
+        let cost_facts_sql = format!(
+            "SELECT fact.* FROM cost_fact fact \
+             WHERE fact.request_record_id IN ({ids_sql}) \
+             ORDER BY fact.request_record_id ASC"
         );
         let query_ids = request_record_ids.clone();
         let raw = database
@@ -556,11 +547,11 @@ impl CostAnalysisRepository {
                             .map(|(row, operation, protocol)| (row.from_db(), operation, protocol))
                             .collect::<Vec<_>>();
                             let cost_facts = diesel_async::RunQueryDsl::load::<CostFactRowDb>(
-                                diesel::sql_query(latest_cost_facts_sql),
+                                diesel::sql_query(cost_facts_sql),
                                 &mut **conn,
                             )
                             .await
-                            .map_err(|source| db_error("load latest projection CostFacts", source))?
+                            .map_err(|source| db_error("load projection CostFacts", source))?
                             .into_iter()
                             .map(CostFactRowDb::from_db)
                             .collect::<Vec<_>>();
@@ -675,7 +666,6 @@ impl CostAnalysisRepository {
         let mut cost_facts = BTreeMap::new();
         for parent in raw.cost_facts {
             let request_record_id = parent.request_record_id;
-            let revision = parent.revision;
             let cost_fact_id = parent.id;
             let latest = match decode_cost_fact(
                 parent,
@@ -683,12 +673,10 @@ impl CostAnalysisRepository {
                 issues.remove(&cost_fact_id).unwrap_or_default(),
             ) {
                 Ok(cost_fact) => LatestCostFactSource::Valid(cost_fact),
-                Err(_) => LatestCostFactSource::Corrupt { revision },
+                Err(_) => LatestCostFactSource::Corrupt,
             };
             if cost_facts.insert(request_record_id, latest).is_some() {
-                return Err(integrity(
-                    "multiple highest CostFacts in projection source batch",
-                ));
+                return Err(integrity("multiple CostFacts in projection source batch"));
             }
         }
         if !lines.is_empty() || !issues.is_empty() {
@@ -853,16 +841,7 @@ impl CostAnalysisRepository {
                                         return Ok(ProjectionWriteOutcome::SkippedStaleEpoch);
                                     }
                                     Some(existing)
-                                        if existing.projection_epoch == parent.projection_epoch
-                                            && existing.source_cost_fact_revision
-                                                > parent.source_cost_fact_revision =>
-                                    {
-                                        return Ok(ProjectionWriteOutcome::SkippedLowerRevision);
-                                    }
-                                    Some(existing)
-                                        if existing.projection_epoch == parent.projection_epoch
-                                            && existing.source_cost_fact_revision
-                                                == parent.source_cost_fact_revision =>
+                                        if existing.projection_epoch == parent.projection_epoch =>
                                     {
                                         if existing.source_fingerprint == parent.source_fingerprint {
                                             if replace_matching_projection {
@@ -870,12 +849,15 @@ impl CostAnalysisRepository {
                                             } else {
                                                 return Ok(ProjectionWriteOutcome::NoOp);
                                             }
+                                        } else if parent.source_changed_at
+                                            > existing.source_changed_at
+                                        {
+                                            ProjectionWriteOutcome::Replaced
                                         } else {
                                             return Err(integrity(format!(
-                                                "RequestRecord {} has conflicting projection fingerprint at epoch {} revision {}",
+                                                "RequestRecord {} has non-monotonic projection fingerprint at epoch {}",
                                                 parent.request_record_id,
-                                                parent.projection_epoch,
-                                                parent.source_cost_fact_revision
+                                                parent.projection_epoch
                                             )));
                                         }
                                     }
@@ -975,11 +957,8 @@ impl CostAnalysisRepository {
         {
             return Err(integrity("invalid cost analysis reconciliation scan"));
         }
-        let dirty_predicate = format!(
-            "(p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch} OR \
-             p.source_cost_fact_revision <> COALESCE((SELECT MAX(cf.revision) FROM cost_fact cf \
-             WHERE cf.request_record_id = r.record_id), 0))"
-        );
+        let dirty_predicate =
+            format!("(p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch})");
         let range_predicate = format!(
             "r.received_at >= {start_time} AND r.received_at < {end_time} \
              AND r.persisted_at <= {persisted_before_or_at}"
@@ -1003,17 +982,11 @@ impl CostAnalysisRepository {
              FROM request_record r \
              LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
              LEFT JOIN cost_fact cf ON cf.request_record_id = r.record_id \
-                AND NOT EXISTS (SELECT 1 FROM cost_fact newer \
-                    WHERE newer.request_record_id = cf.request_record_id \
-                    AND newer.revision > cf.revision) \
              LEFT JOIN reported_cost_evidence e ON e.request_record_id = r.record_id \
              WHERE {range_predicate}"
         );
-        let audit_predicate = format!(
-            "p.request_record_id IS NOT NULL AND p.projection_epoch = {active_epoch} AND \
-             p.source_cost_fact_revision = COALESCE((SELECT MAX(cf.revision) FROM cost_fact cf \
-             WHERE cf.request_record_id = r.record_id), 0)"
-        );
+        let audit_predicate =
+            format!("p.request_record_id IS NOT NULL AND p.projection_epoch = {active_epoch}");
         let cursor = rolling_cursor_request_record_id.unwrap_or(0);
         database
             .run_domain_error(workload, move |connection| {
@@ -2100,12 +2073,10 @@ impl CostAnalysisRepository {
                 CAST((SELECT COUNT(*) FROM cost_analysis_request_projection p WHERE p.projection_epoch = {active_epoch}) AS BIGINT) AS projection_count, \
                 CAST((SELECT COUNT(*) FROM request_record r \
                     LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
-                    WHERE p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch} \
-                    OR p.source_cost_fact_revision <> COALESCE((SELECT MAX(cf.revision) FROM cost_fact cf WHERE cf.request_record_id = r.record_id), 0)) AS BIGINT) AS inconsistent_count, \
+                    WHERE p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch}) AS BIGINT) AS inconsistent_count, \
                 CAST((SELECT COUNT(*) FROM cost_analysis_gap_projection g \
                     LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = g.request_record_id \
                         AND p.projection_epoch = g.projection_epoch \
-                        AND p.source_cost_fact_revision = g.source_cost_fact_revision \
                     WHERE p.request_record_id IS NULL) AS BIGINT) AS orphan_gap_count, \
                 (SELECT MAX(CASE \
                     WHEN cf.created_at IS NOT NULL AND cf.created_at >= r.persisted_at \
@@ -2116,9 +2087,6 @@ impl CostAnalysisRepository {
                     ELSE r.persisted_at END) \
                  FROM request_record r \
                  LEFT JOIN cost_fact cf ON cf.request_record_id = r.record_id \
-                    AND NOT EXISTS (SELECT 1 FROM cost_fact newer \
-                        WHERE newer.request_record_id = cf.request_record_id \
-                        AND newer.revision > cf.revision) \
                  LEFT JOIN reported_cost_evidence e ON e.request_record_id = r.record_id) AS source_watermark_at, \
                 (SELECT MAX(source_changed_at) FROM cost_analysis_request_projection WHERE projection_epoch = {active_epoch}) AS projected_watermark_at"
         );
@@ -2339,7 +2307,6 @@ fn validate_projection(
     let parent = &projection.parent;
     if parent.request_record_id <= 0
         || parent.projection_epoch <= 0
-        || parent.source_cost_fact_revision < 0
         || parent.source_fingerprint.len() != 64
         || !parent
             .source_fingerprint
@@ -2352,7 +2319,6 @@ fn validate_projection(
         if gap.request_record_id != parent.request_record_id
             || gap.ordinal != i16::try_from(ordinal).map_err(|_| integrity("gap overflow"))?
             || gap.projection_epoch != parent.projection_epoch
-            || gap.source_cost_fact_revision != parent.source_cost_fact_revision
         {
             return Err(integrity("cost analysis parent/gap metadata mismatch"));
         }
@@ -2408,44 +2374,29 @@ fn validate_state(
 mod tests {
     use super::*;
     use crate::{
-        cost::rating::{CostFactDraft, RatingFingerprint, RatingTrigger},
         database::{
             TestDatabase,
-            cost_fact::{CostFactRepository, PersistedCostFact},
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
         service::{
             cost_analysis::projection::{LatestCostFactSource, build_projection},
-            request_evidence::EvidenceEnvelopeV10,
+            request_evidence::EvidenceEnvelopeV11,
         },
     };
-
-    fn manual_rerate(source: &PersistedCostFact, marker: u8) -> CostFactDraft {
-        CostFactDraft::try_new(
-            RatingTrigger::ManualRerate,
-            Some(format!("repository rerate {marker}")),
-            source.fact.status(),
-            source.fact.context().cloned(),
-            source.fact.calculated().cloned(),
-            source.fact.known_subtotal().cloned(),
-            source.fact.lines().to_vec(),
-            source.fact.issues().to_vec(),
-            RatingFingerprint::from_bytes([marker; 32]),
-        )
-        .expect("manual rerate fixture should preserve a valid CostFact shape")
-    }
 
     async fn insert_request(database: &TestDatabase, suffix: u64) -> i64 {
         let request_id = format!("75a50000-0000-4000-8000-{suffix:012x}");
         let record = success_record_fixture(&request_id, 1_000 + i64::try_from(suffix).unwrap());
         let envelope =
-            EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
                 .expect("repository fixture envelope should be valid");
         match RequestRecordRepository::persist_envelope(database, &envelope)
             .await
             .expect("repository fixture should persist")
         {
-            PersistOutcome::Inserted { request_record_id } => request_record_id,
+            PersistOutcome::Inserted {
+                request_record_id, ..
+            } => request_record_id,
             outcome => panic!("unexpected repository fixture outcome: {outcome:?}"),
         }
     }
@@ -2509,11 +2460,8 @@ mod tests {
 
         let source_v1 = snapshot_for(database, first_id).await;
         let initial = match &source_v1.latest_cost_fact {
-            LatestCostFactSource::Valid(cost_fact) => {
-                assert_eq!(cost_fact.revision, 1);
-                cost_fact.clone()
-            }
-            latest => panic!("expected valid initial CostFact, got {latest:?}"),
+            LatestCostFactSource::Valid(cost_fact) => cost_fact.clone(),
+            latest => panic!("expected valid CostFact, got {latest:?}"),
         };
         let projection_v1 = build_projection(&source_v1, 1, initial.created_at + 10)
             .expect("initial projection should build");
@@ -2538,115 +2486,17 @@ mod tests {
             ProjectionWriteOutcome::NoOp
         );
 
-        let rerate_v2 =
-            CostFactRepository::append_manual(database, first_id, &manual_rerate(&initial, 2))
-                .await
-                .expect("revision two should append")
-                .aggregate;
-        let source_v2 = snapshot_for(database, first_id).await;
-        assert!(matches!(
-            &source_v2.latest_cost_fact,
-            LatestCostFactSource::Valid(fact) if fact.revision == 2
-        ));
-        let projection_v2 = build_projection(&source_v2, 1, rerate_v2.created_at + 10)
-            .expect("revision two projection should build");
-        let rerate_v3 =
-            CostFactRepository::append_manual(database, first_id, &manual_rerate(&rerate_v2, 3))
-                .await
-                .expect("revision three should append")
-                .aggregate;
-        let source_v3 = snapshot_for(database, first_id).await;
-        let projection_v3 = build_projection(&source_v3, 1, rerate_v3.created_at + 10)
-            .expect("revision three projection should build");
-
-        let (write_v2, write_v3) = tokio::join!(
-            CostAnalysisRepository::write_projection(
-                database,
-                &projection_v2,
-                DatabaseWorkload::Background,
-            ),
-            CostAnalysisRepository::write_projection(
-                database,
-                &projection_v3,
-                DatabaseWorkload::Background,
-            )
-        );
-        assert!(write_v2.is_ok());
-        assert!(write_v3.is_ok());
-        let stored = CostAnalysisRepository::load_projection(
-            database,
-            first_id,
-            DatabaseWorkload::Foreground,
-        )
-        .await
-        .expect("latest projection should load")
-        .expect("latest projection should exist");
-        assert_eq!(stored.parent.source_cost_fact_revision, 3);
-        assert_eq!(
-            stored.parent.source_fingerprint,
-            projection_v3.parent.source_fingerprint
-        );
-        assert_eq!(stored.gaps.len(), projection_v3.gaps.len());
+        let mut newer_source = projection_v1.clone();
+        newer_source.parent.source_changed_at += 1;
+        newer_source.parent.source_fingerprint = "e".repeat(64);
         assert_eq!(
             CostAnalysisRepository::write_projection(
                 database,
-                &projection_v1,
+                &newer_source,
                 DatabaseWorkload::Background,
             )
             .await
-            .expect("lower revision should be skipped"),
-            ProjectionWriteOutcome::SkippedLowerRevision
-        );
-
-        let mut conflicting = projection_v3.clone();
-        conflicting.parent.source_fingerprint = "f".repeat(64);
-        assert!(matches!(
-            CostAnalysisRepository::write_projection(
-                database,
-                &conflicting,
-                DatabaseWorkload::Background,
-            )
-            .await,
-            Err(CostAnalysisRepositoryError::Integrity(_))
-        ));
-
-        let rerate_v4 =
-            CostFactRepository::append_manual(database, first_id, &manual_rerate(&rerate_v3, 4))
-                .await
-                .expect("revision four should append")
-                .aggregate;
-        let projection_v4 = build_projection(
-            &snapshot_for(database, first_id).await,
-            1,
-            rerate_v4.created_at + 10,
-        )
-        .expect("revision four projection should build");
-        assert!(matches!(
-            CostAnalysisRepository::write_projection_with_delete_failpoint(
-                database,
-                &projection_v4,
-            )
-            .await,
-            Err(CostAnalysisRepositoryError::InjectedFailure)
-        ));
-        let after_rollback = CostAnalysisRepository::load_projection(
-            database,
-            first_id,
-            DatabaseWorkload::Foreground,
-        )
-        .await
-        .expect("projection should load after rollback")
-        .expect("projection should survive rollback");
-        assert_eq!(after_rollback.parent.source_cost_fact_revision, 3);
-        assert_eq!(after_rollback.gaps.len(), projection_v3.gaps.len());
-        assert_eq!(
-            CostAnalysisRepository::write_projection(
-                database,
-                &projection_v4,
-                DatabaseWorkload::Background,
-            )
-            .await
-            .expect("revision four should replace atomically"),
+            .expect("newer source content should replace within the active epoch"),
             ProjectionWriteOutcome::Replaced
         );
 
@@ -2658,6 +2508,21 @@ mod tests {
         .await
         .expect("projection should load for query assertions")
         .expect("projection should exist for query assertions");
+        assert_eq!(
+            stored_v4.parent.source_fingerprint,
+            newer_source.parent.source_fingerprint
+        );
+        let mut conflicting = newer_source.clone();
+        conflicting.parent.source_fingerprint = "f".repeat(64);
+        assert!(matches!(
+            CostAnalysisRepository::write_projection(
+                database,
+                &conflicting,
+                DatabaseWorkload::Background,
+            )
+            .await,
+            Err(CostAnalysisRepositoryError::Integrity(_))
+        ));
         let parent = &stored_v4.parent;
         let range = CostAnalysisTimeRange::try_new(
             parent.cost_event_at,
@@ -2989,58 +2854,6 @@ mod tests {
             }
         }
 
-        let mut latest_revision = rerate_v4;
-        for revision in 5..=100 {
-            latest_revision = CostFactRepository::append_manual(
-                database,
-                first_id,
-                &manual_rerate(&latest_revision, u8::try_from(revision).unwrap()),
-            )
-            .await
-            .unwrap_or_else(|error| panic!("revision {revision} should append: {error}"))
-            .aggregate;
-        }
-        assert_eq!(latest_revision.revision, 100);
-        let projection_v100 = build_projection(
-            &snapshot_for(database, first_id).await,
-            1,
-            latest_revision.created_at.saturating_add(10),
-        )
-        .expect("revision 100 projection should build");
-        assert_eq!(
-            CostAnalysisRepository::write_projection(
-                database,
-                &projection_v100,
-                DatabaseWorkload::Background,
-            )
-            .await
-            .expect("revision 100 projection should persist"),
-            ProjectionWriteOutcome::Replaced,
-        );
-        assert_eq!(
-            CostAnalysisRepository::write_projection(
-                database,
-                &projection_v4,
-                DatabaseWorkload::Background,
-            )
-            .await
-            .expect("late revision four must be safely ignored"),
-            ProjectionWriteOutcome::SkippedLowerRevision,
-        );
-        assert_eq!(
-            CostAnalysisRepository::load_projection(
-                database,
-                first_id,
-                DatabaseWorkload::Foreground,
-            )
-            .await
-            .unwrap()
-            .unwrap()
-            .parent
-            .source_cost_fact_revision,
-            100,
-        );
-
         let state = CostAnalysisRepository::load_state(database, DatabaseWorkload::Foreground)
             .await
             .expect("projection state should load");
@@ -3076,7 +2889,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_source_batch_revision_guard_atomic_gaps_and_state_cas() {
+    async fn sqlite_source_batch_single_fact_atomic_gaps_and_state_cas() {
         let database =
             TestDatabase::new_sqlite_default("r75-cost-analysis-repository.sqlite").await;
         repository_contract(&database).await;
@@ -3084,7 +2897,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires dedicated PostgreSQL 17 database cyder_r75_migration_test"]
-    async fn postgres17_source_batch_revision_guard_atomic_gaps_and_state_cas() {
+    async fn postgres17_source_batch_single_fact_atomic_gaps_and_state_cas() {
         let database_url = std::env::var("CYDER_TEST_POSTGRES_URL")
             .expect("CYDER_TEST_POSTGRES_URL must name the dedicated PostgreSQL 17 database");
         TestDatabase::reset_dedicated_postgres17_schema(

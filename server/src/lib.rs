@@ -1,7 +1,9 @@
 pub mod config;
 pub mod controller;
 pub mod cost;
+pub mod credit;
 pub mod database;
+pub mod fx;
 pub mod ingress;
 pub mod logging;
 pub mod proxy;

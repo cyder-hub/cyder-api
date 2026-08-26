@@ -9,7 +9,7 @@ use super::{
 use crate::controller::BaseError;
 use crate::database::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepository};
 use crate::db_object_no_default;
-use crate::schema::enum_def::ModelKind;
+use crate::schema::enum_def::{BillingMode, ModelKind};
 use crate::utils::ID_GENERATOR;
 
 use serde::Serialize;
@@ -27,6 +27,7 @@ db_object_no_default! {
         pub real_model_name: Option<String>,
         pub model_kind: ModelKind,
         pub source_selection_mode: String,
+        pub billing_mode: BillingMode,
         pub deleted_at: Option<i64>,
         pub is_enabled: bool,
         pub created_at: i64,
@@ -42,6 +43,7 @@ pub struct NewModel {
         pub real_model_name: Option<String>,
         pub model_kind: ModelKind,
         pub source_selection_mode: String,
+        pub billing_mode: BillingMode,
         pub is_enabled: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -52,6 +54,7 @@ pub struct NewModel {
 pub struct UpdateModelData {
     pub model_name: Option<String>,
         pub real_model_name: Option<Option<String>>, // Allow setting to NULL
+        pub billing_mode: Option<BillingMode>,
         pub is_enabled: Option<bool>,
 }
 
@@ -73,6 +76,7 @@ pub struct ModelSummaryItem {
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
     pub source_selection_mode: String,
+    pub billing_mode: BillingMode,
     pub is_enabled: bool,
 }
 
@@ -186,6 +190,7 @@ impl Model {
         model_name_val: &str,
         real_model_name_val: Option<&str>,
         model_kind_val: ModelKind,
+        billing_mode_val: BillingMode,
         is_enabled_val: bool,
         source_config: Option<&crate::database::model_source_binding::ModelSourceConfig>,
     ) -> DbResult<Model> {
@@ -200,6 +205,7 @@ impl Model {
             real_model_name: real_model_name_val.map(str::to_string),
             model_kind: model_kind_val,
             source_selection_mode,
+            billing_mode: billing_mode_val,
             is_enabled: is_enabled_val,
             created_at: now,
             updated_at: now,
@@ -384,6 +390,7 @@ impl Model {
                                 model::dsl::real_model_name,
                                 model::dsl::model_kind,
                                 model::dsl::source_selection_mode,
+                                model::dsl::billing_mode,
                                 model::dsl::is_enabled,
                             ));
                         let rows = diesel_async::RunQueryDsl::load::<(
@@ -395,6 +402,7 @@ impl Model {
                             Option<String>,
                             ModelKind,
                             String,
+                            BillingMode,
                             bool,
                         )>(query, &mut **conn)
                         .await
@@ -416,6 +424,7 @@ impl Model {
                                     real_model_name,
                                     model_kind,
                                     source_selection_mode,
+                                    billing_mode,
                                     is_enabled,
                                 )| ModelSummaryItem {
                                     id,
@@ -426,6 +435,7 @@ impl Model {
                                     real_model_name,
                                     model_kind,
                                     source_selection_mode,
+                                    billing_mode,
                                     is_enabled,
                                 },
                             )
@@ -443,6 +453,7 @@ impl Model {
         model_name_val: &str,
         real_model_name_val: Option<&str>,
         model_kind_val: ModelKind,
+        billing_mode_val: BillingMode,
         is_enabled_val: bool,
     ) -> DbResult<Model> {
         Self::create_with_source_config(
@@ -451,6 +462,7 @@ impl Model {
             model_name_val,
             real_model_name_val,
             model_kind_val,
+            billing_mode_val,
             is_enabled_val,
             None,
         )
@@ -549,6 +561,7 @@ mod tests {
             real_model_name: real_model_name_val.map(ToString::to_string),
             model_kind: ModelKind::Chat,
             source_selection_mode: "INHERIT_ALL".to_string(),
+            billing_mode: BillingMode::Metered,
             is_enabled: is_enabled_val,
             created_at: now,
             updated_at: now,
@@ -575,6 +588,7 @@ mod tests {
                 model::dsl::real_model_name,
                 model::dsl::model_kind,
                 model::dsl::source_selection_mode,
+                model::dsl::billing_mode,
                 model::dsl::is_enabled,
             ))
             .load::<(
@@ -586,6 +600,7 @@ mod tests {
                 Option<String>,
                 ModelKind,
                 String,
+                BillingMode,
                 bool,
             )>(conn)
             .expect("model summary rows should load");
@@ -601,6 +616,7 @@ mod tests {
                     real_model_name,
                     model_kind,
                     source_selection_mode,
+                    billing_mode,
                     is_enabled,
                 )| ModelSummaryItem {
                     id,
@@ -611,6 +627,7 @@ mod tests {
                     real_model_name,
                     model_kind,
                     source_selection_mode,
+                    billing_mode,
                     is_enabled,
                 },
             )
@@ -651,6 +668,7 @@ mod tests {
                 real_model_name: None,
                 model_kind: ModelKind::Chat,
                 source_selection_mode: "INHERIT_ALL".to_string(),
+                billing_mode: BillingMode::Metered,
                 deleted_at: None,
                 is_enabled: true,
                 created_at: 1,
@@ -710,6 +728,7 @@ mod tests {
                 "recoverable-model",
                 None,
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await

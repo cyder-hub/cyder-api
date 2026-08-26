@@ -98,17 +98,7 @@ fn source_snapshot_label(
 pub(crate) enum LatestCostFactSource {
     Missing,
     Valid(PersistedCostFact),
-    Corrupt { revision: i64 },
-}
-
-impl LatestCostFactSource {
-    pub(crate) const fn revision(&self) -> i64 {
-        match self {
-            Self::Missing => 0,
-            Self::Valid(cost_fact) => cost_fact.revision,
-            Self::Corrupt { revision } => *revision,
-        }
-    }
+    Corrupt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,13 +127,13 @@ pub(crate) enum ProjectionBuildError {
     CostFactReferenceMismatch,
     #[error("reported cost projection source is missing or belongs to another RequestRecord")]
     ReportedCostReferenceMismatch,
-    #[error("latest CostFact revision {revision} failed integrity validation")]
-    CorruptLatestCostFact { revision: i64 },
+    #[error("CostFact failed integrity validation")]
+    CorruptCostFact,
     #[error("cost event timestamp overflowed")]
     CostEventTimestampOverflow,
     #[error("CostFact context identities do not match RequestRecord snapshots")]
     CostFactContextMismatch,
-    #[error("CostFact rating status and UsageFact billability disagree")]
+    #[error("a non-billable UsageFact cannot have a billable CostFact")]
     CostFactUsageBillabilityMismatch,
     #[error("projection gap count exceeds the persisted ordinal range")]
     GapOrdinalOverflow,
@@ -176,20 +166,14 @@ pub(crate) fn build_projection(
     let latest_cost_fact = match &snapshot.latest_cost_fact {
         LatestCostFactSource::Missing => None,
         LatestCostFactSource::Valid(cost_fact) => {
-            if cost_fact.request_record_id != snapshot.request.request_record_id
-                || cost_fact.revision <= 0
-            {
+            if cost_fact.request_record_id != snapshot.request.request_record_id {
                 return Err(ProjectionBuildError::CostFactReferenceMismatch);
             }
             validate_cost_context(&snapshot.request, cost_fact)?;
             validate_usage_billability(snapshot.usage.as_ref(), cost_fact)?;
             Some(cost_fact)
         }
-        LatestCostFactSource::Corrupt { revision } => {
-            return Err(ProjectionBuildError::CorruptLatestCostFact {
-                revision: *revision,
-            });
-        }
+        LatestCostFactSource::Corrupt => return Err(ProjectionBuildError::CorruptCostFact),
     };
     let synthesized_reported;
     let reported = match snapshot.reported.as_ref() {
@@ -222,7 +206,6 @@ pub(crate) fn build_projection(
         latest_cost_fact,
         reported,
     )?;
-    let source_cost_fact_revision = latest_cost_fact.map_or(0, |cost_fact| cost_fact.revision);
     let source_changed_at = latest_cost_fact
         .map_or(snapshot.request.persisted_at, |cost_fact| {
             snapshot.request.persisted_at.max(cost_fact.created_at)
@@ -284,7 +267,6 @@ pub(crate) fn build_projection(
         request_record_id: snapshot.request.request_record_id,
         projection_epoch,
         source_fingerprint,
-        source_cost_fact_revision,
         source_changed_at,
         projected_at,
         request_id: snapshot.request.request_id.clone(),
@@ -422,9 +404,9 @@ fn validate_usage_billability(
     let Some(usage) = usage else {
         return Ok(());
     };
-    let statuses_agree = matches!(usage.billability(), UsageBillability::NotBillable)
-        == matches!(cost_fact.fact.status(), RatingStatus::NotBillable);
-    if !statuses_agree {
+    if matches!(usage.billability(), UsageBillability::NotBillable)
+        && !matches!(cost_fact.fact.status(), RatingStatus::NotBillable)
+    {
         return Err(ProjectionBuildError::CostFactUsageBillabilityMismatch);
     }
     Ok(())
@@ -521,7 +503,6 @@ fn build_gaps(
                 ordinal: i16::try_from(ordinal)
                     .map_err(|_| ProjectionBuildError::GapOrdinalOverflow)?,
                 projection_epoch: parent.projection_epoch,
-                source_cost_fact_revision: parent.source_cost_fact_revision,
                 code: gap_code_name(code).into(),
                 meter: meter.map(|meter| meter.as_str().to_string()),
                 rule_id,
@@ -684,7 +665,7 @@ mod tests {
             rating::{
                 CostFactDraft, CostFactIssue, MoneyPicos, OPENROUTER_REPORTED_COST_JSON_PATH,
                 RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
-                RatingTrigger, ReportedCostEvidence, ReportedUsdAmount,
+                ReportedCostEvidence, ReportedUsdAmount,
             },
         },
         usage::{UsageObservation, UsageProducerProfile},
@@ -694,21 +675,11 @@ mod tests {
 
     fn gap_test_shape(
         gap: &CostAnalysisGapProjectionRow,
-    ) -> (
-        i64,
-        i16,
-        i64,
-        i64,
-        &str,
-        Option<&str>,
-        Option<i64>,
-        Option<&str>,
-    ) {
+    ) -> (i64, i16, i64, &str, Option<&str>, Option<i64>, Option<&str>) {
         (
             gap.request_record_id,
             gap.ordinal,
             gap.projection_epoch,
-            gap.source_cost_fact_revision,
             gap.code.as_str(),
             gap.meter.as_deref(),
             gap.rule_id,
@@ -809,12 +780,7 @@ mod tests {
         .unwrap()
     }
 
-    fn draft(
-        status: RatingStatus,
-        currency: &str,
-        trigger: RatingTrigger,
-        issues: Vec<CostFactIssue>,
-    ) -> CostFactDraft {
+    fn draft(status: RatingStatus, currency: &str, issues: Vec<CostFactIssue>) -> CostFactDraft {
         let resolved = context(currency, RatingContextState::Resolved);
         let missing = context(currency, RatingContextState::MissingBinding);
         let failed = context(currency, RatingContextState::ResolutionFailed);
@@ -827,8 +793,6 @@ mod tests {
             RatingStatus::NotBillable => (None, None, None),
         };
         CostFactDraft::try_new(
-            trigger,
-            (trigger == RatingTrigger::ManualRerate).then(|| "operator rerate".into()),
             status,
             context,
             calculated,
@@ -843,16 +807,14 @@ mod tests {
     fn persisted_fact(
         status: RatingStatus,
         currency: &str,
-        revision: i64,
-        trigger: RatingTrigger,
+        created_at: i64,
         issues: Vec<CostFactIssue>,
     ) -> PersistedCostFact {
         PersistedCostFact {
-            id: 100 + revision,
+            id: 100 + created_at,
             request_record_id: 75,
-            revision,
-            created_at: 120 + revision,
-            fact: draft(status, currency, trigger, issues),
+            created_at: 120 + created_at,
+            fact: draft(status, currency, issues),
         }
     }
 
@@ -900,7 +862,6 @@ mod tests {
         let first = build_projection(&source, 1, 130).unwrap();
         let replay = build_projection(&source, 1, 999).unwrap();
 
-        assert_eq!(first.parent.source_cost_fact_revision, 0);
         assert_eq!(first.parent.cost_event_at, 105);
         assert!(first.parent.rating_status.is_none());
         assert!(first.parent.usage_billability.is_none());
@@ -973,7 +934,6 @@ mod tests {
                 status,
                 "USD",
                 1,
-                RatingTrigger::Initial,
                 if matches!(status, RatingStatus::Rated | RatingStatus::NotBillable) {
                     Vec::new()
                 } else {
@@ -1018,13 +978,8 @@ mod tests {
             true,
             UsageFinality::NonFinal,
         ));
-        source.latest_cost_fact = LatestCostFactSource::Valid(persisted_fact(
-            RatingStatus::Rated,
-            "USD",
-            1,
-            RatingTrigger::Initial,
-            Vec::new(),
-        ));
+        source.latest_cost_fact =
+            LatestCostFactSource::Valid(persisted_fact(RatingStatus::Rated, "USD", 1, Vec::new()));
         let projection = build_projection(&source, 1, 130).unwrap();
         assert_eq!(projection.parent.usage_billability, Some(1));
         assert_eq!(projection.parent.usage_completeness, Some(1));
@@ -1062,7 +1017,6 @@ mod tests {
                 RatingStatus::Rated,
                 "USD",
                 1,
-                RatingTrigger::Initial,
                 Vec::new(),
             ));
             source.reported = Some(reported(
@@ -1091,13 +1045,8 @@ mod tests {
             false,
             UsageFinality::Final,
         ));
-        mismatch.latest_cost_fact = LatestCostFactSource::Valid(persisted_fact(
-            RatingStatus::Rated,
-            "EUR",
-            1,
-            RatingTrigger::Initial,
-            Vec::new(),
-        ));
+        mismatch.latest_cost_fact =
+            LatestCostFactSource::Valid(persisted_fact(RatingStatus::Rated, "EUR", 1, Vec::new()));
         mismatch.reported = Some(reported(
             ReportedCostProfile::OpenrouterUsageCostUsd,
             ReportedCostState::Reported,
@@ -1134,7 +1083,6 @@ mod tests {
             RatingStatus::RatingFailed,
             "USD",
             1,
-            RatingTrigger::Initial,
             codes
                 .into_iter()
                 .enumerate()
@@ -1147,60 +1095,21 @@ mod tests {
             let expected_message = format!("safe issue {ordinal}");
             assert_eq!(gap.ordinal, i16::try_from(ordinal).unwrap());
             assert_eq!(gap.projection_epoch, 7);
-            assert_eq!(gap.source_cost_fact_revision, 1);
             assert_eq!(gap.safe_message.as_deref(), Some(expected_message.as_str()));
         }
     }
 
     #[test]
-    fn rerate_revision_changes_fingerprint_but_keeps_original_cost_event_bucket() {
+    fn corrupt_fact_and_snapshot_reference_mismatches_fail_closed() {
         let mut source = snapshot(true);
-        source.usage = Some(usage(
-            UsageProducerProfile::OpenAiGeneration,
-            false,
-            UsageFinality::Final,
-        ));
-        source.latest_cost_fact = LatestCostFactSource::Valid(persisted_fact(
-            RatingStatus::Rated,
-            "USD",
-            1,
-            RatingTrigger::Initial,
-            Vec::new(),
-        ));
-        let initial = build_projection(&source, 1, 130).unwrap();
-        source.latest_cost_fact = LatestCostFactSource::Valid(persisted_fact(
-            RatingStatus::Rated,
-            "USD",
-            100,
-            RatingTrigger::ManualRerate,
-            Vec::new(),
-        ));
-        let rerated = build_projection(&source, 1, 230).unwrap();
-        assert_eq!(initial.parent.cost_event_at, 105);
-        assert_eq!(rerated.parent.cost_event_at, 105);
-        assert_eq!(rerated.parent.source_cost_fact_revision, 100);
-        assert_ne!(
-            initial.parent.source_fingerprint,
-            rerated.parent.source_fingerprint
-        );
-    }
-
-    #[test]
-    fn corrupt_highest_revision_and_snapshot_reference_mismatches_fail_closed() {
-        let mut source = snapshot(true);
-        source.latest_cost_fact = LatestCostFactSource::Corrupt { revision: 2 };
+        source.latest_cost_fact = LatestCostFactSource::Corrupt;
         assert_eq!(
             build_projection(&source, 1, 130).unwrap_err(),
-            ProjectionBuildError::CorruptLatestCostFact { revision: 2 }
+            ProjectionBuildError::CorruptCostFact
         );
 
-        source.latest_cost_fact = LatestCostFactSource::Valid(persisted_fact(
-            RatingStatus::Rated,
-            "USD",
-            1,
-            RatingTrigger::Initial,
-            Vec::new(),
-        ));
+        source.latest_cost_fact =
+            LatestCostFactSource::Valid(persisted_fact(RatingStatus::Rated, "USD", 1, Vec::new()));
         source.request.provider_id = Some(999);
         assert_eq!(
             build_projection(&source, 1, 130).unwrap_err(),
@@ -1216,13 +1125,8 @@ mod tests {
             false,
             UsageFinality::Final,
         ));
-        source.latest_cost_fact = LatestCostFactSource::Valid(persisted_fact(
-            RatingStatus::Rated,
-            "USD",
-            1,
-            RatingTrigger::Initial,
-            Vec::new(),
-        ));
+        source.latest_cost_fact =
+            LatestCostFactSource::Valid(persisted_fact(RatingStatus::Rated, "USD", 1, Vec::new()));
         assert_eq!(
             build_projection(&source, 1, 130).unwrap_err(),
             ProjectionBuildError::CostFactUsageBillabilityMismatch
@@ -1230,15 +1134,33 @@ mod tests {
     }
 
     #[test]
-    fn source_changed_at_is_maximum_of_request_cost_and_reported_facts() {
+    fn free_model_cost_fact_preserves_billable_generation_usage() {
         let mut source = snapshot(true);
+        source.usage = Some(usage(
+            UsageProducerProfile::OpenAiGeneration,
+            false,
+            UsageFinality::Final,
+        ));
         source.latest_cost_fact = LatestCostFactSource::Valid(persisted_fact(
-            RatingStatus::Rated,
+            RatingStatus::NotBillable,
             "USD",
             1,
-            RatingTrigger::Initial,
             Vec::new(),
         ));
+
+        let projection = build_projection(&source, 1, 130).unwrap();
+        assert_eq!(projection.parent.usage_billability, Some(1));
+        assert_eq!(
+            projection.parent.rating_status.as_deref(),
+            Some("NOT_BILLABLE")
+        );
+    }
+
+    #[test]
+    fn source_changed_at_is_maximum_of_request_cost_and_reported_facts() {
+        let mut source = snapshot(true);
+        source.latest_cost_fact =
+            LatestCostFactSource::Valid(persisted_fact(RatingStatus::Rated, "USD", 1, Vec::new()));
         source.reported = Some(reported(
             ReportedCostProfile::None,
             ReportedCostState::Absent,

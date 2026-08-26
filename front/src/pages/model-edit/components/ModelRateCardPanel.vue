@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/select";
 import * as modelService from "@/services/models";
 import { copyRateCard, getRateCardList } from "@/services/rateCards";
-import type { ModelKind, ModelRateCardSummary, RateCardSummary } from "@/services/types";
+import type { BillingMode, ModelKind, ModelRateCardSummary, RateCardSummary } from "@/services/types";
 import { confirm, toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import ModelRateCardStatus from "../../model/components/ModelRateCardStatus.vue";
@@ -43,6 +43,7 @@ const props = defineProps<{
   modelId: number;
   modelName: string;
   modelKind: ModelKind;
+  billingMode: BillingMode;
   rateCard: ModelRateCardSummary | null;
 }>();
 const emit = defineEmits<{ refresh: [] }>();
@@ -208,7 +209,9 @@ onBeforeUnmount(() => searchController.stop());
           <CreditCard class="h-4 w-4 text-gray-500" />
           <h2 class="text-base font-semibold text-gray-900">{{ t("modelRateCard.title") }}</h2>
         </div>
-        <p class="mt-1 text-sm leading-6 text-gray-500">{{ t("modelRateCard.description") }}</p>
+        <p class="mt-1 text-sm leading-6 text-gray-500">
+          {{ t(billingMode === "FREE" ? "modelRateCard.descriptionFree" : "modelRateCard.descriptionMetered") }}
+        </p>
       </div>
       <div class="grid grid-cols-1 gap-2 sm:flex">
         <Button v-if="rateCard" variant="outline" size="sm" @click="openRateCard(rateCard.rate_card_id)">

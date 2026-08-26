@@ -26,7 +26,7 @@ use crate::database::request_patch::RequestPatchVariantRepository;
 use crate::database::runtime::DatabaseRuntime;
 use crate::database::upstream_source::UpstreamSource;
 use crate::schema::enum_def::{
-    DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol,
+    BillingMode, DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol,
 };
 use crate::service::cache::types::{CacheModel, CacheModelSourceBinding, CacheProvider};
 use crate::service::source_selector::{
@@ -50,6 +50,7 @@ pub struct CreateModelInput {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
+    pub billing_mode: BillingMode,
     pub is_enabled: bool,
 }
 
@@ -69,6 +70,7 @@ fn map_binding_model_load_error(model_id: i64, error: BaseError) -> RateCardAdmi
 pub struct UpdateModelInput {
     pub model_name: String,
     pub real_model_name: Option<String>,
+    pub billing_mode: BillingMode,
     pub is_enabled: bool,
 }
 
@@ -189,6 +191,28 @@ pub struct ModelRateCardSummary {
     pub warnings: Vec<RateCardWarning>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ModelBillingReadiness {
+    Free,
+    MeteredReady,
+    RateCardNotReady,
+    FxNotReady,
+}
+
+pub const fn project_model_billing_readiness(
+    billing_mode: BillingMode,
+    rate_card_ready: bool,
+    global_fx_ready: bool,
+) -> ModelBillingReadiness {
+    match (billing_mode, rate_card_ready, global_fx_ready) {
+        (BillingMode::Free, _, _) => ModelBillingReadiness::Free,
+        (BillingMode::Metered, false, _) => ModelBillingReadiness::RateCardNotReady,
+        (BillingMode::Metered, true, false) => ModelBillingReadiness::FxNotReady,
+        (BillingMode::Metered, true, true) => ModelBillingReadiness::MeteredReady,
+    }
+}
+
 pub const MODEL_RATE_CARD_SUMMARY_QUERY_COUNT: usize = 7;
 
 #[derive(Debug, Clone)]
@@ -227,6 +251,7 @@ pub async fn load_cache_model_snapshots(
                     model_name: model.model_name.clone(),
                     real_model_name: model.real_model_name.clone(),
                     model_kind: model.model_kind,
+                    billing_mode: model.billing_mode,
                     source_selection_mode: model.source_selection_mode.clone(),
                     source_bindings,
                     rate_card_binding: rate_card_bindings.get(&model.id).map(|binding| {
@@ -259,6 +284,7 @@ pub async fn load_model_source_config_summaries(
             real_model_name: None,
             model_kind: owner.model_kind,
             source_selection_mode: owner.source_selection_mode.clone(),
+            billing_mode: BillingMode::Metered,
             deleted_at: None,
             is_enabled: true,
             created_at: 0,
@@ -469,6 +495,7 @@ impl ModelAdminService {
             &input.model_name,
             input.real_model_name.as_deref(),
             input.model_kind,
+            input.billing_mode,
             input.is_enabled,
             source_config.as_ref(),
         )
@@ -660,6 +687,7 @@ impl ModelAdminService {
             &UpdateModelData {
                 model_name: Some(input.model_name),
                 real_model_name: Some(input.real_model_name),
+                billing_mode: Some(input.billing_mode),
                 is_enabled: Some(input.is_enabled),
             },
         )
@@ -1076,6 +1104,46 @@ mod tests {
     use super::super::rate_card::{RateCardAdminService, ReplaceRateCardDraftCommand};
 
     #[test]
+    fn manager_model_billing_readiness_is_server_owned_and_closed() {
+        assert_eq!(
+            project_model_billing_readiness(BillingMode::Free, false, false),
+            ModelBillingReadiness::Free
+        );
+        assert_eq!(
+            project_model_billing_readiness(BillingMode::Free, true, true),
+            ModelBillingReadiness::Free
+        );
+        assert_eq!(
+            project_model_billing_readiness(BillingMode::Metered, false, true),
+            ModelBillingReadiness::RateCardNotReady
+        );
+        assert_eq!(
+            project_model_billing_readiness(BillingMode::Metered, true, false),
+            ModelBillingReadiness::FxNotReady
+        );
+        assert_eq!(
+            project_model_billing_readiness(BillingMode::Metered, true, true),
+            ModelBillingReadiness::MeteredReady
+        );
+        assert_eq!(
+            serde_json::to_value(ModelBillingReadiness::Free).unwrap(),
+            serde_json::json!("FREE")
+        );
+        assert_eq!(
+            serde_json::to_value(ModelBillingReadiness::MeteredReady).unwrap(),
+            serde_json::json!("METERED_READY")
+        );
+        assert_eq!(
+            serde_json::to_value(ModelBillingReadiness::RateCardNotReady).unwrap(),
+            serde_json::json!("RATE_CARD_NOT_READY")
+        );
+        assert_eq!(
+            serde_json::to_value(ModelBillingReadiness::FxNotReady).unwrap(),
+            serde_json::json!("FX_NOT_READY")
+        );
+    }
+
+    #[test]
     fn binding_model_preflight_preserves_database_failures() {
         assert!(matches!(
             map_binding_model_load_error(
@@ -1149,6 +1217,7 @@ mod tests {
             "rate-card-bound-model",
             None,
             crate::schema::enum_def::ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -1197,6 +1266,7 @@ mod tests {
                         model_name: "admin-model".to_string(),
                         real_model_name: None,
                         model_kind: crate::schema::enum_def::ModelKind::Chat,
+                        billing_mode: crate::schema::enum_def::BillingMode::Metered,
                         is_enabled: true,
                     },
                     Some(explicit_config()),
@@ -1226,6 +1296,7 @@ mod tests {
                     UpdateModelInput {
                         model_name: "admin-model-renamed".to_string(),
                         real_model_name: None,
+                        billing_mode: crate::schema::enum_def::BillingMode::Metered,
                         is_enabled: true,
                     },
                 )
@@ -1323,6 +1394,7 @@ mod tests {
                         model_name: "inherit-all-model".to_string(),
                         real_model_name: None,
                         model_kind: crate::schema::enum_def::ModelKind::Chat,
+                        billing_mode: crate::schema::enum_def::BillingMode::Metered,
                         is_enabled: true,
                     },
                     Some(ModelSourceConfig::inherit_all()),
@@ -1504,6 +1576,7 @@ mod tests {
                 model_name: "priced-chat".to_string(),
                 real_model_name: None,
                 model_kind: ModelKind::Chat,
+                billing_mode: crate::schema::enum_def::BillingMode::Metered,
                 is_enabled: true,
             })
             .await
@@ -1648,6 +1721,7 @@ mod tests {
                 model_name: "atomic-chat".to_string(),
                 real_model_name: None,
                 model_kind: ModelKind::Chat,
+                billing_mode: crate::schema::enum_def::BillingMode::Metered,
                 is_enabled: true,
             })
             .await
@@ -1898,6 +1972,7 @@ mod tests {
             real_model_name: None,
             model_kind: ModelKind::Chat,
             source_selection_mode: "INHERIT_ALL".to_string(),
+            billing_mode: BillingMode::Metered,
             deleted_at: None,
             is_enabled: true,
             created_at: 1,

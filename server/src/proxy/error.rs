@@ -12,8 +12,8 @@ pub(crate) mod visibility;
 
 #[allow(unused_imports)] // C1 exports consumed by the retry producer and HTTP adapter tasks.
 pub(crate) use fact::{
-    ErrorResponseHints, ExecutionStage, ProxyError, ProxyErrorCode, ProxyLogLevel,
-    RetryAfterSeconds, TimeoutPhase,
+    CreditBalanceResponseDetail, ErrorResponseHints, ExecutionStage, ProxyError, ProxyErrorCode,
+    ProxyLogLevel, RetryAfterSeconds, TimeoutPhase,
 };
 pub(crate) use response::{ProtocolErrorResponseAdapter, RouterRejection, proxy_error_category};
 pub(crate) use upstream::UpstreamErrorPayload;

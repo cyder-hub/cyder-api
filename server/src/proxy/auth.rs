@@ -606,6 +606,10 @@ mod tests {
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
             acl_rules: None,
+            credit_account:
+                crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::credit::AccountCurrency::Cny,
+                ),
         }
     }
 
@@ -837,17 +841,19 @@ mod tests {
         let database =
             TestDatabase::new_sqlite_default("proxy-auth-async-database-contract.sqlite").await;
         (async {
-            let active =
-                ApiKey::create(&database, &persisted_api_key_payload("active", true, None))
-                    .await
-                    .expect("active api key should create");
-            let disabled = ApiKey::create(
+            let active = ApiKey::create_test_aggregate(
+                &database,
+                &persisted_api_key_payload("active", true, None),
+            )
+            .await
+            .expect("active api key should create");
+            let disabled = ApiKey::create_test_aggregate(
                 &database,
                 &persisted_api_key_payload("disabled", false, None),
             )
             .await
             .expect("disabled api key should create");
-            let expired = ApiKey::create(
+            let expired = ApiKey::create_test_aggregate(
                 &database,
                 &persisted_api_key_payload(
                     "expired",
@@ -857,10 +863,12 @@ mod tests {
             )
             .await
             .expect("expired api key should create");
-            let deleted =
-                ApiKey::create(&database, &persisted_api_key_payload("deleted", true, None))
-                    .await
-                    .expect("deleted api key should create");
+            let deleted = ApiKey::create_test_aggregate(
+                &database,
+                &persisted_api_key_payload("deleted", true, None),
+            )
+            .await
+            .expect("deleted api key should create");
             ApiKey::delete(&database, deleted.detail.id)
                 .await
                 .expect("api key should soft delete");
@@ -962,6 +970,8 @@ mod tests {
     let admin = Arc::new(AdminServices::new(
         Arc::clone(&base.catalog),
         Arc::clone(&encryption),
+        Arc::clone(&base.fx_rate),
+        base.cost_analysis_timezone,
     ).await);
                 let mut configured = (*base).clone();
                 configured.admin = admin;
@@ -983,6 +993,9 @@ mod tests {
                         quota_daily_tokens: None,
                         quota_monthly_tokens: None,
                         acl_rules: None,
+                        credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                            crate::credit::AccountCurrency::Cny,
+                        ),
                     })
                     .await
                     .expect("proxy key should create");

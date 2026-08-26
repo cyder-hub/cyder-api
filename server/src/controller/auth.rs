@@ -1783,6 +1783,18 @@ mod tests {
             .expect("manager command request should build")
     }
 
+    fn api_key_create_payload(name: &str) -> Value {
+        json!({
+            "name": name,
+            "default_action": "ALLOW",
+            "credit_account": {
+                "currency_code": "CNY",
+                "opening_balance_micros": 0,
+                "replenishment_plan": null
+            }
+        })
+    }
+
     fn totp_code_at(manual_secret: &str, timestamp: i64) -> String {
         generate_manager_totp_code(&SensitiveSecret::new(manual_secret.to_string()), timestamp)
             .expect("test TOTP code should generate")
@@ -1803,6 +1815,8 @@ mod tests {
             AdminServices::new(
                 Arc::clone(&app_state.catalog),
                 Arc::clone(&secret_encryption),
+                Arc::clone(&app_state.fx_rate),
+                app_state.cost_analysis_timezone,
             )
             .await,
         );
@@ -1836,6 +1850,8 @@ mod tests {
         let mut admin = AdminServices::new(
             Arc::clone(&restarted.catalog),
             Arc::clone(&restarted.secret_encryption),
+            Arc::clone(&restarted.fx_rate),
+            restarted.cost_analysis_timezone,
         )
         .await;
         let service_now = Arc::clone(now);
@@ -2603,10 +2619,7 @@ mod tests {
                     Method::POST,
                     "/manager/api/api_key",
                     &access,
-                    Some(json!({
-                        "name": "password-reauth-api-key",
-                        "default_action": "ALLOW",
-                    })),
+                    Some(api_key_create_payload("password-reauth-api-key")),
                     None,
                 ),
             )
@@ -2667,10 +2680,7 @@ mod tests {
                     Method::POST,
                     "/manager/api/api_key",
                     &access,
-                    Some(json!({
-                        "name": "password-reauth-api-key",
-                        "default_action": "ALLOW",
-                    })),
+                    Some(api_key_create_payload("password-reauth-api-key")),
                     None,
                 ),
             )
@@ -2794,10 +2804,7 @@ mod tests {
             let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
             let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
             now.fetch_add(SECRET_GOVERNANCE_REAUTH_TTL_SEC, Ordering::SeqCst);
-            let create_payload = json!({
-                "name": "sensitive-api-key",
-                "default_action": "ALLOW"
-            });
+            let create_payload = api_key_create_payload("sensitive-api-key");
 
             let missing = send_manager(
                 &app_state,
@@ -3374,10 +3381,7 @@ mod tests {
                     Method::POST,
                     "/manager/api/api_key",
                     &enrolled.access_token,
-                    Some(json!({
-                        "name": "unavailable-api-key",
-                        "default_action": "ALLOW"
-                    })),
+                    Some(api_key_create_payload("unavailable-api-key")),
                     Some(&create_code),
                 ),
             )
@@ -3465,10 +3469,7 @@ mod tests {
                 (
                     Method::POST,
                     "/manager/api/api_key".to_string(),
-                    Some(json!({
-                        "name": "must-not-create",
-                        "default_action": "ALLOW"
-                    })),
+                    Some(api_key_create_payload("must-not-create")),
                 ),
                 (
                     Method::POST,

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import type { ApiKeyDetail, ApiKeyReveal, ApiKeyRuntimeSnapshot } from "@/services/types";
 import { maskedApiKey } from "../composables/useApiKeyDetail";
 import ApiKeyGovernancePanel from "./ApiKeyGovernancePanel.vue";
+import ApiKeyCreditPanel from "./ApiKeyCreditPanel.vue";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerFooter } from "@/components/ui/drawer";
 
 defineProps<{
@@ -34,6 +35,7 @@ defineEmits<{
   (event: "copySecret", secret: string): void;
   (event: "closeSecret"): void;
   (event: "cost", id: number): void;
+  (event: "creditChanged"): void;
   (event: "update:open", value: boolean): void;
 }>();
 
@@ -150,6 +152,11 @@ const { t } = useI18n();
           :value="secretReveal.api_key"
         />
       </div>
+
+        <ApiKeyCreditPanel
+          :summary="detail.credit_account"
+          @changed="$emit('creditChanged')"
+        />
 
         <ApiKeyGovernancePanel
           :detail="detail"

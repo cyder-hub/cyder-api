@@ -3,6 +3,12 @@ import type { ModelRateCardSummary } from "./rateCards";
 
 export type ModelSourceSelectionMode = "INHERIT_ALL" | "EXPLICIT";
 export type ModelKind = "CHAT" | "EMBEDDING" | "RERANK";
+export type BillingMode = "FREE" | "METERED";
+export type ModelBillingReadiness =
+  | "FREE"
+  | "METERED_READY"
+  | "RATE_CARD_NOT_READY"
+  | "FX_NOT_READY";
 
 export interface ModelSourceBindingPayload {
   source_id: number;
@@ -65,6 +71,8 @@ export interface ModelItem {
   model_name: string;
   real_model_name: string | null;
   model_kind: ModelKind;
+  billing_mode: BillingMode;
+  billing_readiness: ModelBillingReadiness;
   source_selection_mode: ModelSourceSelectionMode | string;
   source_config: ModelSourceConfigSummary;
   rate_card: ModelRateCardSummary | null;
@@ -75,6 +83,8 @@ export interface ModelDetail {
   model: ModelDetailModel;
   request_patch_variants: RequestPatchVariantAggregate[];
   source_config: ModelSourceConfigSummary;
+  rate_card: ModelRateCardSummary | null;
+  billing_readiness: ModelBillingReadiness;
 }
 
 export interface ModelSummaryItem {
@@ -85,12 +95,13 @@ export interface ModelSummaryItem {
   model_name: string;
   real_model_name: string | null;
   model_kind: ModelKind;
+  billing_mode: BillingMode;
+  billing_readiness: ModelBillingReadiness;
   source_selection_mode: ModelSourceSelectionMode | string;
   source_config: ModelSourceConfigSummary;
   rate_card: ModelRateCardSummary | null;
   is_enabled: boolean;
 }
-
 
 export interface ModelDetailModel {
   id: number;
@@ -98,6 +109,7 @@ export interface ModelDetailModel {
   model_name: string;
   real_model_name: string | null;
   model_kind: ModelKind;
+  billing_mode: BillingMode;
   source_selection_mode: ModelSourceSelectionMode | string;
   deleted_at: number | null;
   is_enabled: boolean;
@@ -110,8 +122,8 @@ export interface ModelDetailResponse {
   request_patch_variants: RequestPatchVariantAggregate[];
   source_config: ModelSourceConfigSummary;
   rate_card: ModelRateCardSummary | null;
+  billing_readiness: ModelBillingReadiness;
 }
-
 
 // ========== Model CRUD Payloads ==========
 export interface ModelPayload {
@@ -119,6 +131,7 @@ export interface ModelPayload {
   model_name: string;
   real_model_name?: string | null;
   model_kind?: ModelKind;
+  billing_mode: BillingMode;
   is_enabled: boolean;
   source_config?: ModelSourceConfigPayload;
 }

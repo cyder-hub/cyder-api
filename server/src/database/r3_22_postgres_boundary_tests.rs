@@ -345,6 +345,10 @@ async fn r3_22_postgres_async_boundary() {
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
             acl_rules: None,
+            credit_account:
+                crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::credit::AccountCurrency::Cny,
+                ),
         })
         .await
         .expect("Manager should create a PostgreSQL-backed API key");
@@ -426,6 +430,7 @@ async fn r3_22_postgres_async_boundary() {
             model_name: "r3-22-model".to_string(),
             real_model_name: None,
             model_kind: ModelKind::Chat,
+            billing_mode: crate::schema::enum_def::BillingMode::Metered,
         },
     )
     .await

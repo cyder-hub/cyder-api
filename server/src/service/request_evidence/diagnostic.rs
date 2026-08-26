@@ -161,6 +161,7 @@ pub(crate) enum DiagnosticScopeV3 {
     RequestPatch,
     Transform,
     Usage,
+    Billing,
     Evidence,
 }
 
@@ -174,6 +175,7 @@ impl DiagnosticScopeV3 {
             Self::RequestPatch => "REQUEST_PATCH",
             Self::Transform => "TRANSFORM",
             Self::Usage => "USAGE",
+            Self::Billing => "BILLING",
             Self::Evidence => "EVIDENCE",
         }
     }
@@ -199,6 +201,7 @@ pub(crate) enum DiagnosticEventKindV3 {
     TransformSegmentSummarized,
     TransformIssueGrouped,
     UsageObservationDegraded,
+    BillingDecision,
     CollectionTruncated,
 }
 
@@ -222,6 +225,7 @@ impl DiagnosticEventKindV3 {
             Self::TransformSegmentSummarized => "TRANSFORM_SEGMENT_SUMMARIZED",
             Self::TransformIssueGrouped => "TRANSFORM_ISSUE_GROUPED",
             Self::UsageObservationDegraded => "USAGE_OBSERVATION_DEGRADED",
+            Self::BillingDecision => "BILLING_DECISION",
             Self::CollectionTruncated => "COLLECTION_TRUNCATED",
         }
     }
@@ -850,6 +854,48 @@ pub(crate) struct UsageObservationDegradedDetailV1 {
     pub(crate) affected_fields: UsageFieldSet,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum BillingDiagnosticReasonV1 {
+    ModelFree,
+    RateCardNotReady,
+    FxRateMissing,
+    FxPairMissing,
+    CreditBalanceExhausted,
+    CreditStateUnavailable,
+    SettlementUnknown,
+}
+
+impl BillingDiagnosticReasonV1 {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 7] = [
+        Self::ModelFree,
+        Self::RateCardNotReady,
+        Self::FxRateMissing,
+        Self::FxPairMissing,
+        Self::CreditBalanceExhausted,
+        Self::CreditStateUnavailable,
+        Self::SettlementUnknown,
+    ];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::ModelFree => "MODEL_FREE",
+            Self::RateCardNotReady => "RATE_CARD_NOT_READY",
+            Self::FxRateMissing => "FX_RATE_MISSING",
+            Self::FxPairMissing => "FX_PAIR_MISSING",
+            Self::CreditBalanceExhausted => "CREDIT_BALANCE_EXHAUSTED",
+            Self::CreditStateUnavailable => "CREDIT_STATE_UNAVAILABLE",
+            Self::SettlementUnknown => "SETTLEMENT_UNKNOWN",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct BillingDecisionDetailV1 {
+    pub(crate) reason: BillingDiagnosticReasonV1,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
     tag = "detail_kind",
@@ -874,6 +920,7 @@ pub(crate) enum DiagnosticDetailV3 {
     TransformSegmentSummarized(TransformSegmentSummaryDetailV3),
     TransformIssueGrouped(TransformIssueDetailV3),
     UsageObservationDegraded(UsageObservationDegradedDetailV1),
+    BillingDecision(BillingDecisionDetailV1),
     CollectionTruncated(CollectionTruncatedDetailV1),
 }
 
@@ -897,6 +944,7 @@ impl DiagnosticDetailV3 {
                 DiagnosticScopeV3::Transform
             }
             Self::UsageObservationDegraded(_) => DiagnosticScopeV3::Usage,
+            Self::BillingDecision(_) => DiagnosticScopeV3::Billing,
             Self::CollectionTruncated(_) => DiagnosticScopeV3::Evidence,
         }
     }
@@ -924,6 +972,7 @@ impl DiagnosticDetailV3 {
             }
             Self::TransformIssueGrouped(_) => DiagnosticEventKindV3::TransformIssueGrouped,
             Self::UsageObservationDegraded(_) => DiagnosticEventKindV3::UsageObservationDegraded,
+            Self::BillingDecision(_) => DiagnosticEventKindV3::BillingDecision,
             Self::CollectionTruncated(_) => DiagnosticEventKindV3::CollectionTruncated,
         }
     }
@@ -1023,6 +1072,7 @@ impl DiagnosticDetailV3 {
                 }
                 Ok(())
             }
+            Self::BillingDecision(_) => Ok(()),
             Self::CollectionTruncated(detail) => validate_truncation(detail),
         }
     }
@@ -1122,6 +1172,10 @@ impl DiagnosticDetailV3 {
                 "Usage observation degraded for {} across {} canonical fields.",
                 detail.reason.as_str(),
                 detail.affected_fields.fields().count(),
+            ),
+            Self::BillingDecision(detail) => format!(
+                "Billing decision recorded with reason {}.",
+                detail.reason.as_str(),
             ),
             Self::CollectionTruncated(detail) => format!(
                 "Diagnostic collection reached its {} event limit; {} of {} observed facts were omitted.",
@@ -1428,6 +1482,7 @@ pub(crate) struct DiagnosticCollectorV3 {
     seen_acl: bool,
     seen_governance: bool,
     seen_provider_key: bool,
+    seen_billing: bool,
     seen_patch_evaluation: bool,
     patch_layer_events: usize,
     patch_detail_events: usize,
@@ -1447,6 +1502,7 @@ impl DiagnosticCollectorV3 {
             seen_acl: false,
             seen_governance: false,
             seen_provider_key: false,
+            seen_billing: false,
             seen_patch_evaluation: false,
             patch_layer_events: 0,
             patch_detail_events: 0,
@@ -1792,6 +1848,7 @@ impl DiagnosticCollectorV3 {
                 }
                 false
             }
+            DiagnosticScopeV3::Billing => replace_true(&mut self.seen_billing),
             DiagnosticScopeV3::Evidence => unreachable!("manual truncation is rejected first"),
         };
         if duplicate {

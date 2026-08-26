@@ -981,6 +981,7 @@ mod tests {
             "rate-card-summary",
             None,
             ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await

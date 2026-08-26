@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
@@ -9,8 +10,10 @@ import { BadgePercent, Loader2 } from "lucide-vue-next";
 import ModelBaseInfoForm from "./components/ModelBaseInfoForm.vue";
 import ModelRequestPatchPanel from "./components/ModelRequestPatchPanel.vue";
 import ModelRateCardPanel from "./components/ModelRateCardPanel.vue";
+import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
 import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourceConfigEditor.vue";
 import { useModelEdit } from "./composables/useModelEdit";
+import { buildModelBillingReadinessView } from "@/pages/model/composables/modelBillingViewModel";
 
 const { t } = useI18n();
 const router = useRouter();
@@ -46,6 +49,19 @@ const openPromotions = () => {
       page: "1",
       page_size: "20",
     },
+  });
+};
+
+const billingReadinessView = computed(() =>
+  modelDetail.value
+    ? buildModelBillingReadinessView(modelDetail.value.billing_readiness)
+    : null,
+);
+
+const openRateCardSetup = () => {
+  document.getElementById("model-rate-card-panel")?.scrollIntoView({
+    behavior: "smooth",
+    block: "start",
   });
 };
 </script>
@@ -120,6 +136,33 @@ const openPromotions = () => {
           v-model:editingData="editingData"
         />
 
+        <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div class="min-w-0">
+              <h2 class="text-base font-semibold text-gray-900">
+                {{ t("modelBilling.readinessTitle") }}
+              </h2>
+              <p class="mt-1 text-xs leading-5 text-gray-500">
+                {{ t("modelBilling.serverOwnedHelp") }}
+              </p>
+              <ModelBillingStatus
+                class="mt-3"
+                :billing-mode="modelDetail.model.billing_mode"
+                :readiness="modelDetail.billing_readiness"
+                show-description
+              />
+            </div>
+            <Button
+              v-if="billingReadinessView?.needsRateCardAction"
+              variant="outline"
+              class="w-full sm:w-auto"
+              @click="openRateCardSetup"
+            >
+              {{ t("modelBilling.openRateCard") }}
+            </Button>
+          </div>
+        </section>
+
         <ModelSourceConfigEditor
           v-model="sourceConfigDraft"
           :sources="providerSources"
@@ -133,9 +176,11 @@ const openPromotions = () => {
         />
 
         <ModelRateCardPanel
+          id="model-rate-card-panel"
           :model-id="editingData.id"
           :model-name="editingData.model_name"
           :model-kind="editingData.model_kind"
+          :billing-mode="editingData.billing_mode"
           :rate-card="modelDetail.rate_card"
           @refresh="refreshRateCard"
         />

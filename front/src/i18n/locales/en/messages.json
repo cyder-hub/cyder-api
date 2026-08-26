@@ -68,6 +68,13 @@
       "viewRuntime": "View Runtime",
       "viewRecords": "View Records"
     },
+    "fx": {
+      "title": "FX readiness",
+      "loading": "Loading FX readiness...",
+      "loadFailed": "FX readiness is unavailable. Retry or open the FX page for recovery.",
+      "summary": "Provider {provider} · last success {time}",
+      "action": "Open FX rates"
+    },
     "kpi": {
       "requests": "Requests Today",
       "success": "Success",
@@ -233,6 +240,7 @@
     "provider": "Provider",
     "providerRuntime": "Provider Runtime",
     "cost": "Cost Explorer",
+    "fxRate": "FX Rates",
     "apiKey": "API Key",
     "rateCard": "Rate Cards",
     "promotion": "Promotions",
@@ -243,6 +251,145 @@
       "traffic": "Traffic",
       "resources": "Resources",
       "governance": "Governance"
+    }
+  },
+  "fxRatePage": {
+    "title": "FX Rates",
+    "description": "Operate the immutable exchange-rate facts used by METERED settlement and inspect the server-owned source health.",
+    "status": {
+      "title": "FX source status",
+      "loading": "Loading FX source status...",
+      "loadFailed": "Failed to load FX source status: {error}",
+      "mode": "Mode",
+      "provider": "Provider",
+      "lastSuccess": "Last success",
+      "age": "Server-reported age",
+      "providerDate": "Provider date",
+      "fetchedAt": "Fetched at",
+      "activeFact": "Active fact",
+      "lastError": "Last fetch result"
+    },
+    "health": {
+      "MISSING": {
+        "label": "Missing",
+        "description": "No immutable FX fact is available. METERED requests that need conversion are blocked."
+      },
+      "HEALTHY": {
+        "label": "Healthy",
+        "description": "The automatic source has a current immutable fact."
+      },
+      "STALE": {
+        "label": "Stale",
+        "description": "The latest immutable fact remains usable, but its server-reported age exceeds the health window."
+      },
+      "FETCH_FAILED": {
+        "label": "Fetch failed",
+        "description": "The last automatic fetch failed. Existing immutable facts remain unchanged."
+      },
+      "MANUAL_OVERRIDE": {
+        "label": "Manual override",
+        "description": "A manual observation is active. Review its evidence and restore automatic refresh when appropriate."
+      },
+      "DISABLED": {
+        "label": "Automatic disabled",
+        "description": "Automatic fetching is disabled. Existing immutable facts remain available."
+      }
+    },
+    "mode": {
+      "manual": "Manual override",
+      "automatic": "Automatic",
+      "disabled": "Automatic disabled"
+    },
+    "age": {
+      "minutes": "{count} min",
+      "hours": "{count} hr",
+      "days": "{count} days"
+    },
+    "manual": {
+      "action": "Record manual rate",
+      "title": "Record manual FX rate",
+      "description": "Append direct and inverse immutable facts. This is an operator evidence command, not an edit to history.",
+      "base": "Base currency",
+      "quote": "Quote currency",
+      "rate": "Rate",
+      "rateHelp": "Enter how many {quote} equal 1 {base}, with up to 12 decimal places.",
+      "reason": "Evidence reason",
+      "operationId": "Idempotency operation ID",
+      "submit": "Record facts",
+      "success": "The manual FX observation was recorded.",
+      "replayed": "The server confirmed the previously recorded manual observation."
+    },
+    "validation": {
+      "CURRENCY_REQUIRED": "Enter both currency codes.",
+      "CURRENCY_INVALID": "Currency codes must contain exactly three ASCII letters.",
+      "PAIR_SAME": "Base and quote currencies must be different.",
+      "RATE_REQUIRED": "Enter a rate.",
+      "RATE_INVALID": "Use a plain positive decimal without signs, separators, or exponents.",
+      "RATE_TOO_PRECISE": "The rate may contain at most 12 decimal places.",
+      "RATE_TOO_LARGE": "The scaled rate exceeds the supported positive integer range.",
+      "RATE_POSITIVE": "The rate must be greater than zero.",
+      "REASON_REQUIRED": "Enter an evidence reason.",
+      "REASON_TOO_LONG": "The evidence reason must be 500 characters or fewer."
+    },
+    "automatic": {
+      "title": "Automatic source",
+      "description": "ECB is the only registered adapter. Its endpoint and normalization rules are fixed by the server; no arbitrary URL is accepted.",
+      "enable": "Enable ECB",
+      "disable": "Disable ECB",
+      "refresh": "Refresh now",
+      "revision": "Current source revision: {revision}",
+      "refreshSuccess": "The ECB refresh completed and the server state was reloaded.",
+      "refreshFailed": "The ECB refresh completed with a safe failure: {error}",
+      "disabledSuccess": "The automatic FX source is disabled."
+    },
+    "facts": {
+      "title": "Immutable FX facts",
+      "description": "Descending keyset history from manual and ECB observations. Facts are read-only.",
+      "empty": "No FX facts have been recorded.",
+      "loadFailed": "Failed to load FX facts: {error}",
+      "loadMore": "Load older facts",
+      "pair": "Pair / fact",
+      "source": "Source / kind",
+      "ratio": "Normalized ratio",
+      "derivation": "Derivation",
+      "observed": "Observation times",
+      "reason": "Evidence",
+      "providerDate": "Provider date",
+      "publishedAt": "Published at",
+      "fetchedAt": "Fetched at",
+      "publishedShort": "Published",
+      "fetchedShort": "Fetched",
+      "parents": "Parent facts: {ids}"
+    },
+    "derivation": {
+      "DIRECT": "Direct",
+      "INVERSE": "Inverse",
+      "TRIANGULATED": "Triangulated"
+    },
+    "providerErrors": {
+      "PROVIDER_REGISTRY_INVALID": "The registered provider configuration is unavailable.",
+      "PROVIDER_UNAVAILABLE": "The registered provider is unavailable.",
+      "FETCH_TIMEOUT": "The provider request timed out.",
+      "FETCH_TRANSPORT": "The provider transport failed.",
+      "FETCH_REDIRECT": "The provider returned a disallowed redirect.",
+      "FETCH_HTTP_STATUS": "The provider returned an unsuccessful status.",
+      "FETCH_CONTENT_TYPE": "The provider returned an unsupported content type.",
+      "FETCH_CONTENT_ENCODING": "The provider returned an unsupported encoding.",
+      "FETCH_BODY_TOO_LARGE": "The provider response exceeded the safe limit.",
+      "FETCH_BODY": "The provider response could not be read.",
+      "PARSE_CSV": "The provider dataset could not be parsed.",
+      "PARSE_LIMIT": "The provider dataset exceeded the normalization limit.",
+      "PARSE_RATE": "The provider dataset contained an invalid rate.",
+      "PARSE_TARGET_MISSING": "The provider dataset omitted a required target currency.",
+      "NORMALIZE_OBSERVATION": "The provider observation could not be normalized.",
+      "UNKNOWN": "The automatic provider failed with a safe internal category."
+    },
+    "errors": {
+      "validation": "The FX command was rejected. Review the entered values.",
+      "conflictReloaded": "The FX source changed or this operation ID conflicted. Current server state was reloaded; review and submit a new intent.",
+      "refreshInProgress": "An FX refresh is already in progress. Current status was reloaded.",
+      "unavailable": "The FX operation is temporarily unavailable. Current facts remain unchanged.",
+      "unknown": "The FX operation failed without changing the displayed facts."
     }
   },
   "costPage": {
@@ -352,14 +499,14 @@
     },
     "projection": {
       "title": "Projection freshness",
-      "description": "Analysis reads a revision-aware projection derived from finalized request evidence.",
+      "description": "Analysis reads the active immutable projection derived from finalized request evidence.",
       "healthy": "Healthy",
       "degraded": "Degraded",
       "rebuilding": "Rebuilding",
       "rebuildFailed": "Rebuild failed",
       "unavailable": "Unavailable",
       "epoch": "Epoch {epoch}",
-      "rebuildingDescription": "The projection is rebuilding. Stale analysis is hidden until the new epoch is ready.",
+      "rebuildingDescription": "The projection is rebuilding. Superseded analysis is hidden until the new epoch is ready.",
       "rebuildFailedDescription": "The latest rebuild failed. Review recovery state before starting another rebuild.",
       "analysisHiddenRebuilding": "Analysis is hidden while the new projection epoch is rebuilding.",
       "analysisHiddenFailed": "Analysis is hidden because the projection rebuild failed.",
@@ -382,13 +529,12 @@
       "preview": "Refresh preview",
       "run": "Run repair",
       "rebuildTitle": "Full rebuild",
-      "rebuildDescription": "A rebuild creates a new projection epoch and hides stale analysis until validation succeeds.",
+      "rebuildDescription": "A rebuild creates a new projection epoch and hides superseded analysis until validation succeeds.",
       "rebuild": "Start full rebuild",
       "counts": {
         "scanned": "Scanned",
         "pending": "Pending",
         "missing": "Missing projection",
-        "stale": "Stale revision",
         "conflict": "Fingerprint conflict",
         "corrupt": "Corrupt child",
         "invalid": "Invalid reference",
@@ -527,8 +673,8 @@
       "costEvent": "Cost event time",
       "protocol": "Wire protocols",
       "localCost": "Local cost evidence",
-      "revision": "CostFact revision",
       "calculated": "Calculated amount",
+      "sourceCalculated": "Source CostFact amount",
       "knownSubtotal": "Known subtotal",
       "contextState": "Rating context",
       "rateCard": "Rate Card / version",
@@ -539,7 +685,11 @@
       "comparison": "Comparison state / reason",
       "snapshotEvidence": "Historical snapshot evidence; current resource data is not substituted.",
       "contextUnavailable": "Historical context unavailable",
-      "openRecord": "Open Request Record"
+      "openRecord": "Open Request Record",
+      "settlementTitle": "Credit settlement",
+      "settlementDescription": "Request-level settlement facts are loaded separately and never change source-currency Cost Explorer totals.",
+      "settlementLoading": "Loading settlement facts...",
+      "settlementLoadFailed": "Settlement facts are unavailable. The source cost above remains unchanged."
     },
     "errors": {
       "scopeTooLarge": "This scope contains more than 1,000,000 projected requests. Narrow the time range or filters.",
@@ -788,34 +938,20 @@
     },
     "cost": {
       "title": "Cost facts",
-      "description": "Inspect immutable local rating revisions and independent upstream-reported evidence for this request. Every amount below comes from a persisted server fact.",
+      "description": "Inspect the request's single immutable local CostFact and independent upstream-reported evidence. Every amount below comes from a persisted server fact.",
       "loading": "Loading cost facts...",
-      "latest": "Latest",
-      "latestSummary": "Latest revision summary",
-      "revision": "Revision {revision}",
-      "history": "Revision history ({count})",
-      "appendOnly": "Append-only, newest first",
+      "localFact": "Local CostFact",
+      "lines": "Rated lines ({count})",
+      "issues": "Rating issues ({count})",
       "knownSubtotalHelp": "Known subtotal is not a total.",
-      "contextMissing": "This revision has no frozen rating context.",
-      "snapshotLinkHelp": "The snapshot remains authoritative even if the current Rate Card link no longer resolves.",
-      "baseBand": "Base price band",
-      "tierBand": "Tier from {threshold} total input tokens",
-      "perQuantity": "per {quantity}",
-      "actions": {
-        "rerate": "Rerate request",
-        "confirmRerate": "Append rerate revision",
-        "openRateCard": "Open current Rate Card"
-      },
       "empty": {
-        "title": "No CostFact revisions",
-        "description": "No immutable local cost fact is available for this request. Reported evidence and the global Evidence Writer state remain independent.",
-        "noRevisions": "The append-only revision history is empty."
+        "title": "No CostFact",
+        "description": "No immutable local cost fact is available for this request. Reported evidence and the global Evidence Writer state remain independent."
       },
       "errors": {
         "title": "Cost facts are unavailable",
         "fetch": "Failed to load cost facts",
-        "runtime": "Failed to load Evidence Writer runtime",
-        "rerate": "Failed to rerate this request"
+        "runtime": "Failed to load Evidence Writer runtime"
       },
       "runtime": {
         "loading": "Loading global Evidence Writer health...",
@@ -826,6 +962,17 @@
         "schema": "Evidence V{version}",
         "globalHelp": "These are process-wide counters. They do not prove that this request has, or caused, an evidence gap."
       },
+      "settlement": {
+        "title": "Credit settlement",
+        "description": "The source CostFact and account-currency debit are separate immutable facts. Unknown exposure is never inferred as zero when settlement is absent.",
+        "empty": "No credit settlement fact exists for this request; account debit and unknown exposure are unavailable.",
+        "openCredit": "Credit account #{id}",
+        "status": {
+          "SETTLED": "Settled",
+          "PARTIALLY_SETTLED": "Partially settled",
+          "UNSETTLED": "Unsettled"
+        }
+      },
       "reported": {
         "title": "Upstream-reported cost",
         "description": "Reported evidence is independent from local rating and is never used to replace or recalculate a local CostFact.",
@@ -833,7 +980,6 @@
       },
       "comparison": {
         "title": "Server comparison",
-        "serverRatio": "server ratio {ratio}",
         "state": {
           "COMPARABLE": "Comparable",
           "DIFFERENCE_ONLY": "Difference only",
@@ -841,7 +987,7 @@
         },
         "reason": {
           "LOCAL_ZERO": "Local rated amount is zero, so no ratio is defined",
-          "LOCAL_NOT_RATED": "The local revision is not fully rated",
+          "LOCAL_NOT_RATED": "The local CostFact is not fully rated",
           "REPORTED_EVIDENCE_MISSING": "No reported evidence was persisted",
           "REPORTED_ABSENT": "The configured producer observed no reported amount",
           "REPORTED_INVALID": "The configured producer observed an invalid reported amount",
@@ -860,10 +1006,6 @@
         "UNRATED": "Unrated",
         "RATING_FAILED": "Rating failed",
         "NOT_BILLABLE": "Not billable"
-      },
-      "trigger": {
-        "INITIAL": "Initial rating",
-        "MANUAL_RERATE": "Manual rerate"
       },
       "contextState": {
         "RESOLVED": "Resolved",
@@ -920,29 +1062,27 @@
         "issues": "Rating issues ({count})"
       },
       "fields": {
-        "calculated": "Calculated amount",
+        "calculated": "Source CostFact amount",
         "knownSubtotal": "Known subtotal",
         "lineCount": "Rated lines",
         "issueCount": "Issues",
-        "reason": "Audit reason",
         "schemaVersion": "Fact schema",
         "engineVersion": "Rating engine",
         "fingerprint": "Input fingerprint",
+        "inputFingerprint": "Input fingerprint",
+        "nonBillableReason": "Non-billable reason",
         "contextState": "Context state",
         "pricingAt": "Pricing time",
         "providerId": "Provider ID",
         "modelId": "Model ID",
         "sourceId": "Source ID",
         "rateCardId": "Rate Card ID",
-        "bindingRevision": "Binding revision",
         "versionId": "Version ID",
         "versionNumber": "Version number",
-        "versionRevision": "Version revision",
         "modelKind": "Model kind",
         "currency": "Currency",
         "effectiveFrom": "Effective from",
         "promotionId": "Promotion ID",
-        "promotionRevision": "Promotion revision",
         "promotionTarget": "Promotion target",
         "promotionMultiplier": "Promotion multiplier",
         "startsAt": "Starts at",
@@ -957,6 +1097,7 @@
         "usageSource": "Usage source",
         "band": "Price band",
         "quotedAmount": "Quoted amount",
+        "lineAmount": "Line amount",
         "pricingQuantity": "Pricing quantity",
         "chargeTrigger": "Charge trigger",
         "triggerMatched": "Trigger matched",
@@ -976,7 +1117,15 @@
         "observedAt": "Observed at",
         "originalSize": "Original bytes",
         "truncated": "Details truncated",
-        "sha256": "Details SHA-256"
+        "sha256": "Details SHA-256",
+        "settlementSourceAmount": "Settlement source amount",
+        "settlementAccountAmount": "Account-currency debit",
+        "unknownExposure": "Unknown exposure increment",
+        "settledAt": "Settlement time",
+        "creditAccount": "Credit account",
+        "fxFact": "FX fact",
+        "creditTransaction": "Credit transaction",
+        "settlementFailure": "Settlement failure reason"
       },
       "values": {
         "unavailable": "Unavailable",
@@ -984,28 +1133,11 @@
         "none": "None",
         "yes": "Yes",
         "no": "No",
-        "initialReason": "Initial gateway rating",
         "target": "{scope} #{id}",
         "base": "Base",
         "tier": "Tier from {threshold}",
-        "noLines": "This revision has no rated lines.",
-        "noIssues": "This revision has no rating issues."
-      },
-      "rerate": {
-        "title": "Rerate this request",
-        "description": "Use current Model binding rules at the original pricing time. This appends or reuses an immutable revision; it does not edit history.",
-        "reason": "Audit reason",
-        "reasonHelp": "Required, up to 500 characters. Control characters are rejected.",
-        "unavailableEvidence": "The server cannot rerate because the required immutable request evidence is unavailable.",
-        "validation": {
-          "REQUIRED": "Enter an audit reason.",
-          "TOO_LONG": "Use at most 500 characters.",
-          "CONTROL": "Remove control characters from the reason."
-        },
-        "outcome": {
-          "CREATED": "A new immutable rerate revision was appended and the history was refreshed.",
-          "REUSED": "No new fingerprint was produced. The existing immutable revision was reused and the history was refreshed."
-        }
+        "noLines": "This fact has no rated lines.",
+        "noIssues": "This fact has no rating issues."
       }
     },
     "diagnostics": {
@@ -1037,6 +1169,7 @@
         "TRANSFORM_SEGMENT_SUMMARIZED": "Transform segment summarized",
         "TRANSFORM_ISSUE_GROUPED": "Transform issue grouped",
         "USAGE_OBSERVATION_DEGRADED": "Usage observation degraded",
+        "BILLING_DECISION": "Billing decision",
         "COLLECTION_TRUNCATED": "Evidence collection truncated"
       },
       "fields": {
@@ -1133,6 +1266,14 @@
         "TRANSFORM": "Transform",
         "EVIDENCE": "Evidence",
         "USAGE": "Usage",
+        "BILLING": "Billing",
+        "MODEL_FREE": "Model is free",
+        "RATE_CARD_NOT_READY": "Rate Card not ready",
+        "FX_RATE_MISSING": "FX rate missing",
+        "FX_PAIR_MISSING": "FX pair missing",
+        "CREDIT_BALANCE_EXHAUSTED": "Credit balance exhausted",
+        "CREDIT_STATE_UNAVAILABLE": "Credit state unavailable",
+        "SETTLEMENT_UNKNOWN": "Settlement unknown",
         "receive": "Receive",
         "authentication": "Authentication",
         "parse": "Parse",
@@ -1967,6 +2108,40 @@
       "failed": "Sensitive access verification failed."
     }
   },
+  "modelBilling": {
+    "label": "Billing mode",
+    "statusAria": "Billing mode {mode}; readiness {readiness}",
+    "readinessTitle": "Saved billing readiness",
+    "serverOwnedHelp": "This status is returned by the server after reload. It is not inferred from the form draft.",
+    "openRateCard": "Configure Rate Card",
+    "futureOnlyHelp": "Changing billing mode affects future requests only. Historical CostFacts and credit settlements remain unchanged.",
+    "mode": {
+      "FREE": "FREE",
+      "METERED": "METERED"
+    },
+    "modeHelp": {
+      "FREE": "FREE requests do not require a Rate Card, FX, or credit admission.",
+      "METERED": "METERED can be saved before pricing is ready; unavailable prerequisites remain visible and requests fail before upstream dispatch."
+    },
+    "readiness": {
+      "FREE": {
+        "label": "FREE",
+        "description": "The saved model is free. A Rate Card and FX are optional."
+      },
+      "METERED_READY": {
+        "label": "Metered ready",
+        "description": "A current Rate Card and global FX fact are available. Request-specific FX pairs and credit are still checked at dispatch."
+      },
+      "RATE_CARD_NOT_READY": {
+        "label": "Rate Card not ready",
+        "description": "The saved METERED model has no effective current Rate Card. Bind or publish one before requests can run."
+      },
+      "FX_NOT_READY": {
+        "label": "FX not ready",
+        "description": "The Rate Card is current, but no global FX fact is available. Configure FX before requests can run."
+      }
+    }
+  },
   "modelPage": {
     "title": "Model Library",
     "actions": {
@@ -1989,6 +2164,7 @@
       "model": "Model",
       "kind": "Kind",
       "realModel": "Real Model",
+      "billing": "Billing",
       "sourceConfig": "Source Config",
       "rateCard": "Rate Card",
       "enabled": "Enabled"
@@ -1998,6 +2174,8 @@
   "modelRateCard": {
     "title": "Rate Card binding",
     "description": "Bind a compatible shared Card, or use a short atomic path for ordinary Chat pricing. Advanced Tier and UTC TOU work stays on the Rate Card page.",
+    "descriptionFree": "Optional for a FREE model. Binding a Card does not make the model billable until its mode is changed to METERED.",
+    "descriptionMetered": "A METERED model needs an effective current Rate Card before dispatch. Binding without a current Version is allowed but remains visibly unavailable.",
     "current": "Current binding",
     "next": "next v{version}",
     "state": {
@@ -2402,6 +2580,120 @@
     "confirmSensitiveDescription": "Confirm this action. When required, the session will be verified before the operation runs.",
     "confirmRotate": "Are you sure you want to rotate API Key '{name}'? The old secret will stop working immediately.",
     "copyFailed": "Failed to copy API key."
+  },
+  "creditAccount": {
+    "title": "Credit account",
+    "description": "Server-owned balance, exposure, replenishment, and immutable transaction history for this API key.",
+    "status": {
+      "OPEN": "Open",
+      "CLOSED": "Closed"
+    },
+    "negative": "Negative",
+    "negativeWarning": "This account is overdrawn. Metered requests remain blocked until the available balance is positive again.",
+    "available": "Available balance",
+    "lifetimeConsumed": "Lifetime consumed",
+    "currency": "Account currency",
+    "openingBalance": "Opening balance",
+    "moneyHelp": "Enter a non-negative decimal with up to 6 places. It is submitted as exact integer micros.",
+    "zeroBalanceWarning": "A zero balance is a real limit: metered requests stop. It does not mean unlimited credit.",
+    "unknownExposure": "Unknown exposure",
+    "inFlight": "In-flight reservations",
+    "nextGrant": "Next grant",
+    "sourceTimestamp": "Source snapshot time",
+    "loadFailed": "Failed to load the credit account: {error}",
+    "mutationFailed": "Credit account update failed: {error}",
+    "conflictReloaded": "The account changed on the server. Current state was reloaded; review the form and submit again.",
+    "create": {
+      "title": "Credit account",
+      "description": "Every API key owns one account. Choose its currency and explicit opening balance; an optional server-scheduled plan can be configured now."
+    },
+    "validation": {
+      "REQUIRED": "Enter an amount.",
+      "FORMAT": "Use a non-negative decimal with no exponent and at most 6 decimal places.",
+      "TOO_LARGE": "The amount exceeds the manager limit of 9,223,372.036854.",
+      "MUST_BE_POSITIVE": "This amount must be greater than zero.",
+      "CAP_BELOW_GRANT": "The fixed-grant cap must be at least the grant amount.",
+      "REASON_REQUIRED": "Enter a reason for this adjustment.",
+      "REASON_TOO_LONG": "The reason must be 500 characters or fewer."
+    },
+    "adjust": {
+      "title": "Adjust balance",
+      "description": "ADD and DEDUCT apply a positive amount. SET_TO replaces the balance and accepts zero.",
+      "operation": "Operation",
+      "operations": {
+        "ADD": "Add",
+        "DEDUCT": "Deduct",
+        "SET_TO": "Set balance to"
+      },
+      "amount": "Amount",
+      "reason": "Reason",
+      "operationId": "Idempotency operation ID",
+      "setToZeroHint": "Setting the balance to zero stops metered requests; zero is not unlimited.",
+      "submit": "Apply adjustment",
+      "success": "The server confirmed the balance adjustment."
+    },
+    "plan": {
+      "title": "Replenishment plan",
+      "configureOnCreate": "Configure a replenishment plan",
+      "serverTimezoneHint": "Schedules run in the server-configured timezone, shown in account details after creation.",
+      "dialogTitle": "Configure replenishment",
+      "timezoneDescription": "The server evaluates this schedule in {timezone}.",
+      "mode": "Mode",
+      "interval": "Interval",
+      "modes": {
+        "FIXED_GRANT": "Fixed grant",
+        "TOP_UP_TO": "Top up to"
+      },
+      "intervals": {
+        "DAILY": "Daily",
+        "WEEKLY": "Weekly",
+        "MONTHLY": "Monthly"
+      },
+      "grantAmount": "Grant amount",
+      "capAmount": "Balance cap",
+      "targetAmount": "Target balance",
+      "grantShort": "Grant",
+      "capShort": "Cap",
+      "targetShort": "Target",
+      "amount": "Plan amount",
+      "timezone": "Server timezone",
+      "nextScheduled": "Next scheduled grant",
+      "none": "No plan",
+      "noPlan": "No replenishment plan is configured. New schedules will use {timezone}.",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "create": "Create plan",
+      "edit": "Edit plan",
+      "disable": "Disable plan",
+      "disableTitle": "Disable replenishment plan?",
+      "disableDescription": "Future scheduled grants stop. Existing plan versions, cycles, and transactions remain immutable.",
+      "success": "The server confirmed the replenishment plan.",
+      "disableSuccess": "The replenishment plan is disabled."
+    },
+    "currencyChange": {
+      "title": "Change currency",
+      "description": "Currency can change only while the account has no facts, transactions, cycles, active plan, or in-flight reservation.",
+      "submit": "Change currency",
+      "success": "The server confirmed the account currency."
+    },
+    "transactions": {
+      "title": "Transactions",
+      "description": "Read-only ledger facts. Historical amounts remain unchanged.",
+      "empty": "No credit transactions have been recorded.",
+      "loadFailed": "Failed to load transactions: {error}",
+      "loadMore": "Load older transactions",
+      "cycle": "Replenishment cycle #{id}",
+      "noReason": "No reason summary",
+      "viewRecordCost": "Open Record cost",
+      "kinds": {
+        "OPENING_GRANT": "Opening grant",
+        "PERIODIC_GRANT": "Periodic grant",
+        "MANUAL_ADD": "Manual add",
+        "MANUAL_DEDUCT": "Manual deduct",
+        "MANUAL_SET": "Manual set",
+        "COST_DEBIT": "Request cost debit"
+      }
+    }
   },
   "apiKeyEditModal": {
     "titleEdit": "Edit API Key",
@@ -3207,6 +3499,8 @@
       "loadDataFailed": "Failed to load model data for ID: {modelId}.",
       "nameRequired": "Model Name cannot be empty.",
       "updateSuccess": "Model updated successfully.",
+      "reloadAfterSaveFailed": "The model was saved, but its server-owned readiness could not be reloaded. Refresh before making another change.",
+      "reloadAfterCreateFailed": "The model was created, but its server-owned readiness could not be reloaded. Refresh the model list before making another change.",
       "saveFailed": "Failed to save model: {error}",
       "createSuccess": "Model created successfully.",
       "createFailed": "Failed to create model: {error}"

@@ -31,22 +31,6 @@ pub(crate) enum RatingContextFailureKind {
     ModelKindMismatch,
     PromotionStore,
     InvalidContextSnapshot,
-    LookupTimeout,
-}
-
-impl RatingContextFailureKind {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidBindingSnapshot => "invalid_binding_snapshot",
-            Self::RateCardStore => "rate_card_store",
-            Self::RateCardSnapshotMissing => "rate_card_snapshot_missing",
-            Self::InvalidRateCardSnapshot => "invalid_rate_card_snapshot",
-            Self::ModelKindMismatch => "model_kind_mismatch",
-            Self::PromotionStore => "promotion_store",
-            Self::InvalidContextSnapshot => "invalid_context_snapshot",
-            Self::LookupTimeout => "lookup_timeout",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,22 +71,6 @@ impl RatingContextResolution {
             failure: Some(failure),
             valid_until: None,
         }
-    }
-
-    pub(crate) fn lookup_timed_out(target: RatingDispatchTarget, pricing_at: i64) -> Self {
-        Self::failed(
-            target,
-            pricing_at,
-            target.rate_card_binding.and_then(|cached| {
-                RateCardBindingSnapshot::try_new(
-                    target.model_id,
-                    cached.revision,
-                    cached.rate_card_id,
-                )
-                .ok()
-            }),
-            RatingContextFailureKind::LookupTimeout,
-        )
     }
 
     pub(crate) fn at_pricing_time(&self, pricing_at: i64) -> Option<Self> {
@@ -389,6 +357,7 @@ mod tests {
             "rating-context-model",
             None,
             ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -575,28 +544,5 @@ mod tests {
             store_failure.snapshot.unwrap().state(),
             RatingContextState::ResolutionFailed
         );
-    }
-
-    #[test]
-    fn lookup_timeout_remains_fail_open_and_reprices_to_actual_dispatch() {
-        let target = RatingDispatchTarget {
-            provider_id: 1,
-            model_id: 2,
-            model_kind: ModelKind::Chat,
-            upstream_source_id: 3,
-            rate_card_binding: Some(CacheModelRateCardBinding {
-                rate_card_id: 4,
-                revision: 5,
-            }),
-        };
-        let timed_out = RatingContextResolution::lookup_timed_out(target, 100);
-        assert_eq!(
-            timed_out.failure,
-            Some(RatingContextFailureKind::LookupTimeout)
-        );
-        let at_dispatch = timed_out.at_pricing_time(250).unwrap().snapshot.unwrap();
-        assert_eq!(at_dispatch.pricing_at(), 250);
-        assert_eq!(at_dispatch.state(), RatingContextState::ResolutionFailed);
-        assert_eq!(at_dispatch.binding().unwrap().revision(), 5);
     }
 }

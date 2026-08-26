@@ -16,6 +16,9 @@
             {{ t("modelPage.table.kind") }}
           </TableHead>
           <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+            {{ t("modelPage.table.billing") }}
+          </TableHead>
+          <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
             {{ t("modelPage.table.sourceConfig") }}
           </TableHead>
           <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
@@ -49,6 +52,12 @@
             <Badge variant="outline" class="font-mono text-[11px]">
               {{ t(`modelKinds.${model.model_kind}`) }}
             </Badge>
+          </TableCell>
+          <TableCell>
+            <ModelBillingStatus
+              :billing-mode="model.billing_mode"
+              :readiness="model.billing_readiness"
+            />
           </TableCell>
           <TableCell>
             <div class="flex max-w-md flex-wrap items-center gap-1.5">
@@ -101,6 +110,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { ModelSummaryItem } from "@/services/types";
+import ModelBillingStatus from "./ModelBillingStatus.vue";
 import ModelRateCardStatus from "./ModelRateCardStatus.vue";
 
 defineProps<{

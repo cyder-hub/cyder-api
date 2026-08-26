@@ -102,7 +102,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Binary, Int4, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Binary, Int4, Nullable, Text};
 
     manager_credential (manager_id) {
         manager_id -> Int8,
@@ -130,7 +130,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     request_patch_variant (id) {
         id -> Int8,
@@ -146,8 +146,9 @@ diesel::table! {
 }
 
 diesel::table! {
+    use crate::schema::enum_def::BillingModeMapping;
     use crate::schema::enum_def::ModelKindMapping;
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     model (id) {
         id -> Int8,
@@ -156,6 +157,7 @@ diesel::table! {
         real_model_name -> Nullable<Text>,
         model_kind -> ModelKindMapping,
         source_selection_mode -> Text,
+        billing_mode -> BillingModeMapping,
         is_enabled -> Bool,
         deleted_at -> Nullable<Int8>,
         created_at -> Int8,
@@ -164,7 +166,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int8};
+    use diesel::sql_types::{Int8, Bool};
 
     model_source_binding (model_id, source_id) {
         model_id -> Int8,
@@ -236,7 +238,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Int2, Int8};
+    use diesel::sql_types::{Int8, Int2};
 
     rate_card_tou_window (id) {
         id -> Int8,
@@ -325,7 +327,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Binary, Bool, Int4, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Binary, Bool, Int4, Nullable, Text};
 
     provider_api_key (id) {
         id -> Int8,
@@ -383,7 +385,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int4, Int8, Text};
+    use diesel::sql_types::{Int8, Bool, Int4, Text};
 
     request_evidence_envelope_receipt (request_id) {
         request_id -> Text,
@@ -393,13 +395,16 @@ diesel::table! {
         diagnostic_event_count -> Int4,
         artifact_count -> Int4,
         usage_fact_present -> Bool,
+        cost_fact_present -> Bool,
+        credit_settlement_present -> Bool,
+        credit_transaction_count -> Int4,
         persisted_at -> Int8,
     }
 }
 
 diesel::table! {
     use crate::schema::enum_def::ExecutionStageMapping;
-    use diesel::sql_types::{Bool, Int4, Int8, Text};
+    use diesel::sql_types::{Int8, Bool, Int4, Text};
 
     request_diagnostic_event (event_id) {
         event_id -> Int8,
@@ -419,7 +424,7 @@ diesel::table! {
 
 diesel::table! {
     use crate::schema::enum_def::DownstreamProtocolMapping;
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     request_diagnostic_source (event_id) {
         event_id -> Int8,
@@ -436,7 +441,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     request_diagnostic_acl (event_id) {
         event_id -> Int8,
@@ -473,7 +478,16 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Text};
+
+    request_diagnostic_billing (event_id) {
+        event_id -> Int8,
+        reason -> Text,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     request_diagnostic_provider_key (event_id) {
         event_id -> Int8,
@@ -486,7 +500,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     request_diagnostic_patch_evaluation (event_id) {
         event_id -> Int8,
@@ -505,7 +519,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int8, Text};
+    use diesel::sql_types::{Int8, Bool, Text};
 
     request_diagnostic_patch_layer (event_id) {
         event_id -> Int8,
@@ -521,7 +535,7 @@ diesel::table! {
 diesel::table! {
     use crate::schema::enum_def::RequestPatchOperationMapping;
     use crate::schema::enum_def::RequestPatchPlacementMapping;
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     request_diagnostic_patch_rule (event_id) {
         event_id -> Int8,
@@ -541,7 +555,7 @@ diesel::table! {
 
 diesel::table! {
     use crate::schema::enum_def::RequestPatchPlacementMapping;
-    use diesel::sql_types::{Bool, Int8, Text};
+    use diesel::sql_types::{Int8, Bool, Text};
 
     request_diagnostic_patch_conflict (event_id) {
         event_id -> Int8,
@@ -633,7 +647,7 @@ diesel::table! {
     use crate::schema::enum_def::UpstreamProfileTypeMapping;
     use crate::schema::enum_def::UpstreamProtocolMapping;
     use crate::schema::enum_def::UpstreamOutcomeMapping;
-    use diesel::sql_types::{Bool, Int4, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Int4, Nullable, Text};
 
     request_record (record_id) {
         record_id -> Int8,
@@ -703,13 +717,12 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int2, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Int2, Text};
 
     cost_analysis_request_projection (request_record_id) {
         request_record_id -> Int8,
         projection_epoch -> Int8,
         source_fingerprint -> Text,
-        source_cost_fact_revision -> Int8,
         source_changed_at -> Int8,
         projected_at -> Int8,
         request_id -> Text,
@@ -774,13 +787,12 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Int2, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Nullable, Int2, Text};
 
     cost_analysis_gap_projection (request_record_id, ordinal) {
         request_record_id -> Int8,
         ordinal -> Int2,
         projection_epoch -> Int8,
-        source_cost_fact_revision -> Int8,
         code -> Text,
         meter -> Nullable<Text>,
         rule_id -> Nullable<Int8>,
@@ -789,7 +801,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Int2, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Nullable, Int2, Text};
 
     cost_analysis_projection_state (id) {
         id -> Int2,
@@ -814,15 +826,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    use crate::schema::enum_def::{BillingModeMapping, CostNonBillableReasonMapping};
     use crate::schema::enum_def::ModelKindMapping;
-    use diesel::sql_types::{Int2, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Nullable, Int2, Text};
 
     cost_fact (id) {
         id -> Int8,
         request_record_id -> Int8,
-        revision -> Int8,
-        trigger -> Text,
-        reason -> Nullable<Text>,
+        billing_mode -> BillingModeMapping,
+        non_billable_reason -> Nullable<CostNonBillableReasonMapping>,
         status -> Text,
         pricing_at -> Nullable<Int8>,
         schema_version -> Int2,
@@ -857,7 +869,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int2, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Int2, Text};
 
     cost_fact_line (cost_fact_id, ordinal) {
         cost_fact_id -> Int8,
@@ -882,7 +894,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Int2, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Nullable, Int2, Text};
 
     cost_fact_issue (cost_fact_id, ordinal) {
         cost_fact_id -> Int8,
@@ -895,7 +907,205 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use crate::schema::enum_def::{AccountCurrencyMapping, CreditAccountStatusMapping};
+    use diesel::sql_types::{Int8, Nullable};
+
+    credit_account (id) {
+        id -> Int8,
+        api_key_id -> Int8,
+        currency -> AccountCurrencyMapping,
+        status -> CreditAccountStatusMapping,
+        revision -> Int8,
+        created_at -> Int8,
+        updated_at -> Int8,
+        closed_at -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Nullable, Text};
+
+    credit_operation_receipt (operation_id) {
+        operation_id -> Text,
+        credit_account_id -> Int8,
+        operation -> Text,
+        amount_micros -> Int8,
+        reason -> Text,
+        payload_fingerprint -> Text,
+        credit_transaction_id -> Nullable<Int8>,
+        resulting_available_amount_picos -> Int8,
+        projection_revision -> Int8,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::{
+        CreditReplenishmentIntervalMapping, CreditReplenishmentModeMapping,
+    };
+    use diesel::sql_types::{Int8, Nullable, Text};
+
+    credit_replenishment_plan_version (id) {
+        id -> Int8,
+        plan_id -> Int8,
+        version -> Int8,
+        mode -> CreditReplenishmentModeMapping,
+        amount_picos -> Int8,
+        cap_amount_picos -> Nullable<Int8>,
+        interval_kind -> CreditReplenishmentIntervalMapping,
+        timezone -> Text,
+        effective_from -> Int8,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Bool, Nullable};
+
+    credit_replenishment_plan (id) {
+        id -> Int8,
+        credit_account_id -> Int8,
+        revision -> Int8,
+        enabled -> Bool,
+        next_scheduled_at -> Nullable<Int8>,
+        created_at -> Int8,
+        updated_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Text};
+
+    credit_replenishment_cycle (id) {
+        id -> Int8,
+        plan_id -> Int8,
+        plan_version_id -> Int8,
+        local_cycle_key -> Text,
+        scheduled_at -> Int8,
+        balance_before_picos -> Int8,
+        balance_after_picos -> Int8,
+        granted_amount_picos -> Int8,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::CreditTransactionKindMapping;
+    use diesel::sql_types::{Int8, Nullable, Text};
+
+    credit_transaction (id) {
+        id -> Int8,
+        credit_account_id -> Int8,
+        kind -> CreditTransactionKindMapping,
+        amount_picos -> Int8,
+        operation_id -> Nullable<Text>,
+        reason -> Nullable<Text>,
+        request_record_id -> Nullable<Int8>,
+        replenishment_cycle_id -> Nullable<Int8>,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Nullable};
+
+    credit_balance_projection (credit_account_id) {
+        credit_account_id -> Int8,
+        revision -> Int8,
+        available_amount_picos -> Int8,
+        consumed_amount_picos -> Int8,
+        unknown_exposure_count -> Int8,
+        last_transaction_id -> Nullable<Int8>,
+        updated_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::{
+        AccountCurrencyMapping, CreditSettlementStatusMapping,
+    };
+    use diesel::sql_types::{Int8, Nullable, Text};
+
+    credit_settlement (id) {
+        id -> Int8,
+        request_record_id -> Int8,
+        cost_fact_id -> Int8,
+        credit_account_id -> Int8,
+        fx_rate_fact_id -> Int8,
+        status -> CreditSettlementStatusMapping,
+        source_currency -> Nullable<Text>,
+        source_amount_picos -> Nullable<Int8>,
+        account_currency -> AccountCurrencyMapping,
+        converted_amount_picos -> Nullable<Int8>,
+        credit_transaction_id -> Nullable<Int8>,
+        unknown_exposure_delta -> Int8,
+        failure_reason -> Nullable<Text>,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::FxRateProviderMapping;
+    use diesel::sql_types::{Int8, Bool, Nullable, Int2, Text};
+
+    fx_rate_source_state (id) {
+        id -> Int2,
+        automatic_enabled -> Bool,
+        active_provider -> FxRateProviderMapping,
+        pending_provider -> Nullable<FxRateProviderMapping>,
+        manual_override -> Bool,
+        revision -> Int8,
+        last_attempt_at -> Nullable<Int8>,
+        last_success_at -> Nullable<Int8>,
+        last_error_code -> Nullable<Text>,
+        updated_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::{FxObservationKindMapping, FxRateProviderMapping};
+    use diesel::sql_types::{Int8, Nullable, Text};
+
+    fx_rate_observation (id) {
+        id -> Int8,
+        kind -> FxObservationKindMapping,
+        provider -> FxRateProviderMapping,
+        provider_date -> Text,
+        published_at -> Int8,
+        fetched_at -> Int8,
+        effective_at -> Int8,
+        server_local_date -> Text,
+        fingerprint -> Text,
+        raw_sha256 -> Nullable<Text>,
+        manual_reason -> Nullable<Text>,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::enum_def::FxRateDerivationMapping;
+    use diesel::sql_types::{Int8, Nullable, Text};
+
+    fx_rate_fact (id) {
+        id -> Int8,
+        observation_id -> Int8,
+        base_currency -> Text,
+        quote_currency -> Text,
+        rate_numerator -> Int8,
+        rate_denominator -> Int8,
+        derivation -> FxRateDerivationMapping,
+        parent_fact_id_a -> Nullable<Int8>,
+        parent_fact_id_b -> Nullable<Int8>,
+        provider_date -> Text,
+        published_at -> Int8,
+        effective_at -> Int8,
+        fingerprint -> Text,
+        created_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     reported_cost_evidence (request_record_id) {
         request_record_id -> Int8,
@@ -914,7 +1124,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Int2, Int8, Nullable};
+    use diesel::sql_types::{Int8, Int2, Nullable};
 
     usage_fact (request_record_id) {
         request_record_id -> Int8,
@@ -994,7 +1204,7 @@ diesel::table! {
 }
 
 diesel::table! {
-    use diesel::sql_types::{Int4, Int8, Text};
+    use diesel::sql_types::{Int8, Int4, Text};
 
     metric_http_status_rollup_minute (bucket_start_ms, scope_type, scope_id, http_status) {
         bucket_start_ms -> Int8,
@@ -1010,7 +1220,7 @@ diesel::table! {
 diesel::table! {
     use crate::schema::enum_def::RequestPatchOperationMapping;
     use crate::schema::enum_def::RequestPatchPlacementMapping;
-    use diesel::sql_types::{Bool, Int8, Nullable, Text};
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
 
     request_patch_rule (id) {
         id -> Int8,
@@ -1033,9 +1243,25 @@ diesel::joinable!(api_key_rollup_daily -> api_key (api_key_id));
 diesel::joinable!(api_key_rollup_monthly -> api_key (api_key_id));
 diesel::joinable!(cost_analysis_gap_projection -> cost_analysis_request_projection (request_record_id));
 diesel::joinable!(cost_analysis_request_projection -> request_record (request_record_id));
+diesel::joinable!(credit_account -> api_key (api_key_id));
+diesel::joinable!(credit_balance_projection -> credit_account (credit_account_id));
+diesel::joinable!(credit_operation_receipt -> credit_account (credit_account_id));
+diesel::joinable!(credit_replenishment_cycle -> credit_replenishment_plan (plan_id));
+diesel::joinable!(credit_replenishment_cycle -> credit_replenishment_plan_version (plan_version_id));
+diesel::joinable!(credit_replenishment_plan -> credit_account (credit_account_id));
+diesel::joinable!(credit_replenishment_plan_version -> credit_replenishment_plan (plan_id));
+diesel::joinable!(credit_settlement -> cost_fact (cost_fact_id));
+diesel::joinable!(credit_settlement -> credit_account (credit_account_id));
+diesel::joinable!(credit_settlement -> credit_transaction (credit_transaction_id));
+diesel::joinable!(credit_settlement -> fx_rate_fact (fx_rate_fact_id));
+diesel::joinable!(credit_settlement -> request_record (request_record_id));
+diesel::joinable!(credit_transaction -> credit_account (credit_account_id));
+diesel::joinable!(credit_transaction -> credit_replenishment_cycle (replenishment_cycle_id));
+diesel::joinable!(credit_transaction -> request_record (request_record_id));
 diesel::joinable!(cost_fact -> request_record (request_record_id));
 diesel::joinable!(cost_fact_issue -> cost_fact (cost_fact_id));
 diesel::joinable!(cost_fact_line -> cost_fact (cost_fact_id));
+diesel::joinable!(fx_rate_fact -> fx_rate_observation (observation_id));
 diesel::joinable!(model -> provider (provider_id));
 diesel::joinable!(model_rate_card_binding -> model (model_id));
 diesel::joinable!(model_rate_card_binding -> rate_card (rate_card_id));
@@ -1047,6 +1273,7 @@ diesel::joinable!(provider_api_key -> provider (provider_id));
 diesel::joinable!(request_artifact -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic_acl -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_event -> request_record (request_record_id));
+diesel::joinable!(request_diagnostic_billing -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_governance -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_usage -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_patch_conflict -> request_diagnostic_event (event_id));
@@ -1080,6 +1307,17 @@ diesel::allow_tables_to_appear_in_same_query!(
     cost_fact,
     cost_fact_issue,
     cost_fact_line,
+    credit_account,
+    credit_balance_projection,
+    credit_operation_receipt,
+    credit_replenishment_cycle,
+    credit_replenishment_plan,
+    credit_replenishment_plan_version,
+    credit_settlement,
+    credit_transaction,
+    fx_rate_fact,
+    fx_rate_observation,
+    fx_rate_source_state,
     manager_auth_instance,
     manager_credential,
     manager_totp_recovery_code,
@@ -1099,6 +1337,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     rate_card_version,
     request_artifact,
     request_diagnostic_acl,
+    request_diagnostic_billing,
     request_diagnostic_event,
     request_diagnostic_governance,
     request_diagnostic_usage,

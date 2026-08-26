@@ -158,6 +158,7 @@ test("typed service and Reka Tabs stay conditionally lazy, value-free, keyboard-
     "TRANSFORM_SEGMENT_SUMMARIZED",
     "TRANSFORM_ISSUE_GROUPED",
     "USAGE_OBSERVATION_DEGRADED",
+    "BILLING_DECISION",
     "COLLECTION_TRUNCATED",
   ]) {
     assert.match(types, new RegExp(`"${kind}"`));

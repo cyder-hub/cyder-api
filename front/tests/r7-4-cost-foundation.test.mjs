@@ -64,8 +64,8 @@ test("typed services own all Promotion, CostFact, and evidence-runtime routes", 
 
   assert.match(costFacts, /encodeURIComponent\(requestId\)/);
   assert.match(costFacts, /\/cost-facts`/);
-  assert.match(costFacts, /\/rerate`/);
-  assert.match(costFacts, /payload, \{\s*signal,\s*\}/);
+  assert.match(costFacts, /request\.get/);
+  assert.doesNotMatch(costFacts, /request\.post|rerate|revision|history/i);
   assert.match(records, /\/ai\/manager\/api\/request-evidence\/runtime/);
   assert.match(records, /Promise<RequestEvidenceRuntime>/);
 });

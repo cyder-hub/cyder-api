@@ -36,6 +36,30 @@
           </div>
 
           <div class="space-y-1.5">
+            <Label :for="`provider-model-billing-${index}`" class="text-gray-700">
+              {{ $t("modelBilling.label") }}
+            </Label>
+            <Select v-model="model.billing_mode">
+              <SelectTrigger :id="`provider-model-billing-${index}`" class="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="mode in MODEL_BILLING_MODES" :key="mode" :value="mode">
+                  {{ $t(`modelBilling.mode.${mode}`) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <p class="text-xs leading-5 text-gray-500">
+              {{ $t("modelBilling.futureOnlyHelp") }}
+            </p>
+            <ModelBillingStatus
+              v-if="model.billing_readiness && model.persisted_billing_mode === model.billing_mode"
+              :billing-mode="model.billing_mode"
+              :readiness="model.billing_readiness"
+            />
+          </div>
+
+          <div class="space-y-1.5">
             <Label class="text-gray-700">
               {{ $t("providerEditPage.tableHeaderMappedModelId") }}
             </Label>
@@ -143,13 +167,16 @@
 
     <div class="hidden overflow-hidden rounded-lg border border-gray-200 md:block">
       <div
-        class="grid grid-cols-[1fr_1fr_2fr_auto_auto] items-center gap-4 border-b border-gray-200 bg-gray-50/80 px-4 py-3"
+        class="grid grid-cols-[1fr_1fr_1fr_2fr_auto_auto] items-center gap-4 border-b border-gray-200 bg-gray-50/80 px-4 py-3"
       >
         <span class="text-xs font-medium uppercase tracking-wider text-gray-500">
           {{ $t("providerEditPage.tableHeaderModelId") }}
         </span>
         <span class="text-xs font-medium uppercase tracking-wider text-gray-500">
           {{ $t("providerEditPage.tableHeaderMappedModelId") }}
+        </span>
+        <span class="text-xs font-medium uppercase tracking-wider text-gray-500">
+          {{ $t("modelBilling.label") }}
         </span>
         <span class="text-xs font-medium uppercase tracking-wider text-gray-500">
           {{ $t("providerEditPage.modelSourceConfig.title") }}
@@ -165,7 +192,7 @@
       <div
         v-for="(model, index) in editingData.models"
         :key="`desktop-${index}`"
-        class="grid grid-cols-[1fr_1fr_2fr_auto_auto] items-center gap-4 border-b border-gray-100 px-4 py-3 last:border-0 transition-colors hover:bg-gray-50/50"
+        class="grid grid-cols-[1fr_1fr_1fr_2fr_auto_auto] items-center gap-4 border-b border-gray-100 px-4 py-3 last:border-0 transition-colors hover:bg-gray-50/50"
       >
         <Input
           v-model="model.model_name"
@@ -180,6 +207,26 @@
             (v: string | number) => (model.real_model_name = String(v).trim() || null)
           "
         />
+        <div class="space-y-2">
+          <Select v-model="model.billing_mode">
+            <SelectTrigger
+              class="h-8 w-full"
+              :aria-label="$t('modelBilling.label')"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="mode in MODEL_BILLING_MODES" :key="mode" :value="mode">
+                {{ $t(`modelBilling.mode.${mode}`) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <ModelBillingStatus
+            v-if="model.billing_readiness && model.persisted_billing_mode === model.billing_mode"
+            :billing-mode="model.billing_mode"
+            :readiness="model.billing_readiness"
+          />
+        </div>
         <div class="flex flex-wrap items-center gap-2">
           <Badge variant="secondary" class="font-mono text-[11px]">
             {{ model.source_config?.source_selection_mode || "INHERIT_ALL" }}
@@ -274,8 +321,10 @@ import * as modelService from "@/services/models";
 import { toastController } from "@/services/uiFeedback";
 import type { EditingProviderData } from "../types";
 import type { EditingModelData } from "@/pages/model-edit/types";
+import type { ModelDetailResponse } from "@/services/types";
 import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
 import ModelCreateSheet from "@/pages/model-edit/components/ModelCreateSheet.vue";
+import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Badge } from "@/components/ui/badge";
@@ -283,6 +332,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { MODEL_BILLING_MODES } from "@/pages/model/composables/modelBillingViewModel";
 import {
   Check,
   Box,
@@ -304,6 +361,22 @@ const handleOpenModelEditSheet = (modelId: number) => {
   isSheetOpen.value = true;
 };
 
+const applyReloadedModel = (
+  model: EditingProviderData["models"][number],
+  detail: ModelDetailResponse,
+) => {
+  Object.assign(model, {
+    model_name: detail.model.model_name,
+    real_model_name: detail.model.real_model_name,
+    model_kind: detail.model.model_kind,
+    billing_mode: detail.model.billing_mode,
+    persisted_billing_mode: detail.model.billing_mode,
+    billing_readiness: detail.billing_readiness,
+    source_config: detail.source_config,
+    is_enabled: detail.model.is_enabled,
+  });
+};
+
 const handleModelSheetSaved = (savedModel: EditingModelData) => {
   const model = editingData.value.models.find((item) => item.id === savedModel.id);
   if (!model) return;
@@ -312,22 +385,29 @@ const handleModelSheetSaved = (savedModel: EditingModelData) => {
     model_name: savedModel.model_name,
     real_model_name: savedModel.real_model_name,
     model_kind: savedModel.model_kind,
+    billing_mode: savedModel.billing_mode,
+    persisted_billing_mode: savedModel.billing_mode,
+    billing_readiness: savedModel.billing_readiness,
     source_config: savedModel.source_config,
     is_enabled: savedModel.is_enabled,
   });
 };
 
 const handleCreateModelSaved = (savedModel: EditingModelData) => {
-  editingData.value.models.push({
+  const model: EditingProviderData["models"][number] = {
     id: savedModel.id,
     model_name: savedModel.model_name,
     real_model_name: savedModel.real_model_name || null,
     model_kind: savedModel.model_kind,
+    billing_mode: savedModel.billing_mode,
+    persisted_billing_mode: savedModel.billing_mode,
+    billing_readiness: savedModel.billing_readiness,
     source_config: savedModel.source_config,
     is_enabled: savedModel.is_enabled,
     isEditing: false,
     checkStatus: "unchecked",
-  });
+  };
+  editingData.value.models.push(model);
 };
 
 const emit = defineEmits<{
@@ -362,6 +442,7 @@ const handleSaveSingleModel = async (index: number) => {
   const payload = {
     model_name: modelItem.model_name.trim(),
     real_model_name: modelItem.real_model_name?.trim() || null,
+    billing_mode: modelItem.billing_mode,
     is_enabled: modelItem.is_enabled,
   };
 
@@ -371,6 +452,8 @@ const handleSaveSingleModel = async (index: number) => {
       return;
     }
     await modelService.updateModel(modelItem.id, payload);
+    const detail = await modelService.getModelDetail(modelItem.id);
+    applyReloadedModel(modelItem, detail);
     toastController.success($t("providerEditPage.alert.modelUpdateSuccess"));
     modelItem.isEditing = false;
   } catch (error) {

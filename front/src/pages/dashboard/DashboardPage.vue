@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { RefreshCcw } from "lucide-vue-next";
@@ -11,12 +11,14 @@ import { Button } from "@/components/ui/button";
 import * as dashboardService from "@/services/dashboard";
 import DashboardOperationsPanel from "./components/DashboardOperationsPanel.vue";
 import DashboardKpiGrid from "./components/DashboardKpiGrid.vue";
+import DashboardFxSignal from "./components/DashboardFxSignal.vue";
 import DashboardRuntimePanel from "./components/DashboardRuntimePanel.vue";
 import { useDashboardOperations } from "./composables/useDashboardOperations";
 import { useDashboardData } from "./composables/useDashboardData";
 
 const { t: $t } = useI18n();
 const router = useRouter();
+const fxSignal = ref<InstanceType<typeof DashboardFxSignal> | null>(null);
 
 const dashboardData = useDashboardData({
   api: dashboardService,
@@ -70,6 +72,15 @@ const goToRecords = () => {
   router.push({ name: "Record" });
 };
 
+const goToFx = () => {
+  router.push({ name: "FxRate" });
+};
+
+const handleRefresh = () => {
+  void fetchDashboard();
+  void fxSignal.value?.refresh();
+};
+
 onMounted(() => {
   fetchDashboard();
 });
@@ -80,12 +91,14 @@ onMounted(() => {
     <div class="app-page-shell">
       <PageHeader :title="$t('sidebar.dashboard')">
         <template #actions>
-          <Button class="w-full sm:w-auto" :disabled="isRefreshing" @click="fetchDashboard">
+          <Button class="w-full sm:w-auto" :disabled="isRefreshing" @click="handleRefresh">
             <RefreshCcw class="mr-1.5 h-4 w-4" :class="{ 'animate-spin': isRefreshing }" />
             {{ $t("common.refresh") }}
           </Button>
         </template>
       </PageHeader>
+
+      <DashboardFxSignal ref="fxSignal" class="mb-4 xl:mb-6" @open-fx="goToFx" />
 
       <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:gap-6">
         <div class="md:col-span-2 lg:col-span-3">

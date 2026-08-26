@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   Server,
   ShieldCheck,
+  RefreshCw,
 } from "lucide-vue-next";
 
 type NavItem = {
@@ -49,6 +50,13 @@ export const navItems: NavItem[] = [
     navKey: "cost",
     i18nKey: "sidebar.cost",
     icon: ChartNoAxesCombined,
+    section: "operations",
+  },
+  {
+    path: "/fx-rate",
+    navKey: "fxRate",
+    i18nKey: "sidebar.fxRate",
+    icon: RefreshCw,
     section: "operations",
   },
   {

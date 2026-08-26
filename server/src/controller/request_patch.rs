@@ -687,6 +687,7 @@ mod tests {
             "model-a",
             None,
             crate::schema::enum_def::ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await

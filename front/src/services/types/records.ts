@@ -208,7 +208,7 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 10;
+  evidence_schema_version: 11;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;
@@ -338,7 +338,8 @@ export type DiagnosticScope =
   | "REQUEST_PATCH"
   | "TRANSFORM"
   | "EVIDENCE"
-  | "USAGE";
+  | "USAGE"
+  | "BILLING";
 
 export type DiagnosticEventKind =
   | "SOURCE_SELECTED"
@@ -358,6 +359,7 @@ export type DiagnosticEventKind =
   | "TRANSFORM_SEGMENT_SUMMARIZED"
   | "TRANSFORM_ISSUE_GROUPED"
   | "USAGE_OBSERVATION_DEGRADED"
+  | "BILLING_DECISION"
   | "COLLECTION_TRUNCATED";
 
 export interface RequestDiagnosticEventCommon {
@@ -729,6 +731,19 @@ export interface UsageObservationDegradedDiagnosticDetail {
   affected_fields: UsageField[];
 }
 
+export type BillingDiagnosticReason =
+  | "MODEL_FREE"
+  | "RATE_CARD_NOT_READY"
+  | "FX_RATE_MISSING"
+  | "FX_PAIR_MISSING"
+  | "CREDIT_BALANCE_EXHAUSTED"
+  | "CREDIT_STATE_UNAVAILABLE"
+  | "SETTLEMENT_UNKNOWN";
+
+export interface BillingDecisionDiagnosticDetail {
+  reason: BillingDiagnosticReason;
+}
+
 export type EmptyDiagnosticDetail = { readonly [Key in never]: never };
 
 export type RequestDiagnosticEvent =
@@ -778,6 +793,10 @@ export type RequestDiagnosticEvent =
   | RequestDiagnosticEventOf<
       "USAGE_OBSERVATION_DEGRADED",
       UsageObservationDegradedDiagnosticDetail
+    >
+  | RequestDiagnosticEventOf<
+      "BILLING_DECISION",
+      BillingDecisionDiagnosticDetail
     >
   | RequestDiagnosticEventOf<
       "COLLECTION_TRUNCATED",

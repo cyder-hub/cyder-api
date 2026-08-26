@@ -1,7 +1,7 @@
 use axum::{
     Json,
     body::Body,
-    extract::{Path, Query, RawQuery, State, rejection::JsonRejection},
+    extract::{Path, Query, RawQuery, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
@@ -10,7 +10,7 @@ use axum::{
         },
     },
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ use crate::{
         UpstreamProfileType, UpstreamProtocol,
     },
     service::{
-        admin::cost_fact::{CostFactAdminError, CostFactHistory, RerateCostFactResult},
+        admin::cost_fact::{CostFactAdminError, CostFactView},
         app_state::{AppState, StateRouter},
         artifact::{
             ARTIFACT_SCHEMA_VERSION_V4, ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV4,
@@ -44,7 +44,7 @@ use crate::{
         },
         request_evidence::{
             DiagnosticDetailV3, DiagnosticEventKindV3, DiagnosticScopeV3,
-            EVIDENCE_ENVELOPE_SCHEMA_VERSION_V10, EvidenceGapReason, MAX_DIAGNOSTIC_EVENTS_V3,
+            EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11, EvidenceGapReason, MAX_DIAGNOSTIC_EVENTS_V3,
             RequestRecordId, TransformSegmentV3,
         },
         transform::protocols_share_wire_format,
@@ -82,14 +82,6 @@ impl CostFactHttpError {
         }
     }
 
-    fn unavailable(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::CONFLICT,
-            code: 1516,
-            message: message.into(),
-        }
-    }
-
     fn internal() -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -104,24 +96,13 @@ impl From<CostFactAdminError> for CostFactHttpError {
         use crate::database::cost_fact::CostFactRepositoryError;
 
         match error {
-            CostFactAdminError::InvalidReason => Self::validation(error.to_string()),
             CostFactAdminError::RequestNotFound { .. } => Self::not_found(error.to_string()),
-            CostFactAdminError::InitialCostFactMissing
-            | CostFactAdminError::UsageFactMissing
-            | CostFactAdminError::InitialContextMissing
-            | CostFactAdminError::ModelUnavailable
-            | CostFactAdminError::TargetMismatch => Self::unavailable(error.to_string()),
             CostFactAdminError::CostFactRepository(
                 CostFactRepositoryError::RequestRecordNotFound(_),
             ) => Self::not_found("RequestRecord was not found"),
-            CostFactAdminError::CostFactRepository(CostFactRepositoryError::InitialMissing(_)) => {
-                Self::unavailable("RequestRecord has no R7.4 initial CostFact")
-            }
-            CostFactAdminError::ContextResolutionFailed
-            | CostFactAdminError::CostFactRepository(_)
+            CostFactAdminError::CostFactRepository(_)
             | CostFactAdminError::ReportedRepository(_)
-            | CostFactAdminError::Rating(_)
-            | CostFactAdminError::Store(_)
+            | CostFactAdminError::CreditRepository(_)
             | CostFactAdminError::Database => Self::internal(),
         }
     }
@@ -138,12 +119,6 @@ impl IntoResponse for CostFactHttpError {
         )
             .into_response()
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RerateCostFactRequest {
-    reason: String,
 }
 
 pub(crate) const DIAGNOSTICS_API_SCHEMA_VERSION_V3: u16 = 3;
@@ -1260,6 +1235,7 @@ impl Serialize for RequestDiagnosticDetailResponse {
                 }
                 .serialize(serializer)
             }
+            DiagnosticDetailV3::BillingDecision(detail) => detail.serialize(serializer),
             DiagnosticDetailV3::CollectionTruncated(detail) => detail.serialize(serializer),
         }
     }
@@ -1969,7 +1945,7 @@ async fn get_request_evidence_runtime(
             crate::service::request_evidence::EvidenceWriterLifecycle::Failed
         );
     Ok(HttpResult::new(RequestEvidenceRuntimeResponse {
-        evidence_schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V10,
+        evidence_schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
         lifecycle: snapshot.lifecycle.as_str(),
         accepting: snapshot.lifecycle.accepting(),
         degraded,
@@ -2051,7 +2027,7 @@ async fn get_request_record_cost_facts(
     State(app_state): State<std::sync::Arc<AppState>>,
     Path(request_id): Path<String>,
     RawQuery(raw_query): RawQuery,
-) -> Result<HttpResult<CostFactHistory>, CostFactHttpError> {
+) -> Result<HttpResult<CostFactView>, CostFactHttpError> {
     if raw_query.is_some_and(|query| !query.is_empty()) {
         return Err(CostFactHttpError::validation(
             "cost-facts does not accept query parameters",
@@ -2059,31 +2035,13 @@ async fn get_request_record_cost_facts(
     }
     let request_id = RequestRecordId::parse(&request_id)
         .map_err(|error| CostFactHttpError::validation(error.to_string()))?;
-    let history = app_state
+    let view = app_state
         .admin
         .cost_fact
-        .history(request_id.as_str())
+        .get(request_id.as_str())
         .await
         .map_err(CostFactHttpError::from)?;
-    Ok(HttpResult::new(history))
-}
-
-async fn rerate_request_record_cost_facts(
-    State(app_state): State<std::sync::Arc<AppState>>,
-    Path(request_id): Path<String>,
-    payload: Result<Json<RerateCostFactRequest>, JsonRejection>,
-) -> Result<HttpResult<RerateCostFactResult>, CostFactHttpError> {
-    let request_id = RequestRecordId::parse(&request_id)
-        .map_err(|error| CostFactHttpError::validation(error.to_string()))?;
-    let Json(request) = payload
-        .map_err(|error| CostFactHttpError::validation(format!("invalid JSON body: {error}")))?;
-    let result = app_state
-        .admin
-        .cost_fact
-        .rerate(request_id.as_str(), request.reason)
-        .await
-        .map_err(CostFactHttpError::from)?;
-    Ok(HttpResult::new(result))
+    Ok(HttpResult::new(view))
 }
 
 async fn get_request_record_diagnostics(
@@ -2121,10 +2079,6 @@ pub fn create_request_record_router() -> StateRouter {
         .route(
             "/request-records/{request_id}/cost-facts",
             get(get_request_record_cost_facts),
-        )
-        .route(
-            "/request-records/{request_id}/cost-facts/rerate",
-            post(rerate_request_record_cost_facts),
         )
         .route(
             "/request-records/{request_id}/artifacts",
@@ -2168,9 +2122,7 @@ mod tests {
         response_transform_status,
     };
     use crate::{
-        cost::rating::{
-            RatingEngineInput, RatingRequestOutcome, RatingStatus, RatingTrigger, rate_cost_fact,
-        },
+        cost::rating::{RatingEngineInput, RatingRequestOutcome, RatingStatus, rate_cost_fact},
         database::{
             TestDatabase,
             cost_fact::CostFactRepository,
@@ -2195,7 +2147,7 @@ mod tests {
                 ArtifactStreamFinalOutcomeV4, FailedArtifactManifestInputV4,
             },
             request_evidence::{
-                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticCollectorV3, EvidenceEnvelopeV10,
+                DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticCollectorV3, EvidenceEnvelopeV11,
                 EvidenceErrorCategory, EvidenceGapReason, MAX_DIAGNOSTIC_EVENTS_V3,
                 RequestRecordId, TransformSegmentV3,
             },
@@ -2366,7 +2318,7 @@ mod tests {
         }
         manifests.sort_by_key(|manifest| manifest.artifact_kind().canonical_order());
         let record = success_record_fixture(request_id, 1_700_000_009_000);
-        let envelope = EvidenceEnvelopeV10::try_new(
+        let envelope = EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -2408,7 +2360,7 @@ mod tests {
         record.stream_mode = RequestStreamMode::Streaming;
         record.actual_response_mode = ActualResponseMode::Streaming;
         record.outcome.visibility = ResponseVisibility::BodyStarted;
-        let envelope = EvidenceEnvelopeV10::try_new(
+        let envelope = EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
@@ -2457,12 +2409,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_cost_fact_history_and_rerate_errors_are_typed_and_safe() {
+    async fn http_cost_fact_view_is_single_read_only_and_safe() {
         let database =
             TestDatabase::new_sqlite_default("request-record-controller-cost-fact.sqlite").await;
         let app_state = create_test_app_state(database.clone()).await;
         let request_id = "00000000-0000-0000-0000-000000000041";
-        RequestRecordRepository::insert_record_without_receipt_for_test(
+        let row = RequestRecordRepository::insert_record_without_receipt_for_test(
             &database,
             &success_record_fixture(request_id, 1_700_000_001_000),
         )
@@ -2478,36 +2430,44 @@ mod tests {
         let body = json_body(response).await;
         assert_eq!(body["code"], 0);
         assert_eq!(body["data"]["request_id"], request_id);
-        assert_eq!(body["data"]["latest"], Value::Null);
-        assert_eq!(body["data"]["history"], json!([]));
+        assert_eq!(body["data"]["local"], Value::Null);
         assert_eq!(body["data"]["reported"], Value::Null);
+        assert_eq!(body["data"]["settlement"], Value::Null);
         assert_eq!(body["data"]["comparison"]["state"], "INCOMPARABLE");
         assert_eq!(body["data"]["comparison"]["reason"], "LOCAL_NOT_RATED");
 
-        let response = send_json(
+        let observation = UsageObservation::dispatched(UsageProducerProfile::GeminiCountTokens);
+        let usage = UsageFact::freeze(observation, UsageFinality::Final)
+            .unwrap()
+            .fact;
+        let fact = rate_cost_fact(RatingEngineInput {
+            request_outcome: RatingRequestOutcome::Succeeded,
+            usage: &usage,
+            context: None,
+        })
+        .unwrap();
+        assert_eq!(fact.status(), RatingStatus::NotBillable);
+        CostFactRepository::insert_once(&database, row.record_id(), &fact)
+            .await
+            .unwrap();
+
+        let response = send(
             &app_state,
-            Method::POST,
-            &format!("/request-records/{request_id}/cost-facts/rerate"),
-            json!({"reason": "operator review"}),
+            &format!("/request-records/{request_id}/cost-facts"),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        assert_eq!(json_body(response).await["code"], 1516);
-
-        for body in [
-            json!({"reason": ""}),
-            json!({"reason": "ok", "extra": true}),
-        ] {
-            let response = send_json(
-                &app_state,
-                Method::POST,
-                &format!("/request-records/{request_id}/cost-facts/rerate"),
-                body,
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            assert_eq!(json_body(response).await["code"], 1514);
-        }
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        let data = body["data"].as_object().unwrap();
+        assert!(!data.contains_key("latest"));
+        assert!(!data.contains_key("history"));
+        let local = data["local"].as_object().unwrap();
+        assert!(!local.contains_key("revision"));
+        assert_eq!(local["fact"]["schema_version"], 2);
+        assert_eq!(local["fact"]["billing_mode"], "METERED");
+        assert_eq!(local["fact"]["non_billable_reason"], "COUNT_TOKENS");
+        assert!(local["fact"].get("trigger").is_none());
+        assert!(local["fact"].get("reason").is_none());
 
         for uri in [
             format!("/request-records/{request_id}/cost-facts?latest=true"),
@@ -2542,57 +2502,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_not_billable_rerate_returns_full_existing_history_without_append() {
-        let database = TestDatabase::new_sqlite_default(
-            "request-record-controller-cost-fact-not-billable.sqlite",
-        )
-        .await;
-        let app_state = create_test_app_state(database.clone()).await;
-        let request_id = "00000000-0000-0000-0000-000000000042";
-        let row = RequestRecordRepository::insert_record_without_receipt_for_test(
-            &database,
-            &success_record_fixture(request_id, 1_700_000_001_000),
-        )
-        .await
-        .unwrap();
-        let observation = UsageObservation::dispatched(UsageProducerProfile::GeminiCountTokens);
-        let usage = UsageFact::freeze(observation, UsageFinality::Final)
-            .unwrap()
-            .fact;
-        let initial = rate_cost_fact(RatingEngineInput {
-            trigger: RatingTrigger::Initial,
-            reason: None,
-            request_outcome: RatingRequestOutcome::Succeeded,
-            usage: &usage,
-            context: None,
-        })
-        .unwrap();
-        assert_eq!(initial.status(), RatingStatus::NotBillable);
-        CostFactRepository::append_initial(&database, row.record_id(), &initial)
-            .await
-            .unwrap();
-
-        let response = send_json(
-            &app_state,
-            Method::POST,
-            &format!("/request-records/{request_id}/cost-facts/rerate"),
-            json!({"reason": "operator review"}),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = json_body(response).await;
-        assert_eq!(body["data"]["created"], false);
-        assert_eq!(body["data"]["request_id"], request_id);
-        assert_eq!(body["data"]["history"].as_array().unwrap().len(), 1);
-        assert_eq!(body["data"]["latest"]["revision"], 1);
-        assert_eq!(body["data"]["latest"]["fact"]["status"], "NOT_BILLABLE");
-        assert_eq!(body["data"]["latest"]["fact"]["lines"], json!([]));
-        assert_eq!(body["data"]["latest"]["fact"]["issues"], json!([]));
-        assert_eq!(body["data"]["comparison"]["reason"], "LOCAL_NOT_RATED");
-    }
-
-    #[tokio::test]
-    async fn cost_fact_router_has_no_legacy_bulk_override_or_mutating_history_routes() {
+    async fn cost_fact_router_exposes_only_the_read_view() {
         let database = TestDatabase::new_sqlite_default(
             "request-record-controller-cost-fact-negative-routes.sqlite",
         )
@@ -2938,7 +2848,7 @@ mod tests {
                 "worker_panics",
             ]
         );
-        assert_eq!(data["evidence_schema_version"], 10);
+        assert_eq!(data["evidence_schema_version"], 11);
         assert_eq!(data["lifecycle"], "OPEN");
         assert_eq!(data["accepting"], true);
         assert_eq!(data["degraded"], true);
@@ -3370,7 +3280,7 @@ mod tests {
                 captured_at: 1_700_000_020_101,
             })
             .unwrap();
-        let failed_envelope = EvidenceEnvelopeV10::try_new(
+        let failed_envelope = EvidenceEnvelopeV11::try_new(
             failed_record.request_id.clone(),
             failed_record,
             Vec::new(),
@@ -3742,7 +3652,7 @@ mod tests {
         let app_state = create_test_app_state(database.clone()).await;
         let request_id = "4a1cc9e5-12f7-45eb-a020-71a0b742fef4";
         let record = success_record_fixture(request_id, 1_700_000_000_400);
-        let envelope = EvidenceEnvelopeV10::try_new_with_usage_fact(
+        let envelope = EvidenceEnvelopeV11::try_new_with_usage_fact(
             record.request_id.clone(),
             record,
             Some(complete_openai_usage_fact()),
@@ -3816,7 +3726,7 @@ mod tests {
 
         let partial_request_id = "4b1cc9e5-12f7-45eb-a020-71a0b742fef4";
         let partial_record = success_record_fixture(partial_request_id, 1_700_000_000_401);
-        let partial_envelope = EvidenceEnvelopeV10::try_new_with_usage_fact(
+        let partial_envelope = EvidenceEnvelopeV11::try_new_with_usage_fact(
             partial_record.request_id.clone(),
             partial_record,
             Some(partial_openai_usage_fact()),
@@ -4161,7 +4071,7 @@ mod tests {
         )
         .into_events();
         assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V3);
-        let envelope = EvidenceEnvelopeV10::try_new(
+        let envelope = EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record,
             diagnostics,
@@ -4609,7 +4519,7 @@ mod tests {
         let diagnostics =
             DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
-        let envelope = EvidenceEnvelopeV10::try_new(
+        let envelope = EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record,
             diagnostics,
@@ -4648,7 +4558,7 @@ mod tests {
         let diagnostics =
             DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), "safe-target")
                 .into_events();
-        let envelope = EvidenceEnvelopeV10::try_new(
+        let envelope = EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record,
             diagnostics,
@@ -4723,7 +4633,7 @@ mod tests {
                     .count()
             })
             .sum::<usize>();
-        assert_eq!(operation_count, 9);
+        assert_eq!(operation_count, 8);
         let evidence_runtime_operation =
             &document["paths"]["/ai/manager/api/request-evidence/runtime"]["get"];
         assert_eq!(
@@ -4737,7 +4647,7 @@ mod tests {
         let runtime = &document["components"]["schemas"]["RequestEvidenceRuntime"];
         assert_eq!(
             runtime["properties"]["evidence_schema_version"]["const"].as_u64(),
-            Some(10)
+            Some(11)
         );
         assert_eq!(
             document["components"]["schemas"]["EvidenceGapReasonCounts"]["required"]
@@ -4768,25 +4678,18 @@ mod tests {
         for status in ["200", "400", "401", "404", "500", "503"] {
             assert!(cost_fact_operation["responses"][status].is_mapping());
         }
-        let rerate_operation = &document["paths"]["/ai/manager/api/request-records/{request_id}/cost-facts/rerate"]
-            ["post"];
-        assert_eq!(
-            rerate_operation["operationId"].as_str(),
-            Some("rerateRequestRecordCostFacts")
-        );
-        assert!(rerate_operation.get("parameters").is_none());
-        for status in ["200", "400", "401", "404", "409", "500", "503"] {
-            assert!(rerate_operation["responses"][status].is_mapping());
-        }
-        let reason =
-            &document["components"]["schemas"]["RerateCostFactRequest"]["properties"]["reason"];
-        assert_eq!(reason["minLength"].as_u64(), Some(1));
-        assert_eq!(reason["maxLength"].as_u64(), Some(500));
         assert_eq!(
             document["components"]["schemas"]["CostFact"]["properties"]["schema_version"]["const"]
                 .as_u64(),
-            Some(1)
+            Some(2)
         );
+        let cost_fact = &document["components"]["schemas"]["CostFact"];
+        for required in ["billing_mode", "non_billable_reason"] {
+            assert!(cost_fact["properties"][required].is_mapping());
+        }
+        for removed in ["trigger", "reason"] {
+            assert!(cost_fact["properties"][removed].is_null());
+        }
         for amount_owner in ["MoneyPicos", "CostFactLine", "ReportedCostEvidence"] {
             assert!(
                 document["components"]["schemas"][amount_owner]["properties"]["amount_picos"]
@@ -4800,10 +4703,19 @@ mod tests {
                 .len(),
             5
         );
+        assert!(
+            document["components"]["schemas"]["CostFactView"]["properties"]["local"].is_mapping()
+        );
+        assert!(
+            document["components"]["schemas"]["CostFactView"]["properties"]["settlement"]
+                .is_mapping()
+        );
         assert_eq!(
-            document["components"]["schemas"]["CostFactHistory"]["properties"]["history"]["type"]
-                .as_str(),
-            Some("array")
+            document["components"]["schemas"]["CreditSettlement"]["properties"]["status"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            3
         );
         assert!(
             document["components"]["schemas"]["ReportedCostEvidence"]["properties"]["amount_picos"]
@@ -4823,10 +4735,6 @@ mod tests {
         for child in ["CostFactLine", "CostFactIssue"] {
             assert!(document["components"]["schemas"][child].is_mapping());
         }
-        let revision = &document["components"]["schemas"]["CostFactRevision"];
-        for forbidden in ["id", "request_record_id"] {
-            assert!(revision["properties"][forbidden].is_null());
-        }
         assert_eq!(
             document["components"]["schemas"]["ReportedCostEvidence"]["properties"]
                 ["raw_scalar"]["maxLength"]
@@ -4839,10 +4747,6 @@ mod tests {
                 .as_u64(),
             Some(16_384)
         );
-        let rerate_text = serde_yaml::to_string(rerate_operation).unwrap();
-        for forbidden in ["batch", "job", "auto-rerate", "manual amount override"] {
-            assert!(rerate_text.contains(forbidden));
-        }
         for path in [
             "/ai/manager/api/cost",
             "/ai/manager/api/cost-catalog",
@@ -5128,7 +5032,7 @@ mod tests {
             assert!(!serialized_document.contains(retired));
         }
         let diagnostic_union = &schemas["RequestDiagnosticEvent"];
-        assert_eq!(diagnostic_union["oneOf"].as_sequence().unwrap().len(), 18);
+        assert_eq!(diagnostic_union["oneOf"].as_sequence().unwrap().len(), 19);
         assert_eq!(
             diagnostic_union["discriminator"]["propertyName"].as_str(),
             Some("kind")
@@ -5138,7 +5042,7 @@ mod tests {
                 .as_mapping()
                 .unwrap()
                 .len(),
-            18
+            19
         );
         let expected_kinds = [
             "SOURCE_SELECTED",
@@ -5158,6 +5062,7 @@ mod tests {
             "TRANSFORM_SEGMENT_SUMMARIZED",
             "TRANSFORM_ISSUE_GROUPED",
             "USAGE_OBSERVATION_DEGRADED",
+            "BILLING_DECISION",
             "COLLECTION_TRUNCATED",
         ];
         let documented_kinds = schemas["DiagnosticEventKind"]["enum"]
@@ -5188,6 +5093,7 @@ mod tests {
                 "TRANSFORM",
                 "EVIDENCE",
                 "USAGE",
+                "BILLING",
             ]
             .into_iter()
             .collect()
@@ -5310,6 +5216,12 @@ mod tests {
                 "UsageObservationDegradedEvent",
                 "UsageObservationDegradedVariant",
                 "UsageObservationDegradedDetail",
+            ),
+            (
+                "BILLING_DECISION",
+                "BillingDecisionEvent",
+                "BillingDecisionVariant",
+                "BillingDecisionDetail",
             ),
             (
                 "COLLECTION_TRUNCATED",

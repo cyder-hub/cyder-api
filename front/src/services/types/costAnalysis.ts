@@ -383,7 +383,6 @@ export interface CostAnalysisGapDetail {
 }
 
 export interface CostAnalysisRequestLocalCost {
-  source_cost_fact_revision: number;
   rating_status: CostAnalysisRatingStatus | null;
   context_state: CostAnalysisRatingContextState | null;
   currency_code: string | null;
@@ -471,7 +470,6 @@ export interface CostAnalysisReconciliationCounts {
   repaired: number;
   failed: number;
   missing_projection: number;
-  stale_revision: number;
   fingerprint_conflict: number;
   corrupt_child: number;
   invalid_reference: number;

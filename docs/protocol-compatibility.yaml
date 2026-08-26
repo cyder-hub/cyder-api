@@ -27,34 +27,34 @@ downstream_error_contracts:
       request_id_body_path: absent
       request_id_headers: [x-request-id]
       upstream_error_path: upstream_error
-      evidence: [error-contract-unit, error-contract-golden, error-contract-router, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
+      evidence: [error-contract-unit, error-contract-golden, error-contract-router, billing-error-contract, billing-preflight-error-direct, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
     - downstream_protocol: RESPONSES
       envelope: openai_error
       stable_code_path: error.code
       request_id_body_path: absent
       request_id_headers: [x-request-id]
       upstream_error_path: upstream_error
-      evidence: [error-contract-unit, error-contract-golden, error-contract-router, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
+      evidence: [error-contract-unit, error-contract-golden, error-contract-router, billing-error-contract, billing-preflight-error-direct, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
     - downstream_protocol: ANTHROPIC
       envelope: anthropic_error
       stable_code_path: error.code
       request_id_body_path: request_id
       request_id_headers: [x-request-id, request-id]
       upstream_error_path: upstream_error
-      evidence: [error-contract-unit, error-contract-golden, error-contract-router, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
+      evidence: [error-contract-unit, error-contract-golden, error-contract-router, billing-error-contract, billing-preflight-error-direct, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
     - downstream_protocol: GEMINI
       envelope: google_rpc_error
       stable_code_path: error.details.google_rpc_error_info.metadata.cyder_code
       request_id_body_path: error.details.google_rpc_error_info.metadata.request_id
       request_id_headers: [x-request-id]
       upstream_error_path: upstream_error
-      evidence: [error-contract-unit, error-contract-golden, error-contract-router, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
+      evidence: [error-contract-unit, error-contract-golden, error-contract-router, billing-error-contract, billing-preflight-error-direct, response-limit-raw-four-protocol, response-limit-decoded-four-protocol, response-encoding-four-protocol, stream-resource-postcommit-four-protocol, provider-error-hard-limit-four-protocol]
 
 evidence:
   - id: error-contract-unit
     kind: test
-    reference: "proxy::error::response::tests::protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations"
-    summary: "Exhaustively pins all 116 ProxyError and 8 Router Rejection protocol envelopes, code paths, headers, and upstream extensions."
+    reference: "proxy::error::response::tests::protocol_error_contracts_cover_all_112_proxy_and_8_router_combinations"
+    summary: "Exhaustively pins all 112 ProxyError and 8 Router Rejection protocol envelopes, code paths, headers, and upstream extensions."
   - id: error-contract-golden
     kind: test
     reference: "proxy::error_contract_regression::four_downstream_error_contracts_match_golden_fixtures"
@@ -63,6 +63,14 @@ evidence:
     kind: test
     reference: "proxy::error_contract_regression::router_and_ingress_rejections_use_protocol_contracts"
     summary: "Exercises four-protocol ingress, extractor, utility, 404, 405, CORS, and retired-protocol boundaries through the real router."
+  - id: billing-error-contract
+    kind: test
+    reference: "proxy::error::response::tests::credit_balance_exhausted_has_exact_four_protocol_safe_detail_golden"
+    summary: "Pins the four public 429 balance-detail envelopes, negative JSON-safe micros, replenishment timestamp, Retry-After, and private-detail exclusion."
+  - id: billing-preflight-error-direct
+    kind: test
+    reference: "proxy::direct_execution_regression::four_public_downstream_metered_missing_binding_fails_before_upstream_send"
+    summary: "Exercises non-stream and stream pre-send billing rejection through all four routers, proving generic 503 output, zero upstream calls, and persisted typed diagnostics."
   - id: response-limit-raw-four-protocol
     kind: test
     reference: "proxy::direct_execution_regression::four_public_protocols_use_existing_envelopes_for_non_stream_response_limit"
@@ -110,7 +118,7 @@ evidence:
   - id: r4-4-relational-security
     kind: test
     reference: "proxy::record_evidence_regression::transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed"
-    summary: "Pins the active Evidence V10 and Diagnostic V3 relational model, validates the historical R4.4 receipt boundary and cascade deletion, and preserves a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts."
+    summary: "Pins the active Evidence V11 and Diagnostic V3 relational model, validates the historical R4.4 receipt boundary and cascade deletion, and preserves a payload/SafeSummary/hash/raw-error-free diagnostic API boundary without retired product contracts."
   - id: r4-4-sqlite-migration
     kind: test
     reference: "database::r4_4_migration_tests::sqlite_r44_clean_populated_constraints_cascade_and_up_down_up_are_exact"
@@ -121,8 +129,8 @@ evidence:
     summary: "Executes the equivalent R4.4 clean/populated/Up-Down-Up/negative/rollback contract against real PostgreSQL 17."
   - id: r4-4-envelope-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Executes the current Evidence V10 RequestRecord/Diagnostic V3/UsageFact/CostFact/reported-cost/Artifact/receipt transaction, including canonical idempotency, rollback, and first-writer-wins races while retaining the historical R4.4 relational guarantees."
+    reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Executes the current Evidence V11 RequestRecord/Diagnostic V3/UsageFact/CostFact/reported-cost/Artifact/receipt transaction, including canonical idempotency, rollback, and first-writer-wins races while retaining the historical R4.4 relational guarantees."
   - id: r4-4-writer-runtime
     kind: test
     reference: "service::request_evidence::writer::tests::postgres_writer_concurrency_retry_recovery_and_metrics_contract"
@@ -201,8 +209,8 @@ evidence:
     summary: "Executes the equivalent R4.5 migration and constraint contract against real PostgreSQL 17."
   - id: r4-5-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the current Evidence V10, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while retaining the historical request Artifact guarantees."
+    reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V11, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while retaining the historical request Artifact guarantees."
   - id: r4-5-local-path-safety
     kind: test
     reference: "service::artifact::local::root::tests::production_local_adapter_uses_only_safe_rustix_path_primitives"
@@ -257,8 +265,8 @@ evidence:
     summary: "Executes the equivalent R4.6 migration and constraint contract against real PostgreSQL 17."
   - id: r4-6-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the current Evidence V10, actual response facts, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 manifests to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races."
+    reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V11, actual response facts, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 manifests to one atomic PostgreSQL transaction with canonical idempotency and first-writer-wins races."
   - id: r4-6-plaintext-reservation
     kind: test
     reference: "service::artifact::writer::tests::plaintext_reservation_transfers_to_capture_without_double_counting"
@@ -313,8 +321,8 @@ evidence:
     summary: "Executes the equivalent R4.7 migration, lifecycle, and constraint contract against real PostgreSQL 17."
   - id: r4-7-envelope-artifact-transaction
     kind: test
-    reference: "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract"
-    summary: "Pins the current Evidence V10, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 manifests including PARTIAL reasons to one atomic PostgreSQL transaction."
+    reference: "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract"
+    summary: "Pins the current Evidence V11, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 manifests including PARTIAL reasons to one atomic PostgreSQL transaction."
   - id: r4-7-incremental-single-member
     kind: test
     reference: "service::artifact::local::writer::tests::incremental_stream_is_byte_identical_to_one_shot_single_member_gzip"
@@ -1159,10 +1167,10 @@ evidence:
     kind: test
     reference: "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage"
     summary: "Proves CountTokens dispatch is not billable and never becomes Generation token consumption."
-  - id: r7-2-evidence-v10
+  - id: r7-2-evidence-v11
     kind: test
-    reference: "service::request_evidence::envelope::tests::canonical_v10_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
-    summary: "Pins UsageFact presence, quantity, source, and status into the sole Evidence V10 canonical digest."
+    reference: "service::request_evidence::envelope::tests::canonical_v11_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
+    summary: "Pins UsageFact presence, quantity, source, and status into the sole Evidence V11 canonical digest."
   - id: r7-2-diagnostic-v3
     kind: test
     reference: "service::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping"
@@ -1323,7 +1331,7 @@ gemini_wire_contract:
 usage_fact_contract:
   owner: R7.2
   schema_version: 1
-  evidence_schema_version: 10
+  evidence_schema_version: 11
   diagnostic_schema_version: 3
   storage: request_record_shared_primary_key_wide_row
   fact_source: upstream_wire_observation_only
@@ -1377,7 +1385,7 @@ usage_fact_contract:
       kind: non_additive_detail
       producers: [GEMINI_GENERATION]
       evidence: [r7-2-gemini-usage-producer]
-  evidence: [r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-evidence-v10, r7-2-diagnostic-v3, r7-2-manager-usage-contract, r7-2-manager-openapi, r7-2-sqlite-migration, r7-2-postgres-migration]
+  evidence: [r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r7-2-evidence-v11, r7-2-diagnostic-v3, r7-2-manager-usage-contract, r7-2-manager-openapi, r7-2-sqlite-migration, r7-2-postgres-migration]
 
 routes:
   - downstream_protocol: OPENAI

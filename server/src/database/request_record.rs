@@ -19,7 +19,18 @@ use super::{
         _postgres_model as cost_fact_postgres_model, _sqlite_model as cost_fact_sqlite_model,
         encode_aggregate as encode_cost_fact_aggregate,
     },
+    credit::{
+        _postgres_model as credit_postgres_model, _sqlite_model as credit_sqlite_model,
+        CreditAccountRow, CreditBalanceProjectionRow, CreditSettlementRow, CreditTransactionRow,
+    },
+    credit_account::{
+        CreditAccountRepositoryError, CreditAccountSnapshot, CreditProjectionSnapshot,
+    },
     error::PersistenceError,
+    fx::{
+        _postgres_model as fx_postgres_model, _sqlite_model as fx_sqlite_model, FxRateFactRow,
+        FxRateObservationRow,
+    },
     reported_cost_evidence::{
         _postgres_model as reported_cost_postgres_model,
         _sqlite_model as reported_cost_sqlite_model,
@@ -48,31 +59,35 @@ use super::{
 mod envelope_postgres_model {
     pub(super) use super::{
         api_key_rollup_postgres_model::*, artifact_postgres_model::*, cost_fact_postgres_model::*,
-        diagnostic_postgres_model::*, reported_cost_postgres_model::*,
-        usage_fact_postgres_model::*,
+        credit_postgres_model::*, diagnostic_postgres_model::*, fx_postgres_model::*,
+        reported_cost_postgres_model::*, usage_fact_postgres_model::*,
     };
 }
 
 mod envelope_sqlite_model {
     pub(super) use super::{
         api_key_rollup_sqlite_model::*, artifact_sqlite_model::*, cost_fact_sqlite_model::*,
-        diagnostic_sqlite_model::*, reported_cost_sqlite_model::*, usage_fact_sqlite_model::*,
+        credit_sqlite_model::*, diagnostic_sqlite_model::*, fx_sqlite_model::*,
+        reported_cost_sqlite_model::*, usage_fact_sqlite_model::*,
     };
 }
 use crate::{
     controller::BaseError,
+    credit::{CreditProjectionMutationDraft, CreditSettlementDraft, CreditTransactionDraft},
     db_object_no_default,
     schema::enum_def::{
-        ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
-        RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
-        UpstreamOutcome, UpstreamProfileType, UpstreamProtocol,
+        ActualResponseMode, CreditAccountStatus, CreditTransactionKind, DownstreamProtocol,
+        ExecutionStage, ModelKind, ProxyErrorCode, RequestOperation, RequestRecordStatus,
+        RequestStreamMode, ResponseVisibility, TimeoutPhase, UpstreamOutcome, UpstreamProfileType,
+        UpstreamProtocol,
     },
     service::artifact::{
         ArtifactCaptureOutcomeV4, ArtifactKindV4, ArtifactObjectStateV4, ArtifactStorageBackendV4,
     },
+    service::billing_context::BillingContextSnapshot,
     service::request_evidence::{
-        EvidenceEnvelopeV10, EvidenceErrorCategory, INITIAL_COST_FACT_REVISION_V10,
-        RequestRecord as DomainRequestRecord, RequestRecordId, UrlSnapshot,
+        EvidenceEnvelopeV11, EvidenceErrorCategory, RequestRecord as DomainRequestRecord,
+        RequestRecordId, UrlSnapshot,
     },
     usage::UsageFact,
     utils::ID_GENERATOR,
@@ -81,6 +96,13 @@ use crate::{
 const CURSOR_VERSION: u8 = 1;
 const DEFAULT_LIST_LIMIT: i64 = 50;
 const MAX_LIST_LIMIT: i64 = 200;
+const CREDIT_ACCOUNT_LOCK_NAMESPACE: i64 = 0x4352_4544_4143_0000;
+
+#[derive(QueryableByName)]
+struct CreditAccountLockRow {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    id: i64,
+}
 
 db_object_no_default! {
     #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
@@ -273,6 +295,9 @@ db_object_no_default! {
         pub(crate) diagnostic_event_count: i32,
         pub(crate) artifact_count: i32,
         pub(crate) usage_fact_present: bool,
+        pub(crate) cost_fact_present: bool,
+        pub(crate) credit_settlement_present: bool,
+        pub(crate) credit_transaction_count: i32,
         pub(crate) persisted_at: i64,
     }
 
@@ -286,6 +311,9 @@ db_object_no_default! {
         pub(crate) diagnostic_event_count: i32,
         pub(crate) artifact_count: i32,
         pub(crate) usage_fact_present: bool,
+        pub(crate) cost_fact_present: bool,
+        pub(crate) credit_settlement_present: bool,
+        pub(crate) credit_transaction_count: i32,
         pub(crate) persisted_at: i64,
     }
 }
@@ -386,10 +414,11 @@ pub(crate) enum EvidenceConflictKind {
     RecordWithoutReceipt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PersistOutcome {
     Inserted {
         request_record_id: i64,
+        credit_account: Option<CreditAccountSnapshot>,
     },
     AlreadyPersisted {
         request_record_id: i64,
@@ -481,6 +510,7 @@ enum DiagnosticDetailTable {
     Acl,
     Governance,
     Usage,
+    Billing,
     ProviderKey,
     PatchEvaluation,
     PatchLayer,
@@ -498,6 +528,7 @@ pub(crate) struct LoadedRequestDiagnosticRows {
     pub(crate) acls: Vec<request_diagnostic::RequestDiagnosticAclRow>,
     pub(crate) governance: Vec<request_diagnostic::RequestDiagnosticGovernanceRow>,
     pub(crate) usage: Vec<request_diagnostic::RequestDiagnosticUsageRow>,
+    pub(crate) billing: Vec<request_diagnostic::RequestDiagnosticBillingRow>,
     pub(crate) provider_keys: Vec<request_diagnostic::RequestDiagnosticProviderKeyRow>,
     pub(crate) patch_evaluations: Vec<request_diagnostic::RequestDiagnosticPatchEvaluationRow>,
     pub(crate) patch_layers: Vec<request_diagnostic::RequestDiagnosticPatchLayerRow>,
@@ -511,11 +542,15 @@ pub(crate) struct LoadedRequestDiagnosticRows {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PersistEnvelopeFailpoint {
     None,
+    BeforeTransactionTransient,
     AfterRequestRecordInsert,
     AfterUsageFactInsert,
     AfterInitialCostFactInsert,
     AfterInitialCostFactLineInsert,
     AfterInitialCostFactIssueInsert,
+    AfterCreditTransactionInsert,
+    AfterCreditSettlementInsert,
+    AfterCreditProjectionUpdate,
     AfterReportedCostEvidenceInsert,
     AfterApiKeyRollupInsert,
     AfterDiagnosticEventInsert,
@@ -535,7 +570,7 @@ impl RequestRecordRow {
 impl RequestRecordRepository {
     pub(crate) async fn persist_envelope(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV10,
+        envelope: &EvidenceEnvelopeV11,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, PersistEnvelopeFailpoint::None).await
     }
@@ -543,7 +578,7 @@ impl RequestRecordRepository {
     #[cfg(test)]
     async fn persist_envelope_with_failpoint(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV10,
+        envelope: &EvidenceEnvelopeV11,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         Self::persist_envelope_inner(database, envelope, failpoint).await
@@ -551,9 +586,14 @@ impl RequestRecordRepository {
 
     async fn persist_envelope_inner(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV10,
+        envelope: &EvidenceEnvelopeV11,
         failpoint: PersistEnvelopeFailpoint,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
+        if failpoint == PersistEnvelopeFailpoint::BeforeTransactionTransient {
+            return Err(EvidencePersistenceError::Transient {
+                category: EvidenceErrorCategory::Execution,
+            });
+        }
         let new_record =
             NewRequestRecordRow::try_from(envelope.request_record()).map_err(|_| {
                 EvidencePersistenceError::Permanent {
@@ -590,6 +630,13 @@ impl RequestRecordRepository {
             })?;
         let usage_fact_present = usage_fact.is_some();
         let initial_cost_fact = envelope.initial_cost_fact().cloned();
+        let cost_fact_present = initial_cost_fact.is_some();
+        let billing_context = envelope.billing_context().cloned();
+        let credit_settlement = envelope.credit_settlement().cloned();
+        let credit_transaction = envelope.credit_transaction().copied();
+        let credit_balance_projection = envelope.credit_balance_projection().copied();
+        let credit_settlement_present = credit_settlement.is_some();
+        let credit_transaction_count = i32::from(credit_transaction.is_some());
         let reported_cost_evidence = envelope.reported_cost_evidence().cloned();
         let initial_cost_fact_id = initial_cost_fact
             .as_ref()
@@ -609,6 +656,10 @@ impl RequestRecordRepository {
         let attempt_artifact_initial_manifests = artifact_initial_manifests;
         let attempt_usage_fact = usage_fact;
         let attempt_initial_cost_fact = initial_cost_fact;
+        let attempt_billing_context = billing_context;
+        let attempt_credit_settlement = credit_settlement;
+        let attempt_credit_transaction = credit_transaction;
+        let attempt_credit_balance_projection = credit_balance_projection;
         let attempt_reported_cost_evidence = reported_cost_evidence;
         let attempt_known_token_lower_bound =
             usage_totals.map_or(0, |totals| totals.known_token_lower_bound);
@@ -653,6 +704,9 @@ impl RequestRecordRepository {
                                         diagnostic_event_count,
                                         artifact_count,
                                         usage_fact_present,
+                                        cost_fact_present,
+                                        credit_settlement_present,
+                                        credit_transaction_count,
                                     ));
                                 }
 
@@ -692,6 +746,9 @@ impl RequestRecordRepository {
                                             diagnostic_event_count,
                                             artifact_count,
                                             usage_fact_present,
+                                            cost_fact_present,
+                                            credit_settlement_present,
+                                            credit_transaction_count,
                                         ));
                                     }
                                     return Ok(PersistOutcome::Conflict {
@@ -700,6 +757,137 @@ impl RequestRecordRepository {
                                             EvidenceConflictKind::RecordWithoutReceipt,
                                     });
                                 }
+
+                                let mut locked_credit = if let Some(settlement) =
+                                    attempt_credit_settlement.as_ref()
+                                {
+                                    let context = attempt_billing_context
+                                        .as_ref()
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                    let projection_draft = attempt_credit_balance_projection
+                                        .as_ref()
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                    match backend {
+                                        DatabaseBackendKind::Postgres => {
+                                            let lock_key = CREDIT_ACCOUNT_LOCK_NAMESPACE
+                                                ^ settlement.credit_account_id.rotate_left(17);
+                                            diesel_async::RunQueryDsl::execute(
+                                                diesel::sql_query(format!(
+                                                    "SELECT pg_advisory_xact_lock({lock_key})"
+                                                )),
+                                                &mut *conn,
+                                            )
+                                            .await?;
+                                            let locked = diesel_async::RunQueryDsl::get_result::<
+                                                CreditAccountLockRow,
+                                            >(
+                                                diesel::sql_query(format!(
+                                                    "SELECT id FROM credit_account WHERE id = {} FOR UPDATE",
+                                                    settlement.credit_account_id
+                                                )),
+                                                &mut *conn,
+                                            )
+                                            .await
+                                            .optional()?;
+                                            if locked.as_ref().map(|row| row.id)
+                                                != Some(settlement.credit_account_id)
+                                            {
+                                                return Err(EvidenceTransactionError::Injected);
+                                            }
+                                        }
+                                        DatabaseBackendKind::Sqlite => {
+                                            diesel_async::RunQueryDsl::execute(
+                                                diesel::update(
+                                                    credit_account::table.filter(
+                                                        credit_account::dsl::id.eq(i64::MIN),
+                                                    ),
+                                                )
+                                                .set(
+                                                    credit_account::dsl::updated_at
+                                                        .eq(credit_account::dsl::updated_at),
+                                                ),
+                                                &mut *conn,
+                                            )
+                                            .await?;
+                                        }
+                                    }
+                                    let account = diesel_async::RunQueryDsl::first::<
+                                        CreditAccountRowDb,
+                                    >(
+                                        credit_account::table
+                                            .filter(
+                                                credit_account::dsl::id
+                                                    .eq(settlement.credit_account_id),
+                                            )
+                                            .select(CreditAccountRowDb::as_select()),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .optional()?
+                                    .map(|row| row.from_db())
+                                    .ok_or(EvidenceTransactionError::Injected)?;
+                                    let projection = diesel_async::RunQueryDsl::first::<
+                                        CreditBalanceProjectionRowDb,
+                                    >(
+                                        credit_balance_projection::table
+                                            .filter(
+                                                credit_balance_projection::dsl::credit_account_id
+                                                    .eq(settlement.credit_account_id),
+                                            )
+                                            .select(CreditBalanceProjectionRowDb::as_select()),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .optional()?
+                                    .map(|row| row.from_db())
+                                    .ok_or(EvidenceTransactionError::Injected)?;
+                                    let fx_fact = diesel_async::RunQueryDsl::first::<FxRateFactRowDb>(
+                                        fx_rate_fact::table
+                                            .filter(
+                                                fx_rate_fact::dsl::id.eq(settlement.fx_rate_fact_id),
+                                            )
+                                            .select(FxRateFactRowDb::as_select()),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .optional()?
+                                    .map(|row| row.from_db())
+                                    .ok_or(EvidenceTransactionError::Injected)?;
+                                    let fx_observation = diesel_async::RunQueryDsl::first::<
+                                        FxRateObservationRowDb,
+                                    >(
+                                        fx_rate_observation::table
+                                            .filter(
+                                                fx_rate_observation::dsl::id
+                                                    .eq(fx_fact.observation_id),
+                                            )
+                                            .select(FxRateObservationRowDb::as_select()),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .optional()?
+                                    .map(|row| row.from_db())
+                                    .ok_or(EvidenceTransactionError::Injected)?;
+                                    validate_credit_persistence_basis(
+                                        new_record.api_key_id,
+                                        context,
+                                        settlement,
+                                        attempt_credit_transaction.as_ref(),
+                                        projection_draft,
+                                        &account,
+                                        &projection,
+                                        &fx_fact,
+                                        &fx_observation,
+                                    )?;
+                                    Some((account, projection))
+                                } else {
+                                    if attempt_credit_transaction.is_some()
+                                        || attempt_credit_balance_projection.is_some()
+                                    {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                    None
+                                };
 
                                 let query = diesel::insert_into(request_record::table)
                                     .values(NewRequestRecordRowDb::to_db(&new_record))
@@ -733,7 +921,6 @@ impl RequestRecordRepository {
                                     let (parent, lines, issues) = encode_cost_fact_aggregate(
                                         cost_fact_id,
                                         inserted.record_id,
-                                        INITIAL_COST_FACT_REVISION_V10,
                                         inserted.persisted_at,
                                         fact,
                                     )
@@ -773,6 +960,126 @@ impl RequestRecordRepository {
                                             PersistEnvelopeFailpoint::AfterInitialCostFactIssueInsert,
                                         )?;
                                     }
+                                }
+
+                                let mut committed_credit_account = None;
+                                if let Some(settlement) = attempt_credit_settlement.as_ref() {
+                                    let (account, mut projection) = locked_credit
+                                        .take()
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                    let transaction = attempt_credit_transaction.map(|draft| {
+                                        CreditTransactionRow {
+                                            id: ID_GENERATOR.generate_id(),
+                                            credit_account_id: settlement.credit_account_id,
+                                            kind: draft.kind,
+                                            amount_picos: draft.amount_picos,
+                                            operation_id: None,
+                                            reason: None,
+                                            request_record_id: Some(inserted.record_id),
+                                            replenishment_cycle_id: None,
+                                            created_at: inserted.persisted_at,
+                                        }
+                                    });
+                                    if let Some(transaction) = transaction.as_ref() {
+                                        let affected = diesel_async::RunQueryDsl::execute(
+                                            diesel::insert_into(credit_transaction::table).values(
+                                                CreditTransactionRowDb::to_db(transaction),
+                                            ),
+                                            &mut *conn,
+                                        )
+                                        .await?;
+                                        if affected != 1 {
+                                            return Err(EvidenceTransactionError::Injected);
+                                        }
+                                        fail_if(
+                                            failpoint,
+                                            PersistEnvelopeFailpoint::AfterCreditTransactionInsert,
+                                        )?;
+                                    }
+
+                                    let settlement_row = CreditSettlementRow {
+                                        id: ID_GENERATOR.generate_id(),
+                                        request_record_id: inserted.record_id,
+                                        cost_fact_id: initial_cost_fact_id
+                                            .ok_or(EvidenceTransactionError::Injected)?,
+                                        credit_account_id: settlement.credit_account_id,
+                                        fx_rate_fact_id: settlement.fx_rate_fact_id,
+                                        status: settlement.status,
+                                        source_currency: settlement
+                                            .source_currency
+                                            .as_ref()
+                                            .map(|currency| currency.as_str().to_string()),
+                                        source_amount_picos: settlement.source_amount_picos,
+                                        account_currency: settlement.account_currency,
+                                        converted_amount_picos: settlement.converted_amount_picos,
+                                        credit_transaction_id: transaction
+                                            .as_ref()
+                                            .map(|transaction| transaction.id),
+                                        unknown_exposure_delta: i64::try_from(
+                                            settlement.unknown_exposure_delta,
+                                        )
+                                        .map_err(|_| EvidenceTransactionError::Injected)?,
+                                        failure_reason: settlement
+                                            .failure_reason
+                                            .map(|reason| reason.as_str().to_string()),
+                                        created_at: inserted.persisted_at,
+                                    };
+                                    let affected = diesel_async::RunQueryDsl::execute(
+                                        diesel::insert_into(credit_settlement::table)
+                                            .values(CreditSettlementRowDb::to_db(&settlement_row)),
+                                        &mut *conn,
+                                    )
+                                    .await?;
+                                    if affected != 1 {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterCreditSettlementInsert,
+                                    )?;
+
+                                    let mutation = attempt_credit_balance_projection
+                                        .as_ref()
+                                        .ok_or(EvidenceTransactionError::Injected)?;
+                                    apply_credit_projection_mutation(
+                                        &mut projection,
+                                        mutation,
+                                        transaction.as_ref().map(|transaction| transaction.id),
+                                        inserted.persisted_at,
+                                    )?;
+                                    let affected = diesel_async::RunQueryDsl::execute(
+                                        diesel::update(credit_balance_projection::table.filter(
+                                            credit_balance_projection::dsl::credit_account_id
+                                                .eq(projection.credit_account_id),
+                                        ))
+                                        .set((
+                                            credit_balance_projection::dsl::revision
+                                                .eq(projection.revision),
+                                            credit_balance_projection::dsl::available_amount_picos
+                                                .eq(projection.available_amount_picos),
+                                            credit_balance_projection::dsl::consumed_amount_picos
+                                                .eq(projection.consumed_amount_picos),
+                                            credit_balance_projection::dsl::unknown_exposure_count
+                                                .eq(projection.unknown_exposure_count),
+                                            credit_balance_projection::dsl::last_transaction_id
+                                                .eq(projection.last_transaction_id),
+                                            credit_balance_projection::dsl::updated_at
+                                                .eq(projection.updated_at),
+                                        )),
+                                        &mut *conn,
+                                    )
+                                    .await?;
+                                    if affected != 1 {
+                                        return Err(EvidenceTransactionError::Injected);
+                                    }
+                                    fail_if(
+                                        failpoint,
+                                        PersistEnvelopeFailpoint::AfterCreditProjectionUpdate,
+                                    )?;
+                                    committed_credit_account = Some(credit_account_snapshot(
+                                        account,
+                                        projection,
+                                    )?);
                                 }
 
                                 if let Some(evidence) = attempt_reported_cost_evidence.as_ref() {
@@ -960,6 +1267,9 @@ impl RequestRecordRepository {
                                 let mut usage_rows: Vec<
                                     request_diagnostic::NewRequestDiagnosticUsageRow,
                                 > = Vec::new();
+                                let mut billing_rows: Vec<
+                                    request_diagnostic::NewRequestDiagnosticBillingRow,
+                                > = Vec::new();
                                 let mut provider_key_rows: Vec<
                                     request_diagnostic::NewRequestDiagnosticProviderKeyRow,
                                 > = Vec::new();
@@ -1008,6 +1318,9 @@ impl RequestRecordRepository {
                                         }
                                         MappedRequestDiagnosticDetail::Usage(row) => {
                                             usage_rows.push(row)
+                                        }
+                                        MappedRequestDiagnosticDetail::Billing(row) => {
+                                            billing_rows.push(row)
                                         }
                                         MappedRequestDiagnosticDetail::ProviderKey(row) => {
                                             provider_key_rows.push(row)
@@ -1090,6 +1403,13 @@ impl RequestRecordRepository {
                                     request_diagnostic_usage,
                                     NewRequestDiagnosticUsageRowDb,
                                     Usage
+                                );
+                                insert_detail_rows!(
+                                    detail_rows_inserted,
+                                    billing_rows,
+                                    request_diagnostic_billing,
+                                    NewRequestDiagnosticBillingRowDb,
+                                    Billing
                                 );
                                 insert_detail_rows!(
                                     detail_rows_inserted,
@@ -1188,6 +1508,9 @@ impl RequestRecordRepository {
                                     diagnostic_event_count,
                                     artifact_count,
                                     usage_fact_present,
+                                    cost_fact_present,
+                                    credit_settlement_present,
+                                    credit_transaction_count,
                                     persisted_at: inserted.persisted_at,
                                 };
                                 let query =
@@ -1203,6 +1526,7 @@ impl RequestRecordRepository {
 
                                 Ok(PersistOutcome::Inserted {
                                     request_record_id: inserted.record_id,
+                                    credit_account: committed_credit_account,
                                 })
                             })
                             .await;
@@ -1231,6 +1555,9 @@ impl RequestRecordRepository {
                                         diagnostic_event_count,
                                         artifact_count,
                                         usage_fact_present,
+                                        cost_fact_present,
+                                        credit_settlement_present,
+                                        credit_transaction_count,
                                     )
                                 } else {
                                     let query = request_record::table
@@ -1269,6 +1596,9 @@ impl RequestRecordRepository {
                                                     diagnostic_event_count,
                                                     artifact_count,
                                                     usage_fact_present,
+                                                    cost_fact_present,
+                                                    credit_settlement_present,
+                                                    credit_transaction_count,
                                                 )
                                             } else {
                                                 PersistOutcome::Conflict {
@@ -1311,6 +1641,9 @@ impl RequestRecordRepository {
                     diagnostic_event_count,
                     artifact_count,
                     usage_fact_present,
+                    cost_fact_present,
+                    credit_settlement_present,
+                    credit_transaction_count,
                 )
                 .await
                 {
@@ -1330,6 +1663,9 @@ impl RequestRecordRepository {
         diagnostic_event_count: i32,
         artifact_count: i32,
         usage_fact_present: bool,
+        cost_fact_present: bool,
+        credit_settlement_present: bool,
+        credit_transaction_count: i32,
     ) -> Result<Option<PersistOutcome>, EvidencePersistenceError> {
         let request_id = request_id.to_string();
         let content_sha256 = content_sha256.to_string();
@@ -1360,6 +1696,9 @@ impl RequestRecordRepository {
                                 diagnostic_event_count,
                                 artifact_count,
                                 usage_fact_present,
+                                cost_fact_present,
+                                credit_settlement_present,
+                                credit_transaction_count,
                             )));
                         }
 
@@ -1395,6 +1734,9 @@ impl RequestRecordRepository {
                                 diagnostic_event_count,
                                 artifact_count,
                                 usage_fact_present,
+                                cost_fact_present,
+                                credit_settlement_present,
+                                credit_transaction_count,
                             ),
                             None => PersistOutcome::Conflict {
                                 existing_request_record_id,
@@ -1412,7 +1754,7 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
-        let envelope = EvidenceEnvelopeV10::try_new(
+        let envelope = EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record.clone(),
             Vec::new(),
@@ -1420,7 +1762,9 @@ impl RequestRecordRepository {
         )
         .map_err(|error| BaseError::InternalServerError(Some(error.to_string())))?;
         let request_record_id = match Self::persist_envelope(database, &envelope).await {
-            Ok(PersistOutcome::Inserted { request_record_id }) => request_record_id,
+            Ok(PersistOutcome::Inserted {
+                request_record_id, ..
+            }) => request_record_id,
             Ok(PersistOutcome::AlreadyPersisted { .. } | PersistOutcome::Conflict { .. }) => {
                 return Err(BaseError::DatabaseDup(Some(
                     "request_id already has an immutable RequestRecord".to_string(),
@@ -1489,6 +1833,38 @@ impl RequestRecordRepository {
                                 other => BaseError::DatabaseFatal(Some(format!(
                                     "Failed to read request record {request_id}: {other}"
                                 ))),
+                            })
+                    })
+                })
+            })
+            .await
+    }
+
+    pub(crate) async fn load_request_ids_by_record_ids(
+        database: &DatabaseRuntime,
+        record_ids: &[i64],
+    ) -> Result<BTreeMap<i64, String>, CreditAccountRepositoryError> {
+        if record_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+
+        let record_ids = record_ids.to_vec();
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let query = request_record::table
+                            .filter(request_record::dsl::record_id.eq_any(record_ids))
+                            .select((
+                                request_record::dsl::record_id,
+                                request_record::dsl::request_id,
+                            ));
+                        diesel_async::RunQueryDsl::load::<(i64, String)>(query, &mut **conn)
+                            .await
+                            .map(|rows| rows.into_iter().collect())
+                            .map_err(|source| CreditAccountRepositoryError::Database {
+                                operation: "load request IDs for credit transactions",
+                                source,
                             })
                     })
                 })
@@ -2118,6 +2494,11 @@ impl RequestRecordRepository {
                                 RequestDiagnosticUsageRowDb,
                                 "Usage"
                             );
+                            let billing = load_test_detail_rows!(
+                                request_diagnostic_billing,
+                                RequestDiagnosticBillingRowDb,
+                                "Billing"
+                            );
                             let provider_keys = if event_ids.is_empty() {
                                 Vec::new()
                             } else {
@@ -2184,6 +2565,7 @@ impl RequestRecordRepository {
                                 acls,
                                 governance,
                                 usage,
+                                billing,
                                 provider_keys,
                                 patch_evaluations,
                                 patch_layers,
@@ -2214,6 +2596,7 @@ impl RequestRecordRepository {
                 acls: loaded.acls,
                 governance: loaded.governance,
                 usage: loaded.usage,
+                billing: loaded.billing,
                 provider_keys: loaded.provider_keys,
                 patch_evaluations: loaded.patch_evaluations,
                 patch_layers: loaded.patch_layers,
@@ -2491,6 +2874,192 @@ fn fail_if(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn validate_credit_persistence_basis(
+    request_api_key_id: i64,
+    context: &BillingContextSnapshot,
+    settlement: &CreditSettlementDraft,
+    transaction: Option<&CreditTransactionDraft>,
+    mutation: &CreditProjectionMutationDraft,
+    account: &CreditAccountRow,
+    projection: &CreditBalanceProjectionRow,
+    fx_fact: &FxRateFactRow,
+    fx_observation: &FxRateObservationRow,
+) -> Result<(), EvidenceTransactionError> {
+    let credit = context
+        .credit
+        .as_ref()
+        .ok_or(EvidenceTransactionError::Injected)?;
+    let fx = context
+        .fx
+        .as_ref()
+        .ok_or(EvidenceTransactionError::Injected)?;
+    let frozen_unknown = i64::try_from(credit.facts.unknown_exposure_count)
+        .map_err(|_| EvidenceTransactionError::Injected)?;
+    let account_lifecycle_matches_admission = credit.facts.status == CreditAccountStatus::Open
+        && match account.status {
+            CreditAccountStatus::Open => {
+                account.revision == credit.facts.revision.account && account.closed_at.is_none()
+            }
+            CreditAccountStatus::Closed => {
+                credit.facts.revision.account.checked_add(1) == Some(account.revision)
+                    && account.closed_at.is_some()
+            }
+        };
+    if context.billing_mode != crate::schema::enum_def::BillingMode::Metered
+        || account.id != settlement.credit_account_id
+        || account.id != credit.facts.account_id
+        || account.api_key_id != request_api_key_id
+        || account.api_key_id != credit.facts.api_key_id
+        || account.currency != settlement.account_currency
+        || account.currency != credit.facts.currency
+        || !account_lifecycle_matches_admission
+        || projection.credit_account_id != account.id
+        || projection.revision < 0
+        || projection.revision < credit.facts.revision.projection
+        || projection.consumed_amount_picos < 0
+        || projection.unknown_exposure_count < 0
+        || (projection.revision == 0 && projection.last_transaction_id.is_some())
+        || (projection.revision == credit.facts.revision.projection
+            && (projection.available_amount_picos != credit.facts.available_amount_picos
+                || projection.consumed_amount_picos != credit.facts.consumed_amount_picos
+                || projection.unknown_exposure_count != frozen_unknown))
+    {
+        return Err(EvidenceTransactionError::Injected);
+    }
+
+    let expected_transaction_amount = settlement
+        .converted_amount_picos
+        .filter(|amount| *amount > 0)
+        .and_then(|amount| amount.checked_neg());
+    if transaction.map(|draft| (draft.kind, draft.amount_picos))
+        != expected_transaction_amount.map(|amount| (CreditTransactionKind::CostDebit, amount))
+        || mutation.available_amount_delta_picos
+            != settlement
+                .converted_amount_picos
+                .unwrap_or_default()
+                .checked_neg()
+                .ok_or(EvidenceTransactionError::Injected)?
+        || mutation.consumed_amount_delta_picos
+            != settlement.converted_amount_picos.unwrap_or_default()
+        || mutation.unknown_exposure_delta != settlement.unknown_exposure_delta
+    {
+        return Err(EvidenceTransactionError::Injected);
+    }
+
+    if fx.fact_id != settlement.fx_rate_fact_id
+        || fx_fact.id != fx.fact_id
+        || fx_fact.observation_id != fx.observation_id
+        || fx_observation.id != fx.observation_id
+        || fx_observation.provider != fx.provider
+        || fx_observation.provider_date != fx.provider_date
+        || fx_observation.published_at != fx.published_at
+        || fx_observation.fetched_at != fx.fetched_at
+        || fx_observation.created_at != fx.created_at
+        || fx_fact.provider_date != fx.provider_date
+        || fx_fact.published_at != fx.published_at
+        || fx_fact.effective_at != fx.effective_at
+        || fx.published_at > context.pricing_at
+        || fx.fetched_at > context.pricing_at
+        || fx.effective_at > context.pricing_at
+        || fx.created_at > context.pricing_at
+        || fx.account_currency.as_str() != account.currency.as_str()
+    {
+        return Err(EvidenceTransactionError::Injected);
+    }
+    if fx.readiness_anchor_only {
+        if fx.source_currency != fx.account_currency
+            || fx.ratio.numerator() != 1
+            || fx.ratio.denominator() != 1
+            || fx.derivation.is_some()
+        {
+            return Err(EvidenceTransactionError::Injected);
+        }
+    } else if fx_fact.base_currency != fx.source_currency.as_str()
+        || fx_fact.quote_currency != fx.account_currency.as_str()
+        || fx_fact.rate_numerator != fx.ratio.numerator()
+        || fx_fact.rate_denominator != fx.ratio.denominator()
+        || fx.derivation != Some(fx_fact.derivation)
+    {
+        return Err(EvidenceTransactionError::Injected);
+    }
+    Ok(())
+}
+
+fn apply_credit_projection_mutation(
+    projection: &mut CreditBalanceProjectionRow,
+    mutation: &CreditProjectionMutationDraft,
+    transaction_id: Option<i64>,
+    persisted_at: i64,
+) -> Result<(), EvidenceTransactionError> {
+    projection.revision = projection
+        .revision
+        .checked_add(1)
+        .ok_or(EvidenceTransactionError::Injected)?;
+    projection.available_amount_picos = projection
+        .available_amount_picos
+        .checked_add(mutation.available_amount_delta_picos)
+        .ok_or(EvidenceTransactionError::Injected)?;
+    projection.consumed_amount_picos = projection
+        .consumed_amount_picos
+        .checked_add(mutation.consumed_amount_delta_picos)
+        .ok_or(EvidenceTransactionError::Injected)?;
+    projection.unknown_exposure_count = projection
+        .unknown_exposure_count
+        .checked_add(
+            i64::try_from(mutation.unknown_exposure_delta)
+                .map_err(|_| EvidenceTransactionError::Injected)?,
+        )
+        .ok_or(EvidenceTransactionError::Injected)?;
+    if projection.consumed_amount_picos < 0 || projection.unknown_exposure_count < 0 {
+        return Err(EvidenceTransactionError::Injected);
+    }
+    if let Some(transaction_id) = transaction_id {
+        projection.last_transaction_id = Some(transaction_id);
+    }
+    projection.updated_at = projection.updated_at.max(persisted_at);
+    Ok(())
+}
+
+fn credit_account_snapshot(
+    account: CreditAccountRow,
+    projection: CreditBalanceProjectionRow,
+) -> Result<CreditAccountSnapshot, EvidenceTransactionError> {
+    if account.id <= 0
+        || account.api_key_id <= 0
+        || account.revision < 0
+        || account.created_at < 0
+        || account.updated_at < account.created_at
+        || projection.credit_account_id != account.id
+        || projection.revision < 0
+        || projection.consumed_amount_picos < 0
+        || projection.updated_at < 0
+        || (projection.revision == 0 && projection.last_transaction_id.is_some())
+    {
+        return Err(EvidenceTransactionError::Injected);
+    }
+    Ok(CreditAccountSnapshot {
+        id: account.id,
+        api_key_id: account.api_key_id,
+        currency: account.currency,
+        status: account.status,
+        revision: account.revision,
+        created_at: account.created_at,
+        updated_at: account.updated_at,
+        closed_at: account.closed_at,
+        projection: CreditProjectionSnapshot {
+            credit_account_id: projection.credit_account_id,
+            revision: projection.revision,
+            available_amount_picos: projection.available_amount_picos,
+            consumed_amount_picos: projection.consumed_amount_picos,
+            unknown_exposure_count: u64::try_from(projection.unknown_exposure_count)
+                .map_err(|_| EvidenceTransactionError::Injected)?,
+            last_transaction_id: projection.last_transaction_id,
+            updated_at: projection.updated_at,
+        },
+    })
+}
+
 fn outcome_for_receipt(
     receipt: &RequestEvidenceEnvelopeReceiptRow,
     expected_schema_version: i32,
@@ -2498,12 +3067,18 @@ fn outcome_for_receipt(
     expected_diagnostic_event_count: i32,
     expected_artifact_count: i32,
     expected_usage_fact_present: bool,
+    expected_cost_fact_present: bool,
+    expected_credit_settlement_present: bool,
+    expected_credit_transaction_count: i32,
 ) -> PersistOutcome {
     if receipt.schema_version == expected_schema_version
         && receipt.content_sha256 == expected_content_sha256
         && receipt.diagnostic_event_count == expected_diagnostic_event_count
         && receipt.artifact_count == expected_artifact_count
         && receipt.usage_fact_present == expected_usage_fact_present
+        && receipt.cost_fact_present == expected_cost_fact_present
+        && receipt.credit_settlement_present == expected_credit_settlement_present
+        && receipt.credit_transaction_count == expected_credit_transaction_count
     {
         PersistOutcome::AlreadyPersisted {
             request_record_id: receipt.request_record_id,
@@ -3083,6 +3658,8 @@ pub(crate) fn parse_error_record_fixture(
 mod tests {
     use std::sync::Arc;
 
+    use futures::future::join_all;
+
     use super::*;
     use crate::{
         cost::{
@@ -3091,8 +3668,8 @@ mod tests {
             },
             rating::{
                 RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
-                RatingContextState, RatingEngineInput, RatingRequestOutcome, RatingTrigger,
-                ReportedCostEvidence, ReportedCostProfile, ReportedCostState, rate_cost_fact,
+                RatingContextState, RatingEngineInput, RatingRequestOutcome, ReportedCostEvidence,
+                ReportedCostProfile, ReportedCostState, rate_cost_fact, rate_model_free_cost_fact,
             },
         },
         database::{
@@ -3100,18 +3677,24 @@ mod tests {
             api_key::{ApiKey, CreateApiKeyPayload},
             api_key_rollup::{ApiKeyRollupDaily, ApiKeyRollupMonthly},
             cost_fact::CostFactRepository,
+            credit_account::{CREDIT_PROJECTION_AUDIT_QUERY_COUNT, CreditAccountRepository},
             reported_cost_evidence::ReportedCostEvidenceRepository,
         },
-        schema::enum_def::Action,
+        fx::FxRatio,
+        schema::enum_def::{
+            Action, BillingMode, CostNonBillableReason, FxRateDerivation, FxRateProvider,
+        },
         service::artifact::{
             ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
             ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectKeyV1, ArtifactObjectStateV4,
             CompleteArtifactManifestInputV4, FailedArtifactManifestInputV4,
         },
+        service::billing_context::{BILLING_CONTEXT_SCHEMA_VERSION, BillingFxSnapshot},
         service::request_evidence::{
-            DiagnosticCollectorV3, ErrorFacts, EvidenceEnvelopeV10, MAX_DIAGNOSTIC_EVENTS_V3,
+            DiagnosticCollectorV3, ErrorFacts, EvidenceEnvelopeV11, MAX_DIAGNOSTIC_EVENTS_V3,
             RequestRecord, RequestRecordId, TerminalOutcome,
         },
+        service::runtime::credit::{CreditRuntimeFacts, CreditRuntimeSnapshot},
         usage::{
             UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
             UsageProducerProfile,
@@ -3131,6 +3714,9 @@ mod tests {
         receipt_schema_version: Option<i32>,
         receipt_artifact_count: Option<i32>,
         receipt_usage_fact_present: Option<bool>,
+        receipt_cost_fact_present: Option<bool>,
+        receipt_credit_settlement_present: Option<bool>,
+        receipt_credit_transaction_count: Option<i32>,
         record_persisted_at: Option<i64>,
         receipt_persisted_at: Option<i64>,
     }
@@ -3170,13 +3756,13 @@ mod tests {
         success_record_fixture(request_id, received_at)
     }
 
-    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV10 {
-        EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+    fn envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
+        EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
             .expect("test RequestRecord should form a valid Envelope")
     }
 
     async fn create_rollup_api_key(database: &TestDatabase) -> i64 {
-        ApiKey::create(
+        ApiKey::create_test_aggregate(
             database.runtime().as_ref(),
             &CreateApiKeyPayload {
                 name: "usage-fact-rollup-key".to_string(),
@@ -3190,6 +3776,9 @@ mod tests {
                 quota_daily_tokens: None,
                 quota_monthly_tokens: None,
                 acl_rules: None,
+                credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::credit::AccountCurrency::Cny,
+                ),
             },
         )
         .await
@@ -3220,8 +3809,8 @@ mod tests {
             .fact
     }
 
-    fn envelope_with_usage(record: RequestRecord, fact: Option<UsageFact>) -> EvidenceEnvelopeV10 {
-        EvidenceEnvelopeV10::try_new_with_usage_fact(
+    fn envelope_with_usage(record: RequestRecord, fact: Option<UsageFact>) -> EvidenceEnvelopeV11 {
+        EvidenceEnvelopeV11::try_new_with_usage_fact(
             record.request_id.clone(),
             record,
             fact,
@@ -3235,7 +3824,7 @@ mod tests {
         record: RequestRecord,
         diagnostics: Vec<crate::service::request_evidence::DiagnosticEventV3>,
         artifacts: Vec<ArtifactInitialManifestV4>,
-    ) -> EvidenceEnvelopeV10 {
+    ) -> EvidenceEnvelopeV11 {
         let usage = usage_fact(
             UsageProducerProfile::OpenAiGeneration,
             &[(UsageMeter::TokenUncachedInput, 7)],
@@ -3296,8 +3885,6 @@ mod tests {
         )
         .expect("context fixture");
         let cost = rate_cost_fact(RatingEngineInput {
-            trigger: RatingTrigger::Initial,
-            reason: None,
             request_outcome: RatingRequestOutcome::Succeeded,
             usage: &usage,
             context: Some(&context),
@@ -3322,7 +3909,7 @@ mod tests {
             record.timing.completed_at,
         )
         .expect("reported-cost fixture");
-        EvidenceEnvelopeV10::try_new_with_cost_evidence(
+        EvidenceEnvelopeV11::try_new_with_cost_evidence(
             record.request_id.clone(),
             record,
             Some(usage),
@@ -3332,7 +3919,153 @@ mod tests {
             diagnostics,
             artifacts,
         )
-        .expect("rated V10 fixture")
+        .expect("rated V11 fixture")
+    }
+
+    async fn metered_credit_envelope(
+        database: &TestDatabase,
+        record: RequestRecord,
+    ) -> (EvidenceEnvelopeV11, CreditAccountSnapshot) {
+        let base = rated_envelope_with_children(record, Vec::new(), Vec::new());
+        let rating_context = base
+            .rating_context()
+            .expect("metered credit fixture rating context")
+            .clone();
+        let pricing_at = rating_context.pricing_at();
+        let observed_at = pricing_at - 20;
+        database
+            .execute_unbounded_fixture_batch(format!(
+                "INSERT INTO api_key (
+                    id, api_key_hash, key_prefix, key_last4, name, default_action,
+                    is_enabled, created_at, updated_at
+                 ) VALUES (
+                    101, 'credit-hash-101', 'cyde', 'last', 'credit-envelope',
+                    'ALLOW', TRUE, 100, 100
+                 );
+                 INSERT INTO credit_account (
+                    id, api_key_id, currency, status, revision, created_at, updated_at, closed_at
+                 ) VALUES (901, 101, 'CNY', 'OPEN', 0, 100, 100, NULL);
+                 INSERT INTO credit_transaction (
+                    id, credit_account_id, kind, amount_picos, operation_id, reason,
+                    request_record_id, replenishment_cycle_id, created_at
+                 ) VALUES (902, 901, 'OPENING_GRANT', 100000, NULL, NULL, NULL, NULL, 100);
+                 INSERT INTO credit_balance_projection (
+                    credit_account_id, revision, available_amount_picos,
+                    consumed_amount_picos, unknown_exposure_count,
+                    last_transaction_id, updated_at
+                 ) VALUES (901, 1, 100000, 0, 0, 902, 100);
+                 INSERT INTO fx_rate_observation (
+                    id, kind, provider, provider_date, published_at, fetched_at,
+                    effective_at, server_local_date, fingerprint, raw_sha256,
+                    manual_reason, created_at
+                 ) VALUES (
+                    911, 'AUTOMATIC', 'ECB', '2023-11-14', {observed_at}, {observed_at},
+                    {observed_at}, '2023-11-14', '{observation_fingerprint}', NULL, NULL,
+                    {observed_at}
+                 );
+                 INSERT INTO fx_rate_fact (
+                    id, observation_id, base_currency, quote_currency,
+                    rate_numerator, rate_denominator, derivation,
+                    parent_fact_id_a, parent_fact_id_b, provider_date,
+                    published_at, effective_at, fingerprint, created_at
+                 ) VALUES (
+                    912, 911, 'USD', 'CNY', 7, 1, 'DIRECT', NULL, NULL,
+                    '2023-11-14', {observed_at}, {observed_at}, '{fact_fingerprint}',
+                    {observed_at}
+                 );",
+                observation_fingerprint = format!("{:064x}", 911),
+                fact_fingerprint = format!("{:064x}", 912),
+            ))
+            .await;
+        let account = CreditAccountRepository::load(database.runtime().as_ref(), 901)
+            .await
+            .expect("metered credit fixture account should load")
+            .expect("metered credit fixture account should exist");
+        let envelope = attach_metered_credit_context(base, &account, observed_at);
+        (envelope, account)
+    }
+
+    fn attach_metered_credit_context(
+        base: EvidenceEnvelopeV11,
+        account: &CreditAccountSnapshot,
+        observed_at: i64,
+    ) -> EvidenceEnvelopeV11 {
+        let rating_context = base
+            .rating_context()
+            .expect("metered credit fixture rating context")
+            .clone();
+        let pricing_at = rating_context.pricing_at();
+        let billing_context = BillingContextSnapshot {
+            schema_version: BILLING_CONTEXT_SCHEMA_VERSION,
+            pricing_at,
+            billing_mode: BillingMode::Metered,
+            rating_context: Some(rating_context.clone()),
+            fx: Some(BillingFxSnapshot {
+                source_currency: CurrencyCode::parse("USD").unwrap(),
+                account_currency: CurrencyCode::parse("CNY").unwrap(),
+                ratio: FxRatio::try_new(7, 1).unwrap(),
+                fact_id: 912,
+                observation_id: 911,
+                derivation: Some(FxRateDerivation::Direct),
+                readiness_anchor_only: false,
+                provider: FxRateProvider::Ecb,
+                provider_date: "2023-11-14".to_string(),
+                published_at: observed_at,
+                fetched_at: observed_at,
+                effective_at: observed_at,
+                created_at: observed_at,
+            }),
+            credit: Some(CreditRuntimeSnapshot {
+                facts: CreditRuntimeFacts::from_account(account),
+                verified_at: pricing_at,
+                in_flight_count: 1,
+            }),
+        };
+        let envelope = EvidenceEnvelopeV11::try_new_with_billing_evidence(
+            base.request_id().clone(),
+            base.request_record().clone(),
+            base.usage_fact().cloned(),
+            Some(billing_context),
+            Some(rating_context),
+            base.initial_cost_fact().cloned(),
+            base.reported_cost_evidence().cloned(),
+            base.diagnostic_events().to_vec(),
+            base.artifact_initial_manifests().to_vec(),
+        )
+        .expect("metered credit fixture should form a valid V11 envelope");
+        envelope
+    }
+
+    fn model_free_envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
+        let usage = usage_fact(
+            UsageProducerProfile::OpenAiGeneration,
+            &[(UsageMeter::TokenUncachedInput, 7)],
+            UsageFinality::Final,
+        );
+        let cost = rate_model_free_cost_fact(&usage, RatingRequestOutcome::Succeeded)
+            .expect("model-free CostFact fixture");
+        let reported = ReportedCostEvidence::try_new(
+            ReportedCostProfile::None,
+            ReportedCostState::Absent,
+            None,
+            None,
+            None,
+            None,
+            None,
+            record.timing.completed_at,
+        )
+        .expect("model-free reported-cost fixture");
+        EvidenceEnvelopeV11::try_new_with_cost_evidence(
+            record.request_id.clone(),
+            record,
+            Some(usage),
+            None,
+            Some(cost),
+            Some(reported),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("model-free V11 fixture")
     }
 
     async fn api_key_rollup_storage_facts(
@@ -3433,11 +4166,11 @@ mod tests {
         manifests
     }
 
-    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV10 {
+    fn full_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
         full_diagnostic_envelope_with_target(record, &"诊断路径.".repeat(256))
     }
 
-    fn full_rated_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV10 {
+    fn full_rated_diagnostic_envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
         let diagnostics = DiagnosticCollectorV3::full_contract_for_test(
             record.request_id.clone(),
             &"诊断路径.".repeat(256),
@@ -3450,27 +4183,27 @@ mod tests {
     fn full_diagnostic_envelope_with_target(
         record: RequestRecord,
         target: &str,
-    ) -> EvidenceEnvelopeV10 {
+    ) -> EvidenceEnvelopeV11 {
         let diagnostics =
             DiagnosticCollectorV3::full_contract_for_test(record.request_id.clone(), target)
                 .into_events();
         assert_eq!(diagnostics.len(), MAX_DIAGNOSTIC_EVENTS_V3);
         let artifacts = artifact_manifests(&record.request_id);
-        EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, diagnostics, artifacts)
+        EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, diagnostics, artifacts)
             .expect("full diagnostic fixture should form a valid Envelope")
     }
 
-    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV10) -> EvidenceEnvelopeV10 {
+    fn conflicting_diagnostic_envelope(envelope: &EvidenceEnvelopeV11) -> EvidenceEnvelopeV11 {
         full_diagnostic_envelope_with_target(
             envelope.request_record().clone(),
             &"different-target.".repeat(128),
         )
     }
 
-    fn conflicting_envelope(envelope: &EvidenceEnvelopeV10) -> EvidenceEnvelopeV10 {
+    fn conflicting_envelope(envelope: &EvidenceEnvelopeV11) -> EvidenceEnvelopeV11 {
         let mut record = envelope.request_record().clone();
         record.client_ip = Some("192.0.2.44".to_string());
-        EvidenceEnvelopeV10::try_new(
+        EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record,
             envelope.diagnostic_events().to_vec(),
@@ -3479,7 +4212,7 @@ mod tests {
         .expect("conflicting test Envelope should remain valid")
     }
 
-    fn conflicting_usage_envelope(envelope: &EvidenceEnvelopeV10) -> EvidenceEnvelopeV10 {
+    fn conflicting_usage_envelope(envelope: &EvidenceEnvelopeV11) -> EvidenceEnvelopeV11 {
         let mut observation = UsageObservation::dispatched(UsageProducerProfile::OpenAiGeneration);
         observation
             .observe_meter(
@@ -3491,7 +4224,7 @@ mod tests {
         let fact = UsageFact::freeze(observation, UsageFinality::NonFinal)
             .expect("conflicting UsageFact should freeze")
             .fact;
-        EvidenceEnvelopeV10::try_new_with_usage_fact(
+        EvidenceEnvelopeV11::try_new_with_usage_fact(
             envelope.request_id().clone(),
             envelope.request_record().clone(),
             Some(fact),
@@ -3611,6 +4344,45 @@ mod tests {
                         )
                         .await
                         .optional()?;
+                        let receipt_cost_fact_present = diesel_async::RunQueryDsl::first::<bool>(
+                            request_evidence_envelope_receipt::table
+                                .filter(
+                                    request_evidence_envelope_receipt::dsl::request_id
+                                        .eq(&request_id),
+                                )
+                                .select(request_evidence_envelope_receipt::dsl::cost_fact_present),
+                            &mut **conn,
+                        )
+                        .await
+                        .optional()?;
+                        let receipt_credit_settlement_present =
+                            diesel_async::RunQueryDsl::first::<bool>(
+                                request_evidence_envelope_receipt::table
+                                    .filter(
+                                        request_evidence_envelope_receipt::dsl::request_id
+                                            .eq(&request_id),
+                                    )
+                                    .select(
+                                        request_evidence_envelope_receipt::dsl::credit_settlement_present,
+                                    ),
+                                &mut **conn,
+                            )
+                            .await
+                            .optional()?;
+                        let receipt_credit_transaction_count =
+                            diesel_async::RunQueryDsl::first::<i32>(
+                                request_evidence_envelope_receipt::table
+                                    .filter(
+                                        request_evidence_envelope_receipt::dsl::request_id
+                                            .eq(&request_id),
+                                    )
+                                    .select(
+                                        request_evidence_envelope_receipt::dsl::credit_transaction_count,
+                                    ),
+                                &mut **conn,
+                            )
+                            .await
+                            .optional()?;
                         let record_persisted_at = diesel_async::RunQueryDsl::first::<i64>(
                             request_record::table
                                 .filter(request_record::dsl::request_id.eq(&request_id))
@@ -3642,6 +4414,9 @@ mod tests {
                             receipt_schema_version,
                             receipt_artifact_count,
                             receipt_usage_fact_present,
+                            receipt_cost_fact_present,
+                            receipt_credit_settlement_present,
+                            receipt_credit_transaction_count,
                             record_persisted_at,
                             receipt_persisted_at,
                         })
@@ -4028,6 +4803,7 @@ mod tests {
         assert_eq!(outcomes.len(), 2);
         assert!(outcomes.contains(&PersistOutcome::Inserted {
             request_record_id: expected_id,
+            credit_account: None,
         }));
         assert!(outcomes.contains(&PersistOutcome::AlreadyPersisted {
             request_record_id: expected_id,
@@ -4114,7 +4890,7 @@ mod tests {
     }
 
     #[test]
-    fn receipt_v10_identity_includes_fact_diagnostic_and_artifact_counts() {
+    fn receipt_v11_identity_includes_fact_diagnostic_and_artifact_counts() {
         let receipt = RequestEvidenceEnvelopeReceiptRow {
             request_id: "001cc9e5-12f7-45eb-a020-71a0b742fef0".to_string(),
             request_record_id: 7,
@@ -4123,23 +4899,29 @@ mod tests {
             diagnostic_event_count: 128,
             artifact_count: 4,
             usage_fact_present: false,
+            cost_fact_present: true,
+            credit_settlement_present: false,
+            credit_transaction_count: 0,
             persisted_at: 1,
         };
+        assert!(receipt.cost_fact_present);
+        assert!(!receipt.credit_settlement_present);
+        assert_eq!(receipt.credit_transaction_count, 0);
         assert_eq!(
-            outcome_for_receipt(&receipt, 9, "digest", 128, 4, false),
+            outcome_for_receipt(&receipt, 9, "digest", 128, 4, false, true, false, 0),
             PersistOutcome::AlreadyPersisted {
                 request_record_id: 7,
             }
         );
         assert_eq!(
-            outcome_for_receipt(&receipt, 9, "digest", 128, 3, false),
+            outcome_for_receipt(&receipt, 9, "digest", 128, 3, false, true, false, 0),
             PersistOutcome::Conflict {
                 existing_request_record_id: 7,
                 conflict_kind: EvidenceConflictKind::ConflictingTerminal,
             }
         );
         assert_eq!(
-            outcome_for_receipt(&receipt, 9, "digest", 128, 4, true),
+            outcome_for_receipt(&receipt, 9, "digest", 128, 4, true, true, false, 0),
             PersistOutcome::Conflict {
                 existing_request_record_id: 7,
                 conflict_kind: EvidenceConflictKind::ConflictingTerminal,
@@ -4237,7 +5019,9 @@ mod tests {
             .await
             .expect("first Envelope should persist");
         let request_record_id = match inserted {
-            PersistOutcome::Inserted { request_record_id } => request_record_id,
+            PersistOutcome::Inserted {
+                request_record_id, ..
+            } => request_record_id,
             other => panic!("first persistence returned {other:?}"),
         };
         let first_facts = evidence_storage_facts(&database, request_id).await;
@@ -4247,7 +5031,7 @@ mod tests {
         assert_eq!(first_facts.reported_cost_evidence_count, 1);
         assert_eq!(first_facts.receipt_count, 1);
         assert_eq!(first_facts.artifact_count, 2);
-        assert_eq!(first_facts.receipt_schema_version, Some(10));
+        assert_eq!(first_facts.receipt_schema_version, Some(11));
         assert_eq!(first_facts.receipt_artifact_count, Some(2));
         assert_eq!(first_facts.receipt_usage_fact_present, Some(true));
         assert_eq!(
@@ -4419,7 +5203,9 @@ mod tests {
                 .await
                 .expect("complete UsageFact should settle")
             {
-                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => request_record_id,
                 other => panic!("complete UsageFact persistence returned {other:?}"),
             };
 
@@ -4566,32 +5352,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_persist_envelope_writes_four_manifests_fact_and_v10_receipt_atomically() {
+    async fn sqlite_persist_envelope_writes_four_manifests_fact_and_v11_receipt_atomically() {
         let database =
             TestDatabase::new_sqlite_default("evidence-four-artifact-envelope.sqlite").await;
         let runtime = database.runtime();
         let request_id = "0d1cc9e5-12f7-45eb-a020-71a0b742fefd";
         let record = models_list_record_fixture(request_id, 1_700_000_001_500);
         let manifests = four_artifact_manifests(&record.request_id);
-        let envelope = EvidenceEnvelopeV10::try_new(
+        let envelope = EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record,
             Vec::new(),
             manifests.clone(),
         )
-        .expect("four-Artifact Envelope V10 should be valid");
+        .expect("four-Artifact Envelope V11 should be valid");
 
         RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
             .await
-            .expect("four-Artifact Envelope V10 should persist");
+            .expect("four-Artifact Envelope V11 should persist");
         let facts = evidence_storage_facts(&database, request_id).await;
         assert_eq!(facts.record_count, 1);
         assert_eq!(facts.usage_fact_count, 0);
         assert_eq!(facts.receipt_count, 1);
         assert_eq!(facts.artifact_count, 4);
-        assert_eq!(facts.receipt_schema_version, Some(10));
+        assert_eq!(facts.receipt_schema_version, Some(11));
         assert_eq!(facts.receipt_artifact_count, Some(4));
         assert_eq!(facts.receipt_usage_fact_present, Some(false));
+        assert_eq!(facts.receipt_cost_fact_present, Some(false));
+        assert_eq!(facts.receipt_credit_settlement_present, Some(false));
+        assert_eq!(facts.receipt_credit_transaction_count, Some(0));
 
         let persisted =
             RequestRecordRepository::get_artifacts_by_request_id(runtime.as_ref(), request_id)
@@ -4608,8 +5397,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_v10_initial_cost_reported_and_receipt_are_atomic_and_restart_idempotent() {
-        let database = TestDatabase::new_sqlite_default("evidence-v10-initial-cost.sqlite").await;
+    async fn sqlite_v11_initial_cost_reported_and_receipt_are_atomic_and_restart_idempotent() {
+        let database = TestDatabase::new_sqlite_default("evidence-v11-initial-cost.sqlite").await;
         let request_id = "0e1cc9e5-12f7-45eb-a020-71a0b742fefe";
         let envelope = rated_envelope_with_children(
             success_record(request_id, 1_700_000_001_700),
@@ -4620,9 +5409,11 @@ mod tests {
         let request_record_id =
             match RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
                 .await
-                .expect("V10 initial aggregate should persist")
+                .expect("V11 initial aggregate should persist")
             {
-                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => request_record_id,
                 other => panic!("unexpected initial persistence outcome: {other:?}"),
             };
         let facts = evidence_storage_facts(&database, request_id).await;
@@ -4633,15 +5424,17 @@ mod tests {
         assert!(facts.cost_fact_issue_count > 0);
         assert_eq!(facts.reported_cost_evidence_count, 1);
         assert_eq!(facts.receipt_count, 1);
-        assert_eq!(facts.receipt_schema_version, Some(10));
+        assert_eq!(facts.receipt_schema_version, Some(11));
         assert_eq!(facts.receipt_usage_fact_present, Some(true));
+        assert_eq!(facts.receipt_cost_fact_present, Some(true));
+        assert_eq!(facts.receipt_credit_settlement_present, Some(false));
+        assert_eq!(facts.receipt_credit_transaction_count, Some(0));
 
-        let history = CostFactRepository::load_history(runtime.as_ref(), request_record_id)
+        let persisted = CostFactRepository::load(runtime.as_ref(), request_record_id)
             .await
-            .expect("initial CostFact should load");
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].revision, INITIAL_COST_FACT_REVISION_V10);
-        assert_eq!(history[0].fact, *envelope.initial_cost_fact().unwrap());
+            .expect("CostFact should load")
+            .expect("CostFact should exist");
+        assert_eq!(persisted.fact, *envelope.initial_cost_fact().unwrap());
         assert_eq!(
             ReportedCostEvidenceRepository::load(runtime.as_ref(), request_record_id)
                 .await
@@ -4667,22 +5460,545 @@ mod tests {
         assert_eq!(
             RequestRecordRepository::persist_envelope(&restarted, &envelope)
                 .await
-                .expect("post-restart duplicate should resolve from the V10 receipt"),
+                .expect("post-restart duplicate should resolve from the V11 receipt"),
             PersistOutcome::AlreadyPersisted { request_record_id },
         );
         assert_eq!(
-            CostFactRepository::load_history(&restarted, request_record_id)
+            CostFactRepository::load(&restarted, request_record_id)
                 .await
                 .expect("post-restart CostFact should load")
-                .len(),
-            1,
-            "duplicate persistence must not create revision 2",
+                .is_some(),
+            true,
+            "duplicate persistence must retain exactly one CostFact",
         );
     }
 
     #[tokio::test]
-    async fn sqlite_v10_resolution_failure_persists_queryable_rating_failed_fact() {
-        let database = TestDatabase::new_sqlite_default("evidence-v10-rating-failed.sqlite").await;
+    async fn sqlite_v11_metered_credit_settlement_debits_and_projects_exactly_once() {
+        let database =
+            TestDatabase::new_sqlite_default("evidence-v11-credit-settlement.sqlite").await;
+        let request_id = "111cc9e5-12f7-45eb-a020-71a0b742fe11";
+        let (envelope, before) =
+            metered_credit_envelope(&database, success_record(request_id, 1_700_000_002_000)).await;
+        let settlement_draft = envelope.credit_settlement().unwrap().clone();
+        let transaction_draft = *envelope.credit_transaction().unwrap();
+        let mutation = *envelope.credit_balance_projection().unwrap();
+        let runtime = database.runtime();
+        let (request_record_id, committed) =
+            match RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("metered V11 aggregate should persist")
+            {
+                PersistOutcome::Inserted {
+                    request_record_id,
+                    credit_account: Some(account),
+                } => (request_record_id, account),
+                other => panic!("unexpected metered persistence outcome: {other:?}"),
+            };
+
+        assert_eq!(committed.id, before.id);
+        assert_eq!(
+            committed.projection.revision,
+            before.projection.revision + 1
+        );
+        assert_eq!(
+            committed.projection.available_amount_picos,
+            before.projection.available_amount_picos + mutation.available_amount_delta_picos,
+        );
+        assert_eq!(
+            committed.projection.consumed_amount_picos,
+            before.projection.consumed_amount_picos + mutation.consumed_amount_delta_picos,
+        );
+        assert_eq!(
+            committed.projection.unknown_exposure_count,
+            before.projection.unknown_exposure_count + mutation.unknown_exposure_delta,
+        );
+        assert!(committed.projection.last_transaction_id.is_some());
+
+        let settlement = CreditAccountRepository::load_settlement_by_request(
+            runtime.as_ref(),
+            request_record_id,
+        )
+        .await
+        .expect("CreditSettlement should load")
+        .expect("CreditSettlement should exist");
+        assert_eq!(settlement.credit_account_id, before.id);
+        assert_eq!(settlement.fx_rate_fact_id, settlement_draft.fx_rate_fact_id);
+        assert_eq!(settlement.status, settlement_draft.status);
+        assert_eq!(
+            settlement.source_amount_picos,
+            settlement_draft.source_amount_picos
+        );
+        assert_eq!(
+            settlement.converted_amount_picos,
+            settlement_draft.converted_amount_picos,
+        );
+        assert_eq!(
+            settlement.unknown_exposure_delta,
+            settlement_draft.unknown_exposure_delta,
+        );
+        let transactions =
+            CreditAccountRepository::list_transactions(runtime.as_ref(), before.id, None, 10)
+                .await
+                .expect("CreditTransactions should list");
+        assert_eq!(transactions.items.len(), 2, "opening grant plus one debit");
+        assert_eq!(transactions.items[0].kind, CreditTransactionKind::CostDebit);
+        assert_eq!(
+            transactions.items[0].amount_picos,
+            transaction_draft.amount_picos
+        );
+        assert_eq!(
+            transactions.items[0].request_record_id,
+            Some(request_record_id)
+        );
+        assert_eq!(
+            RequestRecordRepository::load_request_ids_by_record_ids(
+                runtime.as_ref(),
+                &[request_record_id],
+            )
+            .await
+            .expect("request IDs for credit transactions should load")
+            .get(&request_record_id)
+            .map(String::as_str),
+            Some(request_id),
+        );
+        let facts = evidence_storage_facts(&database, request_id).await;
+        assert_eq!(facts.receipt_credit_settlement_present, Some(true));
+        assert_eq!(facts.receipt_credit_transaction_count, Some(1));
+        assert!(
+            CreditAccountRepository::audit_projection(runtime.as_ref(), before.id)
+                .await
+                .expect("credit projection should audit")
+                .consistent
+        );
+
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("duplicate metered V11 aggregate should resolve"),
+            PersistOutcome::AlreadyPersisted { request_record_id },
+        );
+        assert_eq!(
+            CreditAccountRepository::load(runtime.as_ref(), before.id)
+                .await
+                .unwrap()
+                .unwrap(),
+            committed,
+            "duplicate persistence must not project twice",
+        );
+        assert_eq!(
+            CreditAccountRepository::list_transactions(runtime.as_ref(), before.id, None, 10)
+                .await
+                .unwrap()
+                .items
+                .len(),
+            2,
+            "duplicate persistence must not create a second debit",
+        );
+    }
+
+    #[tokio::test]
+    async fn admitted_metered_terminal_settles_after_its_api_key_is_deleted() {
+        let database = TestDatabase::new_sqlite_default(
+            "evidence-v11-credit-api-key-delete-settlement.sqlite",
+        )
+        .await;
+        let request_id = "161cc9e5-12f7-45eb-a020-71a0b742fe16";
+        let (envelope, before) =
+            metered_credit_envelope(&database, success_record(request_id, 1_700_000_002_025)).await;
+        let runtime = database.runtime();
+
+        ApiKey::delete(runtime.as_ref(), before.api_key_id)
+            .await
+            .expect("API key delete should close the admitted request's account");
+        let closed = CreditAccountRepository::load(runtime.as_ref(), before.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.status, CreditAccountStatus::Closed);
+        assert_eq!(closed.revision, before.revision + 1);
+
+        let committed = RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+            .await
+            .expect("already-admitted terminal evidence must survive API key deletion");
+        let request_record_id = match committed {
+            PersistOutcome::Inserted {
+                request_record_id,
+                credit_account: Some(account),
+            } => {
+                assert_eq!(account.status, CreditAccountStatus::Closed);
+                request_record_id
+            }
+            other => panic!("unexpected deleted-key persistence outcome: {other:?}"),
+        };
+        assert!(
+            CreditAccountRepository::load_settlement_by_request(
+                runtime.as_ref(),
+                request_record_id,
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
+        let audit = CreditAccountRepository::audit_projection(runtime.as_ref(), before.id)
+            .await
+            .unwrap();
+        assert!(audit.consistent);
+        assert_eq!(audit.transaction_count, 2);
+        assert_eq!(audit.settlement_count, 1);
+    }
+
+    #[tokio::test]
+    async fn sqlite_v11_metered_credit_precommit_transient_retry_commits_exactly_once() {
+        let database =
+            TestDatabase::new_sqlite_default("evidence-v11-credit-precommit-retry.sqlite").await;
+        let request_id = "151cc9e5-12f7-45eb-a020-71a0b742fe15";
+        let (envelope, before) =
+            metered_credit_envelope(&database, success_record(request_id, 1_700_000_002_050)).await;
+        let runtime = database.runtime();
+
+        assert_eq!(
+            RequestRecordRepository::persist_envelope_with_failpoint(
+                runtime.as_ref(),
+                &envelope,
+                PersistEnvelopeFailpoint::BeforeTransactionTransient,
+            )
+            .await,
+            Err(EvidencePersistenceError::Transient {
+                category: EvidenceErrorCategory::Execution,
+            }),
+        );
+        let failed_facts = evidence_storage_facts(&database, request_id).await;
+        assert_eq!(failed_facts.record_count, 0);
+        assert_eq!(failed_facts.cost_fact_count, 0);
+        assert_eq!(failed_facts.receipt_count, 0);
+        assert_eq!(
+            CreditAccountRepository::load(runtime.as_ref(), before.id)
+                .await
+                .unwrap()
+                .unwrap(),
+            before,
+        );
+        let failed_audit = CreditAccountRepository::audit_projection(runtime.as_ref(), before.id)
+            .await
+            .unwrap();
+        assert!(failed_audit.consistent);
+        assert_eq!(failed_audit.transaction_count, 1);
+        assert_eq!(failed_audit.settlement_count, 0);
+
+        let (request_record_id, committed) =
+            match RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("retry after a pre-commit transient failure should persist")
+            {
+                PersistOutcome::Inserted {
+                    request_record_id,
+                    credit_account: Some(account),
+                } => (request_record_id, account),
+                other => panic!("unexpected retry persistence outcome: {other:?}"),
+            };
+        let committed_facts = evidence_storage_facts(&database, request_id).await;
+        assert_eq!(committed_facts.record_count, 1);
+        assert_eq!(committed_facts.cost_fact_count, 1);
+        assert_eq!(committed_facts.receipt_count, 1);
+        assert_eq!(
+            committed_facts.receipt_credit_settlement_present,
+            Some(true)
+        );
+        assert_eq!(committed_facts.receipt_credit_transaction_count, Some(1));
+        assert_eq!(
+            committed.projection.revision,
+            before.projection.revision + 1
+        );
+        let committed_audit =
+            CreditAccountRepository::audit_projection(runtime.as_ref(), before.id)
+                .await
+                .unwrap();
+        assert!(committed_audit.consistent);
+        assert_eq!(committed_audit.transaction_count, 2);
+        assert_eq!(committed_audit.settlement_count, 1);
+
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("post-retry duplicate should resolve from the receipt"),
+            PersistOutcome::AlreadyPersisted { request_record_id },
+        );
+        assert_eq!(
+            CreditAccountRepository::load(runtime.as_ref(), before.id)
+                .await
+                .unwrap()
+                .unwrap(),
+            committed,
+        );
+        let duplicate_audit =
+            CreditAccountRepository::audit_projection(runtime.as_ref(), before.id)
+                .await
+                .unwrap();
+        assert!(duplicate_audit.consistent);
+        assert_eq!(duplicate_audit.transaction_count, 2);
+        assert_eq!(duplicate_audit.settlement_count, 1);
+    }
+
+    #[tokio::test]
+    async fn sqlite_v11_metered_credit_failpoints_roll_back_the_whole_evidence_transaction() {
+        for (index, failpoint) in [
+            PersistEnvelopeFailpoint::AfterCreditTransactionInsert,
+            PersistEnvelopeFailpoint::AfterCreditSettlementInsert,
+            PersistEnvelopeFailpoint::AfterCreditProjectionUpdate,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let database = TestDatabase::new_sqlite_default(&format!(
+                "evidence-v11-credit-failpoint-{index}.sqlite"
+            ))
+            .await;
+            let request_id = format!("121cc9e5-12f7-45eb-a020-{index:012x}");
+            let (envelope, before) = metered_credit_envelope(
+                &database,
+                success_record(&request_id, 1_700_000_002_100 + index as i64 * 100),
+            )
+            .await;
+            let runtime = database.runtime();
+            assert_eq!(
+                RequestRecordRepository::persist_envelope_with_failpoint(
+                    runtime.as_ref(),
+                    &envelope,
+                    failpoint,
+                )
+                .await,
+                Err(EvidencePersistenceError::Permanent {
+                    category: EvidenceErrorCategory::Invariant,
+                }),
+            );
+            assert_eq!(
+                evidence_storage_facts(&database, &request_id)
+                    .await
+                    .record_count,
+                0
+            );
+            assert_eq!(
+                CreditAccountRepository::load(runtime.as_ref(), before.id)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                before,
+            );
+            let audit = CreditAccountRepository::audit_projection(runtime.as_ref(), before.id)
+                .await
+                .unwrap();
+            assert!(audit.consistent);
+            assert_eq!(audit.transaction_count, 1);
+            assert_eq!(audit.settlement_count, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlite_v11_concurrent_duplicate_metered_envelopes_create_one_debit() {
+        async fn persist_with_retry(
+            runtime: &DatabaseRuntime,
+            envelope: &EvidenceEnvelopeV11,
+        ) -> PersistOutcome {
+            for attempt in 0..20 {
+                match RequestRecordRepository::persist_envelope(runtime, envelope).await {
+                    Ok(outcome) => return outcome,
+                    Err(error) if error.is_transient() && attempt < 19 => {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    Err(error) => panic!("concurrent persistence did not recover: {error:?}"),
+                }
+            }
+            unreachable!("bounded retry loop must return")
+        }
+
+        let database = TestDatabase::new_sqlite(
+            "evidence-v11-credit-concurrent.sqlite",
+            4,
+            crate::config::DatabaseIoConfig::default(),
+        )
+        .await;
+        let request_id = "131cc9e5-12f7-45eb-a020-71a0b742fe13";
+        let (envelope, before) =
+            metered_credit_envelope(&database, success_record(request_id, 1_700_000_002_500)).await;
+        let runtime = database.runtime();
+        let (left, right) = tokio::join!(
+            persist_with_retry(runtime.as_ref(), &envelope),
+            persist_with_retry(runtime.as_ref(), &envelope),
+        );
+        let outcomes = [left, right];
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, PersistOutcome::Inserted { .. }))
+                .count(),
+            1,
+        );
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|outcome| matches!(outcome, PersistOutcome::AlreadyPersisted { .. }))
+                .count(),
+            1,
+        );
+        let audit = CreditAccountRepository::audit_projection(runtime.as_ref(), before.id)
+            .await
+            .unwrap();
+        assert!(audit.consistent);
+        assert_eq!(audit.transaction_count, 2, "opening grant plus one debit");
+        assert_eq!(audit.settlement_count, 1);
+    }
+
+    #[tokio::test]
+    async fn sqlite_v11_one_hundred_concurrent_metered_terminals_preserve_every_debit() {
+        async fn persist_with_retry(
+            runtime: &DatabaseRuntime,
+            envelope: EvidenceEnvelopeV11,
+        ) -> PersistOutcome {
+            for attempt in 0..20 {
+                match RequestRecordRepository::persist_envelope(runtime, &envelope).await {
+                    Ok(outcome) => return outcome,
+                    Err(error) if error.is_transient() && attempt < 19 => {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    Err(error) => panic!("concurrent persistence did not recover: {error:?}"),
+                }
+            }
+            unreachable!("bounded retry loop must return")
+        }
+
+        const TERMINAL_COUNT: usize = 100;
+        const RECEIVED_AT: i64 = 1_700_000_003_000;
+        let started = std::time::Instant::now();
+        let database = TestDatabase::new_sqlite(
+            "evidence-v11-credit-100-concurrent.sqlite",
+            1,
+            crate::config::DatabaseIoConfig::default(),
+        )
+        .await;
+        let first_request_id = "76000000-0000-4000-8000-000000000000";
+        let (first, before) =
+            metered_credit_envelope(&database, success_record(first_request_id, RECEIVED_AT)).await;
+        let mutation = *first
+            .credit_balance_projection()
+            .expect("metered terminal must mutate the projection");
+        let cost = first
+            .initial_cost_fact()
+            .expect("metered terminal must carry a CostFact");
+        // Normal SQLite METERED persistence executes 19 fixed statements plus one
+        // insert per CostFact line/issue. Transaction-control statements are not
+        // counted, matching the repository query-count constants.
+        let statements_per_terminal = 19 + cost.lines().len() + cost.issues().len();
+        let observed_at = RECEIVED_AT - 10;
+        let mut envelopes = Vec::with_capacity(TERMINAL_COUNT);
+        envelopes.push(first);
+        for ordinal in 1..TERMINAL_COUNT {
+            let request_id = format!("76000000-0000-4000-8000-{ordinal:012}");
+            let base = rated_envelope_with_children(
+                success_record(&request_id, RECEIVED_AT + ordinal as i64),
+                Vec::new(),
+                Vec::new(),
+            );
+            envelopes.push(attach_metered_credit_context(base, &before, observed_at));
+        }
+
+        let runtime = database.runtime();
+        let persistence_window = Arc::new(tokio::sync::Semaphore::new(8));
+        let tasks = envelopes.into_iter().map(|envelope| {
+            let runtime = Arc::clone(&runtime);
+            let persistence_window = Arc::clone(&persistence_window);
+            tokio::spawn(async move {
+                let _permit = persistence_window
+                    .acquire_owned()
+                    .await
+                    .expect("bounded persistence window should remain open");
+                persist_with_retry(runtime.as_ref(), envelope).await
+            })
+        });
+        let outcomes = join_all(tasks).await;
+        assert_eq!(outcomes.len(), TERMINAL_COUNT);
+        assert!(outcomes.into_iter().all(|result| matches!(
+            result.expect("metered persistence task should join"),
+            PersistOutcome::Inserted { .. }
+        )));
+
+        let audit = CreditAccountRepository::audit_projection(runtime.as_ref(), before.id)
+            .await
+            .expect("100-terminal projection should audit");
+        assert!(audit.consistent);
+        assert_eq!(audit.transaction_count, TERMINAL_COUNT + 1);
+        assert_eq!(audit.settlement_count, TERMINAL_COUNT);
+        assert_eq!(
+            audit.stored.revision,
+            before.projection.revision + TERMINAL_COUNT as i64
+        );
+        assert_eq!(
+            audit.stored.available_amount_picos,
+            before.projection.available_amount_picos
+                + mutation.available_amount_delta_picos * TERMINAL_COUNT as i64
+        );
+        assert_eq!(
+            audit.stored.consumed_amount_picos,
+            before.projection.consumed_amount_picos
+                + mutation.consumed_amount_delta_picos * TERMINAL_COUNT as i64
+        );
+        eprintln!(
+            "R7.6 performance: fixture=100 concurrent METERED terminals; elapsed_ms={}; query_count={}; peak_rss_kib={}; transaction_count={}; settlement_count={}",
+            started.elapsed().as_millis(),
+            statements_per_terminal * TERMINAL_COUNT + CREDIT_PROJECTION_AUDIT_QUERY_COUNT,
+            crate::database::test_support::process_peak_resident_kib().unwrap_or(0),
+            audit.transaction_count,
+            audit.settlement_count,
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_v11_model_free_cost_fact_is_atomic_without_credit_settlement() {
+        let database = TestDatabase::new_sqlite_default("evidence-v11-model-free.sqlite").await;
+        let request_id = "101cc9e5-12f7-45eb-a020-71a0b742fe10";
+        let envelope = model_free_envelope(success_record(request_id, 1_700_000_001_900));
+        let runtime = database.runtime();
+        let request_record_id =
+            match RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("FREE V11 aggregate should persist")
+            {
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => request_record_id,
+                other => panic!("unexpected FREE persistence outcome: {other:?}"),
+            };
+        let facts = evidence_storage_facts(&database, request_id).await;
+        assert_eq!(facts.record_count, 1);
+        assert_eq!(facts.usage_fact_count, 1);
+        assert_eq!(facts.cost_fact_count, 1);
+        assert_eq!(facts.cost_fact_line_count, 0);
+        assert_eq!(facts.cost_fact_issue_count, 0);
+        assert_eq!(facts.reported_cost_evidence_count, 1);
+        assert_eq!(facts.receipt_schema_version, Some(11));
+        assert_eq!(facts.receipt_cost_fact_present, Some(true));
+        assert_eq!(facts.receipt_credit_settlement_present, Some(false));
+        assert_eq!(facts.receipt_credit_transaction_count, Some(0));
+        let persisted = CostFactRepository::load(runtime.as_ref(), request_record_id)
+            .await
+            .expect("FREE CostFact should load")
+            .expect("FREE CostFact should exist");
+        assert_eq!(persisted.fact.billing_mode(), BillingMode::Free);
+        assert_eq!(
+            persisted.fact.non_billable_reason(),
+            Some(CostNonBillableReason::ModelFree),
+        );
+        assert_eq!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("duplicate FREE envelope should resolve"),
+            PersistOutcome::AlreadyPersisted { request_record_id },
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_v11_resolution_failure_persists_queryable_rating_failed_fact() {
+        let database = TestDatabase::new_sqlite_default("evidence-v11-rating-failed.sqlite").await;
         let record = success_record("0f1cc9e5-12f7-45eb-a020-71a0b742feff", 1_700_000_001_800);
         let usage = usage_fact(
             UsageProducerProfile::OpenAiGeneration,
@@ -4706,8 +6022,6 @@ mod tests {
         )
         .unwrap();
         let cost = rate_cost_fact(RatingEngineInput {
-            trigger: RatingTrigger::Initial,
-            reason: None,
             request_outcome: RatingRequestOutcome::Succeeded,
             usage: &usage,
             context: Some(&context),
@@ -4728,7 +6042,7 @@ mod tests {
             record.timing.completed_at,
         )
         .unwrap();
-        let envelope = EvidenceEnvelopeV10::try_new_with_cost_evidence(
+        let envelope = EvidenceEnvelopeV11::try_new_with_cost_evidence(
             record.request_id.clone(),
             record,
             Some(usage),
@@ -4744,15 +6058,15 @@ mod tests {
                 .await
                 .unwrap()
             {
-                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => request_record_id,
                 other => panic!("unexpected rating-failed persistence outcome: {other:?}"),
             };
-        let persisted =
-            CostFactRepository::load_latest(database.runtime().as_ref(), request_record_id)
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(persisted.revision, 1);
+        let persisted = CostFactRepository::load(database.runtime().as_ref(), request_record_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             persisted.fact.status(),
             crate::cost::rating::RatingStatus::RatingFailed
@@ -4845,6 +6159,9 @@ mod tests {
                     receipt_schema_version: None,
                     receipt_artifact_count: None,
                     receipt_usage_fact_present: None,
+                    receipt_cost_fact_present: None,
+                    receipt_credit_settlement_present: None,
+                    receipt_credit_transaction_count: None,
                     record_persisted_at: None,
                     receipt_persisted_at: None,
                 }
@@ -4917,7 +6234,9 @@ mod tests {
         let same_record_id = outcomes
             .iter()
             .find_map(|outcome| match outcome {
-                PersistOutcome::Inserted { request_record_id } => Some(*request_record_id),
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => Some(*request_record_id),
                 _ => None,
             })
             .expect("one same-digest contender should insert");
@@ -5367,7 +6686,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the dedicated R4.6 PostgreSQL 17 database"]
-    async fn postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract() {
+    async fn postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract() {
         const DATABASE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
         const DATABASE_NAME: &str = "cyder_r1_migration_smoke";
         const DATABASE_USER: &str = "postgres";
@@ -5457,6 +6776,9 @@ mod tests {
                     receipt_schema_version: None,
                     receipt_artifact_count: None,
                     receipt_usage_fact_present: None,
+                    receipt_cost_fact_present: None,
+                    receipt_credit_settlement_present: None,
+                    receipt_credit_transaction_count: None,
                     record_persisted_at: None,
                     receipt_persisted_at: None,
                 }
@@ -5475,7 +6797,9 @@ mod tests {
                 .await
                 .expect("PostgreSQL first Envelope should persist")
             {
-                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => request_record_id,
                 other => panic!("PostgreSQL first persistence returned {other:?}"),
             };
         let first_facts = evidence_storage_facts(&database, request_id).await;
@@ -5485,7 +6809,7 @@ mod tests {
         assert_eq!(first_facts.reported_cost_evidence_count, 1);
         assert_eq!(first_facts.receipt_count, 1);
         assert_eq!(first_facts.artifact_count, 2);
-        assert_eq!(first_facts.receipt_schema_version, Some(10));
+        assert_eq!(first_facts.receipt_schema_version, Some(11));
         assert_eq!(first_facts.receipt_artifact_count, Some(2));
         assert_eq!(first_facts.receipt_usage_fact_present, Some(true));
         assert_eq!(
@@ -5595,7 +6919,9 @@ mod tests {
         let same_record_id = outcomes
             .iter()
             .find_map(|outcome| match outcome {
-                PersistOutcome::Inserted { request_record_id } => Some(*request_record_id),
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => Some(*request_record_id),
                 _ => None,
             })
             .expect("one PostgreSQL same-digest contender should insert");
@@ -5645,7 +6971,7 @@ mod tests {
         assert_eq!(conflict_facts.usage_fact_count, 0);
         assert_eq!(conflict_facts.receipt_count, 1);
         assert_eq!(conflict_facts.artifact_count, 2);
-        assert_eq!(conflict_facts.receipt_schema_version, Some(10));
+        assert_eq!(conflict_facts.receipt_schema_version, Some(11));
         assert_eq!(conflict_facts.receipt_artifact_count, Some(2));
         assert_eq!(conflict_facts.receipt_usage_fact_present, Some(false));
         assert_eq!(

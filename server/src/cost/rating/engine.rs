@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use crate::schema::enum_def::{BillingMode, CostNonBillableReason};
 use crate::{
     cost::rate_card::{
         MULTIPLIER_SCALE, PricingInput, PricingIssue, PricingIssueKind, PricingResult,
@@ -12,12 +13,10 @@ use crate::{
 use super::{
     CostFactDraft, CostFactIssue, CostFactLine, CostFactValidationError, MoneyPicos,
     RatingContextSnapshot, RatingContextState, RatingFingerprintError, RatingFingerprintInput,
-    RatingIssueCode, RatingRequestOutcome, RatingStatus, RatingTrigger, rating_input_fingerprint,
+    RatingIssueCode, RatingRequestOutcome, RatingStatus, rating_input_fingerprint,
 };
 
 pub struct RatingEngineInput<'a> {
-    pub trigger: RatingTrigger,
-    pub reason: Option<String>,
     pub request_outcome: RatingRequestOutcome,
     pub usage: &'a UsageFact,
     pub context: Option<&'a RatingContextSnapshot>,
@@ -33,6 +32,29 @@ pub enum RatingEngineError {
     InvalidCostFact(#[from] CostFactValidationError),
 }
 
+pub fn rate_model_free_cost_fact(
+    usage: &UsageFact,
+    request_outcome: RatingRequestOutcome,
+) -> Result<CostFactDraft, RatingEngineError> {
+    let fingerprint = rating_input_fingerprint(RatingFingerprintInput::for_current_engine(
+        Some(usage),
+        request_outcome,
+        None,
+    ))?;
+    CostFactDraft::try_new_with_billing(
+        BillingMode::Free,
+        Some(CostNonBillableReason::ModelFree),
+        RatingStatus::NotBillable,
+        None,
+        None,
+        None,
+        Vec::new(),
+        Vec::new(),
+        fingerprint,
+    )
+    .map_err(Into::into)
+}
+
 pub fn rate_cost_fact(input: RatingEngineInput<'_>) -> Result<CostFactDraft, RatingEngineError> {
     if input.usage.billability() == UsageBillability::NotBillable {
         let fingerprint = rating_input_fingerprint(RatingFingerprintInput::for_current_engine(
@@ -41,8 +63,6 @@ pub fn rate_cost_fact(input: RatingEngineInput<'_>) -> Result<CostFactDraft, Rat
             None,
         ))?;
         return CostFactDraft::try_new(
-            input.trigger,
-            input.reason,
             RatingStatus::NotBillable,
             None,
             None,
@@ -65,7 +85,6 @@ pub fn rate_cost_fact(input: RatingEngineInput<'_>) -> Result<CostFactDraft, Rat
 
     match context.state() {
         RatingContextState::MissingBinding => build_context_gap(
-            input,
             context,
             fingerprint,
             RatingStatus::Unrated,
@@ -73,7 +92,6 @@ pub fn rate_cost_fact(input: RatingEngineInput<'_>) -> Result<CostFactDraft, Rat
             "Model has no Rate Card binding",
         ),
         RatingContextState::MissingEffectiveVersion => build_context_gap(
-            input,
             context,
             fingerprint,
             RatingStatus::Unrated,
@@ -81,7 +99,6 @@ pub fn rate_cost_fact(input: RatingEngineInput<'_>) -> Result<CostFactDraft, Rat
             "Rate Card has no effective Published Version at pricing_at",
         ),
         RatingContextState::ResolutionFailed => build_context_gap(
-            input,
             context,
             fingerprint,
             RatingStatus::RatingFailed,
@@ -93,7 +110,6 @@ pub fn rate_cost_fact(input: RatingEngineInput<'_>) -> Result<CostFactDraft, Rat
 }
 
 fn build_context_gap(
-    input: RatingEngineInput<'_>,
     context: &RatingContextSnapshot,
     fingerprint: super::RatingFingerprint,
     status: RatingStatus,
@@ -102,8 +118,6 @@ fn build_context_gap(
 ) -> Result<CostFactDraft, RatingEngineError> {
     let issue = CostFactIssue::try_new(0, code, None, None, Some(message.to_string()))?;
     CostFactDraft::try_new(
-        input.trigger,
-        input.reason,
         status,
         Some(context.clone()),
         None,
@@ -127,7 +141,6 @@ fn rate_resolved(
         Ok(snapshot) => snapshot,
         Err(_) => {
             return build_internal_failure(
-                input,
                 context,
                 fingerprint,
                 "frozen Rate Card snapshot is invalid",
@@ -146,12 +159,7 @@ fn rate_resolved(
     ) {
         Ok(input) => input,
         Err(_) => {
-            return build_internal_failure(
-                input,
-                context,
-                fingerprint,
-                "frozen pricing input is invalid",
-            );
+            return build_internal_failure(context, fingerprint, "frozen pricing input is invalid");
         }
     };
     let result = price_for_rating(&pricing_snapshot, &pricing_input);
@@ -198,7 +206,6 @@ fn pricing_request_outcome(outcome: RatingRequestOutcome) -> RequestOutcome {
 }
 
 fn build_internal_failure(
-    input: RatingEngineInput<'_>,
     context: &RatingContextSnapshot,
     fingerprint: super::RatingFingerprint,
     message: &'static str,
@@ -211,8 +218,6 @@ fn build_internal_failure(
         Some(message.to_string()),
     )?;
     CostFactDraft::try_new(
-        input.trigger,
-        input.reason,
         RatingStatus::RatingFailed,
         Some(context.clone()),
         None,
@@ -273,8 +278,6 @@ fn build_priced_fact(
         None
     };
     CostFactDraft::try_new(
-        input.trigger,
-        input.reason,
         status,
         Some(context.clone()),
         calculated,
@@ -523,8 +526,6 @@ mod tests {
         outcome: RatingRequestOutcome,
     ) -> CostFactDraft {
         rate_cost_fact(RatingEngineInput {
-            trigger: RatingTrigger::Initial,
-            reason: None,
             request_outcome: outcome,
             usage,
             context,
@@ -799,8 +800,6 @@ mod tests {
 
         assert!(matches!(
             rate_cost_fact(RatingEngineInput {
-                trigger: RatingTrigger::Initial,
-                reason: None,
                 request_outcome: RatingRequestOutcome::Succeeded,
                 usage: &billable_usage,
                 context: None,

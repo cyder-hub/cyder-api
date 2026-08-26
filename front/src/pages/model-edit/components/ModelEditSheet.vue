@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, toRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
 import {
   Drawer,
   DrawerContent,
@@ -12,6 +13,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Loader2 } from "lucide-vue-next";
 import ModelBaseInfoForm from "./ModelBaseInfoForm.vue";
+import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
+import { buildModelBillingReadinessView } from "@/pages/model/composables/modelBillingViewModel";
 import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourceConfigEditor.vue";
 import ModelRequestPatchPanel from "./ModelRequestPatchPanel.vue";
 import { useModelEdit } from "../composables/useModelEdit";
@@ -35,6 +38,7 @@ const isOpen = computed({
 const modelIdRef = toRef(props, "modelId");
 
 const { t } = useI18n();
+const router = useRouter();
 const {
   isLoading,
   isSaving,
@@ -53,6 +57,21 @@ const {
   handleSaveSourceConfig,
   handleExplainSourceConfig,
 } = useModelEdit(modelIdRef, false);
+
+const billingReadinessView = computed(() =>
+  modelDetail.value
+    ? buildModelBillingReadinessView(modelDetail.value.billing_readiness)
+    : null,
+);
+
+const openRateCardSetup = () => {
+  if (!editingData.value) return;
+  isOpen.value = false;
+  void router.push({
+    path: `/model/edit/${editingData.value.id}`,
+    hash: "#model-rate-card-panel",
+  });
+};
 
 watch(
   [() => props.open, () => props.modelId],
@@ -77,6 +96,8 @@ const onSaveAndClose = async () => {
   emit("saved", {
     ...editingData.value,
     source_config: sourceConfigSummary.value ?? undefined,
+    rate_card: modelDetail.value?.rate_card,
+    billing_readiness: modelDetail.value?.billing_readiness,
   });
   isOpen.value = false;
 };
@@ -88,6 +109,8 @@ const onSaveSourceConfig = async () => {
   emit("saved", {
     ...editingData.value,
     source_config: sourceConfigSummary.value ?? undefined,
+    rate_card: modelDetail.value?.rate_card,
+    billing_readiness: modelDetail.value?.billing_readiness,
   });
 };
 </script>
@@ -140,6 +163,30 @@ const onSaveSourceConfig = async () => {
           </section>
 
           <ModelBaseInfoForm v-model:editingData="editingData" />
+
+          <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div class="min-w-0">
+                <h2 class="text-sm font-semibold text-gray-900">
+                  {{ t("modelBilling.readinessTitle") }}
+                </h2>
+                <ModelBillingStatus
+                  class="mt-2"
+                  :billing-mode="modelDetail.model.billing_mode"
+                  :readiness="modelDetail.billing_readiness"
+                  show-description
+                />
+              </div>
+              <Button
+                v-if="billingReadinessView?.needsRateCardAction"
+                variant="outline"
+                class="w-full sm:w-auto"
+                @click="openRateCardSetup"
+              >
+                {{ t("modelBilling.openRateCard") }}
+              </Button>
+            </div>
+          </section>
 
           <ModelSourceConfigEditor
             v-model="sourceConfigDraft"

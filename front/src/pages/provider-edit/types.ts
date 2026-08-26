@@ -1,4 +1,6 @@
 import type {
+  BillingMode,
+  ModelBillingReadiness,
   ModelKind,
   ModelSourceConfigSummary,
   UpstreamSource,
@@ -22,6 +24,9 @@ export interface LocalEditableModelItem {
   model_name: string;
   real_model_name: string | null;
   model_kind: ModelKind;
+  billing_mode: BillingMode;
+  persisted_billing_mode?: BillingMode;
+  billing_readiness?: ModelBillingReadiness;
   source_config?: ModelSourceConfigSummary;
   is_enabled: boolean;
   isEditing: boolean;

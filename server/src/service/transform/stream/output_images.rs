@@ -30,6 +30,7 @@ impl OutputImageStreamReducer {
     pub(super) fn observe_event(&mut self, event: &SseEvent) {
         if event.data.is_empty()
             || (self.upstream_protocol == UpstreamProtocol::Openai && event.data == "[DONE]")
+            || !event_may_contain_output_image(self.upstream_protocol, &event.data)
         {
             return;
         }
@@ -172,6 +173,27 @@ impl OutputImageStreamReducer {
     }
 }
 
+fn event_may_contain_output_image(protocol: UpstreamProtocol, data: &str) -> bool {
+    match protocol {
+        UpstreamProtocol::Openai => data.contains("\"image_url\""),
+        UpstreamProtocol::Responses => {
+            data.contains("\"response.blob\"")
+                || data.contains("\"response.completed\"")
+                || data.contains("\"response.incomplete\"")
+                || data.contains("\"response.failed\"")
+        }
+        UpstreamProtocol::Anthropic => false,
+        UpstreamProtocol::Gemini => [
+            "\"inlineData\"",
+            "\"inline_data\"",
+            "\"fileData\"",
+            "\"file_data\"",
+        ]
+        .into_iter()
+        .any(|key| data.contains(key)),
+    }
+}
+
 fn materialized_blob_is_image(data: &Value) -> bool {
     let kind = data.get("type").and_then(Value::as_str);
     if matches!(kind, Some("image" | "input_image" | "image_delta")) {
@@ -190,4 +212,37 @@ fn materialized_blob_is_image(data: &Value) -> bool {
             .get("data")
             .and_then(Value::as_str)
             .is_some_and(|data| !data.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_image_prefilter_skips_text_and_accepts_every_supported_image_shape() {
+        assert!(!event_may_contain_output_image(
+            UpstreamProtocol::Openai,
+            r#"{"choices":[{"delta":{"content":"text"}}]}"#,
+        ));
+        assert!(event_may_contain_output_image(
+            UpstreamProtocol::Openai,
+            r#"{"choices":[{"delta":{"content":[{"type":"image_url"}]}}]}"#,
+        ));
+        assert!(event_may_contain_output_image(
+            UpstreamProtocol::Responses,
+            r#"{"type":"response.blob","data":{"type":"image"}}"#,
+        ));
+        assert!(event_may_contain_output_image(
+            UpstreamProtocol::Responses,
+            r#"{"type":"response.completed","response":{"output":[]}}"#,
+        ));
+        assert!(event_may_contain_output_image(
+            UpstreamProtocol::Gemini,
+            r#"{"candidates":[{"content":{"parts":[{"file_data":{}}]}}]}"#,
+        ));
+        assert!(!event_may_contain_output_image(
+            UpstreamProtocol::Anthropic,
+            r#"{"type":"content_block_delta"}"#,
+        ));
+    }
 }

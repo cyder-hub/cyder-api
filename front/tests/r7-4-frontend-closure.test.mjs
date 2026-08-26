@@ -27,7 +27,7 @@ test("R7.4 navigation remains complete after the R7.5 operations entry", async (
     assert.ok(messages.promotionPage.title);
     assert.ok(messages.providerEditPage.sources.reportedCost.label);
     assert.ok(messages.recordPage.detail.tabs.cost);
-    assert.ok(messages.recordPage.cost.rerate.title);
+    assert.ok(messages.recordPage.cost.localFact);
   }
 });
 
@@ -134,12 +134,11 @@ test("Provider Source and bootstrap controls preserve mobile action parity and a
   for (const button of iconButtons) assert.match(button, /:aria-label=/);
 });
 
-test("Record Cost keeps server facts operable with accessible disclosure and rerate behavior", async () => {
-  const [page, drawer, panel, revision, state] = await Promise.all([
+test("Record Cost keeps the single server fact operable with accessible disclosure", async () => {
+  const [page, drawer, panel, state] = await Promise.all([
     readSource("src/pages/record/RecordPage.vue"),
     readSource("src/pages/record/components/RecordDetailDrawer.vue"),
     readSource("src/pages/record/components/RecordCostPanel.vue"),
-    readSource("src/pages/record/components/RecordCostRevisionCard.vue"),
     readSource("src/pages/record/composables/useRecordCost.ts"),
   ]);
 
@@ -150,17 +149,12 @@ test("Record Cost keeps server facts operable with accessible disclosure and rer
   assert.match(state, /AbortController/);
 
   assert.match(panel, /grid grid-cols-1/);
-  assert.match(panel, /class="w-full sm:w-auto"/);
-  assert.match(panel, /<DialogTitle/);
-  assert.match(panel, /<DialogDescription/);
-  assert.match(panel, /<Label for="record-cost-rerate-reason"/);
-  assert.match(panel, /id="record-cost-rerate-reason"/);
-  assert.match(panel, /aria-describedby="reasonError/);
-  assert.match(panel, /rerateErrorElement\.value\?\.focus\(\)/);
-  assert.match(panel, /role="alert"[\s\S]*tabindex="-1"/);
-  assert.match(revision, /<details/);
-  assert.match(revision, /<summary/);
-  assert.doesNotMatch(`${panel}\n${revision}`, /\.reduce\(|known_subtotal\s*[+*]/);
+  assert.match(panel, /class="w-full[^\"]*sm:w-auto"/);
+  assert.match(panel, /view\.local\.fact\.billing_mode/);
+  assert.match(panel, /view\.local\.fact\.non_billable_reason/);
+  assert.match(panel, /<details/);
+  assert.match(panel, /<summary/);
+  assert.doesNotMatch(`${panel}\n${state}`, /rerate|revision|history|\.reduce\(|known_subtotal\s*[+*]/i);
 });
 
 test("R7.4 surfaces contain no retired cost contract, placeholder page, or unwired action", async () => {
@@ -177,8 +171,8 @@ test("R7.4 surfaces contain no retired cost contract, placeholder page, or unwir
   assert.match(promotion, /@edit="openEdit"/);
   assert.match(promotion, /@submit="submitForm"/);
   assert.match(sources, /@click="save"/);
-  assert.match(record, /@click="openRerate"/);
-  assert.match(record, /@submit\.prevent="submitRerate"/);
+  assert.match(record, /view\.local\.fact/);
+  assert.doesNotMatch(record, /rerate|revision|history/i);
 
   for (const guard of [
     "src/services/cost.ts",

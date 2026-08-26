@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(
             first.as_hex(),
-            "88953b5fa2fe80ec581bdd042f69ab883238cbf9ff2ba852596147ee4457e1dd"
+            "5d02d0b3ebdb1cdf53121aad36025d35ddc773c39923823665700dc3fe182b1e"
         );
         assert_eq!(first.as_hex().len(), 64);
         assert_eq!(

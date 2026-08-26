@@ -373,6 +373,9 @@ pub enum ProxyErrorCode {
     RateLimitError,
     ConcurrencyLimitError,
     QuotaExhaustedError,
+    CreditBalanceExhausted,
+    #[serde(rename = "service_unavailable")]
+    BillingServiceUnavailable,
     ClientCancelledError,
     ServerError,
     ProtocolTransformError,
@@ -469,6 +472,91 @@ pub enum RequestPatchOperation {
     Set,
     Remove,
 }
+
+macro_rules! r76_closed_db_enum {
+    ($name:ident, $pg_type:literal, [$($variant:ident),+ $(,)?]) => {
+        #[derive(
+            Clone,
+            Copy,
+            Debug,
+            PartialEq,
+            Eq,
+            Hash,
+            Serialize,
+            Deserialize,
+            DbEnum,
+            Encode,
+            Decode,
+        )]
+        #[db_enum(pg_type = $pg_type)]
+        #[db_enum(value_style = "SCREAMING_SNAKE_CASE")]
+        #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub const ALL: [Self; r76_closed_db_enum!(@count $($variant),+)] = [
+                $(Self::$variant),+
+            ];
+        }
+    };
+    (@count $($variant:ident),+) => {
+        <[()]>::len(&[$(r76_closed_db_enum!(@unit $variant)),+])
+    };
+    (@unit $variant:ident) => { () };
+}
+
+r76_closed_db_enum!(BillingMode, "billing_mode_enum", [Free, Metered]);
+r76_closed_db_enum!(AccountCurrency, "account_currency_enum", [Cny, Usd]);
+r76_closed_db_enum!(
+    CostNonBillableReason,
+    "cost_non_billable_reason_enum",
+    [ModelFree, CountTokens]
+);
+r76_closed_db_enum!(
+    CreditAccountStatus,
+    "credit_account_status_enum",
+    [Open, Closed]
+);
+r76_closed_db_enum!(
+    CreditTransactionKind,
+    "credit_transaction_kind_enum",
+    [
+        OpeningGrant,
+        PeriodicGrant,
+        ManualAdd,
+        ManualDeduct,
+        ManualSet,
+        CostDebit,
+    ]
+);
+r76_closed_db_enum!(
+    CreditSettlementStatus,
+    "credit_settlement_status_enum",
+    [Settled, PartiallySettled, Unsettled]
+);
+r76_closed_db_enum!(
+    CreditReplenishmentMode,
+    "credit_replenishment_mode_enum",
+    [FixedGrant, TopUpTo]
+);
+r76_closed_db_enum!(
+    CreditReplenishmentInterval,
+    "credit_replenishment_interval_enum",
+    [Daily, Weekly, Monthly]
+);
+r76_closed_db_enum!(
+    FxObservationKind,
+    "fx_observation_kind_enum",
+    [Automatic, Manual]
+);
+r76_closed_db_enum!(FxRateProvider, "fx_rate_provider_enum", [Ecb]);
+r76_closed_db_enum!(
+    FxRateDerivation,
+    "fx_rate_derivation_enum",
+    [Direct, Inverse, Triangulated]
+);
 
 #[cfg(test)]
 mod tests {

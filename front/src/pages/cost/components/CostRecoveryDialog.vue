@@ -54,7 +54,6 @@ const { t } = useAppI18n();
               { key: 'scanned', label: t('costPage.recovery.counts.scanned'), value: reconciliation.counts.scanned },
               { key: 'pending', label: t('costPage.recovery.counts.pending'), value: reconciliation.counts.pending },
               { key: 'missing', label: t('costPage.recovery.counts.missing'), value: reconciliation.counts.missing_projection },
-              { key: 'stale', label: t('costPage.recovery.counts.stale'), value: reconciliation.counts.stale_revision },
               { key: 'conflict', label: t('costPage.recovery.counts.conflict'), value: reconciliation.counts.fingerprint_conflict },
               { key: 'corrupt', label: t('costPage.recovery.counts.corrupt'), value: reconciliation.counts.corrupt_child },
               { key: 'invalid', label: t('costPage.recovery.counts.invalid'), value: reconciliation.counts.invalid_reference },

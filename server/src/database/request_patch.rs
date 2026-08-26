@@ -2282,6 +2282,7 @@ mod tests {
                 "model-a",
                 None,
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -2432,6 +2433,7 @@ mod tests {
                 "dependent-model",
                 None,
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -2519,6 +2521,7 @@ mod tests {
                 "reactivated-model",
                 None,
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -2590,6 +2593,7 @@ mod tests {
                 "preview-model",
                 None,
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await

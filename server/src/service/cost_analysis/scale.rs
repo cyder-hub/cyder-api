@@ -333,7 +333,7 @@ fn sqlite_fixture_sql() -> String {
          FROM r75_scale_number;
          INSERT INTO cost_analysis_request_projection (
              request_record_id, projection_epoch, source_fingerprint,
-             source_cost_fact_revision, source_changed_at, projected_at, request_id,
+             source_changed_at, projected_at, request_id,
              api_key_id, api_key_name, api_key_prefix, api_key_last4,
              provider_id, provider_name, model_id, model_name, source_id, source_label,
              downstream_protocol, upstream_protocol, model_kind, request_status,
@@ -347,7 +347,7 @@ fn sqlite_fixture_sql() -> String {
              calculated_amount_picos, local_currency_code,
              reported_profile, reported_state, reported_currency_code, reported_amount_picos
          )
-         SELECT n, 1, lower(hex(zeroblob(32))), 1, {BASE_TIME_MS} + n + 1,
+         SELECT n, 1, lower(hex(zeroblob(32))), {BASE_TIME_MS} + n + 1,
              {BASE_TIME_MS} + n + 2, printf('75d50000-0000-4000-8000-%012x', n),
              CASE WHEN n <= 50000 THEN 1 WHEN n <= 101000 THEN 2
                   ELSE 3 + ((n - 101001) % 30) END,
@@ -401,7 +401,7 @@ fn postgres_fixture_sql() -> String {
          FROM r75_scale_number;
          INSERT INTO cost_analysis_request_projection (
              request_record_id, projection_epoch, source_fingerprint,
-             source_cost_fact_revision, source_changed_at, projected_at, request_id,
+             source_changed_at, projected_at, request_id,
              api_key_id, api_key_name, api_key_prefix, api_key_last4,
              provider_id, provider_name, model_id, model_name, source_id, source_label,
              downstream_protocol, upstream_protocol, model_kind, request_status,
@@ -415,7 +415,7 @@ fn postgres_fixture_sql() -> String {
              calculated_amount_picos, local_currency_code,
              reported_profile, reported_state, reported_currency_code, reported_amount_picos
          )
-         SELECT n, 1, repeat('0', 64), 1, {BASE_TIME_MS} + n + 1,
+         SELECT n, 1, repeat('0', 64), {BASE_TIME_MS} + n + 1,
              {BASE_TIME_MS} + n + 2, '75d50000-0000-4000-8000-' || lpad(to_hex(n), 12, '0'),
              CASE WHEN n <= 50000 THEN 1 WHEN n <= 101000 THEN 2
                   ELSE 3 + ((n - 101001) % 30) END,
@@ -468,7 +468,7 @@ fn extra_row_sql(backend: ScaleBackend) -> String {
          );
          INSERT INTO cost_analysis_request_projection (
              request_record_id, projection_epoch, source_fingerprint,
-             source_cost_fact_revision, source_changed_at, projected_at, request_id,
+             source_changed_at, projected_at, request_id,
              api_key_id, api_key_name, api_key_prefix, api_key_last4,
              provider_id, provider_name, model_id, model_name, source_id, source_label,
              downstream_protocol, upstream_protocol, model_kind, request_status,
@@ -482,7 +482,7 @@ fn extra_row_sql(backend: ScaleBackend) -> String {
              calculated_amount_picos, local_currency_code,
              reported_profile, reported_state, reported_currency_code, reported_amount_picos
          ) VALUES (
-             {n}, 1, '{fingerprint}', 1, {BASE_TIME_MS} + {n} + 1,
+             {n}, 1, '{fingerprint}', {BASE_TIME_MS} + {n} + 1,
              {BASE_TIME_MS} + {n} + 2, '{request_id}', 3, 'scale-key-3', 'cyde', '0001',
              1, 'provider-1', 1, 'model-1', 1, 'source-1',
              'OPENAI', 'OPENAI', 'CHAT', 'SUCCESS', {boolean},

@@ -278,6 +278,7 @@ pub async fn create_model_with_config(
                             model::dsl::real_model_name.eq(new_model.real_model_name),
                             model::dsl::model_kind.eq(new_model.model_kind),
                             model::dsl::source_selection_mode.eq(new_model.source_selection_mode),
+                            model::dsl::billing_mode.eq(new_model.billing_mode),
                             model::dsl::is_enabled.eq(new_model.is_enabled),
                             model::dsl::created_at.eq(new_model.created_at),
                             model::dsl::updated_at.eq(new_model.updated_at),
@@ -595,6 +596,7 @@ mod tests {
             "model-a",
             None,
             crate::schema::enum_def::ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
             Some(&ModelSourceConfig::explicit(vec![
                 ModelSourceBindingInput {
@@ -701,6 +703,7 @@ mod tests {
             "model-b",
             None,
             crate::schema::enum_def::ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
             Some(&ModelSourceConfig::explicit(vec![
                 ModelSourceBindingInput {

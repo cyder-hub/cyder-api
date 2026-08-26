@@ -4,7 +4,6 @@ import type {
 } from "@/services/types";
 
 const PICOS_PER_UNIT = 1_000_000_000_000n;
-const PPM_PER_UNIT = 1_000_000n;
 
 function exactDecimal(value: number, scale: bigint, fractionWidth: number): string | null {
   if (!Number.isSafeInteger(value)) return null;
@@ -25,11 +24,6 @@ export function formatPicoAmount(
   const decimal = exactDecimal(amountPicos, PICOS_PER_UNIT, 12);
   if (decimal === null) return null;
   return currency ? `${currency} ${decimal}` : decimal;
-}
-
-export function formatPpmMultiplier(multiplierPpm: number): string | null {
-  const decimal = exactDecimal(multiplierPpm, PPM_PER_UNIT, 6);
-  return decimal === null ? null : `×${decimal}`;
 }
 
 export function formatCostInteger(value: number | null | undefined): string | null {
@@ -77,7 +71,6 @@ export interface CostFactClientError {
   status: number | null;
   code: number | null;
   message: string;
-  unavailableEvidence: boolean;
 }
 
 export function normalizeCostFactError(
@@ -102,16 +95,7 @@ export function normalizeCostFactError(
     status,
     code,
     message: responseMessage ?? errorMessage ?? fallback,
-    unavailableEvidence: status === 409 && code === 1516,
   };
-}
-
-export function validateRerateReason(reason: string): "REQUIRED" | "TOO_LONG" | "CONTROL" | null {
-  const normalized = reason.trim();
-  if (!normalized) return "REQUIRED";
-  if ([...normalized].length > 500) return "TOO_LONG";
-  if (/\p{Cc}/u.test(normalized)) return "CONTROL";
-  return null;
 }
 
 export function isCostRequestAbort(error: unknown): boolean {

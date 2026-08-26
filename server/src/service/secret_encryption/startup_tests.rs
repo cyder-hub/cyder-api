@@ -61,8 +61,13 @@ async fn create_test_api_key(database: &DatabaseRuntime, name: &str) -> i64 {
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
             acl_rules: None,
+            credit_account:
+                crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::credit::AccountCurrency::Cny,
+                ),
         },
         &issuance,
+        chrono_tz::UTC,
     )
     .await
     .expect("test api key should create")

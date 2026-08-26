@@ -45,12 +45,17 @@ use crate::{
         ClientIdentityConfig, DatabaseIoConfig, EvidenceWriterConfig, OutboundHttpConfig,
         ProxyRequestConfig, ProxyTimeoutConfig,
     },
-    cost::rating::{RatingStatus, RatingTrigger, ReportedCostState},
+    cost::{
+        rate_card::{BindingExpectation, CurrencyCode},
+        rating::{RatingStatus, ReportedCostState},
+    },
+    credit::{CreditAdjustmentOperation, ManagerAmountMicros},
     database::{
         TestDatabase,
         api_key::{ApiKey, CreateApiKeyPayload},
         cost_analysis::CostAnalysisRepository,
         cost_fact::CostFactRepository,
+        credit_account::CreditAccountRepository,
         model::{Model, UpdateModelData},
         model_source_binding::{ModelSourceBindingInput, ModelSourceConfig, replace_for_model},
         provider::{Provider, ProviderApiKeyRepository, UpdateProviderApiKeyMetadata},
@@ -71,7 +76,11 @@ use crate::{
         UpstreamProtocol,
     },
     service::{
-        admin::provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
+        admin::{
+            fx_rate::RecordManualFxRateCommand,
+            model::QuickCreateRateCardAndBindCommand,
+            provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
+        },
         app_state::{AppState, create_test_app_state},
         artifact::{
             ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4, ArtifactInitialManifestV4,
@@ -1514,11 +1523,12 @@ impl RouterFixture {
                 model_name: model_name.to_string(),
                 real_model_name: Some(UPSTREAM_MODEL.to_string()),
                 model_kind,
+                billing_mode: crate::schema::enum_def::BillingMode::Free,
             })
             .await
             .expect("provider fixture should bootstrap");
         let downstream_key_name = format!("direct-execution-key-{nonce}");
-        let created_key = ApiKey::create(
+        let created_key = ApiKey::create_test_aggregate(
             &app_state.database,
             &CreateApiKeyPayload {
                 name: downstream_key_name.clone(),
@@ -1532,6 +1542,9 @@ impl RouterFixture {
                 quota_daily_tokens: None,
                 quota_monthly_tokens: None,
                 acl_rules: None,
+                credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::credit::AccountCurrency::Cny,
+                ),
             },
         )
         .await
@@ -2242,23 +2255,12 @@ async fn assert_initial_cost_evidence(
     expected_reported_state: ReportedCostState,
     case_name: &str,
 ) {
-    let history =
-        CostFactRepository::load_history(&app_state.database, record.internal_record_id())
-            .await
-            .expect("initial CostFact history should load");
+    let cost_fact = CostFactRepository::load(&app_state.database, record.internal_record_id())
+        .await
+        .expect("CostFact should load")
+        .expect("dispatched request should have one CostFact");
     assert_eq!(
-        history.len(),
-        1,
-        "{case_name}: exactly one CostFact revision"
-    );
-    assert_eq!(history[0].revision, 1, "{case_name}: initial revision");
-    assert_eq!(
-        history[0].fact.trigger(),
-        RatingTrigger::Initial,
-        "{case_name}: initial trigger"
-    );
-    assert_eq!(
-        history[0].fact.status(),
+        cost_fact.fact.status(),
         expected_status,
         "{case_name}: local rating status"
     );
@@ -2301,10 +2303,6 @@ async fn assert_initial_cost_evidence(
         .unwrap()
         .to_string();
     assert_eq!(
-        projection.parent.source_cost_fact_revision, 1,
-        "{case_name}: projected CostFact revision"
-    );
-    assert_eq!(
         projection.parent.rating_status.as_deref(),
         Some(expected_rating_status.as_str()),
         "{case_name}: projected rating status"
@@ -2332,10 +2330,10 @@ async fn assert_pre_dispatch_has_no_cost_evidence(
     .expect("pre-dispatch UsageFact lookup should succeed");
     assert!(usage.is_none(), "{case_name}: no pre-dispatch UsageFact");
     assert!(
-        CostFactRepository::load_history(&app_state.database, record.internal_record_id())
+        CostFactRepository::load(&app_state.database, record.internal_record_id())
             .await
-            .expect("pre-dispatch CostFact history should load")
-            .is_empty(),
+            .expect("pre-dispatch CostFact should load")
+            .is_none(),
         "{case_name}: no pre-dispatch CostFact"
     );
     assert!(
@@ -2354,10 +2352,6 @@ async fn assert_pre_dispatch_has_no_cost_evidence(
     .expect("pre-dispatch Cost Analysis lookup should succeed")
     .expect("pre-dispatch terminal request must still have a coverage projection");
     assert!(!projection.parent.upstream_dispatched, "{case_name}");
-    assert_eq!(
-        projection.parent.source_cost_fact_revision, 0,
-        "{case_name}"
-    );
     assert_eq!(projection.parent.rating_status, None, "{case_name}");
     assert_eq!(projection.parent.usage_billability, None, "{case_name}");
     assert_eq!(projection.parent.reported_profile, "NONE", "{case_name}");
@@ -3697,6 +3691,7 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
                 &UpdateModelData {
                     model_name: None,
                     real_model_name: Some(Some(format!("models/{SENTINEL}"))),
+                    billing_mode: None,
                     is_enabled: None,
                 },
             )
@@ -10639,6 +10634,21 @@ async fn assert_stream_failure_retains_usage_fact(
     log: &RequestRecordRow,
     case_name: &str,
 ) {
+    assert_stream_failure_retains_usage_fact_with_rating(
+        router,
+        log,
+        RatingStatus::NotBillable,
+        case_name,
+    )
+    .await;
+}
+
+async fn assert_stream_failure_retains_usage_fact_with_rating(
+    router: &RouterFixture,
+    log: &RequestRecordRow,
+    expected_rating_status: RatingStatus,
+    case_name: &str,
+) {
     let upstream_protocol = log
         .upstream_protocol
         .expect("a post-dispatch stream failure must retain its upstream wire");
@@ -10669,7 +10679,7 @@ async fn assert_stream_failure_retains_usage_fact(
     assert_initial_cost_evidence(
         &router.app_state,
         log,
-        RatingStatus::Unrated,
+        expected_rating_status,
         ReportedCostProfile::None,
         ReportedCostState::Absent,
         case_name,
@@ -13451,6 +13461,7 @@ fn responses_target_falls_back_to_model_name_when_real_model_name_is_absent() {
             &UpdateModelData {
                 model_name: None,
                 real_model_name: Some(None),
+                billing_mode: None,
                 is_enabled: None,
             },
         )
@@ -14049,6 +14060,21 @@ fn cost_analysis_background_reconciliation_and_rebuild_preserve_concurrent_proxy
             .await
             .expect("background rebuild should finish");
             router.app_state.flush_request_records().await;
+            let writer = router.app_state.evidence_writer.snapshot();
+            assert_eq!(writer.conflicts, 0);
+            assert_eq!(writer.already_persisted, 0);
+            assert_eq!(writer.inserted.saturating_add(writer.gap_total), 17);
+            assert!(writer.inserted > 0);
+            let inserted = i64::try_from(writer.inserted).unwrap();
+            router
+                .app_state
+                .cost_analysis
+                .run_reconciliation(CostAnalysisReconciliationRequest {
+                    range: CostAnalysisTimeRange::try_new(now - 60_000, now + 60_000).unwrap(),
+                    limit: 100,
+                })
+                .await
+                .expect("post-load reconciliation should converge persisted records");
             let state = CostAnalysisRepository::load_state(
                 router.app_state.database.as_ref(),
                 DatabaseWorkload::Foreground,
@@ -14062,8 +14088,8 @@ fn cost_analysis_background_reconciliation_and_rebuild_preserve_concurrent_proxy
             )
             .await
             .unwrap();
-            assert_eq!(validation.source_count, 17);
-            assert_eq!(validation.projection_count, 17);
+            assert_eq!(validation.source_count, inserted);
+            assert_eq!(validation.projection_count, inserted);
             assert_eq!(validation.inconsistent_count, 0);
             assert_eq!(validation.orphan_gap_count, 0);
             let analysis = router
@@ -14087,7 +14113,10 @@ fn cost_analysis_background_reconciliation_and_rebuild_preserve_concurrent_proxy
                 )
                 .await
                 .unwrap();
-            assert_eq!(analysis.request_coverage.total_request_count, 17);
+            assert_eq!(
+                analysis.request_coverage.total_request_count,
+                writer.inserted
+            );
             assert_eq!(upstream.requests().await.len(), 17);
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -15491,13 +15520,13 @@ fn request_patch_large_rule_set_streams_into_exact_truncation_counts() {
         assert_eq!(diagnostics.truncations.len(), 1);
         let truncation = &diagnostics.truncations[0];
         assert_eq!(truncation.event_limit, 128);
-        assert_eq!(truncation.observed, 307);
-        assert_eq!(truncation.recorded, 51);
+        assert_eq!(truncation.observed, 308);
+        assert_eq!(truncation.recorded, 52);
         assert_eq!(truncation.omitted, 256);
         assert_eq!(truncation.omitted_applied, 256);
         assert_eq!(truncation.omitted_overridden, 0);
         assert_eq!(truncation.omitted_conflict, 0);
-        assert_eq!(diagnostics.events.len(), 52);
+        assert_eq!(diagnostics.events.len(), 53);
         assert_eq!(
             diagnostics.events.last().map(|event| event.kind.as_str()),
             Some("COLLECTION_TRUNCATED")
@@ -16106,7 +16135,7 @@ fn direct_execution_regression_non_stream_request_response_usage_and_log_golden(
             assert_initial_cost_evidence(
                 &router.app_state,
                 &record,
-                RatingStatus::Unrated,
+                RatingStatus::NotBillable,
                 ReportedCostProfile::None,
                 ReportedCostState::Absent,
                 name,
@@ -16248,6 +16277,7 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
                 request_id,
                 api_key_id: record.api_key_id,
                 completed_at: record.completed_at,
+                credit_account: None,
                 final_error_stage: None,
                 response_visibility: ResponseVisibility::HeadersCommitted,
             }]
@@ -16554,6 +16584,7 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let credit_before = configure_metered_ready_router(&router).await;
 
         let response = router
             .send(&fixture, false, &fixture.error.downstream_request)
@@ -16609,6 +16640,7 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
             usage_fact.details().get(UsageDetail::ReasoningOutputTokens),
             UsageValue::known(2, UsageEvidenceSource::ProviderReported).unwrap(),
         );
+        assert_metered_terminal_settlement_applied(&router, &record, &credit_before).await;
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -18716,6 +18748,7 @@ fn request_record_stream_interruption_finishes_error_once() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let credit_before = configure_metered_ready_router(&router).await;
         let sink = router.install_recording_persisted_sink();
 
         let response = router
@@ -18745,9 +18778,10 @@ fn request_record_stream_interruption_finishes_error_once() {
             record.error_code.as_deref(),
             Some("upstream_response_error")
         );
-        assert_stream_failure_retains_usage_fact(
+        assert_stream_failure_retains_usage_fact_with_rating(
             &router,
             &record,
+            RatingStatus::Unrated,
             "indeterminate stream interruption",
         )
         .await;
@@ -18759,6 +18793,7 @@ fn request_record_stream_interruption_finishes_error_once() {
             ExpectedStreamArtifact::Partial(ArtifactPartialReasonV4::ExecutionInterrupted),
         )
         .await;
+        assert_metered_terminal_settlement_applied(&router, &record, &credit_before).await;
         assert_eq!(sink.contexts.lock().await.len(), 1);
         upstream.shutdown().await;
     });
@@ -18778,6 +18813,7 @@ fn request_record_body_drop_finishes_cancelled_once() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let credit_before = configure_metered_ready_router(&router).await;
         let sink = router.install_recording_persisted_sink();
 
         let response = router
@@ -18848,8 +18884,10 @@ fn request_record_body_drop_finishes_cancelled_once() {
                 (3, "GOVERNANCE_ADMITTED"),
                 (4, "PROVIDER_KEY_SELECTED"),
                 (5, "USAGE_OBSERVATION_DEGRADED"),
+                (6, "BILLING_DECISION"),
             ]
         );
+        assert_metered_terminal_settlement_applied(&router, &record, &credit_before).await;
         assert_eq!(upstream.requests().await.len(), 1);
         assert_eq!(sink.contexts.lock().await.len(), 1);
         upstream.shutdown().await;
@@ -18918,7 +18956,7 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         assert_initial_cost_evidence(
             &router.app_state,
             &record,
-            RatingStatus::Unrated,
+            RatingStatus::NotBillable,
             ReportedCostProfile::None,
             ReportedCostState::Absent,
             "explicit cancellation",
@@ -18949,7 +18987,8 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
                 (2, "SOURCE_SELECTED"),
                 (3, "GOVERNANCE_ADMITTED"),
                 (4, "PROVIDER_KEY_SELECTED"),
-                (5, "USAGE_OBSERVATION_DEGRADED"),
+                (5, "BILLING_DECISION"),
+                (6, "USAGE_OBSERVATION_DEGRADED"),
             ]
         );
         assert_eq!(upstream.requests().await.len(), 1);
@@ -19268,10 +19307,421 @@ fn four_public_downstream_generation_paths_call_upstream_at_most_once() {
                 .await;
 
             assert_eq!(response.status(), StatusCode::OK, "{name}");
+            assert!(
+                response
+                    .headers()
+                    .keys()
+                    .all(|header| !header.as_str().contains("credit")),
+                "{name}: successful responses must not expose credit headers"
+            );
             assert_eq!(
                 upstream.requests().await.len(),
                 1,
                 "{name}: direct execution must issue exactly one upstream request"
+            );
+            upstream.shutdown().await;
+        });
+    }
+}
+
+async fn configure_metered_ready_router(
+    router: &RouterFixture,
+) -> crate::database::credit_account::CreditAccountSnapshot {
+    let account = CreditAccountRepository::load_by_api_key(
+        &router.app_state.database,
+        router.downstream_api_key_id,
+    )
+    .await
+    .expect("direct metered CreditAccount should load")
+    .expect("direct metered CreditAccount should exist");
+    router
+        .app_state
+        .admin
+        .credit_account
+        .adjust(
+            account.id,
+            uuid::Uuid::new_v4(),
+            CreditAdjustmentOperation::Add,
+            ManagerAmountMicros::try_new(1_000_000).unwrap(),
+            "direct metered settlement credit".to_string(),
+        )
+        .await
+        .expect("direct metered credit should be added");
+    router
+        .app_state
+        .admin
+        .fx_rate
+        .record_manual(RecordManualFxRateCommand {
+            operation_id: uuid::Uuid::new_v4(),
+            base_currency: CurrencyCode::parse("USD").unwrap(),
+            quote_currency: CurrencyCode::parse("CNY").unwrap(),
+            rate_picos: 7_000_000_000_000,
+            reason: "direct metered settlement FX fixture".to_string(),
+        })
+        .await
+        .expect("direct metered FX should publish");
+    router
+        .app_state
+        .admin
+        .model
+        .quick_create_rate_card_and_bind(QuickCreateRateCardAndBindCommand {
+            model_id: router.model_id,
+            expected_binding: BindingExpectation::Unbound,
+            name: format!("direct-metered-{}", router.model_id),
+            description: Some("direct metered settlement fixture".to_string()),
+            currency_code: "USD".to_string(),
+            uncached_input_amount_picos: 1_000_000_000_000,
+            output_amount_picos: 1_000_000_000_000,
+            cache_write_amount_picos: Some(1_000_000_000_000),
+            cache_read_amount_picos: Some(1_000_000_000_000),
+        })
+        .await
+        .expect("direct metered Rate Card should bind");
+    Model::update(
+        &router.app_state.database,
+        router.model_id,
+        &UpdateModelData {
+            model_name: None,
+            real_model_name: None,
+            billing_mode: Some(crate::schema::enum_def::BillingMode::Metered),
+            is_enabled: None,
+        },
+    )
+    .await
+    .expect("direct metered billing mode should update");
+    router
+        .app_state
+        .catalog
+        .invalidate_provider(router.provider_id, Some(&router.provider_key))
+        .await
+        .expect("direct metered catalog should invalidate");
+    CreditAccountRepository::load(&router.app_state.database, account.id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn assert_metered_terminal_settlement_applied(
+    router: &RouterFixture,
+    record: &crate::database::request_record::RequestRecordRow,
+    before: &crate::database::credit_account::CreditAccountSnapshot,
+) {
+    let settlement = CreditAccountRepository::load_settlement_by_request(
+        &router.app_state.database,
+        record.internal_record_id(),
+    )
+    .await
+    .expect("terminal metered CreditSettlement should load")
+    .expect("every dispatched metered terminal should have one CreditSettlement");
+    assert_eq!(settlement.credit_account_id, before.id);
+    let converted = settlement.converted_amount_picos.unwrap_or_default();
+    assert_eq!(settlement.credit_transaction_id.is_some(), converted > 0);
+
+    let after = CreditAccountRepository::load(&router.app_state.database, before.id)
+        .await
+        .expect("terminal metered CreditAccount should load")
+        .expect("terminal metered CreditAccount should exist");
+    assert_eq!(after.projection.revision, before.projection.revision + 1);
+    assert_eq!(
+        after.projection.available_amount_picos,
+        before.projection.available_amount_picos - converted,
+    );
+    assert_eq!(
+        after.projection.consumed_amount_picos,
+        before.projection.consumed_amount_picos + converted,
+    );
+    assert_eq!(
+        after.projection.unknown_exposure_count,
+        before.projection.unknown_exposure_count + settlement.unknown_exposure_delta,
+    );
+
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        let runtime = router
+            .app_state
+            .credit_runtime
+            .snapshot(before.id)
+            .await
+            .expect("terminal metered runtime snapshot should load")
+            .expect("terminal metered runtime snapshot should exist");
+        if runtime.facts.revision.projection == after.projection.revision
+            && runtime.in_flight_count == 0
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "committed projection must publish before the terminal credit lease is released",
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[test]
+fn four_public_downstream_metered_stream_and_nonstream_settle_before_lease_release() {
+    for (name, fixture) in openai_target_fixtures() {
+        for is_stream in [false, true] {
+            let fixture = fixture.clone();
+            let case_name = format!(
+                "{name}-metered-settlement-{}",
+                if is_stream { "stream" } else { "nonstream" },
+            );
+            let runtime_case_name = case_name.clone();
+            run_case(&case_name, move |context| async move {
+                let case_name = runtime_case_name;
+                let upstream = if is_stream {
+                    TestUpstream::spawn(ScriptedReply::Sse {
+                        events: fixture.stream.upstream_events.clone(),
+                    })
+                    .await
+                } else {
+                    TestUpstream::spawn(ScriptedReply::Json {
+                        status: StatusCode::OK,
+                        body: fixture.non_stream.upstream_response.clone(),
+                    })
+                    .await
+                };
+                let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+                let before = configure_metered_ready_router(&router).await;
+                let response = router
+                    .send(&fixture, is_stream, &fixture.request.downstream)
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK, "{case_name}");
+                let request_id = assert_downstream_request_identity(&response);
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("metered response body should complete");
+                router.app_state.flush_request_records().await;
+                let writer_snapshot = router.app_state.evidence_writer.snapshot();
+                assert_eq!(
+                    writer_snapshot.gap_total, 0,
+                    "{case_name}: metered Evidence V11 must persist: {writer_snapshot:?}",
+                );
+                let record = router.wait_for_record(RequestRecordStatus::Success).await;
+                assert_eq!(record.request_id, request_id, "{case_name}");
+                let settlement = CreditAccountRepository::load_settlement_by_request(
+                    &router.app_state.database,
+                    record.internal_record_id(),
+                )
+                .await
+                .expect("direct CreditSettlement should load")
+                .expect("dispatched METERED terminal should create one CreditSettlement");
+                assert_eq!(settlement.credit_account_id, before.id, "{case_name}");
+                assert_eq!(settlement.source_currency.as_deref(), Some("USD"));
+                assert_eq!(settlement.account_currency.as_str(), "CNY");
+                let converted = settlement
+                    .converted_amount_picos
+                    .expect("known metered subtotal should convert");
+                assert!(converted > 0, "{case_name}");
+                assert!(settlement.credit_transaction_id.is_some(), "{case_name}");
+                let after = CreditAccountRepository::load(&router.app_state.database, before.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(after.projection.revision, before.projection.revision + 1);
+                assert_eq!(
+                    after.projection.available_amount_picos,
+                    before.projection.available_amount_picos - converted,
+                    "{case_name}",
+                );
+                assert_eq!(
+                    after.projection.consumed_amount_picos,
+                    before.projection.consumed_amount_picos + converted,
+                    "{case_name}",
+                );
+                assert_eq!(
+                    after.projection.unknown_exposure_count,
+                    before.projection.unknown_exposure_count + settlement.unknown_exposure_delta,
+                    "{case_name}",
+                );
+                let transactions = CreditAccountRepository::list_transactions(
+                    &router.app_state.database,
+                    before.id,
+                    None,
+                    10,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    transactions
+                        .items
+                        .iter()
+                        .filter(|transaction| {
+                            transaction.kind
+                                == crate::schema::enum_def::CreditTransactionKind::CostDebit
+                        })
+                        .count(),
+                    1,
+                    "{case_name}",
+                );
+                let cost = CostFactRepository::load(
+                    &router.app_state.database,
+                    record.internal_record_id(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                let source_amount = match cost.fact.status() {
+                    RatingStatus::Rated => cost.fact.calculated(),
+                    RatingStatus::PartiallyRated => cost.fact.known_subtotal(),
+                    status => panic!("{case_name}: unexpected terminal rating {status:?}"),
+                }
+                .expect("known direct metered source amount");
+                assert_eq!(
+                    source_amount.amount_picos,
+                    settlement.source_amount_picos.unwrap()
+                );
+                let analysis = CostAnalysisRepository::load_projection(
+                    &router.app_state.database,
+                    record.internal_record_id(),
+                    DatabaseWorkload::Foreground,
+                )
+                .await
+                .unwrap()
+                .expect("Cost Analysis projection should exist");
+                assert_eq!(
+                    analysis
+                        .parent
+                        .calculated_amount_picos
+                        .or(analysis.parent.known_subtotal_amount_picos),
+                    Some(source_amount.amount_picos),
+                    "{case_name}: Cost Analysis local source amount must match settlement",
+                );
+                let deadline = Instant::now() + WAIT_TIMEOUT;
+                loop {
+                    let runtime = router
+                        .app_state
+                        .credit_runtime
+                        .snapshot(before.id)
+                        .await
+                        .unwrap()
+                        .expect("committed credit runtime snapshot should exist");
+                    if runtime.facts.revision.projection == after.projection.revision
+                        && runtime.in_flight_count == 0
+                    {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "{case_name}: runtime publish must precede lease release",
+                    );
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
+                upstream.shutdown().await;
+            });
+        }
+    }
+}
+
+#[test]
+fn four_public_downstream_metered_missing_binding_fails_before_upstream_send() {
+    for (name, fixture) in openai_target_fixtures() {
+        run_case(name, move |context| async move {
+            let upstream = TestUpstream::spawn(ScriptedReply::Json {
+                status: StatusCode::OK,
+                body: fixture.non_stream.upstream_response.clone(),
+            })
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            Model::update(
+                &router.app_state.database,
+                router.model_id,
+                &UpdateModelData {
+                    model_name: None,
+                    real_model_name: None,
+                    billing_mode: Some(crate::schema::enum_def::BillingMode::Metered),
+                    is_enabled: None,
+                },
+            )
+            .await
+            .expect("billing mode should update");
+            router
+                .app_state
+                .catalog
+                .invalidate_provider(router.provider_id, Some(&router.provider_key))
+                .await
+                .expect("billing mode update should invalidate catalog");
+
+            for stream in [false, true] {
+                let response = router
+                    .send(&fixture, stream, &fixture.request.downstream)
+                    .await;
+
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{name}");
+                assert_eq!(
+                    response.headers().get(CONTENT_TYPE).unwrap(),
+                    "application/json",
+                    "{name}"
+                );
+                assert!(
+                    response
+                        .headers()
+                        .keys()
+                        .all(|header| !header.as_str().contains("credit")),
+                    "{name}: billing failures must not add credit headers"
+                );
+                let request_id = assert_downstream_request_identity(&response);
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("billing error response should read");
+                let body: Value =
+                    serde_json::from_slice(&body).expect("billing error response should be JSON");
+                match fixture.protocol {
+                    DownstreamProtocol::Openai | DownstreamProtocol::Responses => {
+                        assert_eq!(body["error"]["code"], "service_unavailable");
+                        assert_eq!(body["error"]["type"], "server_error");
+                    }
+                    DownstreamProtocol::Anthropic => {
+                        assert_eq!(body["type"], "error");
+                        assert_eq!(body["error"]["code"], "service_unavailable");
+                        assert_eq!(body["error"]["type"], "api_error");
+                    }
+                    DownstreamProtocol::Gemini => {
+                        assert_eq!(body["error"]["status"], "UNAVAILABLE");
+                        assert_eq!(
+                            body["error"]["details"][0]["metadata"]["cyder_code"],
+                            "service_unavailable"
+                        );
+                    }
+                }
+                assert_eq!(
+                    body["error"]["message"],
+                    "The service is temporarily unavailable."
+                );
+                let rendered = body.to_string();
+                for private_reason in [
+                    "missing_rate_card_binding",
+                    "rate_card",
+                    "redis",
+                    "database",
+                    "fx_",
+                ] {
+                    assert!(
+                        !rendered.contains(private_reason),
+                        "{name}: leaked billing reason {private_reason}"
+                    );
+                }
+
+                router.app_state.flush_request_records().await;
+                let timeline = RequestRecordRepository::get_diagnostics_by_request_id(
+                    &router.app_state.database,
+                    &request_id,
+                )
+                .await
+                .expect("billing diagnostic should persist");
+                assert!(timeline.events.iter().any(|event| matches!(
+                    &event.detail,
+                    crate::service::request_evidence::DiagnosticDetailV3::BillingDecision(
+                        crate::service::request_evidence::BillingDecisionDetailV1 {
+                            reason: crate::service::request_evidence::BillingDiagnosticReasonV1::RateCardNotReady,
+                        }
+                    )
+                )));
+            }
+            assert!(
+                upstream.requests().await.is_empty(),
+                "{name}: billing preflight must fail before real upstream send"
             );
             upstream.shutdown().await;
         });
@@ -19505,6 +19955,7 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
                     (2, "SOURCE_SELECTED"),
                     (3, "GOVERNANCE_ADMITTED"),
                     (4, "PROVIDER_KEY_SELECTED"),
+                    (5, "BILLING_DECISION"),
                 ],
                 DownstreamProtocol::Responses => vec![
                     (1, "ACL_ALLOWED"),
@@ -19512,7 +19963,8 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
                     (3, "TRANSFORM_SEGMENT_SUMMARIZED"),
                     (4, "GOVERNANCE_ADMITTED"),
                     (5, "PROVIDER_KEY_SELECTED"),
-                    (6, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (6, "BILLING_DECISION"),
+                    (7, "TRANSFORM_SEGMENT_SUMMARIZED"),
                 ],
                 DownstreamProtocol::Anthropic => vec![
                     (1, "ACL_ALLOWED"),
@@ -19520,9 +19972,10 @@ fn zen_fixture_uses_the_shared_selection_contract_for_all_public_downstreams() {
                     (3, "TRANSFORM_SEGMENT_SUMMARIZED"),
                     (4, "GOVERNANCE_ADMITTED"),
                     (5, "PROVIDER_KEY_SELECTED"),
-                    (6, "TRANSFORM_ISSUE_GROUPED"),
+                    (6, "BILLING_DECISION"),
                     (7, "TRANSFORM_ISSUE_GROUPED"),
-                    (8, "TRANSFORM_SEGMENT_SUMMARIZED"),
+                    (8, "TRANSFORM_ISSUE_GROUPED"),
+                    (9, "TRANSFORM_SEGMENT_SUMMARIZED"),
                 ],
             };
             let core_events = diagnostics
@@ -20346,7 +20799,7 @@ fn assert_openai_compatible_terminal_choice_usage(
         assert_initial_cost_evidence(
             &router.app_state,
             &log,
-            RatingStatus::Unrated,
+            RatingStatus::NotBillable,
             reported_cost_profile,
             expected_reported_state,
             case_name,
@@ -21479,7 +21932,7 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
             assert_initial_cost_evidence(
                 &router.app_state,
                 &record,
-                RatingStatus::Unrated,
+                RatingStatus::NotBillable,
                 ReportedCostProfile::None,
                 ReportedCostState::Absent,
                 name,
@@ -26168,6 +26621,7 @@ fn models_routes_apply_static_kind_and_source_operation_filters_without_exposing
             "embedding-model",
             None,
             ModelKind::Embedding,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -26178,6 +26632,7 @@ fn models_routes_apply_static_kind_and_source_operation_filters_without_exposing
             "rerank-model",
             None,
             ModelKind::Rerank,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await

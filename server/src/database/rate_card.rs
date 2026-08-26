@@ -1126,6 +1126,7 @@ mod tests {
             "cleanup-1a",
             None,
             ModelKind::Embedding,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -1136,6 +1137,7 @@ mod tests {
             "cleanup-1b",
             None,
             ModelKind::Embedding,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -1146,6 +1148,7 @@ mod tests {
             "cleanup-2a",
             None,
             ModelKind::Embedding,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -1156,6 +1159,7 @@ mod tests {
             "cleanup-2b",
             None,
             ModelKind::Embedding,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -1569,6 +1573,7 @@ mod tests {
             "cleanup-rollback",
             None,
             ModelKind::Embedding,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -1644,6 +1649,7 @@ mod tests {
             "pg-cleanup-rollback",
             None,
             ModelKind::Embedding,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -1787,6 +1793,7 @@ mod tests {
             "postgres-list-model",
             None,
             ModelKind::Embedding,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await

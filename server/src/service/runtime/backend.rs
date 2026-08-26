@@ -12,6 +12,7 @@ use crate::service::redis::{RedisPool, get_pool};
 use super::api_key_governance::{
     ApiKeyGovernanceService, MemoryApiKeyRuntimeStore, RedisApiKeyRuntimeStore,
 };
+use super::credit::{CreditRuntimeService, MemoryCreditRuntimeStore, RedisCreditRuntimeStore};
 use super::provider_key_selection::{
     MemoryProviderKeyCursorStore, ProviderKeyCursorStore, RedisProviderKeyCursorStore,
 };
@@ -114,6 +115,7 @@ impl RuntimeStateBackendStatus {
 
 pub struct RuntimeStateBackendBundle {
     pub api_key_governance: Arc<ApiKeyGovernanceService>,
+    pub credit_runtime: Arc<CreditRuntimeService>,
     pub provider_key_cursor_store: Arc<dyn ProviderKeyCursorStore>,
     pub health: RuntimeStateBackendHealth,
     pub status: RuntimeStateBackendStatus,
@@ -249,8 +251,12 @@ impl RuntimeStateBackendBundle {
 
         Self {
             api_key_governance: Arc::new(ApiKeyGovernanceService::new(
-                database,
+                Arc::clone(&database),
                 Arc::new(MemoryApiKeyRuntimeStore::default()),
+            )),
+            credit_runtime: Arc::new(CreditRuntimeService::new(
+                database,
+                Arc::new(MemoryCreditRuntimeStore::default()),
             )),
             provider_key_cursor_store: Arc::new(MemoryProviderKeyCursorStore::default()),
             health: RuntimeStateBackendHealth {
@@ -298,8 +304,15 @@ impl RuntimeStateBackendBundle {
 
         Ok(Self {
             api_key_governance: Arc::new(ApiKeyGovernanceService::new(
-                database,
+                Arc::clone(&database),
                 Arc::new(api_key_runtime_store),
+            )),
+            credit_runtime: Arc::new(CreditRuntimeService::new(
+                database,
+                Arc::new(RedisCreditRuntimeStore::new(
+                    pool.clone(),
+                    key_prefix.clone(),
+                )),
             )),
             provider_key_cursor_store: Arc::new(RedisProviderKeyCursorStore::new(
                 pool.clone(),

@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use chrono::Utc;
 use diesel::prelude::*;
 use serde::Serialize;
@@ -19,11 +17,11 @@ use crate::{
             COST_FACT_SCHEMA_VERSION, CostFactDraft, CostFactIssue, CostFactLine,
             CostFactValidationError, MoneyPicos, RATING_ENGINE_VERSION, RateCardBindingSnapshot,
             RateCardVersionSnapshot, RatingContextSnapshot, RatingContextState, RatingFingerprint,
-            RatingIssueCode, RatingStatus, RatingTrigger,
+            RatingIssueCode, RatingStatus,
         },
     },
     db_object_no_default,
-    schema::enum_def::ModelKind,
+    schema::enum_def::{BillingMode, CostNonBillableReason, ModelKind},
     usage::UsageEvidenceSource,
     utils::ID_GENERATOR,
 };
@@ -37,9 +35,8 @@ db_object_no_default! {
     pub struct CostFactRow {
         pub(crate) id: i64,
         pub(crate) request_record_id: i64,
-        pub(crate) revision: i64,
-        pub(crate) trigger: String,
-        pub(crate) reason: Option<String>,
+        pub(crate) billing_mode: BillingMode,
+        pub(crate) non_billable_reason: Option<CostNonBillableReason>,
         pub(crate) status: String,
         pub(crate) pricing_at: Option<i64>,
         pub(crate) schema_version: i16,
@@ -113,7 +110,6 @@ db_object_no_default! {
 pub struct PersistedCostFact {
     pub id: i64,
     pub request_record_id: i64,
-    pub revision: i64,
     pub created_at: i64,
     pub fact: CostFactDraft,
 }
@@ -130,12 +126,8 @@ pub enum CostFactRepositoryError {
     Validation(#[from] CostFactValidationError),
     #[error("RequestRecord {0} does not exist")]
     RequestRecordNotFound(i64),
-    #[error("initial CostFact already exists for RequestRecord {0}")]
-    InitialAlreadyExists(i64),
-    #[error("manual rerating requires an initial CostFact for RequestRecord {0}")]
-    InitialMissing(i64),
-    #[error("CostFact trigger does not match the append operation")]
-    TriggerMismatch,
+    #[error("a different CostFact already exists for RequestRecord {0}")]
+    ContentConflict(i64),
     #[error("persisted CostFact integrity violation: {0}")]
     Integrity(String),
     #[error("CostFact database operation {operation} failed: {source}")]
@@ -248,75 +240,28 @@ macro_rules! load_one_aggregate {
 }
 
 impl CostFactRepository {
-    pub async fn append_initial(
+    pub async fn insert_once(
         database: &DatabaseRuntime,
         request_record_id: i64,
         fact: &CostFactDraft,
     ) -> Result<AppendCostFactResult, CostFactRepositoryError> {
-        Self::append(
-            database,
-            request_record_id,
-            fact,
-            RatingTrigger::Initial,
-            None,
-        )
-        .await
-    }
-
-    pub async fn append_manual(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-        fact: &CostFactDraft,
-    ) -> Result<AppendCostFactResult, CostFactRepositoryError> {
-        Self::append(
-            database,
-            request_record_id,
-            fact,
-            RatingTrigger::ManualRerate,
-            None,
-        )
-        .await
+        Self::insert(database, request_record_id, fact, None).await
     }
 
     #[cfg(test)]
-    pub(crate) async fn append_initial_at(
+    pub(crate) async fn insert_once_at(
         database: &DatabaseRuntime,
         request_record_id: i64,
         fact: &CostFactDraft,
         created_at: i64,
     ) -> Result<AppendCostFactResult, CostFactRepositoryError> {
-        Self::append(
-            database,
-            request_record_id,
-            fact,
-            RatingTrigger::Initial,
-            Some(created_at),
-        )
-        .await
+        Self::insert(database, request_record_id, fact, Some(created_at)).await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn append_manual_at(
+    async fn insert(
         database: &DatabaseRuntime,
         request_record_id: i64,
         fact: &CostFactDraft,
-        created_at: i64,
-    ) -> Result<AppendCostFactResult, CostFactRepositoryError> {
-        Self::append(
-            database,
-            request_record_id,
-            fact,
-            RatingTrigger::ManualRerate,
-            Some(created_at),
-        )
-        .await
-    }
-
-    async fn append(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-        fact: &CostFactDraft,
-        expected_trigger: RatingTrigger,
         forced_created_at: Option<i64>,
     ) -> Result<AppendCostFactResult, CostFactRepositoryError> {
         if request_record_id <= 0 {
@@ -324,11 +269,7 @@ impl CostFactRepository {
                 request_record_id,
             ));
         }
-        if fact.trigger() != expected_trigger {
-            return Err(CostFactRepositoryError::TriggerMismatch);
-        }
         let fact = fact.clone();
-        let input_fingerprint = fact.input_fingerprint().as_hex();
         let cost_fact_id = ID_GENERATOR.generate_id();
         let backend = database.backend();
         database
@@ -342,9 +283,6 @@ impl CostFactRepository {
                             let existing = diesel_async::RunQueryDsl::first::<CostFactRowDb>(
                                 cost_fact::table
                                     .filter(cost_fact::dsl::request_record_id.eq(request_record_id))
-                                    .filter(
-                                        cost_fact::dsl::input_fingerprint.eq(&input_fingerprint),
-                                    )
                                     .select(CostFactRowDb::as_select()),
                                 &mut *conn,
                             )
@@ -354,45 +292,21 @@ impl CostFactRepository {
                             .map(|row| row.from_db());
                             if let Some(parent) = existing {
                                 let aggregate = load_one_aggregate!(conn, parent)?;
+                                if aggregate.fact != fact {
+                                    return Err(CostFactRepositoryError::ContentConflict(
+                                        request_record_id,
+                                    ));
+                                }
                                 return Ok(AppendCostFactResult {
                                     aggregate,
                                     created: false,
                                 });
-                            }
-
-                            let latest_revision = diesel_async::RunQueryDsl::first::<Option<i64>>(
-                                cost_fact::table
-                                    .filter(cost_fact::dsl::request_record_id.eq(request_record_id))
-                                    .select(diesel::dsl::max(cost_fact::dsl::revision)),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("load latest CostFact revision", source))?
-                            .unwrap_or(0);
-                            let revision = latest_revision.checked_add(1).ok_or_else(|| {
-                                integrity(format!(
-                                    "RequestRecord {request_record_id} exhausted CostFact revisions"
-                                ))
-                            })?;
-                            match expected_trigger {
-                                RatingTrigger::Initial if latest_revision != 0 => {
-                                    return Err(CostFactRepositoryError::InitialAlreadyExists(
-                                        request_record_id,
-                                    ));
-                                }
-                                RatingTrigger::ManualRerate if latest_revision == 0 => {
-                                    return Err(CostFactRepositoryError::InitialMissing(
-                                        request_record_id,
-                                    ));
-                                }
-                                RatingTrigger::Initial | RatingTrigger::ManualRerate => {}
                             }
                             let created_at = forced_created_at
                                 .unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
                             let (parent, lines, issues) = encode_aggregate(
                                 cost_fact_id,
                                 request_record_id,
-                                revision,
                                 created_at,
                                 &fact,
                             )?;
@@ -428,7 +342,6 @@ impl CostFactRepository {
                                 aggregate: PersistedCostFact {
                                     id: cost_fact_id,
                                     request_record_id,
-                                    revision,
                                     created_at,
                                     fact,
                                 },
@@ -442,7 +355,7 @@ impl CostFactRepository {
             .await
     }
 
-    pub async fn load_latest(
+    pub async fn load(
         database: &DatabaseRuntime,
         request_record_id: i64,
     ) -> Result<Option<PersistedCostFact>, CostFactRepositoryError> {
@@ -453,13 +366,12 @@ impl CostFactRepository {
                         let parent = diesel_async::RunQueryDsl::first::<CostFactRowDb>(
                             cost_fact::table
                                 .filter(cost_fact::dsl::request_record_id.eq(request_record_id))
-                                .order((cost_fact::dsl::revision.desc(), cost_fact::dsl::id.desc()))
                                 .select(CostFactRowDb::as_select()),
                             &mut **conn,
                         )
                         .await
                         .optional()
-                        .map_err(|source| db_error("load latest CostFact", source))?
+                        .map_err(|source| db_error("load CostFact", source))?
                         .map(|row| row.from_db());
                         match parent {
                             Some(parent) => load_one_aggregate!(&mut **conn, parent).map(Some),
@@ -501,73 +413,11 @@ impl CostFactRepository {
             })
             .await
     }
-
-    pub async fn load_history(
-        database: &DatabaseRuntime,
-        request_record_id: i64,
-    ) -> Result<Vec<PersistedCostFact>, CostFactRepositoryError> {
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        let parents = diesel_async::RunQueryDsl::load::<CostFactRowDb>(
-                            cost_fact::table
-                                .filter(cost_fact::dsl::request_record_id.eq(request_record_id))
-                                .order((cost_fact::dsl::revision.desc(), cost_fact::dsl::id.desc()))
-                                .select(CostFactRowDb::as_select()),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(|source| db_error("load CostFact history", source))?
-                        .into_iter()
-                        .map(|row| row.from_db())
-                        .collect::<Vec<_>>();
-                        if parents.is_empty() {
-                            return Ok(Vec::new());
-                        }
-                        let ids = parents.iter().map(|row| row.id).collect::<Vec<_>>();
-                        let lines = diesel_async::RunQueryDsl::load::<CostFactLineRowDb>(
-                            cost_fact_line::table
-                                .filter(cost_fact_line::dsl::cost_fact_id.eq_any(&ids))
-                                .order((
-                                    cost_fact_line::dsl::cost_fact_id.asc(),
-                                    cost_fact_line::dsl::ordinal.asc(),
-                                ))
-                                .select(CostFactLineRowDb::as_select()),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(|source| db_error("load CostFact history lines", source))?
-                        .into_iter()
-                        .map(|row| row.from_db())
-                        .collect::<Vec<_>>();
-                        let issues = diesel_async::RunQueryDsl::load::<CostFactIssueRowDb>(
-                            cost_fact_issue::table
-                                .filter(cost_fact_issue::dsl::cost_fact_id.eq_any(&ids))
-                                .order((
-                                    cost_fact_issue::dsl::cost_fact_id.asc(),
-                                    cost_fact_issue::dsl::ordinal.asc(),
-                                ))
-                                .select(CostFactIssueRowDb::as_select()),
-                            &mut **conn,
-                        )
-                        .await
-                        .map_err(|source| db_error("load CostFact history issues", source))?
-                        .into_iter()
-                        .map(|row| row.from_db())
-                        .collect::<Vec<_>>();
-                        decode_many(parents, lines, issues)
-                    })
-                })
-            })
-            .await
-    }
 }
 
 pub(crate) fn encode_aggregate(
     id: i64,
     request_record_id: i64,
-    revision: i64,
     created_at: i64,
     fact: &CostFactDraft,
 ) -> Result<(CostFactRow, Vec<CostFactLineRow>, Vec<CostFactIssueRow>), CostFactRepositoryError> {
@@ -578,9 +428,8 @@ pub(crate) fn encode_aggregate(
     let parent = CostFactRow {
         id,
         request_record_id,
-        revision,
-        trigger: encode_trigger(fact.trigger()).to_string(),
-        reason: fact.reason().map(str::to_string),
+        billing_mode: fact.billing_mode(),
+        non_billable_reason: fact.non_billable_reason(),
         status: encode_status(fact.status()).to_string(),
         pricing_at: context.map(RatingContextSnapshot::pricing_at),
         schema_version: i16::try_from(fact.schema_version())
@@ -669,45 +518,12 @@ pub(crate) fn encode_aggregate(
     Ok((parent, lines, issues))
 }
 
-fn decode_many(
-    parents: Vec<CostFactRow>,
-    lines: Vec<CostFactLineRow>,
-    issues: Vec<CostFactIssueRow>,
-) -> Result<Vec<PersistedCostFact>, CostFactRepositoryError> {
-    let mut lines_by_id = BTreeMap::<i64, Vec<_>>::new();
-    for line in lines {
-        lines_by_id.entry(line.cost_fact_id).or_default().push(line);
-    }
-    let mut issues_by_id = BTreeMap::<i64, Vec<_>>::new();
-    for issue in issues {
-        issues_by_id
-            .entry(issue.cost_fact_id)
-            .or_default()
-            .push(issue);
-    }
-    parents
-        .into_iter()
-        .map(|parent| {
-            let id = parent.id;
-            decode_aggregate(
-                parent,
-                lines_by_id.remove(&id).unwrap_or_default(),
-                issues_by_id.remove(&id).unwrap_or_default(),
-            )
-        })
-        .collect()
-}
-
 pub(crate) fn decode_aggregate(
     parent: CostFactRow,
     lines: Vec<CostFactLineRow>,
     issues: Vec<CostFactIssueRow>,
 ) -> Result<PersistedCostFact, CostFactRepositoryError> {
-    if parent.id <= 0
-        || parent.request_record_id <= 0
-        || parent.revision <= 0
-        || parent.created_at < 0
-    {
+    if parent.id <= 0 || parent.request_record_id <= 0 || parent.created_at < 0 {
         return Err(integrity(format!(
             "invalid CostFact {} identity metadata",
             parent.id
@@ -721,7 +537,6 @@ pub(crate) fn decode_aggregate(
             parent.id
         )));
     }
-    let trigger = decode_trigger(&parent.trigger)?;
     let status = decode_status(&parent.status)?;
     let context = decode_context(&parent)?;
     let calculated = decode_money(
@@ -744,9 +559,9 @@ pub(crate) fn decode_aggregate(
         .collect::<Result<Vec<_>, _>>()?;
     let fingerprint = RatingFingerprint::parse_hex(&parent.input_fingerprint)
         .map_err(|_| integrity(format!("CostFact {} has invalid fingerprint", parent.id)))?;
-    let fact = CostFactDraft::try_new(
-        trigger,
-        parent.reason.clone(),
+    let fact = CostFactDraft::try_new_with_billing(
+        parent.billing_mode,
+        parent.non_billable_reason,
         status,
         context,
         calculated,
@@ -764,7 +579,6 @@ pub(crate) fn decode_aggregate(
     Ok(PersistedCostFact {
         id: parent.id,
         request_record_id: parent.request_record_id,
-        revision: parent.revision,
         created_at: parent.created_at,
         fact,
     })
@@ -984,19 +798,6 @@ fn required<T: Copy>(value: Option<T>, id: i64, field: &str) -> Result<T, CostFa
     value.ok_or_else(|| integrity(format!("CostFact {id} is missing {field}")))
 }
 
-fn encode_trigger(value: RatingTrigger) -> &'static str {
-    match value {
-        RatingTrigger::Initial => "INITIAL",
-        RatingTrigger::ManualRerate => "MANUAL_RERATE",
-    }
-}
-fn decode_trigger(value: &str) -> Result<RatingTrigger, CostFactRepositoryError> {
-    match value {
-        "INITIAL" => Ok(RatingTrigger::Initial),
-        "MANUAL_RERATE" => Ok(RatingTrigger::ManualRerate),
-        _ => Err(integrity("invalid CostFact trigger")),
-    }
-}
 fn encode_status(value: RatingStatus) -> &'static str {
     match value {
         RatingStatus::Rated => "RATED",
@@ -1184,10 +985,8 @@ mod tests {
         .unwrap()
     }
 
-    fn draft(trigger: RatingTrigger, byte: u8) -> CostFactDraft {
+    fn draft(byte: u8) -> CostFactDraft {
         CostFactDraft::try_new(
-            trigger,
-            (trigger == RatingTrigger::ManualRerate).then(|| format!("rerate {byte}")),
             RatingStatus::PartiallyRated,
             Some(context()),
             None,
@@ -1208,8 +1007,6 @@ mod tests {
             .collect();
         let issues = (0_i16..7).map(issue).collect();
         CostFactDraft::try_new(
-            RatingTrigger::ManualRerate,
-            Some("maximum card trace".to_string()),
             RatingStatus::PartiallyRated,
             Some(context()),
             None,
@@ -1252,105 +1049,60 @@ mod tests {
 
     async fn exercise_repository(database: &TestDatabase) {
         database.insert_request_record_fixture(41).await;
-        let initial = draft(RatingTrigger::Initial, 1);
-        let inserted = CostFactRepository::append_initial_at(database, 41, &initial, 3_000)
+        let fact = draft(1);
+        let inserted = CostFactRepository::insert_once_at(database, 41, &fact, 3_000)
             .await
             .unwrap();
         assert!(inserted.created);
-        assert_eq!(inserted.aggregate.revision, 1);
-        assert_eq!(inserted.aggregate.fact, initial);
+        assert_eq!(inserted.aggregate.fact, fact);
 
-        let reused = CostFactRepository::append_initial_at(database, 41, &initial, 9_999)
+        let reused = CostFactRepository::insert_once_at(database, 41, &fact, 9_999)
             .await
             .unwrap();
         assert!(!reused.created);
         assert_eq!(reused.aggregate, inserted.aggregate);
         assert!(matches!(
-            CostFactRepository::append_initial_at(
-                database,
-                41,
-                &draft(RatingTrigger::Initial, 8),
-                3_000,
-            )
-            .await,
-            Err(CostFactRepositoryError::InitialAlreadyExists(41))
+            CostFactRepository::insert_once_at(database, 41, &draft(8), 3_001).await,
+            Err(CostFactRepositoryError::ContentConflict(41))
         ));
 
-        let manual = draft(RatingTrigger::ManualRerate, 2);
+        database.insert_request_record_fixture(42).await;
         let runtime_a = database.runtime();
         let runtime_b = database.runtime();
-        let manual_a = manual.clone();
-        let manual_b = manual.clone();
+        let concurrent = draft(2);
+        let concurrent_a = concurrent.clone();
+        let concurrent_b = concurrent.clone();
         let (left, right) = tokio::join!(
-            CostFactRepository::append_manual_at(&runtime_a, 41, &manual_a, 3_001),
-            CostFactRepository::append_manual_at(&runtime_b, 41, &manual_b, 3_001),
+            CostFactRepository::insert_once_at(&runtime_a, 42, &concurrent_a, 3_002),
+            CostFactRepository::insert_once_at(&runtime_b, 42, &concurrent_b, 3_002),
         );
         let left = left.unwrap();
         let right = right.unwrap();
         assert_ne!(left.created, right.created);
         assert_eq!(left.aggregate, right.aggregate);
-        assert_eq!(left.aggregate.revision, 2);
 
-        let third = draft(RatingTrigger::ManualRerate, 3);
-        let fourth = draft(RatingTrigger::ManualRerate, 4);
-        let runtime_a = database.runtime();
-        let runtime_b = database.runtime();
-        let (third, fourth) = tokio::join!(
-            CostFactRepository::append_manual_at(&runtime_a, 41, &third, 3_002),
-            CostFactRepository::append_manual_at(&runtime_b, 41, &fourth, 3_003),
-        );
-        let mut revisions = [
-            third.unwrap().aggregate.revision,
-            fourth.unwrap().aggregate.revision,
-        ];
-        revisions.sort_unstable();
-        assert_eq!(revisions, [3, 4]);
-
-        let maximum = maximum_draft();
-        let maximum = CostFactRepository::append_manual_at(database, 41, &maximum, 3_004)
-            .await
-            .unwrap();
-        assert_eq!(maximum.aggregate.revision, 5);
-        assert_eq!(maximum.aggregate.fact.lines().len(), 225);
-        assert_eq!(maximum.aggregate.fact.issues().len(), 7);
-
-        let latest = CostFactRepository::load_latest(database, 41)
+        let loaded = CostFactRepository::load(database, 41)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(latest, maximum.aggregate);
+        assert_eq!(loaded, inserted.aggregate);
         let by_fingerprint =
-            CostFactRepository::load_by_fingerprint(database, 41, initial.input_fingerprint())
+            CostFactRepository::load_by_fingerprint(database, 41, fact.input_fingerprint())
                 .await
                 .unwrap()
                 .unwrap();
         assert_eq!(by_fingerprint, inserted.aggregate);
-        let history = CostFactRepository::load_history(database, 41)
-            .await
-            .unwrap();
-        assert_eq!(
-            history.iter().map(|fact| fact.revision).collect::<Vec<_>>(),
-            vec![5, 4, 3, 2, 1]
-        );
 
+        database.insert_request_record_fixture(43).await;
         install_issue_failpoint(database).await;
-        let before = history.len();
-        let failed = draft(RatingTrigger::ManualRerate, 6);
         assert!(
-            CostFactRepository::append_manual_at(database, 41, &failed, 3_005)
+            CostFactRepository::insert_once_at(database, 43, &draft(3), 3_003)
                 .await
                 .is_err()
         );
         remove_issue_failpoint(database).await;
-        assert_eq!(
-            CostFactRepository::load_history(database, 41)
-                .await
-                .unwrap()
-                .len(),
-            before
-        );
         assert!(
-            CostFactRepository::load_by_fingerprint(database, 41, failed.input_fingerprint())
+            CostFactRepository::load(database, 43)
                 .await
                 .unwrap()
                 .is_none()
@@ -1373,14 +1125,6 @@ mod tests {
             assert!(database.execute_batch(statement).await.is_err());
         }
 
-        let invalid_null = "INSERT INTO cost_fact (
-                id, request_record_id, revision, trigger, status, schema_version,
-                engine_version, input_fingerprint, created_at
-             ) VALUES (
-                9001, 41, 99, 'INITIAL', 'RATED', 1, 1,
-                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1
-             )";
-        assert!(database.execute_batch(invalid_null).await.is_err());
         let negative_line = format!(
             "INSERT INTO cost_fact_line (
                 cost_fact_id, ordinal, meter, band_min_total_input_tokens,
@@ -1394,121 +1138,41 @@ mod tests {
             inserted.aggregate.id
         );
         assert!(database.execute_batch(negative_line).await.is_err());
-        let duplicate_ordinal = format!(
-            "INSERT INTO cost_fact_line (
-                cost_fact_id, ordinal, meter, usage_quantity, usage_source,
-                band_min_total_input_tokens, band_is_tier, quoted_amount_picos,
-                pricing_quantity, charge_trigger, trigger_matched, tou_weekday,
-                tou_start_minute, tou_end_minute, tou_multiplier_ppm,
-                promotion_multiplier_ppm, currency_code, amount_picos
-             ) VALUES (
-                {}, 0, 'request.count', 1, 'PROVIDER_REPORTED', 0, FALSE, 5,
-                1, 'UPSTREAM_DISPATCHED', TRUE, 1, 0, 60, 1000000,
-                800000, 'USD', 4
-             )",
-            inserted.aggregate.id
-        );
-        assert!(database.execute_batch(duplicate_ordinal).await.is_err());
-    }
 
-    #[tokio::test]
-    async fn sqlite_cost_fact_repository_is_atomic_idempotent_and_bounded() {
-        let database = TestDatabase::new_sqlite_default("r74-cost-fact-repository.sqlite").await;
-        exercise_repository(&database).await;
-        assert_eq!(COST_FACT_AGGREGATE_QUERY_COUNT, 3);
-        let plan = database.sqlite_query_plan(
-            "SELECT * FROM cost_fact INDEXED BY idx_cost_fact_request_latest
-             WHERE request_record_id = 41
-             ORDER BY revision DESC, id DESC LIMIT 1",
-        );
-        assert!(
-            plan.iter()
-                .any(|line| line.contains("idx_cost_fact_request_latest"))
-        );
-
-        database.insert_request_record_fixture(42).await;
-        database
-            .execute_batch(
-                "INSERT INTO cost_fact (
-                    id, request_record_id, revision, trigger, reason, status,
-                    schema_version, engine_version, input_fingerprint, created_at
-                 ) VALUES (
-                    9042, 42, 1, 'MANUAL_RERATE', char(10), 'NOT_BILLABLE',
-                    1, 1,
-                    'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 1
-                 )",
-            )
+        database.insert_request_record_fixture(44).await;
+        let maximum = maximum_draft();
+        let maximum = CostFactRepository::insert_once_at(database, 44, &maximum, 3_004)
             .await
             .unwrap();
-        assert!(matches!(
-            CostFactRepository::load_latest(&database, 42).await,
-            Err(CostFactRepositoryError::Integrity(_))
-        ));
+        assert_eq!(maximum.aggregate.fact.lines().len(), 225);
+        assert_eq!(maximum.aggregate.fact.issues().len(), 7);
 
-        database.insert_request_record_fixture(43).await;
         assert!(matches!(
-            CostFactRepository::append_manual_at(
-                &database,
-                43,
-                &draft(RatingTrigger::ManualRerate, 43),
-                1,
-            )
-            .await,
-            Err(CostFactRepositoryError::InitialMissing(43))
-        ));
-        assert!(matches!(
-            CostFactRepository::append_initial_at(
-                &database,
-                404,
-                &draft(RatingTrigger::Initial, 44),
-                1,
-            )
-            .await,
+            CostFactRepository::insert_once_at(database, 404, &draft(4), 1).await,
             Err(CostFactRepositoryError::RequestRecordNotFound(404))
         ));
     }
 
     #[tokio::test]
-    async fn hundred_revision_history_stays_newest_first_with_three_queries() {
-        let database =
-            TestDatabase::new_sqlite_default("r74-cost-fact-hundred-revisions.sqlite").await;
-        database.insert_request_record_fixture(100).await;
-        CostFactRepository::append_initial_at(&database, 100, &draft(RatingTrigger::Initial, 1), 1)
-            .await
-            .unwrap();
-        for revision in 2_u8..=100 {
-            CostFactRepository::append_manual_at(
-                &database,
-                100,
-                &draft(RatingTrigger::ManualRerate, revision),
-                i64::from(revision),
-            )
-            .await
-            .unwrap();
-        }
-
-        let history = CostFactRepository::load_history(&database, 100)
-            .await
-            .unwrap();
-        assert_eq!(history.len(), 100);
-        assert_eq!(history.first().unwrap().revision, 100);
-        assert_eq!(history.last().unwrap().revision, 1);
-        assert!(
-            history
-                .windows(2)
-                .all(|pair| pair[0].revision == pair[1].revision + 1)
-        );
-        assert!(history.iter().all(
-            |aggregate| aggregate.fact.lines().len() == 1 && aggregate.fact.issues().len() == 1
-        ));
+    async fn sqlite_cost_fact_repository_is_atomic_idempotent_single_and_bounded() {
+        let database = TestDatabase::new_sqlite_default("r76-cost-fact-repository.sqlite").await;
+        exercise_repository(&database).await;
         assert_eq!(COST_FACT_AGGREGATE_QUERY_COUNT, 3);
+        let plan = database.sqlite_query_plan(
+            "SELECT * FROM cost_fact INDEXED BY idx_cost_fact_request
+             WHERE request_record_id = 41 LIMIT 1",
+        );
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("idx_cost_fact_request"))
+        );
     }
 
     #[tokio::test]
-    #[ignore = "requires the dedicated R7.4 PostgreSQL 17 database"]
+    #[ignore = "requires the dedicated R7.6 PostgreSQL 17 database"]
     async fn postgres17_cost_fact_repository_matches_sqlite_contract() {
-        const URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
-        const DATABASE_NAME: &str = "cyder_r1_migration_smoke";
+        const URL_ENV: &str = "CYDER_R76_POSTGRES_MIGRATION_TEST_URL";
+        const DATABASE_NAME: &str = "cyder_r76_migration_test";
         let url = std::env::var(URL_ENV).expect("PostgreSQL test URL must be configured");
         TestDatabase::reset_dedicated_postgres17_schema(&url, DATABASE_NAME, "postgres");
         let database = TestDatabase::new_postgres(&url).await;

@@ -106,6 +106,7 @@ export function useModelEdit(
           model_name: detail.model.model_name,
           real_model_name: detail.model.real_model_name ?? "",
           model_kind: detail.model.model_kind,
+          billing_mode: detail.model.billing_mode,
           is_enabled: detail.model.is_enabled,
         };
       }
@@ -147,6 +148,7 @@ export function useModelEdit(
       modelDetail.value = {
         ...modelDetail.value,
         rate_card: detail.rate_card,
+        billing_readiness: detail.billing_readiness,
       };
     } catch (error: unknown) {
       if (
@@ -175,15 +177,42 @@ export function useModelEdit(
     const payload = {
       model_name: editingData.value.model_name,
       real_model_name: editingData.value.real_model_name || null,
+      billing_mode: editingData.value.billing_mode,
       is_enabled: editingData.value.is_enabled,
     };
 
     isSaving.value = true;
     try {
       await modelService.updateModel(editingData.value.id, payload);
+      let reloaded: ModelDetailResponse;
+      try {
+        reloaded = await modelService.getModelDetail(editingData.value.id);
+      } catch (error: unknown) {
+        const normalizedError = normalizeError(error, t("common.unknownError"));
+        toastController.error(
+          t("modelEditPage.alert.reloadAfterSaveFailed"),
+          normalizedError.message,
+        );
+        return false;
+      }
+      if (!editingData.value || reloaded.model.id !== editingData.value.id) {
+        return false;
+      }
+      modelDetail.value = reloaded;
+      editingData.value = {
+        ...editingData.value,
+        model_name: reloaded.model.model_name,
+        real_model_name: reloaded.model.real_model_name ?? "",
+        model_kind: reloaded.model.model_kind,
+        billing_mode: reloaded.model.billing_mode,
+        is_enabled: reloaded.model.is_enabled,
+      };
       toastController.success(t("modelEditPage.alert.updateSuccess"));
-      void providerStore.fetchProviders().catch((error) => {
-        console.error("Failed to refresh providers after saving model:", error);
+      void Promise.all([
+        providerStore.fetchProviders(),
+        modelStore.fetchModels(),
+      ]).catch((error) => {
+        console.error("Failed to refresh Model stores after saving:", error);
       });
       return true;
     } catch (error: unknown) {

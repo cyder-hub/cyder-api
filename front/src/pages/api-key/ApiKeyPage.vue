@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { onBeforeRouteLeave, useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import { KeyRound, Loader2, Plus, RefreshCcw } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
@@ -22,6 +22,7 @@ import { useAuthStore } from "@/store/authStore";
 import { buildCostContextLocation } from "@/pages/cost/composables/costContextLinks";
 
 const { t } = useI18n();
+const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 
@@ -82,6 +83,10 @@ function handleRefresh() {
   void refreshSelected(selectedKeyId.value);
 }
 
+function handleCreditChanged() {
+  void refreshSelected(selectedKeyId.value);
+}
+
 const isDetailOpen = ref(false);
 const sensitiveAction = ref<{
   action: ApiKeySensitiveAction;
@@ -107,7 +112,26 @@ function onDetailOpenChange(open: boolean) {
   isDetailOpen.value = open;
   if (!open) {
     secretState.closeDrawer();
+    if (route.query.api_key_id !== undefined) {
+      const query = { ...route.query };
+      delete query.api_key_id;
+      void router.replace({ name: "ApiKey", query });
+    }
   }
+}
+
+function linkedApiKeyId(value: unknown): number | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== "string" || !/^[1-9][0-9]*$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+async function openLinkedApiKey(value: unknown) {
+  const id = linkedApiKeyId(value);
+  if (id === null) return;
+  await refreshSelected(id);
+  if (selectedKeyId.value === id) isDetailOpen.value = true;
 }
 
 function openKeyCosts(id: number) {
@@ -143,7 +167,9 @@ async function confirmSensitiveAction() {
 }
 
 onMounted(() => {
-  void refreshSelected(selectedKeyId.value);
+  const linkedId = linkedApiKeyId(route.query.api_key_id);
+  if (linkedId === null) void refreshSelected(selectedKeyId.value);
+  else void openLinkedApiKey(route.query.api_key_id);
 });
 
 onBeforeRouteLeave(() => {
@@ -158,6 +184,13 @@ watch(
       sensitiveAction.value = null;
       secretState.logout();
     }
+  },
+);
+
+watch(
+  () => route.query.api_key_id,
+  (value, previous) => {
+    if (value !== previous) void openLinkedApiKey(value);
   },
 );
 </script>
@@ -238,6 +271,7 @@ watch(
       @copy-secret="copySecret"
       @close-secret="secretState.setRevealedSecret(null)"
       @cost="openKeyCosts"
+      @credit-changed="handleCreditChanged"
       @update:open="onDetailOpenChange"
     />
 

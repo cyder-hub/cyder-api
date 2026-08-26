@@ -673,12 +673,16 @@ pub(in crate::proxy) async fn execute_request(
         request_lease,
         materialized.response_mode,
         materialized.usage_profile,
-        crate::service::rating_context::RatingDispatchTarget {
-            provider_id: target.provider.id,
-            model_id: target.model.id,
-            model_kind: target.model.model_kind,
-            upstream_source_id: target.upstream_source.id,
-            rate_card_binding: target.model.rate_card_binding,
+        crate::service::billing_context::BillingDispatchTarget {
+            api_key_id: api_key.id,
+            billing_mode: target.model.billing_mode,
+            rating: crate::service::rating_context::RatingDispatchTarget {
+                provider_id: target.provider.id,
+                model_id: target.model.id,
+                model_kind: target.model.model_kind,
+                upstream_source_id: target.upstream_source.id,
+                rate_card_binding: target.model.rate_card_binding,
+            },
         },
         target.upstream_source.reported_cost_profile,
         materialized.input_image_count,

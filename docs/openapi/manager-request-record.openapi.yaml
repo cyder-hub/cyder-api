@@ -110,43 +110,18 @@ paths:
       - $ref: "#/components/parameters/RequestId"
     get:
       operationId: getRequestRecordCostFacts
-      description: Returns the latest immutable local CostFact, complete revision-descending history with every line, issue, and frozen pricing snapshot, the request-level reported-cost evidence, and a typed comparison. Existing R7.4 records without a CostFact return an empty history. No query parameters are accepted.
+      description: Returns the request's single immutable local CostFact with every line, issue, and frozen pricing snapshot, the request-level reported-cost evidence, and a typed comparison. Requests without a CostFact return local=null. No query parameters are accepted.
       x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515]
       responses:
         "200":
-          description: Immutable CostFact history and local-versus-reported comparison.
+          description: Immutable CostFact and local-versus-reported comparison.
           headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/CostFactHistoryEnvelope" }
+              schema: { $ref: "#/components/schemas/CostFactViewEnvelope" }
         "400": { $ref: "#/components/responses/CostFactError" }
         "401": { $ref: "#/components/responses/CostFactError" }
         "404": { $ref: "#/components/responses/CostFactError" }
-        "500": { $ref: "#/components/responses/CostFactError" }
-        "503": { $ref: "#/components/responses/CostFactError" }
-  /ai/manager/api/request-records/{request_id}/cost-facts/rerate:
-    parameters:
-      - $ref: "#/components/parameters/RequestId"
-    post:
-      operationId: rerateRequestRecordCostFacts
-      description: Synchronously rerates the immutable request Usage and Outcome at the original pricing_at using the Model's current binding and only Version/Promotion rules effective at that historical instant. The reason is audit metadata and is excluded from the input fingerprint. An identical sequential or concurrent fingerprint returns the existing revision with created=false; a changed pricing input appends one revision. NOT_BILLABLE returns the existing fact without append. No batch, job, retry, auto-rerate, or manual amount override is provided.
-      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515, 1516]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RerateCostFactRequest" }
-      responses:
-        "200":
-          description: Full refreshed history. created is true only when this call appended a distinct fingerprint.
-          headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/RerateCostFactEnvelope" }
-        "400": { $ref: "#/components/responses/CostFactError" }
-        "401": { $ref: "#/components/responses/CostFactError" }
-        "404": { $ref: "#/components/responses/CostFactError" }
-        "409": { $ref: "#/components/responses/CostFactError" }
         "500": { $ref: "#/components/responses/CostFactError" }
         "503": { $ref: "#/components/responses/CostFactError" }
   /ai/manager/api/request-records/{request_id}/diagnostics:
@@ -301,89 +276,68 @@ components:
       properties:
         code:
           type: integer
-          enum: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515, 1516]
+          enum: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1514, 1515]
         msg: { type: string }
-    RerateCostFactRequest:
-      type: object
-      additionalProperties: false
-      required: [reason]
-      properties:
-        reason:
-          type: string
-          minLength: 1
-          maxLength: 500
-          description: Required operator audit reason. Whitespace-only values and control characters are rejected. The reason is not part of the rating input fingerprint.
-    CostFactHistoryEnvelope:
+    CostFactViewEnvelope:
       type: object
       additionalProperties: false
       required: [code, data]
       properties:
         code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/CostFactHistory" }
-    RerateCostFactEnvelope:
+        data: { $ref: "#/components/schemas/CostFactView" }
+    CostFactView:
       type: object
       additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: "#/components/schemas/RerateCostFactResult" }
-    CostFactHistory:
-      type: object
-      additionalProperties: false
-      required: [request_id, latest, history, reported, comparison]
+      required: [request_id, local, reported, comparison, settlement]
       properties:
         request_id: { $ref: "#/components/schemas/RequestId" }
-        latest:
+        local:
           oneOf:
-            - { $ref: "#/components/schemas/CostFactRevision" }
+            - { $ref: "#/components/schemas/LocalCostFact" }
             - { type: "null" }
-        history:
-          type: array
-          description: Complete append-only history ordered by revision descending.
-          items: { $ref: "#/components/schemas/CostFactRevision" }
         reported:
           oneOf:
             - { $ref: "#/components/schemas/ReportedCostEvidence" }
             - { type: "null" }
         comparison: { $ref: "#/components/schemas/CostComparison" }
-    RerateCostFactResult:
+        settlement:
+          oneOf:
+            - { $ref: "#/components/schemas/CreditSettlement" }
+            - { type: "null" }
+    CreditSettlement:
       type: object
       additionalProperties: false
-      required: [created, request_id, latest, history, reported, comparison]
+      required: [id, api_key_id, credit_account_id, fx_rate_fact_id, status, source_currency, source_amount_picos, account_currency, converted_amount_picos, credit_transaction_id, unknown_exposure_delta, failure_reason, created_at]
       properties:
-        created:
-          type: boolean
-          description: True only if this call appended a new distinct input fingerprint.
-        request_id: { $ref: "#/components/schemas/RequestId" }
-        latest:
-          oneOf:
-            - { $ref: "#/components/schemas/CostFactRevision" }
-            - { type: "null" }
-        history:
-          type: array
-          items: { $ref: "#/components/schemas/CostFactRevision" }
-        reported:
-          oneOf:
-            - { $ref: "#/components/schemas/ReportedCostEvidence" }
-            - { type: "null" }
-        comparison: { $ref: "#/components/schemas/CostComparison" }
-    CostFactRevision:
+        id: { type: integer, format: int64, minimum: 1 }
+        api_key_id: { type: integer, format: int64, minimum: 1 }
+        credit_account_id: { type: integer, format: int64, minimum: 1 }
+        fx_rate_fact_id: { type: integer, format: int64, minimum: 1 }
+        status: { type: string, enum: [SETTLED, PARTIALLY_SETTLED, UNSETTLED] }
+        source_currency: { type: [string, "null"], pattern: "^[A-Z]{3}$" }
+        source_amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
+        account_currency: { type: string, enum: [CNY, USD] }
+        converted_amount_picos: { type: [integer, "null"], format: int64, minimum: 0 }
+        credit_transaction_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        unknown_exposure_delta: { type: integer, format: int64, minimum: 0 }
+        failure_reason: { type: [string, "null"], maxLength: 64 }
+        created_at: { type: integer, format: int64, minimum: 0 }
+    LocalCostFact:
       type: object
       additionalProperties: false
-      required: [revision, created_at, fact]
+      required: [created_at, fact]
       properties:
-        revision: { type: integer, format: int64, minimum: 1 }
         created_at: { type: integer, format: int64, minimum: 0 }
         fact: { $ref: "#/components/schemas/CostFact" }
     CostFact:
       type: object
       additionalProperties: false
-      required: [schema_version, engine_version, trigger, reason, status, context, calculated, known_subtotal, lines, issues, input_fingerprint]
+      required: [schema_version, engine_version, billing_mode, non_billable_reason, status, context, calculated, known_subtotal, lines, issues, input_fingerprint]
       properties:
-        schema_version: { type: integer, const: 1 }
+        schema_version: { type: integer, const: 2 }
         engine_version: { type: integer, const: 1 }
-        trigger: { type: string, enum: [INITIAL, MANUAL_RERATE] }
-        reason: { type: [string, "null"], minLength: 1, maxLength: 500 }
+        billing_mode: { type: string, enum: [FREE, METERED] }
+        non_billable_reason: { type: [string, "null"], enum: [MODEL_FREE, COUNT_TOKENS, null] }
         status: { type: string, enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE] }
         context:
           oneOf:
@@ -644,7 +598,7 @@ components:
       additionalProperties: false
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
       properties:
-        evidence_schema_version: { type: integer, const: 10 }
+        evidence_schema_version: { type: integer, const: 11 }
         lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
         accepting: { type: boolean }
         degraded: { type: boolean }
@@ -1106,10 +1060,10 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/RequestRecordDetail" }
-    DiagnosticScope: { type: string, enum: [SOURCE, API_KEY_ACL, API_KEY_GOVERNANCE, PROVIDER_KEY, REQUEST_PATCH, TRANSFORM, EVIDENCE, USAGE] }
+    DiagnosticScope: { type: string, enum: [SOURCE, API_KEY_ACL, API_KEY_GOVERNANCE, PROVIDER_KEY, REQUEST_PATCH, TRANSFORM, EVIDENCE, USAGE, BILLING] }
     DiagnosticEventKind:
       type: string
-      enum: [SOURCE_SELECTED, SOURCE_SELECTION_FAILED, ACL_ALLOWED, ACL_DENIED, GOVERNANCE_ADMITTED, GOVERNANCE_REJECTED, GOVERNANCE_FAILED, PROVIDER_KEY_SELECTED, PROVIDER_KEY_SELECTION_FAILED, PATCH_EVALUATED, PATCH_LAYER, PATCH_RULE_APPLIED, PATCH_RULE_OVERRIDDEN, PATCH_CONFLICT, TRANSFORM_SEGMENT_SUMMARIZED, TRANSFORM_ISSUE_GROUPED, USAGE_OBSERVATION_DEGRADED, COLLECTION_TRUNCATED]
+      enum: [SOURCE_SELECTED, SOURCE_SELECTION_FAILED, ACL_ALLOWED, ACL_DENIED, GOVERNANCE_ADMITTED, GOVERNANCE_REJECTED, GOVERNANCE_FAILED, PROVIDER_KEY_SELECTED, PROVIDER_KEY_SELECTION_FAILED, PATCH_EVALUATED, PATCH_LAYER, PATCH_RULE_APPLIED, PATCH_RULE_OVERRIDDEN, PATCH_CONFLICT, TRANSFORM_SEGMENT_SUMMARIZED, TRANSFORM_ISSUE_GROUPED, USAGE_OBSERVATION_DEGRADED, BILLING_DECISION, COLLECTION_TRUNCATED]
     DiagnosticEventCommon:
       type: object
       required: [sequence, scope, stage, event_schema_version, occurred_after_ms, summary, summary_truncated, summary_original_bytes]
@@ -1141,6 +1095,7 @@ components:
         - { $ref: "#/components/schemas/TransformSegmentSummarizedEvent" }
         - { $ref: "#/components/schemas/TransformIssueGroupedEvent" }
         - { $ref: "#/components/schemas/UsageObservationDegradedEvent" }
+        - { $ref: "#/components/schemas/BillingDecisionEvent" }
         - { $ref: "#/components/schemas/CollectionTruncatedEvent" }
       discriminator:
         propertyName: kind
@@ -1162,6 +1117,7 @@ components:
           TRANSFORM_SEGMENT_SUMMARIZED: "#/components/schemas/TransformSegmentSummarizedEvent"
           TRANSFORM_ISSUE_GROUPED: "#/components/schemas/TransformIssueGroupedEvent"
           USAGE_OBSERVATION_DEGRADED: "#/components/schemas/UsageObservationDegradedEvent"
+          BILLING_DECISION: "#/components/schemas/BillingDecisionEvent"
           COLLECTION_TRUNCATED: "#/components/schemas/CollectionTruncatedEvent"
     SourceSelectionMode: { type: string, enum: [INHERIT_ALL, EXPLICIT] }
     SourceSelectionReason: { type: string, enum: [PROTOCOL_MATCH, PROVIDER_DEFAULT_TRANSFORM, MODEL_DEFAULT_TRANSFORM] }
@@ -1410,6 +1366,15 @@ components:
           maxItems: 10
           uniqueItems: true
           items: { $ref: "#/components/schemas/UsageField" }
+    BillingDiagnosticReason:
+      type: string
+      enum: [MODEL_FREE, RATE_CARD_NOT_READY, FX_RATE_MISSING, FX_PAIR_MISSING, CREDIT_BALANCE_EXHAUSTED, CREDIT_STATE_UNAVAILABLE, SETTLEMENT_UNKNOWN]
+    BillingDecisionDetail:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: { $ref: "#/components/schemas/BillingDiagnosticReason" }
     CollectionTruncatedDetail:
       type: object
       additionalProperties: false
@@ -1440,6 +1405,7 @@ components:
     TransformSegmentSummarizedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/TransformSegmentSummarizedVariant" }] }
     TransformIssueGroupedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/TransformIssueGroupedVariant" }] }
     UsageObservationDegradedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/UsageObservationDegradedVariant" }] }
+    BillingDecisionEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/BillingDecisionVariant" }] }
     CollectionTruncatedEvent: { unevaluatedProperties: false, allOf: [{ $ref: "#/components/schemas/DiagnosticEventCommon" }, { $ref: "#/components/schemas/CollectionTruncatedVariant" }] }
     SourceSelectedVariant: { type: object, required: [kind, detail], properties: { kind: { const: SOURCE_SELECTED }, detail: { $ref: "#/components/schemas/SourceSelectedDetail" } } }
     SourceSelectionFailedVariant: { type: object, required: [kind, detail], properties: { kind: { const: SOURCE_SELECTION_FAILED }, detail: { $ref: "#/components/schemas/SourceSelectionFailedDetail" } } }
@@ -1458,6 +1424,7 @@ components:
     TransformSegmentSummarizedVariant: { type: object, required: [kind, detail], properties: { kind: { const: TRANSFORM_SEGMENT_SUMMARIZED }, detail: { $ref: "#/components/schemas/TransformSegmentSummaryDetail" } } }
     TransformIssueGroupedVariant: { type: object, required: [kind, detail], properties: { kind: { const: TRANSFORM_ISSUE_GROUPED }, detail: { $ref: "#/components/schemas/TransformIssueDetail" } } }
     UsageObservationDegradedVariant: { type: object, required: [kind, detail], properties: { kind: { const: USAGE_OBSERVATION_DEGRADED }, detail: { $ref: "#/components/schemas/UsageObservationDegradedDetail" } } }
+    BillingDecisionVariant: { type: object, required: [kind, detail], properties: { kind: { const: BILLING_DECISION }, detail: { $ref: "#/components/schemas/BillingDecisionDetail" } } }
     CollectionTruncatedVariant: { type: object, required: [kind, detail], properties: { kind: { const: COLLECTION_TRUNCATED }, detail: { $ref: "#/components/schemas/CollectionTruncatedDetail" } } }
     RequestDiagnosticTimeline:
       type: object

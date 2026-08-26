@@ -1,0 +1,339 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager Credit Account Living Contract
+  version: 1.0.0-pre.1
+  description: One administrator manages the one-to-one credit account owned by each downstream API key.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-default-cache-control: no-store
+x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
+x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
+paths:
+  /ai/manager/api/credit-accounts/{id}:
+    parameters:
+      - $ref: "#/components/parameters/CreditAccountId"
+    get:
+      operationId: getCreditAccount
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1530]
+      responses:
+        "200": { $ref: "#/components/responses/CreditAccountSuccess" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/credit-accounts/{id}/transactions:
+    parameters:
+      - $ref: "#/components/parameters/CreditAccountId"
+    get:
+      operationId: listCreditTransactions
+      description: Strict descending keyset pagination by (created_at, id). Default limit 50; maximum 200.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1527, 1528, 1530]
+      parameters:
+        - { $ref: "#/components/parameters/CursorCreatedAt" }
+        - { $ref: "#/components/parameters/CursorId" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200": { $ref: "#/components/responses/CreditTransactionPageSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/credit-accounts/{id}/adjustments:
+    parameters:
+      - $ref: "#/components/parameters/CreditAccountId"
+    post:
+      operationId: adjustCreditAccount
+      description: Globally idempotent manager adjustment. ADD and DEDUCT require positive amount; SET_TO accepts zero as its non-negative target.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1527, 1529, 1530, 1531]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreditAdjustmentRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/CreditAdjustmentSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/credit-accounts/{id}/currency:
+    parameters:
+      - $ref: "#/components/parameters/CreditAccountId"
+    put:
+      operationId: changeCreditAccountCurrency
+      description: Permitted only for an open zero-fact account with no transaction, settlement, cycle, in-flight reservation, or active replenishment plan.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1527, 1529, 1530, 1531]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreditCurrencyRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/CreditAccountSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/credit-accounts/{id}/replenishment-plan:
+    parameters:
+      - $ref: "#/components/parameters/CreditAccountId"
+    put:
+      operationId: replaceCreditReplenishmentPlan
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1527, 1529, 1530, 1531]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreditReplenishmentPlanRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/CreditAccountSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+    delete:
+      operationId: disableCreditReplenishmentPlan
+      description: Disables the current header and preserves every immutable plan version and cycle. Body is exactly expected_revision.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1527, 1529, 1530, 1531]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExpectedRevisionRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/CreditAccountSuccess" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ManagerError" }
+components:
+  securitySchemes:
+    managerAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT access token with required session_version
+  parameters:
+    CreditAccountId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, format: int64, minimum: 1 }
+    CursorCreatedAt:
+      name: cursor_created_at
+      in: query
+      required: false
+      schema: { type: integer, format: int64, minimum: 0 }
+    CursorId:
+      name: cursor_id
+      in: query
+      required: false
+      schema: { type: integer, format: int64, minimum: 1 }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+  headers:
+    NoStore:
+      required: true
+      schema: { type: string, const: no-store }
+  schemas:
+    AccountCurrency: { type: string, enum: [CNY, USD] }
+    CreditAccountStatus: { type: string, enum: [OPEN, CLOSED] }
+    CreditAdjustmentOperation: { type: string, enum: [ADD, DEDUCT, SET_TO] }
+    CreditTransactionKind:
+      type: string
+      enum: [OPENING_GRANT, PERIODIC_GRANT, MANUAL_ADD, MANUAL_DEDUCT, MANUAL_SET, COST_DEBIT]
+    CreditReplenishmentMode: { type: string, enum: [FIXED_GRANT, TOP_UP_TO] }
+    CreditReplenishmentInterval: { type: string, enum: [DAILY, WEEKLY, MONTHLY] }
+    CreditAccountFields:
+      type: object
+      required: [id, currency_code, status, revision, available_amount_micros, available_sub_micro_nonzero, consumed_amount_micros, consumed_sub_micro_nonzero, is_negative, unknown_exposure_count, in_flight_count, replenishment_plan_revision, next_replenishment_at]
+      properties:
+        id: { type: integer, format: int64 }
+        currency_code: { $ref: "#/components/schemas/AccountCurrency" }
+        status: { $ref: "#/components/schemas/CreditAccountStatus" }
+        revision: { type: integer, format: int64, minimum: 0 }
+        available_amount_micros: { type: integer, format: int64 }
+        available_sub_micro_nonzero: { type: boolean }
+        consumed_amount_micros: { type: integer, format: int64, minimum: 0 }
+        consumed_sub_micro_nonzero: { type: boolean }
+        is_negative: { type: boolean }
+        unknown_exposure_count: { type: integer, format: int64, minimum: 0 }
+        in_flight_count: { type: integer, format: int64, minimum: 0 }
+        replenishment_plan_revision: { type: [integer, "null"], format: int64, minimum: 1 }
+        next_replenishment_at: { type: [integer, "null"], format: int64 }
+    CreditAccountSummary:
+      allOf:
+        - $ref: "#/components/schemas/CreditAccountFields"
+      unevaluatedProperties: false
+    CreditAccountDetail:
+      allOf:
+        - $ref: "#/components/schemas/CreditAccountFields"
+        - type: object
+          required: [api_key_id, replenishment_timezone, replenishment_plan, created_at, updated_at, closed_at]
+          properties:
+            api_key_id: { type: integer, format: int64 }
+            replenishment_timezone: { type: string }
+            replenishment_plan:
+              oneOf:
+                - $ref: "#/components/schemas/CreditReplenishmentPlan"
+                - type: "null"
+            created_at: { type: integer, format: int64 }
+            updated_at: { type: integer, format: int64 }
+            closed_at: { type: [integer, "null"], format: int64 }
+      unevaluatedProperties: false
+    CreditReplenishmentPlan:
+      type: object
+      additionalProperties: false
+      required: [id, revision, enabled, mode, interval, timezone, grant_amount_micros, cap_amount_micros, target_amount_micros, amount_sub_micro_nonzero, cap_sub_micro_nonzero, effective_from, next_scheduled_at, created_at, updated_at]
+      properties:
+        id: { type: integer, format: int64 }
+        revision: { type: integer, format: int64, minimum: 1 }
+        enabled: { type: boolean }
+        mode: { $ref: "#/components/schemas/CreditReplenishmentMode" }
+        interval: { $ref: "#/components/schemas/CreditReplenishmentInterval" }
+        timezone: { type: string }
+        grant_amount_micros: { type: [integer, "null"], format: int64, minimum: 0, maximum: 9223372036854 }
+        cap_amount_micros: { type: [integer, "null"], format: int64, minimum: 0, maximum: 9223372036854 }
+        target_amount_micros: { type: [integer, "null"], format: int64, minimum: 0, maximum: 9223372036854 }
+        amount_sub_micro_nonzero: { type: boolean }
+        cap_sub_micro_nonzero: { type: boolean }
+        effective_from: { type: integer, format: int64 }
+        next_scheduled_at: { type: [integer, "null"], format: int64 }
+        created_at: { type: integer, format: int64 }
+        updated_at: { type: integer, format: int64 }
+    CreditTransaction:
+      type: object
+      additionalProperties: false
+      required: [id, kind, amount_micros, amount_sub_micro_nonzero, operation_id, reason, request_record_id, request_id, replenishment_cycle_id, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        kind: { $ref: "#/components/schemas/CreditTransactionKind" }
+        amount_micros: { type: integer, format: int64 }
+        amount_sub_micro_nonzero: { type: boolean }
+        operation_id: { type: [string, "null"], format: uuid }
+        reason: { type: [string, "null"], maxLength: 500 }
+        request_record_id: { type: [integer, "null"], format: int64 }
+        request_id: { type: [string, "null"], format: uuid }
+        replenishment_cycle_id: { type: [integer, "null"], format: int64 }
+        created_at: { type: integer, format: int64 }
+    CreditTransactionPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor_created_at, next_cursor_id]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items: { $ref: "#/components/schemas/CreditTransaction" }
+        next_cursor_created_at: { type: [integer, "null"], format: int64 }
+        next_cursor_id: { type: [integer, "null"], format: int64 }
+    CreditAdjustmentRequest:
+      type: object
+      additionalProperties: false
+      required: [operation_id, operation, amount_micros, reason]
+      properties:
+        operation_id: { type: string, format: uuid }
+        operation: { $ref: "#/components/schemas/CreditAdjustmentOperation" }
+        amount_micros: { type: integer, format: int64, minimum: 0, maximum: 9223372036854 }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    CreditAdjustmentResult:
+      type: object
+      additionalProperties: false
+      required: [created, operation_id, transaction, account]
+      properties:
+        created: { type: boolean }
+        operation_id: { type: string, format: uuid }
+        transaction:
+          oneOf:
+            - $ref: "#/components/schemas/CreditTransaction"
+            - type: "null"
+        account: { $ref: "#/components/schemas/CreditAccountSummary" }
+    CreditCurrencyRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, currency_code]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        currency_code: { $ref: "#/components/schemas/AccountCurrency" }
+    CreditReplenishmentPlanRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, mode, interval]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        mode: { $ref: "#/components/schemas/CreditReplenishmentMode" }
+        interval: { $ref: "#/components/schemas/CreditReplenishmentInterval" }
+        grant_amount_micros: { type: [integer, "null"], format: int64, minimum: 0, maximum: 9223372036854 }
+        cap_amount_micros: { type: [integer, "null"], format: int64, minimum: 0, maximum: 9223372036854 }
+        target_amount_micros: { type: [integer, "null"], format: int64, minimum: 0, maximum: 9223372036854 }
+      description: The server applies its startup IANA timezone. FIXED_GRANT accepts only positive grant_amount_micros and cap_amount_micros where cap is at least grant. TOP_UP_TO accepts only positive target_amount_micros.
+    ExpectedRevisionRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: { type: integer, format: int64, minimum: 1 }
+    SuccessEnvelope:
+      type: object
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: {}
+    ManagerError:
+      type: object
+      required: [code, msg]
+      properties:
+        code: { type: integer, enum: [1100, 1431, 1432, 1433, 1434, 1435, 1436, 1527, 1528, 1529, 1530, 1531] }
+        msg: { type: string }
+  responses:
+    CreditAccountSuccess:
+      description: Current credit account aggregate.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - properties:
+                  data: { $ref: "#/components/schemas/CreditAccountDetail" }
+    CreditTransactionPageSuccess:
+      description: Stable bounded transaction page.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - properties:
+                  data: { $ref: "#/components/schemas/CreditTransactionPage" }
+    CreditAdjustmentSuccess:
+      description: Idempotent adjustment receipt projection.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/SuccessEnvelope"
+              - properties:
+                  data: { $ref: "#/components/schemas/CreditAdjustmentResult" }
+    ManagerError:
+      description: Stable safe Manager error.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ManagerError" }

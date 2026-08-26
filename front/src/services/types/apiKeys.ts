@@ -1,3 +1,9 @@
+import type {
+  AccountCurrency,
+  CreditAccountSummary,
+  CreditReplenishmentPlanCreatePayload,
+} from "./creditAccounts";
+
 // ========== API Key Types ==========
 export type ApiKeyAction = "ALLOW" | "DENY";
 export type ApiKeyAclRuleScope = "PROVIDER" | "MODEL";
@@ -28,6 +34,7 @@ export interface ApiKeyItem {
   quota_daily_requests: number | null;
   quota_daily_tokens: number | null;
   quota_monthly_tokens: number | null;
+  credit_account: CreditAccountSummary;
   created_at: number;
   updated_at: number;
   created_at_formatted?: string;
@@ -90,6 +97,11 @@ export interface ApiKeyCreatePayload {
   quota_daily_tokens?: number | null;
   quota_monthly_tokens?: number | null;
   acl_rules?: ApiKeyAclRulePayload[];
+  credit_account: {
+    currency_code: AccountCurrency;
+    opening_balance_micros: number;
+    replenishment_plan: CreditReplenishmentPlanCreatePayload | null;
+  };
 }
 
 export interface ApiKeyUpdatePayload {

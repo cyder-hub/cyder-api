@@ -75,7 +75,12 @@ const props = defineProps<{
 
 const { t } = useI18n();
 const fields = computed(() => diagnosticFields(props.event));
-const problem = computed(() => diagnosticKindIsProblem(props.event.kind));
+const problem = computed(() =>
+  diagnosticKindIsProblem(
+    props.event.kind,
+    props.event.kind === "BILLING_DECISION" ? props.event.detail.reason : null,
+  ),
+);
 
 const fieldValue = (detailField: DiagnosticFieldPresentation) => {
   if (detailField.value == null || detailField.value === "") {

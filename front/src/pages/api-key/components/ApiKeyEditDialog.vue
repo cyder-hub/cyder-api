@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type {
+  AccountCurrency,
   ApiKeyAction,
   ApiKeyDetail,
   ModelSummaryItem,
@@ -30,6 +31,8 @@ import type {
 } from "@/services/types";
 import { useApiKeyEditDialog } from "../composables/useApiKeyGovernance";
 import type { ApiKeyEditSuccessPayload } from "../types";
+import CreditMoneyInput from "./CreditMoneyInput.vue";
+import CreditPlanFields from "./CreditPlanFields.vue";
 
 interface ApiKeyEditDialogProps {
   isOpen: boolean;
@@ -161,6 +164,69 @@ const {
               </Label>
               <Checkbox v-model="editingData.is_enabled" />
             </div>
+          </section>
+
+          <section
+            v-if="!editingData.id"
+            class="space-y-4 border-t border-gray-100 pt-6"
+          >
+            <SectionHeader
+              :title="t('creditAccount.create.title')"
+              :help="t('creditAccount.create.description')"
+              :help-label="t('creditAccount.create.title')"
+            />
+
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div class="space-y-1.5">
+                <Label class="text-gray-700">
+                  {{ t("creditAccount.currency") }}
+                  <span class="ml-0.5 text-red-500">*</span>
+                </Label>
+                <Select
+                  :model-value="editingData.credit_currency"
+                  @update:model-value="editingData.credit_currency = $event as AccountCurrency"
+                >
+                  <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent :body-lock="false">
+                    <SelectItem value="CNY">CNY</SelectItem>
+                    <SelectItem value="USD">USD</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <CreditMoneyInput
+                id="api-key-opening-balance"
+                v-model="editingData.opening_balance"
+                :label="t('creditAccount.openingBalance')"
+                :currency="editingData.credit_currency"
+                required
+              />
+            </div>
+
+            <p
+              v-if="editingData.opening_balance.trim() === '0'"
+              class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800"
+            >
+              {{ t("creditAccount.zeroBalanceWarning") }}
+            </p>
+
+            <div class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
+              <div class="pr-4">
+                <Label class="cursor-pointer text-sm font-medium leading-none">
+                  {{ t("creditAccount.plan.configureOnCreate") }}
+                </Label>
+                <p class="mt-1.5 text-xs leading-5 text-gray-500">
+                  {{ t("creditAccount.plan.serverTimezoneHint") }}
+                </p>
+              </div>
+              <Checkbox v-model="editingData.has_replenishment_plan" />
+            </div>
+
+            <CreditPlanFields
+              v-if="editingData.has_replenishment_plan"
+              v-model="editingData.credit_plan"
+              id-prefix="create-credit-plan"
+              :currency="editingData.credit_currency"
+            />
           </section>
 
           <section class="space-y-4 border-t border-gray-100 pt-6">

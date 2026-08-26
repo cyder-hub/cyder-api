@@ -65,20 +65,14 @@
         </TabsContent>
         <TabsContent value="cost" class="overflow-y-auto" tabindex="0">
           <RecordCostPanel
-            :history-loading="costHistoryLoading"
-            :history-error="costHistoryError"
-            :history="costHistory"
+            :loading="costLoading"
+            :error="costError"
+            :view="costView"
             :runtime-loading="costRuntimeLoading"
             :runtime-error="costRuntimeError"
             :runtime="costRuntime"
-            :rerate-loading="costRerateLoading"
-            :rerate-error="costRerateError"
-            :rerate-unavailable="costRerateUnavailable"
-            :rerate-outcome="costRerateOutcome"
             @retry="$emit('retry-cost')"
             @retry-runtime="$emit('retry-cost-runtime')"
-            @rerate="$emit('rerate-cost', $event)"
-            @clear-rerate="$emit('clear-cost-rerate')"
           />
         </TabsContent>
         <TabsContent value="timeline" class="overflow-y-auto" tabindex="0">
@@ -171,7 +165,7 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import type {
-  CostFactHistory,
+  CostFactView,
   RequestEvidenceRuntime,
   RequestArtifactList,
   RequestDiagnosticTimeline,
@@ -208,16 +202,12 @@ const props = defineProps<{
   detailLoading: boolean;
   detailError: string | null;
   record: RequestRecordDetail | null;
-  costHistoryLoading: boolean;
-  costHistoryError: string | null;
-  costHistory: CostFactHistory | null;
+  costLoading: boolean;
+  costError: string | null;
+  costView: CostFactView | null;
   costRuntimeLoading: boolean;
   costRuntimeError: string | null;
   costRuntime: RequestEvidenceRuntime | null;
-  costRerateLoading: boolean;
-  costRerateError: string | null;
-  costRerateUnavailable: boolean;
-  costRerateOutcome: "CREATED" | "REUSED" | null;
   diagnosticsLoading: boolean;
   diagnosticsError: string | null;
   diagnostics: RequestDiagnosticTimeline | null;
@@ -247,8 +237,6 @@ const emit = defineEmits<{
   "retry-detail": [];
   "retry-cost": [];
   "retry-cost-runtime": [];
-  "rerate-cost": [reason: string];
-  "clear-cost-rerate": [];
   "retry-diagnostics": [];
   "retry-payload-metadata": [];
   "update-payload-stage": [stage: PayloadRouteStage];

@@ -16,7 +16,7 @@ use crate::database::upstream_source::{
     NewUpstreamSource, UpdateUpstreamSourceData, UpstreamSource,
 };
 use crate::schema::enum_def::{
-    ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
+    BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
 };
 use crate::service::admin::model::load_cache_model_snapshots;
 use crate::service::cache::types::{CacheModel, CacheProvider};
@@ -152,6 +152,7 @@ pub struct BootstrapProviderCommand {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
+    pub billing_mode: BillingMode,
 }
 
 #[derive(Debug, Clone)]
@@ -985,6 +986,7 @@ impl ProviderAdminService {
                 model_name: input.model_name,
                 real_model_name: input.real_model_name,
                 model_kind: input.model_kind,
+                billing_mode: input.billing_mode,
             },
         )
         .await?;
@@ -1245,6 +1247,7 @@ mod tests {
                 &format!("{provider_key}-{suffix}"),
                 None,
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -1703,6 +1706,7 @@ mod tests {
                 model_name: "model".to_string(),
                 real_model_name: None,
                 model_kind: crate::schema::enum_def::ModelKind::Chat,
+                billing_mode: crate::schema::enum_def::BillingMode::Metered,
                 source_selection_mode: "EXPLICIT".to_string(),
                 source_bindings: vec![
                     crate::service::source_selector::source_binding(10, true),

@@ -8,6 +8,8 @@ use api_key::create_api_key_management_router;
 use auth::create_auth_router;
 use axum::{http, middleware, response::IntoResponse};
 use cost_analysis::create_cost_analysis_router;
+use credit_account::create_credit_account_router;
+use fx_rate::create_fx_rate_router;
 use metrics::create_metrics_router;
 use model::create_model_controller_router;
 use promotion::create_promotion_router;
@@ -29,6 +31,8 @@ mod metrics;
 
 mod api_key;
 mod cost_analysis;
+mod credit_account;
+mod fx_rate;
 mod model;
 mod promotion;
 mod provider;
@@ -69,6 +73,8 @@ fn create_manager_router_with_public_dir(
         create_state_router()
             .merge(create_request_record_router())
             .merge(create_cost_analysis_router())
+            .merge(create_credit_account_router())
+            .merge(create_fx_rate_router())
             .merge(create_provider_router())
             .merge(create_provider_runtime_router())
             .merge(create_promotion_router())
@@ -457,33 +463,6 @@ mod tests {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_no_store(&response);
 
-            let rerate_uri = "/manager/api/request-records/00000000-0000-0000-0000-000000000099/cost-facts/rerate";
-            let response = send(
-                &app_state,
-                request(
-                    Method::POST,
-                    rerate_uri,
-                    Some(&tokens.access_token),
-                    Body::from(r#"{"reason":"review","manual_amount_override":1}"#),
-                ),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            assert_no_store(&response);
-
-            let response = send(
-                &app_state,
-                request(
-                    Method::POST,
-                    rerate_uri,
-                    None,
-                    Body::from(r#"{"reason":"review"}"#),
-                ),
-            )
-            .await;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-            assert_no_store(&response);
-
             let response = send(
                 &app_state,
                 request(
@@ -559,8 +538,38 @@ mod tests {
                     Some(&tokens.access_token),
                     Body::from(
                         serde_json::to_vec(&json!({
+                            "name": "missing-required-credit-account"
+                        }))
+                        .expect("invalid create payload should serialize"),
+                    ),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_no_store(&response);
+            assert_manager_security(&response);
+            let invalid_body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("invalid API key response should read");
+            let invalid_body: serde_json::Value = serde_json::from_slice(&invalid_body)
+                .expect("invalid API key response should be JSON");
+            assert_eq!(invalid_body["code"], 1001);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::POST,
+                    "/manager/api/api_key",
+                    Some(&tokens.access_token),
+                    Body::from(
+                        serde_json::to_vec(&json!({
                             "name": "manager-no-store-secret",
-                            "default_action": "ALLOW"
+                            "default_action": "ALLOW",
+                            "credit_account": {
+                                "currency_code": "CNY",
+                                "opening_balance_micros": 0,
+                                "replenishment_plan": null
+                            }
                         }))
                         .expect("create payload should serialize"),
                     ),
@@ -569,6 +578,43 @@ mod tests {
             .await;
             assert_eq!(response.status(), StatusCode::OK);
             assert_no_store(&response);
+            assert_manager_security(&response);
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("created API key response should read");
+            let body: serde_json::Value = serde_json::from_slice(&body)
+                .expect("created API key response should be JSON");
+            let account_id = body["data"]["detail"]["credit_account"]["id"]
+                .as_i64()
+                .expect("created API key should embed its credit account");
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    &format!("/manager/api/credit-accounts/{account_id}"),
+                    Some(&tokens.access_token),
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_no_store(&response);
+            assert_manager_security(&response);
+
+            let response = send(
+                &app_state,
+                request(
+                    Method::GET,
+                    &format!("/manager/api/credit-accounts/{account_id}"),
+                    None,
+                    Body::empty(),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_no_store(&response);
+            assert_manager_security(&response);
 
             let response = send(
                 &app_state,

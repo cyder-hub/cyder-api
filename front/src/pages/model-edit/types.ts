@@ -1,4 +1,10 @@
-import type { ModelKind, ModelSourceConfigSummary } from "@/services/types";
+import type {
+  BillingMode,
+  ModelBillingReadiness,
+  ModelKind,
+  ModelRateCardSummary,
+  ModelSourceConfigSummary,
+} from "@/services/types";
 
 export interface EditingModelData {
   id: number;
@@ -6,6 +12,9 @@ export interface EditingModelData {
   model_name: string;
   real_model_name: string;
   model_kind: ModelKind;
+  billing_mode: BillingMode;
+  billing_readiness?: ModelBillingReadiness;
+  rate_card?: ModelRateCardSummary | null;
   is_enabled: boolean;
   source_config?: ModelSourceConfigSummary;
 }

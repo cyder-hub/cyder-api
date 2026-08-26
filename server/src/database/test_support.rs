@@ -14,6 +14,17 @@ use super::{
     startup::{StartupDatabaseBackend, StartupDatabaseConnection},
 };
 
+pub(crate) fn process_peak_resident_kib() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 struct TestDatabaseInner {
     _temp_dir: Option<TempDir>,
     db_url: String,

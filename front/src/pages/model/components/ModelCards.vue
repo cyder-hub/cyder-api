@@ -22,6 +22,14 @@
             {{ model.provider_name }} / {{ model.provider_key }}
           </span>
         </div>
+        <div class="rounded-lg border border-gray-100 px-3 py-2.5">
+          <span>{{ t("modelPage.table.billing") }}</span>
+          <ModelBillingStatus
+            class="mt-2"
+            :billing-mode="model.billing_mode"
+            :readiness="model.billing_readiness"
+          />
+        </div>
         <div class="flex items-center justify-between rounded-lg border border-gray-100 px-3 py-2.5">
           <span>{{ t("modelPage.table.realModel") }}</span>
           <span class="max-w-[12rem] truncate font-mono text-gray-700">
@@ -74,6 +82,7 @@ import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ModelSummaryItem } from "@/services/types";
+import ModelBillingStatus from "./ModelBillingStatus.vue";
 import ModelRateCardStatus from "./ModelRateCardStatus.vue";
 
 defineProps<{

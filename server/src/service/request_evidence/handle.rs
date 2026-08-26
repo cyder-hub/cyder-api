@@ -15,6 +15,8 @@ use crate::schema::enum_def::{
     ResponseVisibility, UpstreamOutcome,
 };
 use crate::service::artifact::{ArtifactCaptureHandle, ArtifactKindV4};
+use crate::service::billing_context::BillingContextSnapshot;
+use crate::service::runtime::credit::CreditRuntimeLease;
 use crate::service::transform::{TransformFailure, TransformOutcomeSummary};
 use crate::usage::{
     UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField, UsageFinality,
@@ -22,14 +24,16 @@ use crate::usage::{
 };
 
 use super::{
-    ApiKeySnapshot, DiagnosticCollectorV3, DiagnosticDetailV3, DiagnosticValidationError,
-    ErrorFacts, EvidenceEnvelopeV10, EvidenceEnvelopeValidationError, EvidenceErrorCategory,
-    EvidenceFinalizer, EvidenceGapReason, EvidenceWriter, FrozenRequestEvidence, ModelSnapshot,
-    PatchConflictDetailV1, PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
+    ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV3,
+    DiagnosticDetailV3, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV11,
+    EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason,
+    EvidenceWriter, FrozenRequestEvidence, ModelSnapshot, PatchConflictDetailV1,
+    PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
     PatchRuleOverriddenDetailV1, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
     RequestRecordId, RequestRecordInput, RequestRecordValidationError, RequestTiming,
     RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
-    UpstreamSnapshot, UrlSnapshot, envelope_failure, project_transform_segment,
+    UpstreamSnapshot, UrlSnapshot, build_initial_cost_fact, build_terminal_credit_settlement,
+    envelope_failure, project_transform_segment,
 };
 
 #[derive(Debug, Clone)]
@@ -100,6 +104,8 @@ struct RequestEvidenceDraft {
     reported_cost_observation: Option<ReportedCostEvidence>,
     rating_context_frozen: bool,
     rating_context: Option<RatingContextSnapshot>,
+    billing_context_frozen: bool,
+    billing_context: Option<BillingContextSnapshot>,
     diagnostics: DiagnosticCollectorV3,
 }
 
@@ -107,6 +113,7 @@ struct RequestEvidenceInner {
     terminal: AtomicBool,
     draft: Mutex<RequestEvidenceDraft>,
     artifact_captures: Mutex<ArtifactCaptureSlots>,
+    credit_lease: Mutex<Option<CreditRuntimeLease>>,
     writer: Arc<EvidenceWriter>,
     finalizer: Arc<EvidenceFinalizer>,
 }
@@ -249,9 +256,12 @@ impl RequestEvidenceHandle {
                     reported_cost_observation: None,
                     rating_context_frozen: false,
                     rating_context: None,
+                    billing_context_frozen: false,
+                    billing_context: None,
                     diagnostics,
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
+                credit_lease: Mutex::new(None),
                 writer,
                 finalizer,
             }),
@@ -569,6 +579,39 @@ impl RequestEvidenceHandle {
             draft.rating_context = context;
             true
         })
+    }
+
+    pub(crate) fn freeze_billing_context(&self, context: BillingContextSnapshot) -> bool {
+        self.mutate(|draft| {
+            if draft.billing_context_frozen {
+                return false;
+            }
+            draft.billing_context_frozen = true;
+            draft.billing_context = Some(context);
+            true
+        })
+    }
+
+    pub(crate) fn attach_credit_lease(&self, lease: CreditRuntimeLease) -> bool {
+        if self.is_terminal() {
+            return false;
+        }
+        let mut slot = self
+            .inner
+            .credit_lease
+            .lock()
+            .expect("request credit lease lock poisoned");
+        if self.is_terminal() || slot.is_some() {
+            return false;
+        }
+        *slot = Some(lease);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn billing_context_snapshot(&self) -> (bool, Option<BillingContextSnapshot>) {
+        let draft = self.lock_draft();
+        (draft.billing_context_frozen, draft.billing_context.clone())
     }
 
     #[cfg(test)]
@@ -1019,6 +1062,13 @@ impl RequestEvidenceHandle {
             return Err(RequestEvidenceFinish::AlreadyTerminal);
         }
 
+        let credit_lease = self
+            .inner
+            .credit_lease
+            .lock()
+            .expect("request credit lease lock poisoned")
+            .take();
+
         let terminal_stage = outcome.stage;
         let draft = self.lock_draft().clone();
         let mut diagnostics = draft.diagnostics.clone();
@@ -1131,8 +1181,34 @@ impl RequestEvidenceHandle {
                 }
                 (None, None) => None,
             };
+        let initial_cost_fact = build_initial_cost_fact(
+            &record,
+            usage_fact.as_ref(),
+            draft.billing_context.as_ref(),
+            draft.rating_context.as_ref(),
+        )
+        .map_err(|error| self.invalid_envelope(&request_id, error))?;
+        let terminal_credit = build_terminal_credit_settlement(
+            draft.billing_context.as_ref(),
+            initial_cost_fact.as_ref(),
+        )
+        .map_err(|error| self.invalid_envelope(&request_id, error))?;
+        if terminal_credit
+            .as_ref()
+            .is_some_and(|draft| draft.is_unknown())
+        {
+            diagnostics
+                .try_record(
+                    terminal_stage,
+                    total_duration_ms,
+                    DiagnosticDetailV3::BillingDecision(BillingDecisionDetailV1 {
+                        reason: BillingDiagnosticReasonV1::SettlementUnknown,
+                    }),
+                )
+                .map_err(|error| self.invalid_diagnostic(&request_id, error))?;
+        }
         let diagnostic_events = diagnostics.into_events();
-        EvidenceEnvelopeV10::validate_request_parts(
+        EvidenceEnvelopeV11::validate_request_parts(
             &request_id,
             &record,
             usage_fact.as_ref(),
@@ -1151,10 +1227,13 @@ impl RequestEvidenceHandle {
             request_id,
             request_record: record,
             usage_fact,
+            billing_context: draft.billing_context,
             rating_context: draft.rating_context,
+            initial_cost_fact,
             reported_cost_evidence,
             diagnostic_events,
             artifact_captures,
+            credit_lease,
         })
     }
 
@@ -1171,6 +1250,13 @@ impl RequestEvidenceHandle {
             return RequestEvidenceFinish::AlreadyTerminal;
         }
         let request_id = self.lock_draft().request_id.clone();
+        drop(
+            self.inner
+                .credit_lease
+                .lock()
+                .expect("request credit lease lock poisoned")
+                .take(),
+        );
         self.invalid_snapshot(&request_id, error)
     }
 
@@ -1679,20 +1765,19 @@ mod tests {
         let row = RequestRecordRepository::get_by_request_id(&database, request_id)
             .await
             .expect("rating-failed RequestRecord should persist");
-        let history = crate::database::cost_fact::CostFactRepository::load_history(
+        let cost_fact = crate::database::cost_fact::CostFactRepository::load(
             &database,
             row.internal_record_id(),
         )
         .await
-        .expect("rating-failed CostFact should query");
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].revision, 1);
+        .expect("rating-failed CostFact should query")
+        .expect("rating-failed CostFact should exist");
         assert_eq!(
-            history[0].fact.status(),
+            cost_fact.fact.status(),
             crate::cost::rating::RatingStatus::RatingFailed
         );
         assert_eq!(
-            history[0].fact.issues()[0].code,
+            cost_fact.fact.issues()[0].code,
             crate::cost::rating::RatingIssueCode::ContextResolutionFailed
         );
         let runtime = writer.snapshot();

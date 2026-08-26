@@ -115,6 +115,29 @@
         </div>
 
         <div v-if="!editingData.id" class="space-y-1.5 sm:col-span-2">
+          <Label for="provider-bootstrap-billing-mode" class="text-gray-700">
+            {{ $t("modelBilling.label") }}
+            <span class="ml-0.5 text-red-500">*</span>
+          </Label>
+          <Select v-model="quickStart.billing_mode">
+            <SelectTrigger id="provider-bootstrap-billing-mode" class="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="mode in MODEL_BILLING_MODES" :key="mode" :value="mode">
+                {{ $t(`modelBilling.mode.${mode}`) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <p class="text-xs leading-5 text-gray-500">
+            {{ $t(`modelBilling.modeHelp.${quickStart.billing_mode}`) }}
+          </p>
+          <p class="text-xs leading-5 text-gray-500">
+            {{ $t("modelBilling.futureOnlyHelp") }}
+          </p>
+        </div>
+
+        <div v-if="!editingData.id" class="space-y-1.5 sm:col-span-2">
           <Label for="provider_bootstrap_api_key_description" class="text-gray-700">
             {{ $t("providerEditPage.quickStart.labelApiKeyDescription") }}
           </Label>
@@ -366,6 +389,7 @@ import {
   sourceSupportsOperation,
   sourceSupportsReportedCostProfile,
 } from "../composables/sourceProfileContract";
+import { MODEL_BILLING_MODES } from "@/pages/model/composables/modelBillingViewModel";
 
 const providerApiKeyModes = ["QUEUE", "RANDOM"];
 

@@ -39,16 +39,12 @@
       :detail-loading="detail.loading.value"
       :detail-error="detail.error.value"
       :record="detail.record.value"
-      :cost-history-loading="cost.historyLoading.value"
-      :cost-history-error="cost.historyError.value"
-      :cost-history="cost.history.value"
+      :cost-loading="cost.loading.value"
+      :cost-error="cost.error.value"
+      :cost-view="cost.view.value"
       :cost-runtime-loading="cost.runtimeLoading.value"
       :cost-runtime-error="cost.runtimeError.value"
       :cost-runtime="cost.runtime.value"
-      :cost-rerate-loading="cost.rerateLoading.value"
-      :cost-rerate-error="cost.rerateError.value"
-      :cost-rerate-unavailable="cost.rerateUnavailable.value"
-      :cost-rerate-outcome="cost.rerateOutcome.value"
       :diagnostics-loading="diagnostics.loading.value"
       :diagnostics-error="diagnostics.error.value"
       :diagnostics="diagnostics.diagnostics.value"
@@ -72,8 +68,6 @@
       @retry-detail="detail.retry"
       @retry-cost="cost.retry"
       @retry-cost-runtime="cost.retryRuntime"
-      @rerate-cost="cost.rerate"
-      @clear-cost-rerate="cost.clearRerateState"
       @retry-diagnostics="diagnostics.retry"
       @retry-payload-metadata="payload.retryMetadata"
       @update-payload-stage="changePayloadStage"
@@ -164,7 +158,6 @@ const {
 const detail = useRecordDetail(t, recordService);
 const cost = useRecordCost(t, {
   getRequestCostFacts: costFactService.getRequestCostFacts,
-  rerateRequestCostFacts: costFactService.rerateRequestCostFacts,
   getRequestEvidenceRuntime: recordService.getRequestEvidenceRuntime,
 });
 const diagnostics = useRecordDiagnostics(t, recordService);

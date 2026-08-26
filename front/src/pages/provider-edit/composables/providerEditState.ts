@@ -5,6 +5,7 @@ import type {
   ModelSourceConfigSummary,
   UpstreamSource,
   ProviderUpdatePayload,
+  BillingMode,
   ModelKind,
   UpstreamProfileType,
 } from "@/services/types";
@@ -39,6 +40,7 @@ export interface ProviderBootstrapFormState
   provider_key: string;
   real_model_name?: string | null;
   model_kind: ModelKind;
+  billing_mode: BillingMode;
 }
 
 function getPreferredSource(editingData?: Partial<EditingProviderData> | null) {
@@ -62,6 +64,7 @@ export function createProviderBootstrapFormState(
     provider_name: trimText(editingData?.name),
     provider_key: trimText(editingData?.provider_key),
     model_kind: "CHAT",
+    billing_mode: "FREE",
   };
 }
 
@@ -103,6 +106,7 @@ function mapCreatedModel(
         model_name?: string;
         real_model_name?: string | null;
         model_kind?: ModelKind;
+        billing_mode?: BillingMode;
         source_selection_mode?: string;
         source_config?: ModelSourceConfigSummary;
         is_enabled?: boolean;
@@ -116,6 +120,7 @@ function mapCreatedModel(
     model_name: model?.model_name ?? "",
     real_model_name: model?.real_model_name ?? null,
     model_kind: model?.model_kind ?? "CHAT",
+    billing_mode: model?.billing_mode ?? "FREE",
     source_config:
       model?.source_config ?? buildBootstrapSourceConfigSummary(model, sources),
     is_enabled: model?.is_enabled ?? true,
@@ -202,6 +207,7 @@ export function buildProviderBootstrapPayload(
     api_key: trimText(form.api_key),
     model_name: trimText(form.model_name),
     model_kind: form.model_kind,
+    billing_mode: form.billing_mode,
     key: trimText(form.key ?? form.provider_key),
     save_and_test: !!saveAndTest,
   };

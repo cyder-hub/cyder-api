@@ -24,7 +24,7 @@ use super::{
 
 pub(crate) const COST_ANALYSIS_EXPORT_FINGERPRINT_BINDING: &str = "cost_analysis_export_v1";
 
-pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 62] = [
+pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 61] = [
     "request_id",
     "cost_event_at_ms",
     "cost_event_at_utc",
@@ -69,7 +69,6 @@ pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 62] = [
     "image_input_tokens_source",
     "image_output_tokens_quantity",
     "image_output_tokens_source",
-    "source_cost_fact_revision",
     "rating_status",
     "context_state",
     "rate_card_id",
@@ -288,7 +287,6 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
             None => String::new(),
         });
     }
-    record.push(detail.local_cost.source_cost_fact_revision.to_string());
     record.push(optional_wire(detail.local_cost.rating_status.as_ref())?);
     record.push(optional_wire(detail.local_cost.context_state.as_ref())?);
     record.push(optional_number(detail.local_cost.rate_card_id));
@@ -407,7 +405,6 @@ mod tests {
             "usage_meters": [],
             "usage_details": [],
             "local_cost": {
-                "source_cost_fact_revision": 2,
                 "rating_status": "RATED",
                 "context_state": "RESOLVED",
                 "currency_code": "USD",

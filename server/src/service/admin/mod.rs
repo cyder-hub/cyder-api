@@ -1,11 +1,16 @@
 use std::{future::Future, sync::Arc};
 
 use crate::service::catalog::CatalogService;
+use crate::service::cost_analysis::CostAnalysisTimezone;
+use crate::service::fx_rate::FxRateService;
+use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
 use crate::service::secret_encryption::SecretEncryptionService;
 
 use self::api_key::ApiKeyAdminService;
 use self::auth::ManagerAuthService;
-use self::cost_fact::{CostFactAdminService, CostProjectionRefresher, NoopCostProjectionRefresher};
+use self::cost_fact::CostFactAdminService;
+use self::credit_account::CreditAccountAdminService;
+use self::fx_rate::FxRateAdminService;
 use self::model::ModelAdminService;
 use self::mutation::AdminMutationRunner;
 use self::promotion::PromotionAdminService;
@@ -17,6 +22,8 @@ pub mod api_key;
 pub mod audit;
 pub mod auth;
 pub mod cost_fact;
+pub mod credit_account;
+pub mod fx_rate;
 pub mod model;
 pub mod mutation;
 pub mod promotion;
@@ -39,6 +46,8 @@ pub struct AdminServices {
     pub auth: Arc<ManagerAuthService>,
     pub provider: Arc<ProviderAdminService>,
     pub cost_fact: Arc<CostFactAdminService>,
+    pub fx_rate: Arc<FxRateAdminService>,
+    pub credit_account: Arc<CreditAccountAdminService>,
     pub promotion: Arc<PromotionAdminService>,
     pub api_key: Arc<ApiKeyAdminService>,
     pub model: Arc<ModelAdminService>,
@@ -51,19 +60,29 @@ impl AdminServices {
     pub async fn new(
         catalog: Arc<CatalogService>,
         secret_encryption: Arc<SecretEncryptionService>,
+        fx_rate: Arc<FxRateService>,
+        timezone: CostAnalysisTimezone,
     ) -> Self {
-        Self::new_with_cost_projection_refresher(
+        let credit_runtime = Arc::new(CreditRuntimeService::new(
+            catalog.database(),
+            Arc::new(MemoryCreditRuntimeStore::default()),
+        ));
+        Self::new_with_credit_runtime(
             catalog,
             secret_encryption,
-            Arc::new(NoopCostProjectionRefresher),
+            fx_rate,
+            timezone,
+            credit_runtime,
         )
         .await
     }
 
-    pub(crate) async fn new_with_cost_projection_refresher(
+    pub async fn new_with_credit_runtime(
         catalog: Arc<CatalogService>,
         secret_encryption: Arc<SecretEncryptionService>,
-        cost_projection_refresher: Arc<dyn CostProjectionRefresher>,
+        fx_rate: Arc<FxRateService>,
+        timezone: CostAnalysisTimezone,
+        credit_runtime: Arc<CreditRuntimeService>,
     ) -> Self {
         let database = catalog.database();
         let mutation_runner = Arc::new(AdminMutationRunner::new(catalog));
@@ -74,14 +93,23 @@ impl AdminServices {
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
             )),
-            cost_fact: Arc::new(CostFactAdminService::new(
+            cost_fact: Arc::new(CostFactAdminService::new(Arc::clone(&mutation_runner))),
+            fx_rate: Arc::new(FxRateAdminService::new(
                 Arc::clone(&mutation_runner),
-                cost_projection_refresher,
+                fx_rate,
+                timezone,
+            )),
+            credit_account: Arc::new(CreditAccountAdminService::new(
+                Arc::clone(&mutation_runner),
+                timezone.timezone(),
+                Arc::clone(&credit_runtime),
             )),
             promotion: Arc::new(PromotionAdminService::new(Arc::clone(&mutation_runner))),
             api_key: Arc::new(ApiKeyAdminService::new(
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
+                timezone.timezone(),
+                credit_runtime,
             )),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
@@ -110,8 +138,17 @@ mod tests {
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
             &SecretEncryptionConfig::default(),
         ));
-        let services =
-            AdminServices::new(Arc::clone(&catalog), Arc::clone(&secret_encryption)).await;
+        let fx_rate = Arc::new(crate::service::fx_rate::FxRateService::new(
+            database.runtime(),
+            Arc::new(reqwest::Client::new()),
+        ));
+        let services = AdminServices::new(
+            Arc::clone(&catalog),
+            Arc::clone(&secret_encryption),
+            fx_rate,
+            crate::service::cost_analysis::CostAnalysisTimezone::parse("UTC").unwrap(),
+        )
+        .await;
 
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
@@ -120,6 +157,14 @@ mod tests {
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
             services.promotion.mutation_runner(),
+        ));
+        assert!(Arc::ptr_eq(
+            services.provider.mutation_runner(),
+            services.fx_rate.mutation_runner(),
+        ));
+        assert!(Arc::ptr_eq(
+            services.provider.mutation_runner(),
+            services.credit_account.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),

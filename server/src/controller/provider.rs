@@ -16,7 +16,8 @@ use crate::proxy::runtime::{
 };
 use crate::proxy::{ProxyCancellationContext, ProxyError, ProxyErrorCode, apply_request_patches};
 use crate::service::admin::model::{
-    ModelSourceConfigSummary, ModelSourceSnapshotOwner, load_model_source_config_summaries,
+    ModelBillingReadiness, ModelRateCardSummary, ModelSourceConfigSummary,
+    ModelSourceSnapshotOwner, load_model_source_config_summaries, project_model_billing_readiness,
 };
 use crate::service::admin::provider::{
     BootstrapProviderCommand, CreateProviderApiKeyInput, ProviderApiKeyReveal, ProviderUpdateInput,
@@ -43,7 +44,8 @@ use crate::utils::{HttpResult, ID_GENERATOR, auth::ManagerAuthContext};
 
 use super::{BaseError, auth::authorize_secret_governance_command};
 use crate::schema::enum_def::{
-    ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType, UpstreamProtocol,
+    BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
+    UpstreamProtocol,
 };
 use crate::service::cache::types::{CacheModel, CacheProvider, RuntimeResolvedRequestPatch};
 use crate::service::provider_credential::{
@@ -71,6 +73,8 @@ struct ProviderModelDetailResponse {
     #[serde(flatten)]
     detail: ModelDetail,
     source_config: ModelSourceConfigSummary,
+    rate_card: Option<ModelRateCardSummary>,
+    billing_readiness: ModelBillingReadiness,
 }
 
 #[derive(Serialize)]
@@ -236,6 +240,37 @@ async fn provider_model_details(
         })
         .collect::<Vec<_>>();
     let summaries = load_model_source_config_summaries(&app_state.database, &owners).await?;
+    let mut rate_cards = app_state
+        .admin
+        .model
+        .load_rate_card_summaries(
+            &models
+                .iter()
+                .map(|detail| detail.model.id)
+                .collect::<Vec<_>>(),
+        )
+        .await?;
+    let needs_fx = models.iter().any(|detail| {
+        detail.model.billing_mode == BillingMode::Metered
+            && rate_cards
+                .get(&detail.model.id)
+                .is_some_and(|rate_card| rate_card.current_version.is_some())
+    });
+    let fx_ready = if needs_fx {
+        app_state
+            .admin
+            .fx_rate
+            .status()
+            .await
+            .map(|status| status.latest_fact_id.is_some())
+            .map_err(|_| {
+                BaseError::DatabaseFatal(Some(
+                    "failed to load global FX readiness for Provider response".to_string(),
+                ))
+            })?
+    } else {
+        false
+    };
     models
         .into_iter()
         .map(|detail| {
@@ -245,9 +280,19 @@ async fn provider_model_details(
                     detail.model.id
                 )))
             })?;
+            let rate_card = rate_cards.remove(&detail.model.id);
+            let billing_readiness = project_model_billing_readiness(
+                detail.model.billing_mode,
+                rate_card
+                    .as_ref()
+                    .is_some_and(|rate_card| rate_card.current_version.is_some()),
+                fx_ready,
+            );
             Ok(ProviderModelDetailResponse {
                 detail,
                 source_config,
+                rate_card,
+                billing_readiness,
             })
         })
         .collect()
@@ -412,6 +457,7 @@ struct BootstrapProviderPayload {
     key: Option<String>,
     real_model_name: Option<String>,
     model_kind: ModelKind,
+    billing_mode: BillingMode,
     #[serde(default)]
     save_and_test: bool,
     api_key_description: Option<String>,
@@ -1439,6 +1485,7 @@ async fn bootstrap_provider(
         model_name: payload.model_name.clone(),
         real_model_name: normalize_optional_text(payload.real_model_name.clone()),
         model_kind: payload.model_kind,
+        billing_mode: payload.billing_mode,
     };
 
     let created = app_state
@@ -2394,6 +2441,7 @@ mod tests {
                     "saved-gemini-check-model",
                     Some("saved-gemini-upstream-model"),
                     ModelKind::Chat,
+                    crate::schema::enum_def::BillingMode::Metered,
                     true,
                 ).await
                 .expect("saved Gemini model should seed");
@@ -2559,6 +2607,7 @@ mod tests {
                 "invalid-gemini-model",
                 Some(&format!("models/{SENTINEL}")),
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -2569,6 +2618,7 @@ mod tests {
                 "patched-gemini-model",
                 Some("valid-gemini-model"),
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -2861,6 +2911,7 @@ mod tests {
                 "saved-check-model",
                 Some("saved-check-upstream-model"),
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -3060,6 +3111,7 @@ mod tests {
                 "saved-responses-model",
                 Some("saved-responses-real-model"),
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -3260,6 +3312,7 @@ mod tests {
                 "checkable-model",
                 Some("checkable-real-model"),
                 crate::schema::enum_def::ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
                 Some(&source_config),
             )
@@ -3342,6 +3395,7 @@ mod tests {
                 "other-model",
                 None,
                 crate::schema::enum_def::ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -3427,6 +3481,7 @@ mod tests {
                 "embedding-check-model",
                 None,
                 ModelKind::Embedding,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -3598,6 +3653,7 @@ mod tests {
                 "saved-patch-check-model",
                 None,
                 ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -3852,6 +3908,7 @@ mod tests {
                         "api_key": chat_secret,
                         "model_name": "bootstrap-chat-model",
                         "model_kind": "CHAT",
+                        "billing_mode": "METERED",
                         "key": "bootstrap-chat-provider",
                         "save_and_test": true
                     }),
@@ -3867,6 +3924,10 @@ mod tests {
             );
             assert!(!chat_body.to_string().contains(chat_secret));
             assert_eq!(chat_body["data"]["created_model"]["model_kind"], "CHAT");
+            assert_eq!(
+                chat_body["data"]["created_model"]["billing_mode"],
+                "METERED"
+            );
 
             let upstream_request = timeout(Duration::from_secs(2), upstream)
                 .await
@@ -3891,6 +3952,7 @@ mod tests {
                         "api_key": embedding_secret,
                         "model_name": "bootstrap-embedding-model",
                         "model_kind": "EMBEDDING",
+                        "billing_mode": "FREE",
                         "key": "bootstrap-embedding-provider",
                         "save_and_test": true
                     }),
@@ -3906,6 +3968,10 @@ mod tests {
             assert_eq!(
                 embedding_body["data"]["created_model"]["model_kind"],
                 "EMBEDDING"
+            );
+            assert_eq!(
+                embedding_body["data"]["created_model"]["billing_mode"],
+                "FREE"
             );
             assert!(!embedding_body.to_string().contains(embedding_secret));
             assert_eq!(
@@ -3958,6 +4024,7 @@ mod tests {
                             "api_key":secret,
                             "model_name":"gemini-bootstrap-model",
                             "model_kind":"CHAT",
+                            "billing_mode":"METERED",
                             "key":"gemini-bootstrap-provider",
                             "save_and_test":true
                         }),
@@ -4775,12 +4842,91 @@ mod tests {
                 real_model_name: None,
                 model_kind: crate::schema::enum_def::ModelKind::Chat,
                 source_selection_mode: "INHERIT_ALL".to_string(),
+                billing_mode: crate::schema::enum_def::BillingMode::Metered,
                 deleted_at: None,
                 is_enabled: true,
                 created_at: 0,
                 updated_at: 0,
             },
         }
+    }
+
+    #[tokio::test]
+    async fn provider_model_details_expose_server_owned_billing_readiness() {
+        let database =
+            TestDatabase::new_sqlite_default("controller-provider-model-readiness.sqlite").await;
+        let provider_id = 28_001;
+        let provider = Provider::create(
+            &database,
+            &crate::database::provider::NewProvider {
+                id: provider_id,
+                provider_key: "readiness-provider".to_string(),
+                name: "Readiness Provider".to_string(),
+                is_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                provider_api_key_mode: ProviderApiKeyMode::Queue,
+            },
+            &crate::database::upstream_source::NewUpstreamSource {
+                id: 28_002,
+                provider_id,
+                profile_type: UpstreamProfileType::Openai,
+                base_url: "https://readiness.example.test/v1".to_string(),
+                is_enabled: true,
+                is_default: true,
+                ..crate::database::upstream_source::NewUpstreamSource::test_defaults(
+                    UpstreamProfileType::Openai,
+                )
+            },
+        )
+        .await
+        .unwrap()
+        .provider;
+        let free = Model::create(
+            &database,
+            provider.id,
+            "free-provider-model",
+            None,
+            ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Free,
+            true,
+        )
+        .await
+        .unwrap();
+        let metered = Model::create(
+            &database,
+            provider.id,
+            "metered-provider-model",
+            None,
+            ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
+            true,
+        )
+        .await
+        .unwrap();
+        let app_state = create_test_app_state(database.clone()).await;
+
+        let models = super::provider_model_details(&app_state, provider.id)
+            .await
+            .unwrap();
+        let free_detail = models
+            .iter()
+            .find(|detail| detail.detail.model.id == free.id)
+            .unwrap();
+        let metered_detail = models
+            .iter()
+            .find(|detail| detail.detail.model.id == metered.id)
+            .unwrap();
+        assert_eq!(
+            free_detail.billing_readiness,
+            crate::service::admin::model::ModelBillingReadiness::Free
+        );
+        assert_eq!(
+            metered_detail.billing_readiness,
+            crate::service::admin::model::ModelBillingReadiness::RateCardNotReady
+        );
+        assert!(free_detail.rate_card.is_none());
+        assert!(metered_detail.rate_card.is_none());
     }
 
     #[tokio::test]
@@ -5156,6 +5302,35 @@ mod tests {
             );
         }
         assert!(model_properties.contains_key(serde_yaml::Value::from("model_kind")));
+        let readiness_values = document["components"]["schemas"]["ModelBillingReadiness"]["enum"]
+            .as_sequence()
+            .expect("Model billing readiness values should be closed");
+        assert_eq!(
+            readiness_values,
+            &[
+                "FREE",
+                "METERED_READY",
+                "RATE_CARD_NOT_READY",
+                "FX_NOT_READY",
+            ]
+            .map(serde_yaml::Value::from)
+        );
+        for schema in ["ModelResponse", "ModelSummary", "ModelDetail"] {
+            let required = document["components"]["schemas"][schema]["required"]
+                .as_sequence()
+                .expect("Model response required fields should exist");
+            for field in ["billing_readiness", "rate_card"] {
+                assert!(
+                    required.contains(&serde_yaml::Value::from(field)),
+                    "{schema} must require {field}"
+                );
+            }
+        }
+        assert!(
+            document["components"]["schemas"]["ModelRateCardSummary"]["properties"]["amount_picos"]
+                .is_null(),
+            "Model readiness DTO must not expose price details"
+        );
         for schema in ["SourceEvidence"] {
             let properties = document["components"]["schemas"][schema]["properties"]
                 .as_mapping()
@@ -5327,6 +5502,7 @@ mod tests {
                 "impact-inherit",
                 None,
                 crate::schema::enum_def::ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
             )
             .await
@@ -5337,6 +5513,7 @@ mod tests {
                 "impact-disabled-inherit",
                 None,
                 crate::schema::enum_def::ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 false,
             )
             .await
@@ -5347,6 +5524,7 @@ mod tests {
                 "impact-explicit-default",
                 None,
                 crate::schema::enum_def::ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
                 Some(&ModelSourceConfig::explicit(vec![
                     ModelSourceBindingInput {
@@ -5363,6 +5541,7 @@ mod tests {
                 "impact-explicit-other",
                 None,
                 crate::schema::enum_def::ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
                 Some(&ModelSourceConfig::explicit(vec![
                     ModelSourceBindingInput {
@@ -5379,6 +5558,7 @@ mod tests {
                 "impact-explicit-empty",
                 None,
                 crate::schema::enum_def::ModelKind::Chat,
+                crate::schema::enum_def::BillingMode::Metered,
                 true,
                 Some(&ModelSourceConfig::explicit(Vec::new())),
             )

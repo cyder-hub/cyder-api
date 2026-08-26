@@ -33,6 +33,28 @@
             {{ t("modelEditPage.modelKindImmutableHelp") }}
           </p>
         </div>
+
+        <div class="grid gap-1.5 sm:col-span-2">
+          <Label for="model-billing-mode" class="text-gray-700">
+            {{ t("modelBilling.label") }}
+          </Label>
+          <Select v-model="editingData.billing_mode">
+            <SelectTrigger id="model-billing-mode" class="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="mode in MODEL_BILLING_MODES" :key="mode" :value="mode">
+                {{ t(`modelBilling.mode.${mode}`) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <p class="text-xs leading-5 text-gray-500">
+            {{ t(`modelBilling.modeHelp.${editingData.billing_mode}`) }}
+          </p>
+          <p class="text-xs leading-5 text-gray-500">
+            {{ t("modelBilling.futureOnlyHelp") }}
+          </p>
+        </div>
       </div>
 
       <div class="flex items-center justify-between p-3.5 border border-gray-200 rounded-lg">
@@ -59,6 +81,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { EditingModelData } from "../types";
+import { MODEL_BILLING_MODES } from "@/pages/model/composables/modelBillingViewModel";
 
 const editingData = defineModel<EditingModelData>("editingData", {
   required: true,

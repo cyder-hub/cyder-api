@@ -14,12 +14,8 @@ use crate::{
         },
         runtime::{DatabaseRuntime, DatabaseWorkload},
     },
-    service::{
-        admin::cost_fact::{CostProjectionRefreshError, CostProjectionRefresher},
-        request_evidence::{
-            RequestRecordPersistedContext, RequestRecordPersistedSink,
-            RequestRecordPersistedSinkError,
-        },
+    service::request_evidence::{
+        RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
     },
 };
 
@@ -30,7 +26,6 @@ const PROJECTION_REFRESH_MAX_EPOCH_ATTEMPTS: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProjectionRefreshResult {
     pub(crate) projection_epoch: i64,
-    pub(crate) source_cost_fact_revision: i64,
     pub(crate) outcome: ProjectionWriteOutcome,
 }
 
@@ -43,19 +38,11 @@ pub(crate) enum CostAnalysisRefreshError {
     #[error("Cost Analysis projection source load failed")]
     Source(#[source] CostAnalysisRepositoryError),
     #[error("Cost Analysis projection build failed")]
-    Projection {
-        source_cost_fact_revision: i64,
-        #[source]
-        source: ProjectionBuildError,
-    },
+    Projection(#[source] ProjectionBuildError),
     #[error("Cost Analysis projection write failed")]
-    Write {
-        source_cost_fact_revision: i64,
-        #[source]
-        source: CostAnalysisRepositoryError,
-    },
+    Write(#[source] CostAnalysisRepositoryError),
     #[error("Cost Analysis projection epoch changed repeatedly during refresh")]
-    EpochChanged { source_cost_fact_revision: i64 },
+    EpochChanged,
 }
 
 impl CostAnalysisRefreshError {
@@ -67,23 +54,6 @@ impl CostAnalysisRefreshError {
             Self::Projection { .. } => "projection_build_failed",
             Self::Write { .. } => "projection_write_failed",
             Self::EpochChanged { .. } => "projection_epoch_changed",
-        }
-    }
-
-    pub(crate) const fn source_cost_fact_revision(&self) -> Option<i64> {
-        match self {
-            Self::Projection {
-                source_cost_fact_revision,
-                ..
-            }
-            | Self::Write {
-                source_cost_fact_revision,
-                ..
-            }
-            | Self::EpochChanged {
-                source_cost_fact_revision,
-            } => Some(*source_cost_fact_revision),
-            Self::RequestRecordMissing | Self::State(_) | Self::Source(_) => None,
         }
     }
 }
@@ -146,16 +116,12 @@ impl CostAnalysisService {
                 .snapshots
                 .pop()
                 .ok_or(CostAnalysisRefreshError::RequestRecordMissing)?;
-            let source_cost_fact_revision = snapshot.latest_cost_fact.revision();
             let projection = build_projection(
                 &snapshot,
                 state.active_epoch,
                 Utc::now().timestamp_millis().max(0),
             )
-            .map_err(|source| CostAnalysisRefreshError::Projection {
-                source_cost_fact_revision,
-                source,
-            })?;
+            .map_err(CostAnalysisRefreshError::Projection)?;
             #[cfg(test)]
             let refresh_epoch_test_barrier = self
                 .refresh_epoch_test_barrier
@@ -173,15 +139,10 @@ impl CostAnalysisService {
                 DatabaseWorkload::Background,
             )
             .await
-            .map_err(|source| CostAnalysisRefreshError::Write {
-                source_cost_fact_revision,
-                source,
-            })?;
+            .map_err(CostAnalysisRefreshError::Write)?;
             if outcome == ProjectionWriteOutcome::SkippedStaleEpoch {
                 if attempt == PROJECTION_REFRESH_MAX_EPOCH_ATTEMPTS {
-                    return Err(CostAnalysisRefreshError::EpochChanged {
-                        source_cost_fact_revision,
-                    });
+                    return Err(CostAnalysisRefreshError::EpochChanged);
                 }
                 crate::debug_event!(
                     "cost_analysis.projection_refresh_epoch_retry",
@@ -194,7 +155,6 @@ impl CostAnalysisService {
             }
             return Ok(ProjectionRefreshResult {
                 projection_epoch: state.active_epoch,
-                source_cost_fact_revision,
                 outcome,
             });
         }
@@ -213,7 +173,6 @@ impl RequestRecordPersistedSink for CostAnalysisService {
                 crate::debug_event!(
                     "cost_analysis.projection_refresh_completed",
                     request_record_id = context.request_record_id,
-                    source_cost_fact_revision = result.source_cost_fact_revision,
                     outcome = result.outcome.as_str(),
                 );
                 Ok(())
@@ -222,26 +181,12 @@ impl RequestRecordPersistedSink for CostAnalysisService {
                 crate::warn_event!(
                     "cost_analysis.projection_refresh_degraded",
                     request_record_id = context.request_record_id,
-                    source_cost_fact_revision = error.source_cost_fact_revision().unwrap_or(-1),
                     outcome = "failed",
                     error_category = error.category(),
                 );
                 Err(RequestRecordPersistedSinkError::IngestFailed)
             }
         }
-    }
-}
-
-#[async_trait::async_trait]
-impl CostProjectionRefresher for CostAnalysisService {
-    async fn refresh_cost_projection(
-        &self,
-        request_record_id: i64,
-    ) -> Result<(), CostProjectionRefreshError> {
-        self.refresh_request(request_record_id)
-            .await
-            .map(|_| ())
-            .map_err(|_| CostProjectionRefreshError)
     }
 }
 
@@ -258,7 +203,7 @@ mod tests {
         },
         service::{
             app_state::AppState, cost_analysis::CostAnalysisProjectionMode,
-            request_evidence::EvidenceEnvelopeV10,
+            request_evidence::EvidenceEnvelopeV11,
         },
     };
 
@@ -268,20 +213,21 @@ mod tests {
         let record =
             success_record_fixture("75a50000-0000-4000-8000-000000000701", 1_700_000_000_000);
         let envelope =
-            EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
                 .unwrap();
         let request_record_id =
             match RequestRecordRepository::persist_envelope(&database, &envelope)
                 .await
                 .unwrap()
             {
-                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => request_record_id,
                 outcome => panic!("unexpected persistence outcome: {outcome:?}"),
             };
         let service = CostAnalysisService::new(database.runtime(), CostAnalysisConfig::default());
         let inserted = service.refresh_request(request_record_id).await.unwrap();
         assert_eq!(inserted.outcome, ProjectionWriteOutcome::Inserted);
-        assert_eq!(inserted.source_cost_fact_revision, 1);
         let duplicate = service.refresh_request(request_record_id).await.unwrap();
         assert_eq!(duplicate.outcome, ProjectionWriteOutcome::NoOp);
         let stored = CostAnalysisRepository::load_projection(
@@ -292,7 +238,6 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(stored.parent.source_cost_fact_revision, 1);
 
         database.runtime().close_and_drain().await;
         assert_eq!(
@@ -302,6 +247,7 @@ mod tests {
                     request_id: "75a50000-0000-4000-8000-000000000701".into(),
                     api_key_id: 101,
                     completed_at: 1_700_000_000_050,
+                    credit_account: None,
                     final_error_stage: None,
                     response_visibility:
                         crate::schema::enum_def::ResponseVisibility::HeadersCommitted,
@@ -318,7 +264,7 @@ mod tests {
         let request_id = "75a50000-0000-4000-8000-000000000702";
         let record = success_record_fixture(request_id, 1_700_000_100_000);
         let envelope =
-            EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
                 .unwrap();
         assert!(
             state
@@ -341,7 +287,6 @@ mod tests {
         .await
         .unwrap()
         .expect("post-commit Cost Analysis projection should exist");
-        assert_eq!(stored.parent.source_cost_fact_revision, 1);
         state.shutdown_persistence().await;
         assert_eq!(state.evidence_writer.snapshot().notification_pending, 0);
     }
@@ -353,14 +298,16 @@ mod tests {
         let record =
             success_record_fixture("75a50000-0000-4000-8000-000000000703", 1_700_000_200_000);
         let envelope =
-            EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
                 .unwrap();
         let request_record_id =
             match RequestRecordRepository::persist_envelope(&database, &envelope)
                 .await
                 .unwrap()
             {
-                PersistOutcome::Inserted { request_record_id } => request_record_id,
+                PersistOutcome::Inserted {
+                    request_record_id, ..
+                } => request_record_id,
                 outcome => panic!("unexpected persistence outcome: {outcome:?}"),
             };
         let service = Arc::new(CostAnalysisService::new(

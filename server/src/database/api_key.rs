@@ -7,13 +7,19 @@ use sha2::{Digest, Sha256};
 use super::{
     DbResult,
     api_key_acl_rule::{self as api_key_acl_repository, ApiKeyAclRule, ApiKeyAclRuleInput},
+    credit::{
+        CreditAccountRow, CreditBalanceProjectionRow, CreditReplenishmentPlanRow,
+        CreditReplenishmentPlanVersionRow, CreditTransactionRow,
+    },
+    credit_replenishment::{CreditReplenishmentPlanPayload, CreditReplenishmentRepositoryError},
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 use crate::controller::BaseError;
+use crate::cost::picos_to_json_safe_micros;
+use crate::credit::{AccountCurrency, ManagerAmountMicros};
 use crate::db_object;
-use crate::schema::enum_def::Action;
+use crate::schema::enum_def::{Action, CreditAccountStatus, CreditTransactionKind};
 use crate::service::secret_encryption::EncryptedSecret;
-#[cfg(test)]
 use crate::utils::ID_GENERATOR;
 
 db_object! {
@@ -78,6 +84,41 @@ db_object! {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RequiredNullable<T>(pub Option<T>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateApiKeyCreditAccountPayload {
+    pub currency_code: AccountCurrency,
+    pub opening_balance_micros: i64,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub replenishment_plan: RequiredNullable<CreditReplenishmentPlanPayload>,
+}
+
+fn deserialize_required_nullable<'de, D, T>(
+    deserializer: D,
+) -> Result<RequiredNullable<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(RequiredNullable)
+}
+
+#[cfg(test)]
+impl CreateApiKeyCreditAccountPayload {
+    pub fn zero_balance_for_test(currency_code: AccountCurrency) -> Self {
+        Self {
+            currency_code,
+            opening_balance_micros: 0,
+            replenishment_plan: RequiredNullable(None),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreateApiKeyPayload {
     pub name: String,
     pub description: Option<String>,
@@ -90,9 +131,28 @@ pub struct CreateApiKeyPayload {
     pub quota_daily_tokens: Option<i64>,
     pub quota_monthly_tokens: Option<i64>,
     pub acl_rules: Option<Vec<ApiKeyAclRuleInput>>,
+    pub credit_account: CreateApiKeyCreditAccountPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeyCreditAccountSummary {
+    pub id: i64,
+    pub currency_code: AccountCurrency,
+    pub status: CreditAccountStatus,
+    pub revision: i64,
+    pub available_amount_micros: i64,
+    pub available_sub_micro_nonzero: bool,
+    pub consumed_amount_micros: i64,
+    pub consumed_sub_micro_nonzero: bool,
+    pub is_negative: bool,
+    pub unknown_exposure_count: u64,
+    pub in_flight_count: u64,
+    pub replenishment_plan_revision: Option<i64>,
+    pub next_replenishment_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateApiKeyMetadataPayload {
     pub name: Option<String>,
     #[serde(default, with = "::serde_with::rust::double_option")]
@@ -132,6 +192,7 @@ pub struct ApiKeySummary {
     pub created_at: i64,
     pub updated_at: i64,
     pub can_reveal: bool,
+    pub credit_account: ApiKeyCreditAccountSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +214,7 @@ pub struct ApiKeyDetail {
     pub updated_at: i64,
     pub acl_rules: Vec<ApiKeyAclRule>,
     pub can_reveal: bool,
+    pub credit_account: ApiKeyCreditAccountSummary,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -296,6 +358,12 @@ impl std::fmt::Debug for ApiKeyStoredSecret {
     }
 }
 
+#[derive(QueryableByName)]
+struct CreditAccountLockRow {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    id: i64,
+}
+
 pub(crate) fn hash_api_key(secret: &str) -> String {
     format!("{:x}", Sha256::digest(secret.as_bytes()))
 }
@@ -319,6 +387,10 @@ fn map_write_error(context: &str, e: diesel::result::Error) -> BaseError {
     }
 }
 
+fn map_replenishment_validation(error: CreditReplenishmentRepositoryError) -> BaseError {
+    BaseError::ParamInvalid(Some(error.to_string()))
+}
+
 macro_rules! api_key_admin_async_transaction {
     ($connection:ident as $conn:ident, $block:block) => {{
         match $connection {
@@ -328,6 +400,7 @@ macro_rules! api_key_admin_async_transaction {
                 use crate::database::_postgres_schema::*;
                 #[allow(unused_imports)]
                 use crate::database::api_key_acl_rule::_postgres_model::*;
+                use crate::database::credit::_postgres_model::*;
                 use diesel::prelude::*;
                 use diesel_async::AsyncConnection;
                 $conn.transaction(async move |$conn| $block).await
@@ -338,11 +411,161 @@ macro_rules! api_key_admin_async_transaction {
                 use crate::database::_sqlite_schema::*;
                 #[allow(unused_imports)]
                 use crate::database::api_key_acl_rule::_sqlite_model::*;
+                use crate::database::credit::_sqlite_model::*;
                 use diesel::prelude::*;
                 use diesel_async::AsyncConnection;
                 $conn.transaction(async move |$conn| $block).await
             }
         }
+    }};
+}
+
+macro_rules! api_key_credit_async_execute {
+    ($connection:ident as $conn:ident, $block:block) => {{
+        match $connection {
+            crate::database::runtime::RuntimeConnection::Postgres($conn) => {
+                #[allow(unused_imports)]
+                use self::_postgres_model::*;
+                use crate::database::_postgres_schema::*;
+                #[allow(unused_imports)]
+                use crate::database::credit::_postgres_model::*;
+                $block
+            }
+            crate::database::runtime::RuntimeConnection::Sqlite($conn) => {
+                #[allow(unused_imports)]
+                use self::_sqlite_model::*;
+                use crate::database::_sqlite_schema::*;
+                #[allow(unused_imports)]
+                use crate::database::credit::_sqlite_model::*;
+                $block
+            }
+        }
+    }};
+}
+
+fn build_credit_account_summary(
+    account: &CreditAccountRow,
+    projection: &CreditBalanceProjectionRow,
+    plan: Option<&CreditReplenishmentPlanRow>,
+) -> Result<ApiKeyCreditAccountSummary, BaseError> {
+    if account.id <= 0
+        || account.api_key_id <= 0
+        || account.revision < 0
+        || projection.credit_account_id != account.id
+        || projection.revision < 0
+        || projection.consumed_amount_picos < 0
+        || projection.unknown_exposure_count < 0
+        || plan.is_some_and(|plan| {
+            plan.credit_account_id != account.id
+                || plan.revision <= 0
+                || plan.enabled != plan.next_scheduled_at.is_some()
+        })
+    {
+        return Err(BaseError::DatabaseFatal(Some(
+            "invalid API key credit account aggregate".to_string(),
+        )));
+    }
+    let available_amount_micros = picos_to_json_safe_micros(i128::from(
+        projection.available_amount_picos,
+    ))
+    .map_err(|error| {
+        BaseError::DatabaseFatal(Some(format!(
+            "API key available credit cannot cross the Manager JSON boundary: {error}"
+        )))
+    })?;
+    let consumed_amount_micros = picos_to_json_safe_micros(i128::from(
+        projection.consumed_amount_picos,
+    ))
+    .map_err(|error| {
+        BaseError::DatabaseFatal(Some(format!(
+            "API key consumed credit cannot cross the Manager JSON boundary: {error}"
+        )))
+    })?;
+    Ok(ApiKeyCreditAccountSummary {
+        id: account.id,
+        currency_code: account.currency,
+        status: account.status,
+        revision: account.revision,
+        available_amount_micros,
+        available_sub_micro_nonzero: projection.available_amount_picos != 0
+            && available_amount_micros == 0,
+        consumed_amount_micros,
+        consumed_sub_micro_nonzero: projection.consumed_amount_picos != 0
+            && consumed_amount_micros == 0,
+        is_negative: projection.available_amount_picos < 0,
+        unknown_exposure_count: u64::try_from(projection.unknown_exposure_count).map_err(|_| {
+            BaseError::DatabaseFatal(Some(
+                "API key credit account has negative unknown exposure".to_string(),
+            ))
+        })?,
+        // Runtime-only state is enriched by ApiKeyAdminService after this
+        // durable aggregate is projected.
+        in_flight_count: 0,
+        replenishment_plan_revision: plan.map(|plan| plan.revision),
+        next_replenishment_at: plan.and_then(|plan| plan.next_scheduled_at),
+    })
+}
+
+macro_rules! load_credit_account_summary_async_in_tx {
+    ($conn:ident, $api_key_id:expr) => {{
+        let account = diesel_async::RunQueryDsl::first::<CreditAccountRowDb>(
+            credit_account::table
+                .filter(credit_account::dsl::api_key_id.eq($api_key_id))
+                .select(CreditAccountRowDb::as_select()),
+            &mut *$conn,
+        )
+        .await
+        .optional()
+        .map_err(|error| {
+            BaseError::DatabaseFatal(Some(format!(
+                "Failed to load credit account for API key {}: {}",
+                $api_key_id, error
+            )))
+        })?
+        .map(|row| row.from_db())
+        .ok_or_else(|| {
+            BaseError::DatabaseFatal(Some(format!(
+                "API key {} is missing its required credit account",
+                $api_key_id
+            )))
+        })?;
+        let projection = diesel_async::RunQueryDsl::first::<CreditBalanceProjectionRowDb>(
+            credit_balance_projection::table
+                .filter(credit_balance_projection::dsl::credit_account_id.eq(account.id))
+                .select(CreditBalanceProjectionRowDb::as_select()),
+            &mut *$conn,
+        )
+        .await
+        .optional()
+        .map_err(|error| {
+            BaseError::DatabaseFatal(Some(format!(
+                "Failed to load credit projection for API key {}: {}",
+                $api_key_id, error
+            )))
+        })?
+        .map(|row| row.from_db())
+        .ok_or_else(|| {
+            BaseError::DatabaseFatal(Some(format!(
+                "API key {} is missing its required credit projection",
+                $api_key_id
+            )))
+        })?;
+        let plan = diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanRowDb>(
+            credit_replenishment_plan::table
+                .filter(credit_replenishment_plan::dsl::credit_account_id.eq(account.id))
+                .select(CreditReplenishmentPlanRowDb::as_select()),
+            &mut *$conn,
+        )
+        .await
+        .optional()
+        .map_err(|error| {
+            BaseError::DatabaseFatal(Some(format!(
+                "Failed to load replenishment plan for API key {}: {}",
+                $api_key_id, error
+            )))
+        })?
+        .map(|row| row.from_db());
+        build_credit_account_summary(&account, &projection, plan.as_ref())?
     }};
 }
 
@@ -396,7 +619,7 @@ fn default_api_key_action() -> Action {
     Action::Allow
 }
 
-fn build_summary(row: &ApiKey) -> ApiKeySummary {
+fn build_summary(row: &ApiKey, credit_account: ApiKeyCreditAccountSummary) -> ApiKeySummary {
     ApiKeySummary {
         id: row.id,
         key_prefix: row.key_prefix.clone(),
@@ -414,6 +637,7 @@ fn build_summary(row: &ApiKey) -> ApiKeySummary {
         created_at: row.created_at,
         updated_at: row.updated_at,
         can_reveal: false,
+        credit_account,
     }
 }
 
@@ -429,7 +653,11 @@ pub(crate) fn build_reveal(row: &ApiKey, secret: String, can_reveal: bool) -> Ap
     }
 }
 
-fn build_detail(row: &ApiKey, acl_rules: Vec<ApiKeyAclRule>) -> ApiKeyDetail {
+fn build_detail(
+    row: &ApiKey,
+    acl_rules: Vec<ApiKeyAclRule>,
+    credit_account: ApiKeyCreditAccountSummary,
+) -> ApiKeyDetail {
     ApiKeyDetail {
         id: row.id,
         key_prefix: row.key_prefix.clone(),
@@ -448,6 +676,7 @@ fn build_detail(row: &ApiKey, acl_rules: Vec<ApiKeyAclRule>) -> ApiKeyDetail {
         updated_at: row.updated_at,
         acl_rules,
         can_reveal: false,
+        credit_account,
     }
 }
 
@@ -554,8 +783,31 @@ impl ApiKey {
         database: &DatabaseRuntime,
         payload: &CreateApiKeyPayload,
         issuance: &ApiKeyIssuance,
+        replenishment_timezone: chrono_tz::Tz,
     ) -> DbResult<ApiKeyDetail> {
         let now = Utc::now().timestamp_millis();
+        let opening_amount_picos =
+            ManagerAmountMicros::try_new(payload.credit_account.opening_balance_micros)
+                .and_then(ManagerAmountMicros::to_picos)
+                .map_err(|error| {
+                    BaseError::ParamInvalid(Some(format!(
+                        "credit_account.opening_balance_micros is invalid: {error}"
+                    )))
+                })?;
+        let validated_plan = payload
+            .credit_account
+            .replenishment_plan
+            .0
+            .as_ref()
+            .map(|plan| plan.validate_at(now, replenishment_timezone))
+            .transpose()
+            .map_err(map_replenishment_validation)?;
+        let credit_account_id = ID_GENERATOR.generate_id();
+        let credit_currency = payload.credit_account.currency_code;
+        let opening_transaction_id = (opening_amount_picos > 0).then(|| ID_GENERATOR.generate_id());
+        let plan_ids = validated_plan
+            .as_ref()
+            .map(|_| (ID_GENERATOR.generate_id(), ID_GENERATOR.generate_id()));
         let new_key = NewApiKey {
             id: issuance.id,
             api_key_hash: issuance.api_key_hash.clone(),
@@ -625,8 +877,126 @@ impl ApiKey {
                         }
 
                         insert_api_key_acl_rules_async_in_tx!(conn, inserted.id, &acl_rows)?;
+                        let account = CreditAccountRow {
+                            id: credit_account_id,
+                            api_key_id: inserted.id,
+                            currency: credit_currency,
+                            status: CreditAccountStatus::Open,
+                            revision: 0,
+                            created_at: now,
+                            updated_at: now,
+                            closed_at: None,
+                        };
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(credit_account::table)
+                                .values(CreditAccountRowDb::to_db(&account)),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|error| {
+                            map_write_error("Failed to create API key credit account", error)
+                        })?;
+                        if let Some(transaction_id) = opening_transaction_id {
+                            let transaction = CreditTransactionRow {
+                                id: transaction_id,
+                                credit_account_id,
+                                kind: CreditTransactionKind::OpeningGrant,
+                                amount_picos: opening_amount_picos,
+                                operation_id: None,
+                                reason: None,
+                                request_record_id: None,
+                                replenishment_cycle_id: None,
+                                created_at: now,
+                            };
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(credit_transaction::table)
+                                    .values(CreditTransactionRowDb::to_db(&transaction)),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                map_write_error(
+                                    "Failed to create API key opening credit transaction",
+                                    error,
+                                )
+                            })?;
+                        }
+                        let projection = CreditBalanceProjectionRow {
+                            credit_account_id,
+                            revision: i64::from(opening_transaction_id.is_some()),
+                            available_amount_picos: opening_amount_picos,
+                            consumed_amount_picos: 0,
+                            unknown_exposure_count: 0,
+                            last_transaction_id: opening_transaction_id,
+                            updated_at: now,
+                        };
+                        diesel_async::RunQueryDsl::execute(
+                            diesel::insert_into(credit_balance_projection::table)
+                                .values(CreditBalanceProjectionRowDb::to_db(&projection)),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(|error| {
+                            map_write_error("Failed to create API key credit projection", error)
+                        })?;
+                        let plan = match (validated_plan.as_ref(), plan_ids) {
+                            (Some(validated), Some((plan_id, version_id))) => {
+                                let plan = CreditReplenishmentPlanRow {
+                                    id: plan_id,
+                                    credit_account_id,
+                                    revision: 1,
+                                    enabled: true,
+                                    next_scheduled_at: Some(validated.next_scheduled_at),
+                                    created_at: now,
+                                    updated_at: now,
+                                };
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::insert_into(credit_replenishment_plan::table)
+                                        .values(CreditReplenishmentPlanRowDb::to_db(&plan)),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|error| {
+                                    map_write_error(
+                                        "Failed to create API key replenishment plan",
+                                        error,
+                                    )
+                                })?;
+                                let version = CreditReplenishmentPlanVersionRow {
+                                    id: version_id,
+                                    plan_id,
+                                    version: 1,
+                                    mode: validated.mode,
+                                    amount_picos: validated.amount_picos,
+                                    cap_amount_picos: validated.cap_amount_picos,
+                                    interval_kind: validated.interval,
+                                    timezone: validated.timezone.clone(),
+                                    effective_from: validated.effective_from,
+                                    created_at: now,
+                                };
+                                diesel_async::RunQueryDsl::execute(
+                                    diesel::insert_into(credit_replenishment_plan_version::table)
+                                        .values(CreditReplenishmentPlanVersionRowDb::to_db(
+                                            &version,
+                                        )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|error| {
+                                    map_write_error(
+                                        "Failed to create API key replenishment plan version",
+                                        error,
+                                    )
+                                })?;
+                                Some(plan)
+                            }
+                            (None, None) => None,
+                            _ => unreachable!("validated API key plan IDs must be paired"),
+                        };
                         let acl_rules = load_api_key_acl_rules_async_in_tx!(conn, inserted.id)?;
-                        Ok(build_detail(&inserted, acl_rules))
+                        let summary =
+                            build_credit_account_summary(&account, &projection, plan.as_ref())?;
+                        Ok(build_detail(&inserted, acl_rules, summary))
                     })
                 })
             })
@@ -721,7 +1091,9 @@ impl ApiKey {
                                 ))),
                             })?;
                         let acl_rules = load_api_key_acl_rules_async_in_tx!(conn, id_value)?;
-                        Ok(build_detail(&row, acl_rules))
+                        let credit_account =
+                            load_credit_account_summary_async_in_tx!(conn, id_value);
+                        Ok(build_detail(&row, acl_rules, credit_account))
                     })
                 })
             })
@@ -730,6 +1102,7 @@ impl ApiKey {
 
     pub async fn delete(database: &DatabaseRuntime, id_value: i64) -> DbResult<usize> {
         let now = Utc::now().timestamp_millis();
+        let backend = database.backend();
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -784,6 +1157,147 @@ impl ApiKey {
                                     id_value, error
                                 )))
                             })?;
+                        let account = diesel_async::RunQueryDsl::first::<CreditAccountRowDb>(
+                            credit_account::table
+                                .filter(credit_account::dsl::api_key_id.eq(id_value))
+                                .select(CreditAccountRowDb::as_select()),
+                            &mut *conn,
+                        )
+                        .await
+                        .optional()
+                        .map_err(|error| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "Failed to load credit account for API key delete {}: {}",
+                                id_value, error
+                            )))
+                        })?
+                        .map(|row| row.from_db())
+                        .ok_or_else(|| {
+                            BaseError::DatabaseFatal(Some(format!(
+                                "API key {} is missing its required credit account",
+                                id_value
+                            )))
+                        })?;
+                        if backend == crate::database::runtime::DatabaseBackendKind::Postgres {
+                            let locked =
+                                diesel_async::RunQueryDsl::get_result::<CreditAccountLockRow>(
+                                    diesel::sql_query(format!(
+                                        "SELECT id FROM credit_account WHERE id = {} FOR UPDATE",
+                                        account.id
+                                    )),
+                                    &mut *conn,
+                                )
+                                .await
+                                .optional()
+                                .map_err(|error| {
+                                    BaseError::DatabaseFatal(Some(format!(
+                                        "Failed to lock credit account for API key delete {}: {}",
+                                        id_value, error
+                                    )))
+                                })?;
+                            if locked.as_ref().map(|row| row.id) != Some(account.id) {
+                                return Err(BaseError::DatabaseFatal(Some(format!(
+                                    "API key {} credit account disappeared during delete",
+                                    id_value
+                                ))));
+                            }
+                        }
+                        if account.status == CreditAccountStatus::Open {
+                            let account_revision =
+                                account.revision.checked_add(1).ok_or_else(|| {
+                                    BaseError::DatabaseFatal(Some(
+                                        "credit account revision overflow during API key delete"
+                                            .to_string(),
+                                    ))
+                                })?;
+                            let account_updated_at = account.updated_at.max(now);
+                            let affected = diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    credit_account::table
+                                        .filter(credit_account::dsl::id.eq(account.id))
+                                        .filter(credit_account::dsl::revision.eq(account.revision)),
+                                )
+                                .set((
+                                    credit_account::dsl::status.eq(CreditAccountStatus::Closed),
+                                    credit_account::dsl::revision.eq(account_revision),
+                                    credit_account::dsl::updated_at.eq(account_updated_at),
+                                    credit_account::dsl::closed_at.eq(Some(account_updated_at)),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to close credit account for API key {}: {}",
+                                    id_value, error
+                                )))
+                            })?;
+                            if affected != 1 {
+                                return Err(BaseError::DatabaseFatal(Some(format!(
+                                    "Credit account changed during API key delete {}",
+                                    id_value
+                                ))));
+                            }
+                        }
+                        let plan =
+                            diesel_async::RunQueryDsl::first::<CreditReplenishmentPlanRowDb>(
+                                credit_replenishment_plan::table
+                                    .filter(
+                                        credit_replenishment_plan::dsl::credit_account_id
+                                            .eq(account.id),
+                                    )
+                                    .select(CreditReplenishmentPlanRowDb::as_select()),
+                                &mut *conn,
+                            )
+                            .await
+                            .optional()
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to load replenishment plan for API key delete {}: {}",
+                                    id_value, error
+                                )))
+                            })?
+                            .map(|row| row.from_db());
+                        if let Some(plan) = plan.filter(|plan| plan.enabled) {
+                            let revision = plan.revision.checked_add(1).ok_or_else(|| {
+                                BaseError::DatabaseFatal(Some(
+                                    "replenishment plan revision overflow during API key delete"
+                                        .to_string(),
+                                ))
+                            })?;
+                            let affected = diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    credit_replenishment_plan::table
+                                        .filter(credit_replenishment_plan::dsl::id.eq(plan.id))
+                                        .filter(
+                                            credit_replenishment_plan::dsl::revision
+                                                .eq(plan.revision),
+                                        ),
+                                )
+                                .set((
+                                    credit_replenishment_plan::dsl::revision.eq(revision),
+                                    credit_replenishment_plan::dsl::enabled.eq(false),
+                                    credit_replenishment_plan::dsl::next_scheduled_at
+                                        .eq(None::<i64>),
+                                    credit_replenishment_plan::dsl::updated_at
+                                        .eq(plan.updated_at.max(now)),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                BaseError::DatabaseFatal(Some(format!(
+                                    "Failed to disable replenishment plan for API key {}: {}",
+                                    id_value, error
+                                )))
+                            })?;
+                            if affected != 1 {
+                                return Err(BaseError::DatabaseFatal(Some(format!(
+                                    "Replenishment plan changed during API key delete {}",
+                                    id_value
+                                ))));
+                            }
+                        }
                         Ok(1)
                     })
                 })
@@ -792,13 +1306,13 @@ impl ApiKey {
     }
 
     #[cfg(test)]
-    pub async fn create(
+    pub async fn create_test_aggregate(
         database: &DatabaseRuntime,
         payload: &CreateApiKeyPayload,
     ) -> DbResult<ApiKeyDetailWithSecret> {
         let secret = generate_api_key_secret();
         let issuance = ApiKeyIssuance::new(ID_GENERATOR.generate_id(), &secret, None);
-        let detail = Self::create_issued(database, payload, &issuance).await?;
+        let detail = Self::create_issued(database, payload, &issuance, chrono_tz::UTC).await?;
         let row = Self::get_by_id(database, detail.id).await?;
         Ok(ApiKeyDetailWithSecret {
             detail,
@@ -878,7 +1392,7 @@ impl ApiKey {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
+                    api_key_credit_async_execute!(connection as conn, {
                         let query = api_key::table
                             .filter(api_key::dsl::deleted_at.is_null())
                             .select((
@@ -1048,6 +1562,7 @@ impl ApiKey {
                             use self::_postgres_model::*;
                             use crate::database::_postgres_schema::*;
                             use crate::database::api_key_acl_rule::_postgres_model::*;
+                            use crate::database::credit::_postgres_model::*;
                             use diesel::prelude::*;
                             let query = api_key::table
                                 .filter(
@@ -1070,12 +1585,15 @@ impl ApiKey {
                                         ))),
                                     })?;
                             let rules = load_api_key_acl_rules_async_in_tx!(conn, id_value)?;
-                            Ok(build_detail(&row, rules))
+                            let credit_account =
+                                load_credit_account_summary_async_in_tx!(conn, id_value);
+                            Ok(build_detail(&row, rules, credit_account))
                         }
                         crate::database::runtime::RuntimeConnection::Sqlite(conn) => {
                             use self::_sqlite_model::*;
                             use crate::database::_sqlite_schema::*;
                             use crate::database::api_key_acl_rule::_sqlite_model::*;
+                            use crate::database::credit::_sqlite_model::*;
                             use diesel::prelude::*;
                             let query = api_key::table
                                 .filter(
@@ -1098,7 +1616,9 @@ impl ApiKey {
                                         ))),
                                     })?;
                             let rules = load_api_key_acl_rules_async_in_tx!(conn, id_value)?;
-                            Ok(build_detail(&row, rules))
+                            let credit_account =
+                                load_credit_account_summary_async_in_tx!(conn, id_value);
+                            Ok(build_detail(&row, rules, credit_account))
                         }
                     }
                 })
@@ -1110,7 +1630,7 @@ impl ApiKey {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
+                    api_key_credit_async_execute!(connection as conn, {
                         let query = api_key::table
                             .filter(api_key::dsl::deleted_at.is_null())
                             .order(api_key::dsl::created_at.desc())
@@ -1124,11 +1644,13 @@ impl ApiKey {
                                         error
                                     )))
                                 })?;
-                        Ok(rows
-                            .into_iter()
-                            .map(ApiKeyDb::from_db)
-                            .map(|row| build_summary(&row))
-                            .collect())
+                        let mut summaries = Vec::with_capacity(rows.len());
+                        for row in rows.into_iter().map(ApiKeyDb::from_db) {
+                            let credit_account =
+                                load_credit_account_summary_async_in_tx!(conn, row.id);
+                            summaries.push(build_summary(&row, credit_account));
+                        }
+                        Ok(summaries)
                     })
                 })
             })
@@ -1278,6 +1800,39 @@ impl ApiKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        database::{
+            TestDatabase,
+            credit_account::CreditAccountRepository,
+            credit_replenishment::{CreditReplenishmentPlanPayload, CreditReplenishmentRepository},
+        },
+        schema::enum_def::{CreditReplenishmentInterval, CreditReplenishmentMode},
+    };
+
+    fn aggregate_payload(
+        name: &str,
+        opening_balance_micros: i64,
+        plan: Option<CreditReplenishmentPlanPayload>,
+    ) -> CreateApiKeyPayload {
+        CreateApiKeyPayload {
+            name: name.to_string(),
+            description: None,
+            default_action: Some(Action::Allow),
+            is_enabled: Some(true),
+            expires_at: None,
+            rate_limit_rpm: None,
+            max_concurrent_requests: None,
+            quota_daily_requests: None,
+            quota_daily_tokens: None,
+            quota_monthly_tokens: None,
+            acl_rules: None,
+            credit_account: CreateApiKeyCreditAccountPayload {
+                currency_code: AccountCurrency::Usd,
+                opening_balance_micros,
+                replenishment_plan: RequiredNullable(plan),
+            },
+        }
+    }
 
     #[test]
     fn ordinary_api_key_projection_does_not_select_secret_columns() {
@@ -1332,6 +1887,213 @@ mod tests {
         );
         assert_eq!(key_prefix(secret), "cyder-abcdef");
         assert_eq!(key_last4(secret), "wxyz");
+    }
+
+    #[test]
+    fn create_payload_requires_credit_account_and_explicit_nullable_plan() {
+        let missing_account = serde_json::json!({ "name": "missing-account" });
+        assert!(serde_json::from_value::<CreateApiKeyPayload>(missing_account).is_err());
+
+        let missing_plan = serde_json::json!({
+            "name": "missing-plan",
+            "credit_account": {
+                "currency_code": "USD",
+                "opening_balance_micros": 0
+            }
+        });
+        assert!(serde_json::from_value::<CreateApiKeyPayload>(missing_plan).is_err());
+
+        let explicit_null = serde_json::json!({
+            "name": "explicit-null-plan",
+            "credit_account": {
+                "currency_code": "USD",
+                "opening_balance_micros": 0,
+                "replenishment_plan": null
+            }
+        });
+        assert!(serde_json::from_value::<CreateApiKeyPayload>(explicit_null).is_ok());
+
+        let unknown = serde_json::json!({
+            "name": "unknown-field",
+            "credit_account": {
+                "currency_code": "USD",
+                "opening_balance_micros": 0,
+                "replenishment_plan": null,
+                "unlimited": true
+            }
+        });
+        assert!(serde_json::from_value::<CreateApiKeyPayload>(unknown).is_err());
+    }
+
+    #[tokio::test]
+    async fn api_key_aggregate_create_rotate_disable_and_delete_preserve_one_account() {
+        let database =
+            TestDatabase::new_sqlite_default("r76-api-key-credit-aggregate.sqlite").await;
+        let zero = ApiKey::create_test_aggregate(
+            database.runtime().as_ref(),
+            &aggregate_payload("aggregate-zero", 0, None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(zero.detail.credit_account.available_amount_micros, 0);
+        assert!(
+            CreditAccountRepository::list_transactions(
+                database.runtime().as_ref(),
+                zero.detail.credit_account.id,
+                None,
+                50,
+            )
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+        );
+        let maximum = ApiKey::create_test_aggregate(
+            database.runtime().as_ref(),
+            &aggregate_payload(
+                "aggregate-maximum",
+                crate::credit::MAX_MANAGER_AMOUNT_MICROS,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            maximum.detail.credit_account.available_amount_micros,
+            crate::credit::MAX_MANAGER_AMOUNT_MICROS
+        );
+        assert!(matches!(
+            ApiKey::create_test_aggregate(
+                database.runtime().as_ref(),
+                &aggregate_payload("aggregate-invalid-negative", -1, None),
+            )
+            .await,
+            Err(BaseError::ParamInvalid(_))
+        ));
+        let plan = CreditReplenishmentPlanPayload {
+            mode: CreditReplenishmentMode::FixedGrant,
+            interval: CreditReplenishmentInterval::Weekly,
+            grant_amount_micros: Some(40),
+            cap_amount_micros: Some(100),
+            target_amount_micros: None,
+        };
+        let created = ApiKey::create_test_aggregate(
+            database.runtime().as_ref(),
+            &aggregate_payload("aggregate-positive", 25, Some(plan)),
+        )
+        .await
+        .unwrap();
+        let key_id = created.detail.id;
+        let account_id = created.detail.credit_account.id;
+        assert_eq!(
+            created.detail.credit_account.currency_code,
+            AccountCurrency::Usd
+        );
+        assert_eq!(created.detail.credit_account.available_amount_micros, 25);
+        let transactions = CreditAccountRepository::list_transactions(
+            database.runtime().as_ref(),
+            account_id,
+            None,
+            50,
+        )
+        .await
+        .unwrap();
+        assert_eq!(transactions.items.len(), 1);
+        assert_eq!(
+            transactions.items[0].kind,
+            CreditTransactionKind::OpeningGrant
+        );
+        let stored_plan =
+            CreditReplenishmentRepository::load_by_account(database.runtime().as_ref(), account_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(stored_plan.enabled);
+        assert_eq!(stored_plan.current_version.version, 1);
+
+        let before = CreditAccountRepository::load(database.runtime().as_ref(), account_id)
+            .await
+            .unwrap()
+            .unwrap();
+        ApiKey::update_metadata(
+            database.runtime().as_ref(),
+            key_id,
+            &UpdateApiKeyMetadataPayload {
+                is_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        ApiKey::rotate_key(database.runtime().as_ref(), key_id)
+            .await
+            .unwrap();
+        let unchanged = CreditAccountRepository::load(database.runtime().as_ref(), account_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unchanged.revision, before.revision);
+        assert_eq!(unchanged.projection, before.projection);
+        let unchanged_plan =
+            CreditReplenishmentRepository::load_by_account(database.runtime().as_ref(), account_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(unchanged_plan.enabled);
+        assert_eq!(unchanged_plan.current_version.version, 1);
+
+        ApiKey::delete(database.runtime().as_ref(), key_id)
+            .await
+            .unwrap();
+        let closed = CreditAccountRepository::load(database.runtime().as_ref(), account_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.status, CreditAccountStatus::Closed);
+        assert_eq!(closed.projection, before.projection);
+        let disabled_plan =
+            CreditReplenishmentRepository::load_by_account(database.runtime().as_ref(), account_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(!disabled_plan.enabled);
+        assert_eq!(disabled_plan.current_version.version, 1);
+    }
+
+    #[tokio::test]
+    async fn duplicate_secret_rolls_back_the_entire_second_credit_aggregate() {
+        let database =
+            TestDatabase::new_sqlite_default("r76-api-key-credit-duplicate.sqlite").await;
+        let secret = "cyder-duplicate-secret-contract";
+        let first = ApiKeyIssuance::new(ID_GENERATOR.generate_id(), secret, None);
+        ApiKey::create_issued(
+            database.runtime().as_ref(),
+            &aggregate_payload("duplicate-first", 1, None),
+            &first,
+            chrono_tz::UTC,
+        )
+        .await
+        .unwrap();
+        let second = ApiKeyIssuance::new(ID_GENERATOR.generate_id(), secret, None);
+        assert!(matches!(
+            ApiKey::create_issued(
+                database.runtime().as_ref(),
+                &aggregate_payload("duplicate-second", 1, None),
+                &second,
+                chrono_tz::UTC,
+            )
+            .await,
+            Err(BaseError::DatabaseDup(_))
+        ));
+        assert_eq!(
+            ApiKey::list_all_active(database.runtime().as_ref())
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.name.starts_with("duplicate-"))
+                .count(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -17,10 +17,19 @@ import type {
   ApiKeyItem,
   ApiKeyReveal,
   ApiKeyUpdatePayload,
+  AccountCurrency,
+  CreditReplenishmentPlanCreatePayload,
   ModelSummaryItem,
   ProviderSummaryItem,
 } from "@/services/types";
 import type { ApiKeyEditSuccessPayload } from "../types";
+import {
+  buildCreditPlanPayload,
+  CreditMoneyValidationError,
+  emptyCreditPlanDraft,
+  parseCreditMoneyInput,
+  type CreditPlanDraft,
+} from "./creditAccountState";
 
 type TranslateFn = (key: string, named?: Record<string, unknown>) => string;
 
@@ -48,6 +57,10 @@ export interface EditingApiKeyData {
   quota_daily_tokens: string;
   quota_monthly_tokens: string;
   acl_rules: EditableRule[];
+  credit_currency: AccountCurrency;
+  opening_balance: string;
+  has_replenishment_plan: boolean;
+  credit_plan: CreditPlanDraft;
 }
 
 interface UseApiKeyEditDialogOptions {
@@ -97,6 +110,10 @@ export function getEmptyEditingData(): EditingApiKeyData {
     quota_daily_tokens: "",
     quota_monthly_tokens: "",
     acl_rules: [],
+    credit_currency: "CNY",
+    opening_balance: "0",
+    has_replenishment_plan: false,
+    credit_plan: emptyCreditPlanDraft(),
   };
 }
 
@@ -253,6 +270,10 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
       quota_daily_tokens: toInputNumber(options.initialData.value.quota_daily_tokens),
       quota_monthly_tokens: toInputNumber(options.initialData.value.quota_monthly_tokens),
       acl_rules: options.initialData.value.acl_rules.map(normalizeEditableRule),
+      credit_currency: options.initialData.value.credit_account.currency_code,
+      opening_balance: "0",
+      has_replenishment_plan: false,
+      credit_plan: emptyCreditPlanDraft(),
     };
   }
 
@@ -381,8 +402,23 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
         );
         options.emitSaveSuccess({ detail: response });
       } else {
+        const replenishmentPlan: CreditReplenishmentPlanCreatePayload | null =
+          editingData.value.has_replenishment_plan
+            ? buildCreditPlanPayload(editingData.value.credit_plan)
+            : null;
+        const createPayload: ApiKeyCreatePayload = {
+          ...payloadBase,
+          credit_account: {
+            currency_code: editingData.value.credit_currency,
+            opening_balance_micros: parseCreditMoneyInput(
+              editingData.value.opening_balance,
+              { allowZero: true },
+            ),
+            replenishment_plan: replenishmentPlan,
+          },
+        };
         const response = await runWithSecretGovernanceReauth(() =>
-          apiKeyService.createApiKey(payloadBase as ApiKeyCreatePayload),
+          apiKeyService.createApiKey(createPayload),
         );
         options.emitSaveSuccess(response);
       }
@@ -391,6 +427,16 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
       options.close();
     } catch (error: unknown) {
       if (isManagerReauthCancelled(error)) return;
+      if (error instanceof CreditMoneyValidationError) {
+        toastController.error(
+          options.t(`creditAccount.validation.${error.code}`),
+        );
+        return;
+      }
+      if (error instanceof Error && error.message === "CAP_BELOW_GRANT") {
+        toastController.error(options.t("creditAccount.validation.CAP_BELOW_GRANT"));
+        return;
+      }
       const fallback = options.t("apiKeyEditModal.alert.saveFailed", {
         error: normalizeError(error, options.t("common.unknownError")).message,
       });

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{Path, State, rejection::JsonRejection},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -56,9 +56,12 @@ impl From<ApiKeyGovernanceSnapshot> for ApiKeyRuntimeSnapshotResponse {
 async fn create_api_key(
     State(app_state): State<Arc<AppState>>,
     Extension(auth_context): Extension<ManagerAuthContext>,
-    Json(payload): Json<CreateApiKeyPayload>,
+    payload: Result<Json<CreateApiKeyPayload>, JsonRejection>,
 ) -> Result<HttpResult<ApiKeyDetailWithSecret>, Response> {
     authorize_secret_governance_command(&app_state, &auth_context)?;
+    let Json(payload) = payload.map_err(|error| {
+        BaseError::ParamInvalid(Some(format!("invalid JSON body: {error}"))).into_response()
+    })?;
     let created = app_state
         .admin
         .api_key
@@ -230,6 +233,10 @@ mod tests {
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
             acl_rules: None,
+            credit_account:
+                crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::credit::AccountCurrency::Cny,
+                ),
         }
     }
 
@@ -238,6 +245,95 @@ mod tests {
             .await
             .expect("response body should read");
         serde_json::from_slice(&bytes).expect("response should be JSON")
+    }
+
+    #[tokio::test]
+    async fn api_key_create_requires_credit_account_and_persists_one_complete_aggregate() {
+        let database =
+            TestDatabase::new_sqlite_default("controller-api-key-create-r76.sqlite").await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let tokens = app_state
+            .admin
+            .auth
+            .bootstrap("controller API key create R7.6 password")
+            .await
+            .expect("manager bootstrap should succeed");
+        let auth_context =
+            decode_access_token(&tokens.access_token).expect("bootstrap access should decode");
+        let client_identity = ClientIdentity {
+            client_ip: "127.0.0.1".parse().expect("test IP should parse"),
+            peer_addr: SocketAddr::from(([127, 0, 0, 1], 31_201)),
+            source: ClientIdentitySource::TcpPeer,
+            trusted_proxy_hops: 0,
+        };
+
+        let mut missing_credit = Request::builder()
+            .method(Method::POST)
+            .uri("/api_key")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"name":"missing-credit"}"#))
+            .expect("missing-credit request should build");
+        missing_credit.extensions_mut().insert(auth_context.clone());
+        missing_credit
+            .extensions_mut()
+            .insert(client_identity.clone());
+        let response = create_api_key_management_router()
+            .with_state(Arc::clone(&app_state))
+            .oneshot(missing_credit)
+            .await
+            .expect("missing-credit request should respond");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            app_state
+                .admin
+                .api_key
+                .list_api_keys()
+                .await
+                .expect("API keys should remain queryable")
+                .len(),
+            0,
+            "rejected JSON must not persist a partial API key aggregate"
+        );
+
+        let mut complete = Request::builder()
+            .method(Method::POST)
+            .uri("/api_key")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&payload()).expect("complete create payload should serialize"),
+            ))
+            .expect("complete create request should build");
+        complete.extensions_mut().insert(auth_context);
+        complete.extensions_mut().insert(client_identity);
+        let response = create_api_key_management_router()
+            .with_state(Arc::clone(&app_state))
+            .oneshot(complete)
+            .await
+            .expect("complete create request should respond");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(
+            body["data"]["detail"]["credit_account"]["currency_code"],
+            "CNY"
+        );
+        assert_eq!(
+            body["data"]["detail"]["credit_account"]["available_amount_micros"],
+            0
+        );
+        assert!(body["data"]["reveal"]["api_key"].is_string());
+
+        let api_keys = app_state
+            .admin
+            .api_key
+            .list_api_keys()
+            .await
+            .expect("created aggregate should be queryable");
+        assert_eq!(api_keys.len(), 1);
+        assert_eq!(api_keys[0].name, payload().name);
+        assert_eq!(
+            api_keys[0].credit_account.currency_code,
+            crate::credit::AccountCurrency::Cny
+        );
     }
 
     #[tokio::test]
@@ -251,7 +347,13 @@ mod tests {
             .expect("recoverable config should parse");
             let encryption = Arc::new(SecretEncryptionService::from_config(&config));
             let admin = Arc::new(
-                AdminServices::new(Arc::clone(&base.catalog), Arc::clone(&encryption)).await,
+                AdminServices::new(
+                    Arc::clone(&base.catalog),
+                    Arc::clone(&encryption),
+                    Arc::clone(&base.fx_rate),
+                    base.cost_analysis_timezone,
+                )
+                .await,
             );
             let mut configured = (*base).clone();
             configured.admin = admin;
@@ -315,7 +417,7 @@ mod tests {
     #[tokio::test]
     async fn api_key_runtime_contract_exposes_known_lower_bounds_and_usage_gaps() {
         let database = TestDatabase::new_sqlite_default("controller-api-key-runtime.sqlite").await;
-        let created = ApiKey::create(database.runtime().as_ref(), &payload())
+        let created = ApiKey::create_test_aggregate(database.runtime().as_ref(), &payload())
             .await
             .expect("runtime API key should create");
         let api_key_id = created.detail.id;
@@ -381,7 +483,7 @@ mod tests {
         ))
         .expect("manager API key OpenAPI should parse");
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.3"));
+        assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.4"));
         assert_eq!(
             document["x-cyder-default-cache-control"].as_str(),
             Some("no-store")
@@ -469,6 +571,7 @@ mod tests {
             .filter_map(serde_yaml::Value::as_str)
             .collect::<Vec<_>>();
         assert!(summary_required.contains(&"can_reveal"));
+        assert!(summary_required.contains(&"credit_account"));
         for forbidden in [
             "api_key",
             "api_key_hash",
@@ -517,6 +620,19 @@ mod tests {
                 ["const"]
                 .as_str(),
             Some("api key secret is unavailable")
+        );
+        let create_required = document["components"]["schemas"]["ApiKeyCreateMutation"]["required"]
+            .as_sequence()
+            .expect("API key create required fields")
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>();
+        assert!(create_required.contains(&"name"));
+        assert!(create_required.contains(&"credit_account"));
+        assert_eq!(
+            document["components"]["schemas"]["ApiKeyCreditAccountCreate"]["additionalProperties"]
+                .as_bool(),
+            Some(false)
         );
 
         for (path, method) in expected_operations {

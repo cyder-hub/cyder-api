@@ -118,6 +118,17 @@ const router = createRouter({
           },
         },
         {
+          path: "fx-rate",
+          name: "FxRate",
+          component: () => import("@/pages/fx-rate/FxRatePage.vue"),
+          meta: {
+            titleKey: "fxRatePage.title",
+            navKey: "fxRate",
+            navGroup: "operations",
+            operatorPriority: "primary",
+          },
+        },
+        {
           path: "record",
           name: "Record",
           component: () => import("@/pages/record/RecordPage.vue"),

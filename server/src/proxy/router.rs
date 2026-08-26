@@ -461,6 +461,10 @@ mod tests {
             quota_daily_tokens: None,
             quota_monthly_tokens: None,
             acl_rules: None,
+            credit_account:
+                crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::credit::AccountCurrency::Cny,
+                ),
         }
     }
 
@@ -862,10 +866,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn r76_removed_api_key_secret_is_rejected_by_all_four_protocols() {
+        const REMOVED_SECRET: &str = "cyder-r76-retired-secret-0076";
+
+        let database = TestDatabase::new_sqlite_default("proxy-r76-removed-api-key.sqlite").await;
+        let app_state = create_test_app_state(database.clone()).await;
+        let cases = [
+            (
+                "/openai/v1/models",
+                header::AUTHORIZATION.as_str(),
+                DownstreamProtocol::Openai,
+                "authentication_error",
+            ),
+            (
+                "/responses/v1/models",
+                header::AUTHORIZATION.as_str(),
+                DownstreamProtocol::Responses,
+                "authentication_error",
+            ),
+            (
+                "/anthropic/v1/models",
+                "x-api-key",
+                DownstreamProtocol::Anthropic,
+                "authentication_error",
+            ),
+            (
+                "/gemini/v1/models",
+                "x-goog-api-key",
+                DownstreamProtocol::Gemini,
+                "UNAUTHENTICATED",
+            ),
+        ];
+
+        for (path, header_name, protocol, category) in cases {
+            let mut retired = request(path, header_name, Some(REMOVED_SECRET));
+            retired.headers_mut().insert(
+                header::ORIGIN,
+                "https://r76-migration-test.example"
+                    .parse()
+                    .expect("test Origin should parse"),
+            );
+            let response = create_proxy_router(client_identity_resolver())
+                .with_state(Arc::clone(&app_state))
+                .oneshot(retired)
+                .await
+                .expect("retired secret request should respond");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+            assert_public_cors_response(&response);
+            assert_protocol_error_body(response, protocol, "authentication_error", category).await;
+        }
+
+        app_state.flush_request_records().await;
+        assert!(
+            RequestRecordRepository::list(&database, RequestRecordListQuery::default())
+                .await
+                .expect("request records should be queryable")
+                .items
+                .is_empty(),
+            "retired secrets must fail before request record creation"
+        );
+    }
+
+    #[tokio::test]
     async fn four_protocol_version_aliases_are_direct_and_equivalent() {
         let database = TestDatabase::new_sqlite_default("proxy-four-protocol-aliases.sqlite").await;
         (async {
-            let created = ApiKey::create(&database, &payload())
+            let created = ApiKey::create_test_aggregate(&database, &payload())
                 .await
                 .expect("proxy key should create");
             let api_key = created.reveal.api_key;
@@ -1057,7 +1123,7 @@ mod tests {
         let database =
             TestDatabase::new_sqlite_default("proxy-anthropic-public-surface.sqlite").await;
         (async {
-            let created = ApiKey::create(&database, &payload())
+            let created = ApiKey::create_test_aggregate(&database, &payload())
                 .await
                 .expect("proxy key should create");
             let api_key = created.reveal.api_key;
@@ -1206,7 +1272,7 @@ mod tests {
     async fn r3_19_gemini_public_surface_aliases_methods_and_prohibited_products_are_closed() {
         let database = TestDatabase::new_sqlite_default("r3-19-gemini-public-surface.sqlite").await;
         (async {
-            let created = ApiKey::create(&database, &payload())
+            let created = ApiKey::create_test_aggregate(&database, &payload())
                 .await
                 .expect("proxy key should create");
             let api_key = created.reveal.api_key;
@@ -1561,7 +1627,7 @@ mod tests {
     async fn all_four_proxy_protocols_override_cache_control_on_success_and_auth_error() {
         let database = TestDatabase::new_sqlite_default("proxy-api-no-store.sqlite").await;
         (async {
-            let created = ApiKey::create(&database, &payload())
+            let created = ApiKey::create_test_aggregate(&database, &payload())
                 .await
                 .expect("proxy key should create");
             let api_key = created.reveal.api_key;
@@ -1599,7 +1665,7 @@ mod tests {
         let database =
             TestDatabase::new_sqlite_default("proxy-manager-auth-isolation.sqlite").await;
         (async {
-            let created = ApiKey::create(&database, &payload())
+            let created = ApiKey::create_test_aggregate(&database, &payload())
                 .await
                 .expect("proxy key should create");
             let api_key = created.reveal.api_key;
@@ -1648,14 +1714,14 @@ mod tests {
     async fn proxy_public_cors_covers_four_protocols_errors_404_and_preflight() {
         let database = TestDatabase::new_sqlite_default("proxy-public-cors.sqlite").await;
         (async {
-            let created = ApiKey::create(&database, &payload())
+            let created = ApiKey::create_test_aggregate(&database, &payload())
                 .await
                 .expect("proxy key should create");
             let api_key = created.reveal.api_key;
             let mut disabled_payload = payload();
             disabled_payload.name = "proxy-public-cors-disabled".to_string();
             disabled_payload.is_enabled = Some(false);
-            let disabled = ApiKey::create(&database, &disabled_payload)
+            let disabled = ApiKey::create_test_aggregate(&database, &disabled_payload)
                 .await
                 .expect("disabled proxy key should create");
             let disabled_api_key = disabled.reveal.api_key;

@@ -31,6 +31,8 @@ use crate::service::cache::CacheError;
 use crate::service::cost_analysis::{
     CostAnalysisService, CostAnalysisTimezone, CostAnalysisTimezoneError,
 };
+use crate::service::credit_replenishment::CreditReplenishmentService;
+use crate::service::fx_rate::FxRateService;
 use crate::service::metrics::MetricsService;
 #[cfg(test)]
 use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
@@ -46,7 +48,7 @@ use super::admin::AdminServices;
 use super::catalog::CatalogService;
 use super::infra::AppInfra;
 use super::runtime::{
-    ApiKeyGovernanceService, ProviderKeySelector, RuntimeStateBackendBundle,
+    ApiKeyGovernanceService, CreditRuntimeService, ProviderKeySelector, RuntimeStateBackendBundle,
     RuntimeStateBackendError, RuntimeStateBackendHealth, RuntimeStateBackendOperatorStatus,
     RuntimeStateBackendStatus,
 };
@@ -163,6 +165,9 @@ pub struct AppState {
     #[cfg(test)]
     pub(crate) test_persisted_sink: Arc<TestRequestRecordPersistedSinkHub>,
     pub catalog: Arc<CatalogService>,
+    pub fx_rate: Arc<FxRateService>,
+    pub credit_replenishment: Arc<CreditReplenishmentService>,
+    pub credit_runtime: Arc<CreditRuntimeService>,
     pub admin: Arc<AdminServices>,
     pub provider_key_selector: Arc<ProviderKeySelector>,
     pub api_key_governance: Arc<ApiKeyGovernanceService>,
@@ -185,6 +190,12 @@ pub struct AppState {
     pub timezone: Option<String>,
     pub cost_analysis_timezone: CostAnalysisTimezone,
     pub(crate) persistence_workers: Arc<PersistenceWorkers>,
+    #[cfg(test)]
+    pub(crate) fx_worker_enabled_for_test: bool,
+    #[cfg(test)]
+    pub(crate) credit_replenishment_worker_enabled_for_test: bool,
+    #[cfg(test)]
+    pub(crate) credit_runtime_worker_enabled_for_test: bool,
     #[cfg(test)]
     pub(crate) _test_database: Option<TestDatabase>,
     #[cfg(test)]
@@ -369,12 +380,15 @@ impl AppState {
             Arc::clone(&database),
             config.cost_analysis.clone(),
         ));
+        let credit_runtime_sink: Arc<dyn RequestRecordPersistedSink> =
+            runtime_backend.credit_runtime.clone();
         let governance_sink: Arc<dyn RequestRecordPersistedSink> =
             runtime_backend.api_key_governance.clone();
         let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
         let cost_analysis_sink: Arc<dyn RequestRecordPersistedSink> = cost_analysis.clone();
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
             Arc::new(RequestRecordPersistedSinkFanout::new(vec![
+                credit_runtime_sink,
                 governance_sink,
                 metrics_sink,
                 cost_analysis_sink,
@@ -408,11 +422,25 @@ impl AppState {
         let secret_encryption = Arc::new(SecretEncryptionService::from_config(
             &config.secret_encryption,
         ));
+        let fx_rate = Arc::new(FxRateService::new(
+            Arc::clone(&database),
+            infra
+                .auxiliary_client(false)
+                .await
+                .expect("the direct auxiliary HTTP client must always be configured"),
+        ));
+        let credit_replenishment = Arc::new(CreditReplenishmentService::new_with_credit_runtime(
+            Arc::clone(&database),
+            cost_analysis_timezone.timezone(),
+            Arc::clone(&runtime_backend.credit_runtime),
+        ));
         let admin = Arc::new(
-            AdminServices::new_with_cost_projection_refresher(
+            AdminServices::new_with_credit_runtime(
                 Arc::clone(&catalog),
                 Arc::clone(&secret_encryption),
-                cost_analysis.clone(),
+                Arc::clone(&fx_rate),
+                cost_analysis_timezone,
+                Arc::clone(&runtime_backend.credit_runtime),
             )
             .await,
         );
@@ -430,6 +458,9 @@ impl AppState {
             #[cfg(test)]
             test_persisted_sink,
             catalog,
+            fx_rate,
+            credit_replenishment,
+            credit_runtime: Arc::clone(&runtime_backend.credit_runtime),
             admin,
             provider_key_selector,
             api_key_governance: Arc::clone(&runtime_backend.api_key_governance),
@@ -452,6 +483,12 @@ impl AppState {
             timezone: config.timezone.clone(),
             cost_analysis_timezone,
             persistence_workers: Arc::new(PersistenceWorkers::new()),
+            #[cfg(test)]
+            fx_worker_enabled_for_test: false,
+            #[cfg(test)]
+            credit_replenishment_worker_enabled_for_test: false,
+            #[cfg(test)]
+            credit_runtime_worker_enabled_for_test: false,
             #[cfg(test)]
             _test_database: test_database,
             #[cfg(test)]
@@ -587,6 +624,54 @@ impl AppState {
         self.spawn_metrics_reconciliation_worker();
         self.spawn_cost_analysis_reconciliation_worker();
         self.spawn_manager_session_cleanup_worker();
+        #[cfg(not(test))]
+        self.spawn_fx_rate_worker();
+        #[cfg(test)]
+        if self.fx_worker_enabled_for_test {
+            self.spawn_fx_rate_worker();
+        }
+        #[cfg(not(test))]
+        self.spawn_credit_replenishment_worker();
+        #[cfg(test)]
+        if self.credit_replenishment_worker_enabled_for_test {
+            self.spawn_credit_replenishment_worker();
+        }
+        #[cfg(not(test))]
+        self.spawn_credit_runtime_reconciliation_worker();
+        #[cfg(test)]
+        if self.credit_runtime_worker_enabled_for_test {
+            self.spawn_credit_runtime_reconciliation_worker();
+        }
+    }
+
+    fn spawn_fx_rate_worker(self: &Arc<Self>) {
+        let service = Arc::clone(&self.fx_rate);
+        let timezone = self.cost_analysis_timezone;
+        let cancellation = self.persistence_workers.cancellation();
+        let handle = self.infra.spawn_background_task(async move {
+            super::fx_rate::worker::run_fx_rate_worker(service, timezone, cancellation).await;
+        });
+        self.persistence_workers.push(handle);
+    }
+
+    fn spawn_credit_replenishment_worker(self: &Arc<Self>) {
+        let service = Arc::clone(&self.credit_replenishment);
+        let cancellation = self.persistence_workers.cancellation();
+        let handle = self.infra.spawn_background_task(async move {
+            super::credit_replenishment::run_credit_replenishment_worker(service, cancellation)
+                .await;
+        });
+        self.persistence_workers.push(handle);
+    }
+
+    fn spawn_credit_runtime_reconciliation_worker(self: &Arc<Self>) {
+        let service = Arc::clone(&self.credit_runtime);
+        let cancellation = self.persistence_workers.cancellation();
+        let handle = self.infra.spawn_background_task(async move {
+            super::runtime::credit::run_credit_runtime_reconciliation_worker(service, cancellation)
+                .await;
+        });
+        self.persistence_workers.push(handle);
     }
 
     fn spawn_api_key_governance_reconciliation_worker(self: &Arc<Self>) {
@@ -826,18 +911,20 @@ mod tests {
     use super::super::admin::AdminServices;
     use super::{AppState, PersistenceWorkers, evidence_finalization_capacity};
     use crate::config::{CONFIG, MetricsConfig, RedisConfig, RuntimeStateBackendType};
-    use crate::database::TestDatabase;
     use crate::database::manager_auth_instance::ManagerAuthInstance;
-    use crate::database::request_record::success_record_fixture;
+    use crate::database::request_record::{RequestRecordRepository, success_record_fixture};
+    use crate::database::{TestDatabase, runtime::DatabaseRuntime};
     use crate::service::catalog::CatalogService;
     use crate::service::cost_analysis::{
         CostAnalysisFilter, CostAnalysisInterval, CostAnalysisQueryRequest,
         CostAnalysisScopeRequest, CostAnalysisService, CostAnalysisTimeRange, CostAnalysisTimezone,
     };
+    use crate::service::credit_replenishment::CreditReplenishmentService;
+    use crate::service::fx_rate::FxRateService;
     use crate::service::infra::AppInfra;
     use crate::service::metrics::MetricsService;
     use crate::service::request_evidence::{
-        EvidenceEnvelopeV10, EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink,
+        EvidenceEnvelopeV11, EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink,
         RequestRecordPersistedSinkFanout, TestRequestRecordPersistedSinkHub,
     };
     use crate::service::runtime::{ProviderKeySelector, RuntimeStateBackendBundle};
@@ -912,12 +999,15 @@ mod tests {
             Arc::clone(&database),
             CONFIG.cost_analysis.clone(),
         ));
+        let credit_runtime_sink: Arc<dyn RequestRecordPersistedSink> =
+            runtime_backend.credit_runtime.clone();
         let governance_sink: Arc<dyn RequestRecordPersistedSink> =
             runtime_backend.api_key_governance.clone();
         let metrics_sink: Arc<dyn RequestRecordPersistedSink> = metrics.clone();
         let cost_analysis_sink: Arc<dyn RequestRecordPersistedSink> = cost_analysis.clone();
         let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
             Arc::new(RequestRecordPersistedSinkFanout::new(vec![
+                credit_runtime_sink,
                 governance_sink,
                 metrics_sink,
                 cost_analysis_sink,
@@ -941,11 +1031,27 @@ mod tests {
             )
             .await,
         );
+        let fx_rate = Arc::new(FxRateService::new(
+            Arc::clone(&database),
+            infra
+                .auxiliary_client(false)
+                .await
+                .expect("the direct auxiliary HTTP client must always be configured"),
+        ));
+        let test_timezone = CostAnalysisTimezone::from_server_config(config.timezone.as_deref())
+            .expect("test config timezone must be valid");
+        let credit_replenishment = Arc::new(CreditReplenishmentService::new_with_credit_runtime(
+            Arc::clone(&database),
+            test_timezone.timezone(),
+            Arc::clone(&runtime_backend.credit_runtime),
+        ));
         let admin = Arc::new(
-            AdminServices::new_with_cost_projection_refresher(
+            AdminServices::new_with_credit_runtime(
                 Arc::clone(&catalog),
                 Arc::clone(&secret_encryption),
-                cost_analysis.clone(),
+                Arc::clone(&fx_rate),
+                test_timezone,
+                Arc::clone(&runtime_backend.credit_runtime),
             )
             .await,
         );
@@ -962,6 +1068,9 @@ mod tests {
             evidence_finalizer,
             test_persisted_sink,
             catalog,
+            fx_rate,
+            credit_replenishment,
+            credit_runtime: Arc::clone(&runtime_backend.credit_runtime),
             admin,
             provider_key_selector,
             api_key_governance: Arc::clone(&runtime_backend.api_key_governance),
@@ -985,6 +1094,9 @@ mod tests {
             )
             .expect("test config timezone must be valid"),
             persistence_workers: Arc::new(super::PersistenceWorkers::new()),
+            fx_worker_enabled_for_test: false,
+            credit_replenishment_worker_enabled_for_test: false,
+            credit_runtime_worker_enabled_for_test: false,
             _test_database: Some(test_db_context),
             _test_artifact_temp_dir: test_artifact_temp_dir,
         }
@@ -1118,7 +1230,7 @@ mod tests {
             ));
             let record =
                 success_record_fixture("75f50000-0000-4000-8000-000000000019", 1_700_700_000_000);
-            let envelope = EvidenceEnvelopeV10::try_new(
+            let envelope = EvidenceEnvelopeV11::try_new(
                 record.request_id.clone(),
                 record,
                 Vec::new(),
@@ -1312,10 +1424,22 @@ mod tests {
 
     #[tokio::test]
     async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_last() {
-        let app_state = super::create_test_app_state(
-            TestDatabase::new_sqlite_default("app-state-persistence-shutdown.sqlite").await,
-        )
-        .await;
+        let database =
+            TestDatabase::new_sqlite_default("app-state-persistence-shutdown.sqlite").await;
+        let database_url = database.database_url().to_string();
+        let app_state = super::create_test_app_state(database).await;
+        let request_id = "76f60000-0000-4000-8000-000000000016";
+        let record = success_record_fixture(request_id, 1_700_800_000_000);
+        let envelope =
+            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+                .unwrap();
+        assert!(
+            app_state
+                .evidence_writer
+                .admit_envelope(envelope)
+                .await
+                .accepted()
+        );
         app_state.start_background_workers();
         let expected_workers = 3 + usize::from(app_state.metrics.config().enabled);
         assert_eq!(
@@ -1331,6 +1455,7 @@ mod tests {
             evidence.lifecycle,
             crate::service::request_evidence::EvidenceWriterLifecycle::Closed
         );
+        assert_eq!(evidence.inserted, 1);
         assert!(evidence.last_drain_report.is_some());
         let finalization = app_state.evidence_finalizer.snapshot();
         assert!(!finalization.accepting);
@@ -1344,6 +1469,33 @@ mod tests {
             app_state.database.readiness_probe().await,
             Err(crate::database::error::PersistenceError::ShuttingDown)
         ));
+
+        let restarted_database = Arc::new(
+            DatabaseRuntime::connect(
+                &database_url,
+                CONFIG.db_pool_size,
+                CONFIG.database_io.clone(),
+            )
+            .await
+            .expect("AppState restart database should reconnect after ordered shutdown"),
+        );
+        let restarted = Arc::new(AppState::new(Arc::clone(&restarted_database)).await);
+        let persisted = RequestRecordRepository::get_by_request_id(&restarted_database, request_id)
+            .await
+            .expect("drained RequestRecord should survive AppState recreation");
+        assert_eq!(persisted.request_id, request_id);
+        assert_eq!(
+            restarted.evidence_writer.snapshot().lifecycle,
+            crate::service::request_evidence::EvidenceWriterLifecycle::Open
+        );
+        restarted.start_background_workers();
+        assert_eq!(
+            restarted.persistence_workers.handle_count(),
+            3 + usize::from(restarted.metrics.config().enabled)
+        );
+        restarted.shutdown_persistence().await;
+        assert_eq!(restarted.persistence_workers.handle_count(), 0);
+        assert!(restarted.database.snapshot().shutting_down);
     }
 
     #[tokio::test]
@@ -1361,6 +1513,66 @@ mod tests {
         assert_eq!(app_state.persistence_workers.handle_count(), 3);
         app_state.shutdown_persistence().await;
         assert_eq!(app_state.persistence_workers.handle_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn app_state_registers_exactly_one_cancellable_fx_worker() {
+        let mut app_state = test_app_state().await;
+        crate::database::fx_rate::FxRateRepository::configure_automatic_source(
+            &app_state.database,
+            0,
+            false,
+            crate::schema::enum_def::FxRateProvider::Ecb,
+            1,
+        )
+        .await
+        .unwrap();
+        app_state.fx_worker_enabled_for_test = true;
+        let expected_workers = 4 + usize::from(app_state.metrics.config().enabled);
+        let app_state = Arc::new(app_state);
+        app_state.start_background_workers();
+        assert_eq!(
+            app_state.persistence_workers.handle_count(),
+            expected_workers
+        );
+        app_state.shutdown_persistence().await;
+        assert_eq!(app_state.persistence_workers.handle_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn app_state_registers_exactly_one_cancellable_credit_replenishment_worker() {
+        let mut app_state = test_app_state().await;
+        app_state.credit_replenishment_worker_enabled_for_test = true;
+        let expected_workers = 4 + usize::from(app_state.metrics.config().enabled);
+        let app_state = Arc::new(app_state);
+        app_state.start_background_workers();
+        assert_eq!(
+            app_state.persistence_workers.handle_count(),
+            expected_workers
+        );
+        tokio::task::yield_now().await;
+        assert!(app_state.credit_replenishment.health().running);
+        app_state.shutdown_persistence().await;
+        assert_eq!(app_state.persistence_workers.handle_count(), 0);
+        assert!(!app_state.credit_replenishment.health().running);
+    }
+
+    #[tokio::test]
+    async fn app_state_registers_exactly_one_cancellable_credit_runtime_worker() {
+        let mut app_state = test_app_state().await;
+        app_state.credit_runtime_worker_enabled_for_test = true;
+        let expected_workers = 4 + usize::from(app_state.metrics.config().enabled);
+        let app_state = Arc::new(app_state);
+        app_state.start_background_workers();
+        assert_eq!(
+            app_state.persistence_workers.handle_count(),
+            expected_workers
+        );
+        tokio::task::yield_now().await;
+        assert!(app_state.credit_runtime.reconciliation_health().running);
+        app_state.shutdown_persistence().await;
+        assert_eq!(app_state.persistence_workers.handle_count(), 0);
+        assert!(!app_state.credit_runtime.reconciliation_health().running);
     }
 
     #[tokio::test]

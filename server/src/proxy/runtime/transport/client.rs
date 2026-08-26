@@ -74,7 +74,7 @@ pub(crate) async fn send_with_deadline(
     timeouts: &ProxyTimeoutConfig,
 ) -> Result<reqwest::Response, ProxyError> {
     let deadline = prepare_send_deadline(cancellation, timeouts);
-    match send_with_prepared_deadline_observed(cancellation, request, context, deadline, || {
+    match send_with_prepared_deadline_observed(cancellation, request, context, deadline, || async {
         Ok::<(), Infallible>(())
     })
     .await
@@ -85,13 +85,17 @@ pub(crate) async fn send_with_deadline(
     }
 }
 
-pub(crate) async fn send_with_prepared_deadline_observed<E>(
+pub(crate) async fn send_with_prepared_deadline_observed<E, F, Fut>(
     cancellation: &ProxyCancellationContext,
     request: reqwest::RequestBuilder,
     context: &str,
     deadline: ProxySendDeadline,
-    on_dispatch: impl FnOnce() -> Result<(), E>,
-) -> Result<reqwest::Response, ObservedSendError<E>> {
+    on_dispatch: F,
+) -> Result<reqwest::Response, ObservedSendError<E>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), E>>,
+{
     let coordinator = cancellation.coordinator();
     let total_watchdog = coordinator.arm_total_watchdog(deadline.total_deadline);
 
@@ -105,7 +109,9 @@ pub(crate) async fn send_with_prepared_deadline_observed<E>(
     let request_send_sleep = sleep_until(deadline.request_send_deadline);
     tokio::pin!(request_send_sleep);
     let observed_send = async {
-        on_dispatch().map_err(ObservedSendError::BeforeDispatch)?;
+        on_dispatch()
+            .await
+            .map_err(ObservedSendError::BeforeDispatch)?;
         request.send().await.map_err(|err| {
             ObservedSendError::Request(classify_reqwest_error(
                 context,
@@ -465,7 +471,7 @@ mod tests {
             reqwest::Client::new().post("http://127.0.0.1:1/never-sent"),
             "cancelled request",
             deadline,
-            move || {
+            move || async move {
                 observed.store(true, Ordering::SeqCst);
                 Ok::<(), ()>(())
             },

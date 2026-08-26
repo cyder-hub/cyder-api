@@ -628,7 +628,7 @@ mod tests {
                     LocalStagingKeyV1,
                 },
             },
-            request_evidence::{EvidenceEnvelopeV10, RequestRecordId},
+            request_evidence::{EvidenceEnvelopeV11, RequestRecordId},
         },
     };
 
@@ -719,7 +719,7 @@ mod tests {
         let request_id = RequestRecordId::parse(request_id_value).unwrap();
         let record = models_list_record_fixture(request_id_value, 1_700_000_000_000);
         let envelope =
-            EvidenceEnvelopeV10::try_new(request_id, record, Vec::new(), vec![manifest]).unwrap();
+            EvidenceEnvelopeV11::try_new(request_id, record, Vec::new(), vec![manifest]).unwrap();
         RequestRecordRepository::persist_envelope(fixture.database.runtime().as_ref(), &envelope)
             .await
             .unwrap();
@@ -913,7 +913,7 @@ mod tests {
             .iter()
             .map(|manifest| object_path(&fixture, manifest))
             .collect::<Vec<_>>();
-        let envelope = EvidenceEnvelopeV10::try_new(
+        let envelope = EvidenceEnvelopeV11::try_new(
             request_id.clone(),
             models_list_record_fixture(request_id.as_str(), 1_700_000_000_000),
             Vec::new(),

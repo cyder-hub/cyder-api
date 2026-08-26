@@ -12,6 +12,7 @@ import {
   runtimeRejectionBadgeClass,
   statusBadgeClass,
 } from "../composables/useApiKeyDetail";
+import { formatCreditAmount } from "../composables/creditAccountState";
 
 const props = defineProps<{
   apiKeys: ApiKeyItem[];
@@ -107,6 +108,25 @@ function runtimeRejectionFor(key: ApiKeyItem) {
               </dd>
             </div>
           </dl>
+
+          <div class="mt-3 grid grid-cols-1 gap-2 rounded-lg bg-gray-50/70 p-2.5 text-xs sm:grid-cols-3">
+            <div>
+              <p class="text-gray-400">{{ t("creditAccount.available") }}</p>
+              <p class="mt-0.5 break-all font-mono font-medium" :class="key.credit_account.is_negative ? 'text-red-700' : 'text-gray-700'">
+                {{ formatCreditAmount(key.credit_account.available_amount_micros, key.credit_account.currency_code, key.credit_account.available_sub_micro_nonzero) }}
+              </p>
+            </div>
+            <div>
+              <p class="text-gray-400">{{ t("creditAccount.unknownExposure") }}</p>
+              <p class="mt-0.5 font-medium" :class="key.credit_account.unknown_exposure_count ? 'text-amber-700' : 'text-gray-700'">
+                {{ key.credit_account.unknown_exposure_count }}
+              </p>
+            </div>
+            <div>
+              <p class="text-gray-400">{{ t("creditAccount.inFlight") }}</p>
+              <p class="mt-0.5 font-medium text-gray-700">{{ key.credit_account.in_flight_count }}</p>
+            </div>
+          </div>
 
           <Badge
             :class="runtimeRejectionBadgeClass(runtimeRejectionFor(key))"

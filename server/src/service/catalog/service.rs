@@ -1608,6 +1608,7 @@ mod tests {
             model_name,
             None,
             crate::schema::enum_def::ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await
@@ -2172,6 +2173,7 @@ mod tests {
             model_name: "redis-rating-context".to_string(),
             real_model_name: None,
             model_kind: crate::schema::enum_def::ModelKind::Chat,
+            billing_mode: crate::schema::enum_def::BillingMode::Metered,
             source_selection_mode: "EXPLICIT".to_string(),
             source_bindings: vec![CacheModelSourceBinding {
                 source_id: 50_202,

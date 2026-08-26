@@ -5,7 +5,12 @@ import { Loader2 } from "lucide-vue-next";
 
 import * as modelService from "@/services/models";
 import { toastController } from "@/services/uiFeedback";
-import type { ModelKind, UpstreamSource } from "@/services/types";
+import type {
+  BillingMode,
+  ModelDetailResponse,
+  ModelKind,
+  UpstreamSource,
+} from "@/services/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Drawer, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
@@ -25,6 +30,7 @@ import {
   type SourceConfigDraft,
 } from "@/components/model-source-config/sourceConfigViewModel";
 import type { EditingModelData } from "../types";
+import { MODEL_BILLING_MODES } from "@/pages/model/composables/modelBillingViewModel";
 
 const props = defineProps<{
   open: boolean;
@@ -45,6 +51,7 @@ const isOpen = computed({
 const modelName = ref("");
 const realModelName = ref("");
 const modelKind = ref<ModelKind>("CHAT");
+const billingMode = ref<BillingMode>("FREE");
 const isEnabled = ref(true);
 const sourceConfigDraft = ref<SourceConfigDraft>(createSourceConfigDraft());
 const isSaving = ref(false);
@@ -54,6 +61,7 @@ const resetDraft = () => {
   modelName.value = "";
   realModelName.value = "";
   modelKind.value = "CHAT";
+  billingMode.value = "FREE";
   isEnabled.value = true;
   sourceConfigDraft.value = createSourceConfigDraft(null, props.sources);
   error.value = null;
@@ -86,18 +94,44 @@ const handleSave = async () => {
       model_name: normalizedName,
       real_model_name: realModelName.value.trim() || null,
       model_kind: modelKind.value,
+      billing_mode: billingMode.value,
       is_enabled: isEnabled.value,
       source_config: toSourceConfigPayload(sourceConfigDraft.value),
     });
+    let detail: ModelDetailResponse;
+    try {
+      detail = await modelService.getModelDetail(saved.id);
+    } catch (caught: unknown) {
+      const message = caught instanceof Error ? caught.message : t("common.unknownError");
+      error.value = t("modelEditPage.alert.reloadAfterCreateFailed");
+      toastController.error(t("modelEditPage.alert.reloadAfterCreateFailed"), message);
+      emit("saved", {
+        id: saved.id,
+        provider_id: props.providerId,
+        model_name: saved.model_name,
+        real_model_name: saved.real_model_name ?? "",
+        model_kind: saved.model_kind,
+        billing_mode: saved.billing_mode,
+        billing_readiness: saved.billing_readiness,
+        rate_card: saved.rate_card,
+        is_enabled: saved.is_enabled,
+        source_config: saved.source_config,
+      });
+      isOpen.value = false;
+      return;
+    }
     toastController.success(t("modelEditPage.alert.createSuccess"));
     emit("saved", {
-      id: saved.id,
+      id: detail.model.id,
       provider_id: props.providerId,
-      model_name: saved.model_name,
-      real_model_name: saved.real_model_name ?? "",
-      model_kind: saved.model_kind,
-      is_enabled: saved.is_enabled,
-      source_config: saved.source_config,
+      model_name: detail.model.model_name,
+      real_model_name: detail.model.real_model_name ?? "",
+      model_kind: detail.model.model_kind,
+      billing_mode: detail.model.billing_mode,
+      billing_readiness: detail.billing_readiness,
+      rate_card: detail.rate_card,
+      is_enabled: detail.model.is_enabled,
+      source_config: detail.source_config,
     });
     isOpen.value = false;
   } catch (caught: unknown) {
@@ -155,6 +189,28 @@ const handleSave = async () => {
               </Select>
               <p class="text-xs leading-5 text-gray-500">
                 {{ t("modelEditPage.modelKindCreateHelp") }}
+              </p>
+            </div>
+            <div class="grid gap-1.5 sm:col-span-2">
+              <Label for="create-model-billing-mode" class="text-gray-700">
+                {{ t("modelBilling.label") }}
+                <span class="ml-0.5 text-red-500">*</span>
+              </Label>
+              <Select v-model="billingMode">
+                <SelectTrigger id="create-model-billing-mode" class="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="mode in MODEL_BILLING_MODES" :key="mode" :value="mode">
+                    {{ t(`modelBilling.mode.${mode}`) }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <p class="text-xs leading-5 text-gray-500">
+                {{ t(`modelBilling.modeHelp.${billingMode}`) }}
+              </p>
+              <p class="text-xs leading-5 text-gray-500">
+                {{ t("modelBilling.futureOnlyHelp") }}
               </p>
             </div>
           </div>

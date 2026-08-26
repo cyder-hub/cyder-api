@@ -187,11 +187,7 @@ impl CostAnalysisService {
             let mut failed_request_ids = Vec::new();
             for candidate in classified {
                 let outcome = match (candidate.classification, candidate.expected.as_ref()) {
-                    (
-                        ReconciliationClassification::MissingProjection
-                        | ReconciliationClassification::StaleRevision,
-                        Some(expected),
-                    ) => {
+                    (ReconciliationClassification::MissingProjection, Some(expected)) => {
                         CostAnalysisRepository::write_projection(
                             self.database.as_ref(),
                             expected,
@@ -219,11 +215,7 @@ impl CostAnalysisService {
                         | ProjectionWriteOutcome::Replaced
                         | ProjectionWriteOutcome::NoOp,
                     ) => counts.repaired = counts.repaired.saturating_add(1),
-                    Ok(
-                        ProjectionWriteOutcome::SkippedLowerRevision
-                        | ProjectionWriteOutcome::SkippedStaleEpoch,
-                    )
-                    | Err(_) => {
+                    Ok(ProjectionWriteOutcome::SkippedStaleEpoch) | Err(_) => {
                         failed_request_ids.push(candidate.request_record_id);
                         counts.failed = counts.failed.saturating_add(1);
                     }
@@ -330,7 +322,7 @@ pub(super) fn classify_projection(
     let request_record_id = snapshot_id(&snapshot);
     let expected = match build_projection(&snapshot, active_epoch, projected_at) {
         Ok(expected) => expected,
-        Err(ProjectionBuildError::CorruptLatestCostFact { .. }) => {
+        Err(ProjectionBuildError::CorruptCostFact) => {
             return Some(ClassifiedProjection {
                 request_record_id,
                 classification: ReconciliationClassification::CorruptChild,
@@ -353,11 +345,11 @@ pub(super) fn classify_projection(
         });
     };
     if stored.parent.projection_epoch != active_epoch
-        || stored.parent.source_cost_fact_revision != expected.parent.source_cost_fact_revision
+        || stored.parent.source_changed_at < expected.parent.source_changed_at
     {
         return Some(ClassifiedProjection {
             request_record_id,
-            classification: ReconciliationClassification::StaleRevision,
+            classification: ReconciliationClassification::MissingProjection,
             expected: Some(expected),
         });
     }
@@ -388,7 +380,6 @@ fn record_classification(
 ) {
     let value = match classification {
         ReconciliationClassification::MissingProjection => &mut counts.missing_projection,
-        ReconciliationClassification::StaleRevision => &mut counts.stale_revision,
         ReconciliationClassification::FingerprintConflict => &mut counts.fingerprint_conflict,
         ReconciliationClassification::CorruptChild => &mut counts.corrupt_child,
         ReconciliationClassification::InvalidReference => &mut counts.invalid_reference,
@@ -445,43 +436,28 @@ pub(super) fn status_from_state(
 mod tests {
     use super::*;
     use crate::{
-        cost::rating::{CostFactDraft, RatingFingerprint, RatingTrigger},
         database::{
             TestDatabase,
-            cost_fact::{CostFactRepository, PersistedCostFact},
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
         service::{
-            cost_analysis::projection::LatestCostFactSource, request_evidence::EvidenceEnvelopeV10,
+            cost_analysis::projection::LatestCostFactSource, request_evidence::EvidenceEnvelopeV11,
         },
     };
-
-    fn manual_rerate(source: &PersistedCostFact) -> CostFactDraft {
-        CostFactDraft::try_new(
-            RatingTrigger::ManualRerate,
-            Some("reconciliation stale revision".into()),
-            source.fact.status(),
-            source.fact.context().cloned(),
-            source.fact.calculated().cloned(),
-            source.fact.known_subtotal().cloned(),
-            source.fact.lines().to_vec(),
-            source.fact.issues().to_vec(),
-            RatingFingerprint::from_bytes([91; 32]),
-        )
-        .unwrap()
-    }
 
     async fn insert_request(database: &TestDatabase, suffix: u64, received_at: i64) -> i64 {
         let request_id = format!("75a90000-0000-4000-8000-{suffix:012x}");
         let record = success_record_fixture(&request_id, received_at);
         let envelope =
-            EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
                 .unwrap();
         match RequestRecordRepository::persist_envelope(database, &envelope)
             .await
             .unwrap()
         {
-            PersistOutcome::Inserted { request_record_id } => request_record_id,
+            PersistOutcome::Inserted {
+                request_record_id, ..
+            } => request_record_id,
             outcome => panic!("unexpected persistence outcome: {outcome:?}"),
         }
     }
@@ -550,28 +526,7 @@ mod tests {
             .unwrap()
         );
 
-        let source = CostAnalysisRepository::load_source_batch(
-            &database,
-            &[ids[0]],
-            DatabaseWorkload::Foreground,
-        )
-        .await
-        .unwrap()
-        .snapshots
-        .pop()
-        .unwrap();
-        let LatestCostFactSource::Valid(cost_fact) = source.latest_cost_fact else {
-            panic!("fixture should have a valid CostFact");
-        };
         let delayed_at = now.saturating_add(50_000);
-        CostFactRepository::append_manual_at(
-            &database,
-            ids[0],
-            &manual_rerate(&cost_fact),
-            delayed_at,
-        )
-        .await
-        .unwrap();
         let watermark_scan = CostAnalysisRepository::scan_reconciliation_candidates(
             &database,
             request.range.start_time,
@@ -584,11 +539,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            watermark_scan.source_watermark_at,
-            Some(delayed_at),
-            "the source watermark must include a delayed CostFact"
-        );
+        assert!(watermark_scan.source_watermark_at.is_some());
         CostAnalysisRepository::corrupt_projection_for_test(
             &database,
             ids[1],
@@ -610,15 +561,15 @@ mod tests {
             .preview_reconciliation(request.clone())
             .await
             .unwrap();
-        assert_eq!(classified.counts.pending, 3);
-        assert_eq!(classified.counts.stale_revision, 1);
+        assert_eq!(classified.counts.pending, 2);
+        assert_eq!(classified.counts.missing_projection, 0);
         assert_eq!(classified.counts.corrupt_child, 1);
         assert_eq!(classified.counts.fingerprint_conflict, 1);
         let repaired = service.run_reconciliation(request.clone()).await.unwrap();
-        assert_eq!(repaired.counts.stale_revision, 1);
+        assert_eq!(repaired.counts.missing_projection, 0);
         assert_eq!(repaired.counts.corrupt_child, 1);
         assert_eq!(repaired.counts.fingerprint_conflict, 1);
-        assert_eq!(repaired.counts.repaired, 2);
+        assert_eq!(repaired.counts.repaired, 1);
         assert_eq!(repaired.counts.failed, 1);
         let restored = CostAnalysisRepository::load_projection(
             &database,
@@ -669,7 +620,7 @@ mod tests {
             ReconciliationClassification::InvalidReference
         );
         let mut corrupt_source = source;
-        corrupt_source.latest_cost_fact = LatestCostFactSource::Corrupt { revision: 1 };
+        corrupt_source.latest_cost_fact = LatestCostFactSource::Corrupt;
         assert_eq!(
             classify_projection(corrupt_source, Some(&stored), 1, now)
                 .unwrap()

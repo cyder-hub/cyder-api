@@ -1,10 +1,9 @@
-import type { ModelKind } from "./models";
+import type { BillingMode, ModelKind } from "./models";
 import type { PromotionSnapshot } from "./promotions";
 import type { ReportedCostProfile } from "./providers";
 import type { ChargeTrigger, UsageMeter } from "./rateCards";
 import type { UsageEvidenceSource } from "./usage";
 
-export type CostFactTrigger = "INITIAL" | "MANUAL_RERATE";
 export type CostFactStatus =
   | "RATED"
   | "PARTIALLY_RATED"
@@ -26,6 +25,7 @@ export type RatingContextState =
   | "MISSING_EFFECTIVE_VERSION"
   | "RESOLUTION_FAILED";
 export type ReportedCostState = "ABSENT" | "REPORTED" | "INVALID";
+export type CostNonBillableReason = "MODEL_FREE" | "COUNT_TOKENS";
 export type CostComparisonState =
   | "COMPARABLE"
   | "DIFFERENCE_ONLY"
@@ -126,10 +126,10 @@ export interface CostFactIssue {
 }
 
 export interface CostFact {
-  schema_version: 1;
+  schema_version: 2;
   engine_version: 1;
-  trigger: CostFactTrigger;
-  reason: string | null;
+  billing_mode: BillingMode;
+  non_billable_reason: CostNonBillableReason | null;
   status: CostFactStatus;
   context: RatingContextSnapshot | null;
   calculated: MoneyPicos | null;
@@ -139,8 +139,7 @@ export interface CostFact {
   input_fingerprint: string;
 }
 
-export interface CostFactRevision {
-  revision: number;
+export interface LocalCostFact {
   created_at: number;
   fact: CostFact;
 }
@@ -171,18 +170,31 @@ export interface CostComparison {
   reason: CostComparisonReason | null;
 }
 
-export interface CostFactHistory {
+export type CreditSettlementStatus =
+  | "SETTLED"
+  | "PARTIALLY_SETTLED"
+  | "UNSETTLED";
+
+export interface CreditSettlementView {
+  id: number;
+  api_key_id: number;
+  credit_account_id: number;
+  fx_rate_fact_id: number;
+  status: CreditSettlementStatus;
+  source_currency: string | null;
+  source_amount_picos: number | null;
+  account_currency: "CNY" | "USD";
+  converted_amount_picos: number | null;
+  credit_transaction_id: number | null;
+  unknown_exposure_delta: number;
+  failure_reason: string | null;
+  created_at: number;
+}
+
+export interface CostFactView {
   request_id: string;
-  latest: CostFactRevision | null;
-  history: CostFactRevision[];
+  local: LocalCostFact | null;
   reported: ReportedCostEvidence | null;
   comparison: CostComparison;
-}
-
-export interface RerateCostFactPayload {
-  reason: string;
-}
-
-export interface RerateCostFactResult extends CostFactHistory {
-  created: boolean;
+  settlement: CreditSettlementView | null;
 }

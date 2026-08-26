@@ -628,9 +628,8 @@ components:
     RequestLocalCostDetail:
       type: object
       additionalProperties: false
-      required: [source_cost_fact_revision, rating_status, context_state, currency_code, calculated_amount_picos, known_subtotal_amount_picos, rate_card_id, rate_card_exists, rate_card_version_id, rate_card_version_number, promotion_id]
+      required: [rating_status, context_state, currency_code, calculated_amount_picos, known_subtotal_amount_picos, rate_card_id, rate_card_exists, rate_card_version_id, rate_card_version_number, promotion_id]
       properties:
-        source_cost_fact_revision: { type: integer, format: int64, minimum: 0 }
         rating_status: { oneOf: [{ $ref: "#/components/schemas/RatingStatus" }, { type: "null" }] }
         context_state: { oneOf: [{ $ref: "#/components/schemas/RatingContextState" }, { type: "null" }] }
         currency_code: { $ref: "#/components/schemas/NullableCurrencyCode" }
@@ -713,14 +712,13 @@ components:
     ReconciliationCounts:
       type: object
       additionalProperties: false
-      required: [scanned, pending, repaired, failed, missing_projection, stale_revision, fingerprint_conflict, corrupt_child, invalid_reference]
+      required: [scanned, pending, repaired, failed, missing_projection, fingerprint_conflict, corrupt_child, invalid_reference]
       properties:
         scanned: { $ref: "#/components/schemas/Count" }
         pending: { $ref: "#/components/schemas/Count" }
         repaired: { $ref: "#/components/schemas/Count" }
         failed: { $ref: "#/components/schemas/Count" }
         missing_projection: { $ref: "#/components/schemas/Count" }
-        stale_revision: { $ref: "#/components/schemas/Count" }
         fingerprint_conflict: { $ref: "#/components/schemas/Count" }
         corrupt_child: { $ref: "#/components/schemas/Count" }
         invalid_reference: { $ref: "#/components/schemas/Count" }

@@ -7,7 +7,7 @@ use crate::database::model_source_binding::ModelSourceBinding;
 use crate::database::request_patch::RequestPatchVariantAggregate;
 use crate::database::{api_key::ApiKey, api_key_acl_rule::ApiKeyAclRule};
 use crate::schema::enum_def::{
-    Action, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RequestPatchOperation,
+    Action, BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RequestPatchOperation,
     RequestPatchPlacement, RuleScope, UpstreamProfileType,
 };
 use serde::{Deserialize, Serialize, de};
@@ -64,6 +64,7 @@ pub struct CacheModel {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
+    pub billing_mode: BillingMode,
     pub source_selection_mode: String,
     pub source_bindings: Vec<CacheModelSourceBinding>,
     pub rate_card_binding: Option<CacheModelRateCardBinding>,
@@ -712,6 +713,7 @@ impl CacheModel {
             real_model_name: db.real_model_name,
             model_name: db.model_name,
             model_kind: db.model_kind,
+            billing_mode: db.billing_mode,
             source_selection_mode: db.source_selection_mode,
             source_bindings: source_bindings
                 .into_iter()
@@ -786,6 +788,7 @@ mod tests {
             model_name: "model".to_string(),
             real_model_name: Some("real-model".to_string()),
             model_kind: crate::schema::enum_def::ModelKind::Chat,
+            billing_mode: crate::schema::enum_def::BillingMode::Metered,
             source_selection_mode: "EXPLICIT".to_string(),
             source_bindings: vec![CacheModelSourceBinding {
                 source_id: 3,

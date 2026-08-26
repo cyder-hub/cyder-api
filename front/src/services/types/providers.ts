@@ -1,4 +1,9 @@
-import type { ModelDetail, ModelDetailModel, ModelKind } from "./models";
+import type {
+  BillingMode,
+  ModelDetail,
+  ModelDetailModel,
+  ModelKind,
+} from "./models";
 import type { RequestPatchVariantAggregate } from "./requestPatch";
 
 export type UpstreamProfileType =
@@ -201,6 +206,7 @@ export interface ProviderBootstrapPayload {
   api_key: string;
   model_name: string;
   model_kind: ModelKind;
+  billing_mode: BillingMode;
   key: string;
   name?: string;
   real_model_name?: string | null;

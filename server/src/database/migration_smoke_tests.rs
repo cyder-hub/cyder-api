@@ -43,8 +43,13 @@ const R72_USAGE_FACT_VERSION: &str = "20260823090000";
 const R73_RATE_CARD_VERSION: &str = "20260823180000";
 const R74_COST_FACT_VERSION: &str = "20260824090000";
 const R75_COST_ANALYSIS_VERSION: &str = "20260825090000";
+const R76_CREDIT_ACCOUNT_VERSION: &str = "20260825180000";
 
 fn discard_r72_sqlite(migrations: &mut Vec<Box<dyn Migration<Sqlite>>>) {
+    let r76 = migrations
+        .pop()
+        .expect("R7.6 sqlite migration should exist");
+    assert_eq!(r76.name().version().to_string(), R76_CREDIT_ACCOUNT_VERSION);
     let r75 = migrations
         .pop()
         .expect("R7.5 sqlite migration should exist");
@@ -64,6 +69,10 @@ fn discard_r72_sqlite(migrations: &mut Vec<Box<dyn Migration<Sqlite>>>) {
 }
 
 fn discard_r72_postgres(migrations: &mut Vec<Box<dyn Migration<Pg>>>) {
+    let r76 = migrations
+        .pop()
+        .expect("R7.6 postgres migration should exist");
+    assert_eq!(r76.name().version().to_string(), R76_CREDIT_ACCOUNT_VERSION);
     let r75 = migrations
         .pop()
         .expect("R7.5 postgres migration should exist");

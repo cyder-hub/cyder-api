@@ -233,11 +233,13 @@ impl CostAnalysisAccumulator {
         }
         validate_kernel_row(row, self.scope.range)?;
         increment(&mut self.request_coverage.total_request_count)?;
-        let billable =
-            row.upstream_dispatched && row.usage_billability != Some(UsageBillability::NotBillable);
+        let non_billable = row.upstream_dispatched
+            && (row.usage_billability == Some(UsageBillability::NotBillable)
+                || row.rating_status == Some(RatingStatus::NotBillable));
+        let billable = row.upstream_dispatched && !non_billable;
         if !row.upstream_dispatched {
             increment(&mut self.request_coverage.not_dispatched_request_count)?;
-        } else if row.usage_billability == Some(UsageBillability::NotBillable) {
+        } else if non_billable {
             increment(&mut self.request_coverage.non_billable_request_count)?;
         } else {
             increment(&mut self.request_coverage.dispatched_billable_request_count)?;
@@ -856,7 +858,7 @@ mod tests {
         cny.reported_amount_picos = None;
         rows.push(cny);
         let mut not_billable = row(5, start + 5_000);
-        not_billable.usage_billability = Some(UsageBillability::NotBillable);
+        not_billable.usage_billability = Some(UsageBillability::Billable);
         not_billable.rating_status = Some(RatingStatus::NotBillable);
         not_billable.calculated_amount_picos = None;
         not_billable.reported_profile = ReportedCostProfile::None;

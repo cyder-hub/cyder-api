@@ -25,6 +25,7 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
 
   assert.equal(byPath.get("/provider/runtime")?.section, "operations");
   assert.equal(byPath.get("/cost")?.section, "operations");
+  assert.equal(byPath.get("/fx-rate")?.section, "operations");
   assert.equal(byPath.has("/alerts"), false);
   assert.equal(byPath.has("/notifications"), false);
   assert.equal(byPath.get("/record")?.section, "traffic");
@@ -50,6 +51,7 @@ test("router uses Dashboard as the default entry and defines manager route metad
   assert.equal(routerSource.includes("@/pages/Index.vue"), false);
   assert.match(routerSource, /path:\s*"cost"[\s\S]*name:\s*"Cost"/);
   assert.match(routerSource, /titleKey:\s*"costPage\.title"/);
+  assert.match(routerSource, /path:\s*"fx-rate"[\s\S]*name:\s*"FxRate"/);
   assert.match(routerSource, /navKey:\s*"cost"[\s\S]*navGroup:\s*"operations"/);
   assert.match(routerSource, /to\.name === "Login"[\s\S]*next\(\{ name: "Dashboard" \}\)/);
 

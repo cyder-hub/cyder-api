@@ -1,0 +1,158 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+
+import {
+  FX_SOURCE_HEALTHS,
+  buildFxHealthView,
+  buildManualFxRatePayload,
+  formatFxRatio,
+  newFxOperationId,
+  parseFxRatePicos,
+  safeFxProviderErrorKey,
+} from "../src/pages/fx-rate/composables/fxRateState.ts";
+import { navItems } from "../src/router/nav-items.ts";
+
+const ROOT = new URL("../", import.meta.url);
+const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
+
+test("manual FX input serializes an exact positive pico string", () => {
+  assert.equal(parseFxRatePicos("7.25"), "7250000000000");
+  assert.equal(parseFxRatePicos("0.000000000001"), "1");
+  assert.equal(
+    parseFxRatePicos("9223372.036854775807"),
+    "9223372036854775807",
+  );
+  assert.throws(() => parseFxRatePicos("0"), /RATE_POSITIVE/);
+  assert.throws(() => parseFxRatePicos("1e2"), /RATE_INVALID/);
+  assert.throws(() => parseFxRatePicos("1.0000000000001"), /RATE_TOO_PRECISE/);
+  assert.throws(() => parseFxRatePicos("9223372.036854775808"), /RATE_TOO_LARGE/);
+  assert.equal(formatFxRatio("29", "4"), "29 / 4");
+});
+
+test("manual FX payload normalizes the pair and preserves retry-owned operation identity", () => {
+  const operationId = newFxOperationId();
+  const input = {
+    operationId,
+    baseCurrency: " usd ",
+    quoteCurrency: "cny",
+    rate: "7.25",
+    reason: " operator evidence ",
+  };
+  const first = buildManualFxRatePayload(input);
+  const retry = buildManualFxRatePayload(input);
+  assert.deepEqual(first, retry);
+  assert.equal(first.operation_id, operationId);
+  assert.equal(first.base_currency, "USD");
+  assert.equal(first.quote_currency, "CNY");
+  assert.equal(first.rate_picos, "7250000000000");
+  assert.equal(first.reason, "operator evidence");
+  assert.throws(
+    () => buildManualFxRatePayload({ ...input, quoteCurrency: "USD" }),
+    /PAIR_SAME/,
+  );
+});
+
+test("Dashboard attention consumes the six-state server DTO without recreating the seven-day boundary", () => {
+  assert.deepEqual(FX_SOURCE_HEALTHS, [
+    "MISSING",
+    "HEALTHY",
+    "STALE",
+    "FETCH_FAILED",
+    "MANUAL_OVERRIDE",
+    "DISABLED",
+  ]);
+  assert.equal(buildFxHealthView("MISSING").attention, true);
+  assert.equal(buildFxHealthView("STALE").attention, true);
+  assert.equal(buildFxHealthView("FETCH_FAILED").attention, true);
+  assert.equal(buildFxHealthView("MANUAL_OVERRIDE").attention, true);
+  assert.equal(buildFxHealthView("HEALTHY").attention, false);
+  assert.equal(buildFxHealthView("DISABLED").attention, false);
+  assert.equal(buildFxHealthView("HEALTHY").labelKey, "fxRatePage.health.HEALTHY.label");
+});
+
+test("provider failures map to closed safe copy and never expose a raw response", () => {
+  assert.equal(
+    safeFxProviderErrorKey("FETCH_TIMEOUT"),
+    "fxRatePage.providerErrors.FETCH_TIMEOUT",
+  );
+  assert.equal(
+    safeFxProviderErrorKey("surprise upstream body"),
+    "fxRatePage.providerErrors.UNKNOWN",
+  );
+  assert.equal(safeFxProviderErrorKey(null), null);
+});
+
+test("FX route, operations navigation, services, stale guards, and Dashboard action are wired", async () => {
+  const [router, service, state, page, dashboard] = await Promise.all([
+    readSource("src/router/index.ts"),
+    readSource("src/services/fxRates.ts"),
+    readSource("src/pages/fx-rate/composables/useFxRateData.ts"),
+    readSource("src/pages/fx-rate/FxRatePage.vue"),
+    readSource("src/pages/dashboard/components/DashboardFxSignal.vue"),
+  ]);
+  const nav = navItems.find((item) => item.path === "/fx-rate");
+  assert.equal(nav?.section, "operations");
+  assert.equal(nav?.navKey, "fxRate");
+  assert.match(router, /path:\s*"fx-rate"[\s\S]*name:\s*"FxRate"/);
+  assert.match(router, /navKey:\s*"fxRate"[\s\S]*navGroup:\s*"operations"/);
+  for (const route of ["status", "facts", "manual", "automatic-source", "refresh"]) {
+    assert.match(service, new RegExp(`fx-rates/${route}`));
+  }
+  assert.match(service, /cursor_created_at/);
+  assert.match(service, /getFxRateFact\(id: number\)/);
+  assert.match(service, /fx-rates\/facts\/\$\{id\}/);
+  assert.match(service, /expected_revision/);
+  assert.match(state, /statusGeneration/);
+  assert.match(state, /factGeneration/);
+  assert.match(state, /getFxHttpErrorCode\(error\) === 1524/);
+  assert.match(state, /ensureFactVisible/);
+  assert.match(state, /getFxRateFact\(factId\)/);
+  assert.match(page, /safeFxProviderErrorKey/);
+  assert.match(page, /result\.outcome === "FAILED"/);
+  assert.match(page, /route\.query\.fact_id/);
+  assert.match(page, /ensureFactVisible\(factId\)/);
+  assert.match(page, /scrollIntoView/);
+  assert.match(dashboard, /getFxRateStatus\(\)/);
+  assert.match(dashboard, /view\.attention/);
+  assert.doesNotMatch(dashboard, /stale_age_ms\s*[><=]/);
+});
+
+test("FX facts and command surfaces remain read-only, responsive, and free of arbitrary integration inputs", async () => {
+  const [page, facts, manual] = await Promise.all([
+    readSource("src/pages/fx-rate/FxRatePage.vue"),
+    readSource("src/pages/fx-rate/components/FxFactList.vue"),
+    readSource("src/pages/fx-rate/components/FxManualRateDialog.vue"),
+  ]);
+  assert.match(facts, /grid-cols-1/);
+  assert.match(page, /w-full sm:w-auto/);
+  assert.match(facts, /md:hidden/);
+  assert.match(facts, /hidden overflow-x-auto md:block/);
+  assert.match(facts, /key="fact\.id"/);
+  assert.match(facts, /data-fx-fact-id/);
+  assert.match(page, /:target-fact-id="targetFactId"/);
+  assert.match(manual, /<form @submit\.prevent/);
+  assert.match(manual, /Label for="fx-rate"/);
+  assert.match(manual, /submittedFingerprint !== fingerprint/);
+  for (const source of [page, facts, manual]) {
+    assert.doesNotMatch(source, /JSONPath|api[_-]?key|secret|webhook/i);
+    assert.doesNotMatch(source, /type="url"|base[_-]?url|endpoint[_-]?url/i);
+  }
+  assert.doesNotMatch(facts, /delete|edit|update|rerate/i);
+});
+
+test("English and Chinese cover all FX health, commands, and Dashboard states", async () => {
+  const [english, chinese] = await Promise.all([
+    readSource("src/i18n/locales/en/messages.json").then(JSON.parse),
+    readSource("src/i18n/locales/zh/messages.json").then(JSON.parse),
+  ]);
+  for (const messages of [english, chinese]) {
+    assert.ok(messages.sidebar.fxRate);
+    assert.ok(messages.dashboard.fx.action);
+    assert.deepEqual(Object.keys(messages.fxRatePage.health), FX_SOURCE_HEALTHS);
+    assert.ok(messages.fxRatePage.manual.rateHelp);
+    assert.ok(messages.fxRatePage.automatic.refreshFailed);
+    assert.ok(messages.fxRatePage.facts.loadMore);
+    assert.ok(messages.fxRatePage.providerErrors.UNKNOWN);
+  }
+});

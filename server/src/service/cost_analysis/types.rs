@@ -96,7 +96,6 @@ pub enum CostAnalysisTopDimension {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReconciliationClassification {
     MissingProjection,
-    StaleRevision,
     FingerprintConflict,
     CorruptChild,
     InvalidReference,
@@ -423,7 +422,6 @@ pub struct CostGapDetail {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestLocalCostDetail {
-    pub source_cost_fact_revision: i64,
     pub rating_status: Option<RatingStatus>,
     pub context_state: Option<RatingContextState>,
     pub currency_code: Option<CurrencyCode>,
@@ -516,7 +514,6 @@ pub struct ReconciliationCounts {
     pub repaired: u64,
     pub failed: u64,
     pub missing_projection: u64,
-    pub stale_revision: u64,
     pub fingerprint_conflict: u64,
     pub corrupt_child: u64,
     pub invalid_reference: u64,
@@ -584,7 +581,6 @@ mod tests {
         assert!(!aggregate.contains("cost_picos"));
 
         let detail = serde_json::to_string(&RequestLocalCostDetail {
-            source_cost_fact_revision: 1,
             rating_status: Some(RatingStatus::Rated),
             context_state: Some(RatingContextState::Resolved),
             currency_code: Some(CurrencyCode::parse("USD").unwrap()),

@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { onBeforeUnmount, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
-import { ExternalLink, History } from "lucide-vue-next";
+import { ExternalLink, History, Loader2, RotateCcw } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ import {
   DrawerTitle,
 } from "@/components/ui/drawer";
 import { useAppI18n } from "@/i18n";
+import { getRequestCostFacts } from "@/services/costFacts";
 import type { CostAnalysisRequestDetail } from "@/services/types";
 import { formatTimestamp } from "@/utils/datetime";
 import { formatNumberValue } from "@/utils/number";
@@ -37,6 +39,7 @@ import {
   buildProviderSourceLocation,
   buildRecordCostLocation,
 } from "../composables/costContextLinks";
+import { useCostSettlementContext } from "../composables/useCostSettlementContext";
 
 const props = defineProps<{
   open: boolean;
@@ -49,6 +52,8 @@ const emit = defineEmits<{
 
 const { t, locale } = useAppI18n();
 const isDesktop = useMediaQuery("(min-width: 768px)");
+const settlementContext = useCostSettlementContext({ getRequestCostFacts });
+const { failed: settlementFailed, loading: settlementLoading, settlement } = settlementContext;
 
 function display(value: string | number | null | undefined): string {
   return value === null || value === undefined || value === ""
@@ -59,6 +64,20 @@ function display(value: string | number | null | undefined): string {
 function snapshotUnavailable(name: string | null): string {
   return `${display(name)} · ${t("costPage.detail.contextUnavailable")}`;
 }
+
+function loadSettlement() {
+  if (props.open && props.request) void settlementContext.load(props.request.request_id);
+}
+
+watch(
+  [() => props.open, () => props.request?.request_id],
+  ([open, requestId]) => {
+    if (open && requestId) void settlementContext.load(requestId);
+    else settlementContext.reset();
+  },
+  { immediate: true },
+);
+onBeforeUnmount(settlementContext.reset);
 </script>
 
 <template>
@@ -115,8 +134,7 @@ function snapshotUnavailable(name: string | null): string {
           <h3 class="text-sm font-semibold text-gray-900">{{ t("costPage.detail.localCost") }}</h3>
           <dl class="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
             <div><dt class="text-xs text-gray-500">{{ t("costPage.requests.rating") }}</dt><dd class="mt-1 text-gray-900">{{ costRatingStatusLabel(request.local_cost.rating_status, t) }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.revision") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ request.local_cost.source_cost_fact_revision }}</dd></div>
-            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.calculated") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(request.local_cost.calculated_amount_picos, request.local_cost.currency_code) ?? t("common.notAvailable") }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.sourceCalculated") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(request.local_cost.calculated_amount_picos, request.local_cost.currency_code) ?? t("common.notAvailable") }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.knownSubtotal") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(request.local_cost.known_subtotal_amount_picos, request.local_cost.currency_code) ?? t("common.notAvailable") }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.contextState") }}</dt><dd class="mt-1 text-gray-900">{{ costContextStateLabel(request.local_cost.context_state, t) }}</dd></div>
             <div>
@@ -129,6 +147,38 @@ function snapshotUnavailable(name: string | null): string {
               </dd>
             </div>
             <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.promotion") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ request.local_cost.promotion_id === null ? t("common.notAvailable") : `#${request.local_cost.promotion_id}` }}</dd></div>
+          </dl>
+        </section>
+
+        <section class="rounded-lg border border-gray-200 p-4">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-semibold text-gray-900">{{ t("costPage.detail.settlementTitle") }}</h3>
+              <p class="mt-1 text-xs leading-5 text-gray-500">{{ t("costPage.detail.settlementDescription") }}</p>
+            </div>
+            <Badge v-if="settlement" variant="outline">{{ t(`recordPage.cost.settlement.status.${settlement.status}`) }}</Badge>
+          </div>
+          <div v-if="settlementLoading" class="mt-3 flex items-center text-xs text-gray-500" aria-busy="true">
+            <Loader2 class="mr-2 h-4 w-4 animate-spin" />{{ t("costPage.detail.settlementLoading") }}
+          </div>
+          <div v-else-if="settlementFailed" class="mt-3 rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+            <p>{{ t("costPage.detail.settlementLoadFailed") }}</p>
+            <Button size="sm" variant="outline" class="mt-2" @click="loadSettlement"><RotateCcw class="mr-1.5 h-4 w-4" />{{ t("common.retry") }}</Button>
+          </div>
+          <p v-else-if="!settlement" class="mt-3 text-xs text-gray-500">{{ t("recordPage.cost.settlement.empty") }}</p>
+          <dl v-else class="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+            <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.settlementSourceAmount") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(settlement.source_amount_picos, settlement.source_currency) ?? t("common.notAvailable") }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.settlementAccountAmount") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatCostPicos(settlement.converted_amount_picos, settlement.account_currency) ?? t("common.notAvailable") }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.unknownExposure") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ formatNumberValue(settlement.unknown_exposure_delta) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.settledAt") }}</dt><dd class="mt-1 text-gray-900">{{ formatTimestamp(settlement.created_at, locale) }}</dd></div>
+            <div>
+              <dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.creditAccount") }}</dt>
+              <dd class="mt-1 text-gray-900"><RouterLink :to="{ name: 'ApiKey', query: { api_key_id: String(settlement.api_key_id) } }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">{{ t("recordPage.cost.settlement.openCredit", { id: settlement.credit_account_id }) }} <ExternalLink class="h-3 w-3" /></RouterLink></dd>
+            </div>
+            <div>
+              <dt class="text-xs text-gray-500">{{ t("recordPage.cost.fields.fxFact") }}</dt>
+              <dd class="mt-1 text-gray-900"><RouterLink :to="{ name: 'FxRate', query: { fact_id: String(settlement.fx_rate_fact_id) }, hash: `#fx-fact-${settlement.fx_rate_fact_id}` }" class="inline-flex items-center gap-1 underline underline-offset-4 hover:text-gray-600">#{{ settlement.fx_rate_fact_id }} <ExternalLink class="h-3 w-3" /></RouterLink></dd>
+            </div>
           </dl>
         </section>
 

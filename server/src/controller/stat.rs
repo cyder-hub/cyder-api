@@ -1,5 +1,8 @@
 use crate::database::metrics::MetricUsageAggregate;
+use crate::schema::enum_def::FxRateProvider;
+use crate::service::admin::fx_rate::{FxRateStatus, FxSourceHealth};
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
+use crate::service::credit_replenishment::CreditReplenishmentWorkerHealth;
 use crate::service::metrics::dashboard::MetricsDashboardTodayStats;
 use crate::service::metrics::provider_runtime::{
     ProviderRuntimeItem, ProviderRuntimeLevel, ProviderRuntimeSummary, ProviderRuntimeWindow,
@@ -10,6 +13,7 @@ use crate::service::metrics::runtime_overview::{
     top_providers_from_runtime_items,
 };
 use crate::service::runtime::RuntimeStateBackendOperatorStatus;
+use crate::service::runtime::credit::CreditRuntimeReconciliationHealth;
 use crate::{
     controller::error::BaseError,
     database::stat::{
@@ -261,9 +265,48 @@ pub struct DashboardResponse {
     today: DashboardTodayStats,
     runtime: DashboardRuntimeSummary,
     runtime_state_backend: RuntimeStateBackendOperatorStatus,
+    fx_rate: DashboardFxRateSignal,
+    credit_replenishment: CreditReplenishmentWorkerHealth,
+    credit_runtime: CreditRuntimeReconciliationHealth,
     operational_signals: DashboardOperationalSignals,
     top_providers: Vec<DashboardTopProviderItem>,
     top_models: Vec<DashboardTopModelItem>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct DashboardFxRateSignal {
+    health: FxSourceHealth,
+    attention_required: bool,
+    automatic_enabled: bool,
+    manual_override: bool,
+    active_provider: FxRateProvider,
+    last_success_at: Option<i64>,
+    stale_age_ms: Option<i64>,
+    latest_fact_id: Option<i64>,
+    action_target: &'static str,
+}
+
+impl From<FxRateStatus> for DashboardFxRateSignal {
+    fn from(status: FxRateStatus) -> Self {
+        let health = status.health;
+        Self {
+            health,
+            attention_required: matches!(
+                health,
+                FxSourceHealth::Missing
+                    | FxSourceHealth::Stale
+                    | FxSourceHealth::FetchFailed
+                    | FxSourceHealth::ManualOverride
+            ),
+            automatic_enabled: status.source_state.automatic_enabled,
+            manual_override: status.source_state.manual_override,
+            active_provider: status.source_state.active_provider,
+            last_success_at: status.source_state.last_success_at,
+            stale_age_ms: status.stale_age_ms,
+            latest_fact_id: status.latest_fact_id,
+            action_target: "/fx-rate",
+        }
+    }
 }
 
 #[derive(Serialize, Debug)]
@@ -691,12 +734,22 @@ async fn system_dashboard(
     let operations_section =
         build_dashboard_operations_section(&app_state, &resources.runtime_items, timezone).await?;
     let runtime_state_backend = resources.runtime.runtime_state_backend.clone();
+    let fx_rate = app_state
+        .admin
+        .fx_rate
+        .status()
+        .await
+        .map(DashboardFxRateSignal::from)
+        .map_err(|_| BaseError::DatabaseFatal(None))?;
 
     Ok(HttpResult::new(DashboardResponse {
         overview: DashboardOverviewStats::from(resources.overview),
         today: DashboardTodayStats::from(resources.today),
         runtime: DashboardRuntimeSummary::from(resources.runtime),
         runtime_state_backend,
+        fx_rate,
+        credit_replenishment: app_state.credit_replenishment.health(),
+        credit_runtime: app_state.credit_runtime.reconciliation_health(),
         operational_signals: operations_section.operational_signals,
         top_providers: operations_section.top_providers,
         top_models: operations_section.top_models,
@@ -855,11 +908,14 @@ pub fn routes() -> StateRouter {
 #[cfg(test)]
 mod tests {
     use super::{
-        DashboardOverviewStats, DashboardRuntimeSummary, DbDashboardOverviewStats, UsageGroupBy,
-        UsageMetric, UsageStatItem, runtime_summary_from_items, top_group_keys,
+        DashboardFxRateSignal, DashboardOverviewStats, DashboardRuntimeSummary,
+        DbDashboardOverviewStats, UsageGroupBy, UsageMetric, UsageStatItem,
+        runtime_summary_from_items, top_group_keys,
     };
     use crate::database::metrics::MetricUsageAggregate;
+    use crate::schema::enum_def::FxRateProvider;
     use crate::schema::enum_def::UpstreamProfileType;
+    use crate::service::admin::fx_rate::{FxRateStatus, FxSourceHealth, FxSourceStateView};
     use crate::service::metrics::provider_runtime::{
         ProviderRuntimeItem, ProviderRuntimeLevel, ProviderRuntimeStatusCodeStat,
         ProviderRuntimeWindow, first_runtime_backend_read_error,
@@ -1129,5 +1185,56 @@ mod tests {
             ["enabled", "system", "api", "key", "count"].join("_");
         assert!(value.get(&legacy_api_key_count_field).is_none());
         assert!(value.get(&legacy_enabled_api_key_count_field).is_none());
+    }
+
+    #[test]
+    fn dashboard_fx_signal_is_actionable_and_excludes_provider_error_details() {
+        let signal = DashboardFxRateSignal::from(FxRateStatus {
+            health: FxSourceHealth::FetchFailed,
+            stale_after_ms: 604_800_000,
+            stale_age_ms: Some(42),
+            latest_fact_id: Some(7),
+            latest_observation_id: Some(8),
+            source_state: FxSourceStateView {
+                automatic_enabled: true,
+                active_provider: FxRateProvider::Ecb,
+                pending_provider: None,
+                manual_override: false,
+                revision: 3,
+                last_attempt_at: Some(10),
+                last_success_at: Some(9),
+                last_error_code: Some("FETCH_TIMEOUT".to_string()),
+                updated_at: 10,
+            },
+        });
+        assert!(signal.attention_required);
+        assert_eq!(signal.action_target, "/fx-rate");
+        let value = to_value(signal).unwrap();
+        assert_eq!(value["health"], "FETCH_FAILED");
+        assert_eq!(value["last_success_at"], 9);
+        assert_eq!(value["stale_age_ms"], 42);
+        let serialized = value.to_string();
+        assert!(!serialized.contains("FETCH_TIMEOUT"));
+        assert!(!serialized.contains("last_error"));
+
+        let healthy = DashboardFxRateSignal::from(FxRateStatus {
+            health: FxSourceHealth::Healthy,
+            stale_after_ms: 604_800_000,
+            stale_age_ms: Some(1),
+            latest_fact_id: Some(7),
+            latest_observation_id: Some(8),
+            source_state: FxSourceStateView {
+                automatic_enabled: true,
+                active_provider: FxRateProvider::Ecb,
+                pending_provider: None,
+                manual_override: false,
+                revision: 3,
+                last_attempt_at: Some(10),
+                last_success_at: Some(9),
+                last_error_code: None,
+                updated_at: 10,
+            },
+        });
+        assert!(!healthy.attention_required);
     }
 }

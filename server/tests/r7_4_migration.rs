@@ -566,9 +566,8 @@ fn valid_cost_fact_sql() -> String {
 #[test]
 fn sqlite_r7_4_clean_and_populated_upgrade_reset_only_request_derived_rows() {
     let (_clean_dir, mut clean) = open_sqlite("r74-clean.sqlite");
-    clean.run_pending_migrations(SQLITE_BASELINE).unwrap();
-    record_sqlite_versions(&mut clean);
-    clean.run_pending_migrations(SQLITE_MIGRATIONS).unwrap();
+    let clean_r74 = sqlite_to_r73(&mut clean);
+    clean.run_migration(clean_r74.as_ref()).unwrap();
     assert_sqlite_r74_schema(&mut clean);
 
     let (_populated_dir, mut populated) = open_sqlite("r74-populated.sqlite");
@@ -825,13 +824,8 @@ fn postgres_r7_4_clean_populated_constraints_and_append_only_contracts() {
     connection
         .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         .unwrap();
-    connection
-        .run_pending_migrations(POSTGRES_BASELINE)
-        .unwrap();
-    record_postgres_versions(&mut connection);
-    connection
-        .run_pending_migrations(POSTGRES_MIGRATIONS)
-        .unwrap();
+    let clean_r74 = postgres_to_r73(&mut connection);
+    connection.run_migration(clean_r74.as_ref()).unwrap();
     assert_postgres_r74_schema(&mut connection);
 
     connection

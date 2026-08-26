@@ -1,5 +1,6 @@
 pub mod api_key_governance;
 pub mod backend;
+pub mod credit;
 pub mod provider_key_selection;
 
 #[cfg(test)]
@@ -11,6 +12,10 @@ pub use api_key_governance::{
 pub use backend::{
     RuntimeStateBackendBundle, RuntimeStateBackendError, RuntimeStateBackendHealth,
     RuntimeStateBackendOperatorStatus, RuntimeStateBackendStatus,
+};
+pub use credit::{
+    CreditAdmissionError, CreditRuntimeLease, CreditRuntimeReconciliationHealth,
+    CreditRuntimeService, CreditRuntimeSnapshot,
 };
 pub use provider_key_selection::{
     GroupItemSelectionStrategy, MemoryProviderKeyCursorStore, ProviderKeyCursorStore,

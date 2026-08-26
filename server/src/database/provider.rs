@@ -12,7 +12,7 @@ use crate::db_object;
 // BaseError is assumed to be accessible, e.g., from `crate::controller::BaseError`.
 use crate::controller::BaseError;
 use crate::database::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepository};
-use crate::schema::enum_def::{ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+use crate::schema::enum_def::{BillingMode, ModelKind, ProviderApiKeyMode, UpstreamProfileType};
 use crate::service::secret_encryption::{
     EncryptedSecret, ProviderSecretFingerprint, SecretEncryptionError,
 };
@@ -306,6 +306,7 @@ pub struct BootstrapProviderInput {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
+    pub billing_mode: BillingMode,
 }
 
 #[derive(Debug, Serialize)]
@@ -820,6 +821,7 @@ impl Provider {
                             real_model_name: input.real_model_name,
                             model_kind: input.model_kind,
                             source_selection_mode: "INHERIT_ALL".to_string(),
+                            billing_mode: input.billing_mode,
                             is_enabled: true,
                             created_at: current_time,
                             updated_at: current_time,
@@ -1729,6 +1731,7 @@ mod tests {
             model_name: "gpt-4o-mini".to_string(),
             real_model_name: real_model_name.map(ToString::to_string),
             model_kind: ModelKind::Chat,
+            billing_mode: crate::schema::enum_def::BillingMode::Metered,
         }
     }
 

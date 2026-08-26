@@ -13,7 +13,6 @@ use tower::ServiceExt;
 use crate::{
     config::{ClientIdentityConfig, CostAnalysisConfig},
     controller::create_manager_router,
-    cost::rating::{CostFactDraft, RatingFingerprint, RatingTrigger},
     database::{
         TestDatabase,
         cost_analysis::CostAnalysisRepository,
@@ -34,7 +33,7 @@ use crate::{
     },
     service::{
         app_state::{AppState, create_test_app_state},
-        request_evidence::{ErrorFacts, EvidenceEnvelopeV10, TerminalOutcome},
+        request_evidence::{ErrorFacts, EvidenceEnvelopeV11, TerminalOutcome},
     },
 };
 
@@ -48,9 +47,9 @@ use super::{
 const START: i64 = 1_700_500_000_000;
 const END: i64 = START + 60_000;
 
-fn envelope(record: crate::service::request_evidence::RequestRecord) -> EvidenceEnvelopeV10 {
-    EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-        .expect("end-to-end request facts should form a valid V10 envelope")
+fn envelope(record: crate::service::request_evidence::RequestRecord) -> EvidenceEnvelopeV11 {
+    EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+        .expect("end-to-end request facts should form a valid V11 envelope")
 }
 
 fn protocol_envelope(
@@ -59,7 +58,7 @@ fn protocol_envelope(
     upstream: UpstreamProtocol,
     profile: UpstreamProfileType,
     streaming: bool,
-) -> EvidenceEnvelopeV10 {
+) -> EvidenceEnvelopeV11 {
     let request_id = format!("75c50000-0000-4000-8000-{ordinal:012x}");
     let mut record = success_record_fixture(&request_id, START + i64::from(ordinal) * 1_000);
     record.downstream_protocol = downstream;
@@ -77,7 +76,7 @@ fn protocol_envelope(
     envelope(record)
 }
 
-fn error_envelope() -> EvidenceEnvelopeV10 {
+fn error_envelope() -> EvidenceEnvelopeV11 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000005", START + 5_000);
     record.upstream_outcome = UpstreamOutcome::Failed;
     record.downstream_http_status = Some(502);
@@ -97,7 +96,7 @@ fn error_envelope() -> EvidenceEnvelopeV10 {
     envelope(record)
 }
 
-fn cancelled_envelope() -> EvidenceEnvelopeV10 {
+fn cancelled_envelope() -> EvidenceEnvelopeV11 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000006", START + 6_000);
     record.stream_mode = RequestStreamMode::Streaming;
     record.actual_response_mode = ActualResponseMode::Streaming;
@@ -119,7 +118,7 @@ fn cancelled_envelope() -> EvidenceEnvelopeV10 {
     envelope(record)
 }
 
-fn not_billable_envelope() -> EvidenceEnvelopeV10 {
+fn not_billable_envelope() -> EvidenceEnvelopeV11 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000008", START + 8_000);
     record.operation = RequestOperation::CountTokens;
     record.downstream_protocol = DownstreamProtocol::Gemini;
@@ -178,21 +177,6 @@ async fn manager_post(
     .with_state(Arc::clone(app_state))
     .oneshot(request)
     .await
-    .unwrap()
-}
-
-fn manual_revision(source: &crate::database::cost_fact::PersistedCostFact) -> CostFactDraft {
-    CostFactDraft::try_new(
-        RatingTrigger::ManualRerate,
-        Some("end-to-end rerate".into()),
-        source.fact.status(),
-        source.fact.context().cloned(),
-        source.fact.calculated().cloned(),
-        source.fact.known_subtotal().cloned(),
-        source.fact.lines().to_vec(),
-        source.fact.issues().to_vec(),
-        RatingFingerprint::from_bytes([0x75; 32]),
-    )
     .unwrap()
 }
 
@@ -323,7 +307,7 @@ async fn sqlite_evidence_query_repair_export_and_unavailable_contract_is_end_to_
     )
     .await
     .unwrap();
-    CostFactRepository::append_initial(
+    CostFactRepository::insert_once(
         &database,
         delayed_record_id,
         delayed_facts.initial_cost_fact().unwrap(),
@@ -354,50 +338,6 @@ async fn sqlite_evidence_query_repair_export_and_unavailable_contract_is_end_to_
         gap.code,
         CostAnalysisGapCode::RatingEvidenceMissing | CostAnalysisGapCode::UsageEvidenceMissing
     )));
-
-    let rerated_request = RequestRecordRepository::get_by_request_id(
-        &database,
-        "75c50000-0000-4000-8000-000000000001",
-    )
-    .await
-    .unwrap();
-    let history = CostFactRepository::load_history(&database, rerated_request.record_id())
-        .await
-        .unwrap();
-    let appended = CostFactRepository::append_manual(
-        &database,
-        rerated_request.record_id(),
-        &manual_revision(history.last().unwrap()),
-    )
-    .await
-    .unwrap();
-    assert!(appended.created);
-    assert_eq!(appended.aggregate.revision, 2);
-    app_state
-        .cost_analysis
-        .refresh_request(rerated_request.record_id())
-        .await
-        .unwrap();
-    assert_eq!(
-        query(&app_state.cost_analysis)
-            .await
-            .request_coverage
-            .total_request_count,
-        9
-    );
-    assert_eq!(
-        CostAnalysisRepository::load_projection(
-            &database,
-            rerated_request.record_id(),
-            DatabaseWorkload::Foreground,
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .parent
-        .source_cost_fact_revision,
-        2
-    );
 
     let delayed_projection = envelope(success_record_fixture(
         "75c50000-0000-4000-8000-000000000010",

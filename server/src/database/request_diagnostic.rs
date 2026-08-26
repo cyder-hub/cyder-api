@@ -13,18 +13,18 @@ use crate::{
     },
     service::request_evidence::{
         AclDecisionDetailV1, AclDecisionOriginV1, AclEffectV1, AclRuleScopeV1,
-        CollectionTruncatedDetailV1, DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticDetailV3,
-        DiagnosticEventV3, DiagnosticScopeV3, DiagnosticTextV1, GovernanceDimensionV1,
-        GovernanceFailedDetailV1, GovernanceFailureKindV1, GovernanceRejectedDetailV1,
-        MAX_DIAGNOSTIC_EVENTS_V3, MAX_DIAGNOSTIC_SUMMARY_BYTES_V1, PatchConflictDetailV1,
-        PatchEvaluatedDetailV1, PatchEvaluationFailureKindV1, PatchLayerDetailV1,
-        PatchLayerStatusV1, PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1,
-        PatchTargetRelationV1, PatchVariantOriginV1, ProviderKeySelectedDetailV1,
-        ProviderKeySelectionFailedDetailV1, ProviderKeySelectionFailureV1,
-        ProviderKeySelectionStrategyV1, SourceSelectedDetailV1, SourceSelectionFailedDetailV1,
-        SourceSelectionFailureV1, SourceSelectionModeV1, SourceSelectionReasonV1,
-        TransformIssueDetailV3, TransformSegmentSummaryDetailV3, TransformSegmentV3,
-        UsageObservationDegradedDetailV1,
+        BillingDecisionDetailV1, BillingDiagnosticReasonV1, CollectionTruncatedDetailV1,
+        DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, DiagnosticDetailV3, DiagnosticEventV3,
+        DiagnosticScopeV3, DiagnosticTextV1, GovernanceDimensionV1, GovernanceFailedDetailV1,
+        GovernanceFailureKindV1, GovernanceRejectedDetailV1, MAX_DIAGNOSTIC_EVENTS_V3,
+        MAX_DIAGNOSTIC_SUMMARY_BYTES_V1, PatchConflictDetailV1, PatchEvaluatedDetailV1,
+        PatchEvaluationFailureKindV1, PatchLayerDetailV1, PatchLayerStatusV1,
+        PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1, PatchTargetRelationV1,
+        PatchVariantOriginV1, ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
+        ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, SourceSelectedDetailV1,
+        SourceSelectionFailedDetailV1, SourceSelectionFailureV1, SourceSelectionModeV1,
+        SourceSelectionReasonV1, TransformIssueDetailV3, TransformSegmentSummaryDetailV3,
+        TransformSegmentV3, UsageObservationDegradedDetailV1,
     },
     service::transform::TransformFailureOrigin,
     usage::{UsageFieldSet, UsageIssueReason},
@@ -97,6 +97,14 @@ db_object_no_default! {
         pub(crate) event_id: i64,
         pub(crate) reason: String,
         pub(crate) affected_fields: i64,
+    }
+
+    #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
+    #[diesel(table_name = request_diagnostic_billing)]
+    #[diesel(primary_key(event_id))]
+    pub struct RequestDiagnosticBillingRow {
+        pub(crate) event_id: i64,
+        pub(crate) reason: String,
     }
 
     #[derive(Queryable, Selectable, Identifiable, Debug, Clone)]
@@ -303,6 +311,13 @@ db_object_no_default! {
     }
 
     #[derive(Insertable, Debug, Clone)]
+    #[diesel(table_name = request_diagnostic_billing)]
+    pub struct NewRequestDiagnosticBillingRow {
+        pub(crate) event_id: i64,
+        pub(crate) reason: String,
+    }
+
+    #[derive(Insertable, Debug, Clone)]
     #[diesel(table_name = request_diagnostic_provider_key)]
     #[diesel(treat_none_as_default_value = false)]
     pub struct NewRequestDiagnosticProviderKeyRow {
@@ -452,6 +467,7 @@ pub(crate) enum MappedRequestDiagnosticDetail {
     Acl(NewRequestDiagnosticAclRow),
     Governance(NewRequestDiagnosticGovernanceRow),
     Usage(NewRequestDiagnosticUsageRow),
+    Billing(NewRequestDiagnosticBillingRow),
     ProviderKey(NewRequestDiagnosticProviderKeyRow),
     PatchEvaluation(NewRequestDiagnosticPatchEvaluationRow),
     PatchLayer(NewRequestDiagnosticPatchLayerRow),
@@ -504,6 +520,7 @@ impl MappedRequestDiagnosticDetail {
             Self::Acl(row) => row.event_id = event_id,
             Self::Governance(row) => row.event_id = event_id,
             Self::Usage(row) => row.event_id = event_id,
+            Self::Billing(row) => row.event_id = event_id,
             Self::ProviderKey(row) => row.event_id = event_id,
             Self::PatchEvaluation(row) => row.event_id = event_id,
             Self::PatchLayer(row) => row.event_id = event_id,
@@ -740,6 +757,12 @@ fn map_detail(
                 affected_fields: i64::from(detail.affected_fields.bits()),
             })
         }
+        DiagnosticDetailV3::BillingDecision(detail) => {
+            MappedRequestDiagnosticDetail::Billing(NewRequestDiagnosticBillingRow {
+                event_id: 0,
+                reason: detail.reason.as_str().to_string(),
+            })
+        }
         DiagnosticDetailV3::CollectionTruncated(detail) => {
             MappedRequestDiagnosticDetail::Truncation(NewRequestDiagnosticTruncationRow {
                 event_id: 0,
@@ -832,6 +855,7 @@ pub(crate) struct RequestDiagnosticDetailRows {
     pub(crate) acls: Vec<RequestDiagnosticAclRow>,
     pub(crate) governance: Vec<RequestDiagnosticGovernanceRow>,
     pub(crate) usage: Vec<RequestDiagnosticUsageRow>,
+    pub(crate) billing: Vec<RequestDiagnosticBillingRow>,
     pub(crate) provider_keys: Vec<RequestDiagnosticProviderKeyRow>,
     pub(crate) patch_evaluations: Vec<RequestDiagnosticPatchEvaluationRow>,
     pub(crate) patch_layers: Vec<RequestDiagnosticPatchLayerRow>,
@@ -862,6 +886,7 @@ struct DetailMaps {
     acls: BTreeMap<i64, RequestDiagnosticAclRow>,
     governance: BTreeMap<i64, RequestDiagnosticGovernanceRow>,
     usage: BTreeMap<i64, RequestDiagnosticUsageRow>,
+    billing: BTreeMap<i64, RequestDiagnosticBillingRow>,
     provider_keys: BTreeMap<i64, RequestDiagnosticProviderKeyRow>,
     patch_evaluations: BTreeMap<i64, RequestDiagnosticPatchEvaluationRow>,
     patch_layers: BTreeMap<i64, RequestDiagnosticPatchLayerRow>,
@@ -881,6 +906,7 @@ impl DetailMaps {
             acls: unique_rows(rows.acls, |row| row.event_id)?,
             governance: unique_rows(rows.governance, |row| row.event_id)?,
             usage: unique_rows(rows.usage, |row| row.event_id)?,
+            billing: unique_rows(rows.billing, |row| row.event_id)?,
             provider_keys: unique_rows(rows.provider_keys, |row| row.event_id)?,
             patch_evaluations: unique_rows(rows.patch_evaluations, |row| row.event_id)?,
             patch_layers: unique_rows(rows.patch_layers, |row| row.event_id)?,
@@ -897,6 +923,7 @@ impl DetailMaps {
             && self.acls.is_empty()
             && self.governance.is_empty()
             && self.usage.is_empty()
+            && self.billing.is_empty()
             && self.provider_keys.is_empty()
             && self.patch_evaluations.is_empty()
             && self.patch_layers.is_empty()
@@ -1048,6 +1075,7 @@ fn reconstruct_detail(
             reconstruct_transform_issue(take(&mut rows.transform_issues, event_id)?)
         }
         "USAGE_OBSERVATION_DEGRADED" => reconstruct_usage(take(&mut rows.usage, event_id)?),
+        "BILLING_DECISION" => reconstruct_billing(take(&mut rows.billing, event_id)?),
         "COLLECTION_TRUNCATED" => reconstruct_truncation(take(&mut rows.truncations, event_id)?),
         _ => Err(reconstruction_error("unknown event kind")),
     }
@@ -1345,6 +1373,16 @@ fn reconstruct_usage(
     ))
 }
 
+fn reconstruct_billing(
+    row: RequestDiagnosticBillingRow,
+) -> Result<DiagnosticDetailV3, RequestDiagnosticReconstructionError> {
+    Ok(DiagnosticDetailV3::BillingDecision(
+        BillingDecisionDetailV1 {
+            reason: parse_billing_reason(&row.reason)?,
+        },
+    ))
+}
+
 fn reconstruct_truncation(
     row: RequestDiagnosticTruncationRow,
 ) -> Result<DiagnosticDetailV3, RequestDiagnosticReconstructionError> {
@@ -1428,6 +1466,7 @@ parse_enum!(parse_scope, DiagnosticScopeV3, {
     "REQUEST_PATCH" => DiagnosticScopeV3::RequestPatch,
     "TRANSFORM" => DiagnosticScopeV3::Transform,
     "USAGE" => DiagnosticScopeV3::Usage,
+    "BILLING" => DiagnosticScopeV3::Billing,
     "EVIDENCE" => DiagnosticScopeV3::Evidence,
 });
 parse_enum!(parse_usage_reason, UsageIssueReason, {
@@ -1437,6 +1476,15 @@ parse_enum!(parse_usage_reason, UsageIssueReason, {
     "COMPONENT_CONFLICT" => UsageIssueReason::ComponentConflict,
     "SNAPSHOT_REGRESSION" => UsageIssueReason::SnapshotRegression,
     "TERMINAL_USAGE_NOT_OBSERVED" => UsageIssueReason::TerminalUsageNotObserved,
+});
+parse_enum!(parse_billing_reason, BillingDiagnosticReasonV1, {
+    "MODEL_FREE" => BillingDiagnosticReasonV1::ModelFree,
+    "RATE_CARD_NOT_READY" => BillingDiagnosticReasonV1::RateCardNotReady,
+    "FX_RATE_MISSING" => BillingDiagnosticReasonV1::FxRateMissing,
+    "FX_PAIR_MISSING" => BillingDiagnosticReasonV1::FxPairMissing,
+    "CREDIT_BALANCE_EXHAUSTED" => BillingDiagnosticReasonV1::CreditBalanceExhausted,
+    "CREDIT_STATE_UNAVAILABLE" => BillingDiagnosticReasonV1::CreditStateUnavailable,
+    "SETTLEMENT_UNKNOWN" => BillingDiagnosticReasonV1::SettlementUnknown,
 });
 parse_enum!(parse_transform_segment, TransformSegmentV3, {
     "REQUEST" => TransformSegmentV3::Request,

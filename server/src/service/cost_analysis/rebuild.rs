@@ -281,10 +281,10 @@ impl CostAnalysisService {
         candidate: ClassifiedProjection,
     ) -> Result<(), RebuildExecutionError> {
         use super::ReconciliationClassification::{
-            CorruptChild, FingerprintConflict, InvalidReference, MissingProjection, StaleRevision,
+            CorruptChild, FingerprintConflict, InvalidReference, MissingProjection,
         };
         let result = match (candidate.classification, candidate.expected.as_ref()) {
-            (MissingProjection | StaleRevision, Some(expected)) => {
+            (MissingProjection, Some(expected)) => {
                 CostAnalysisRepository::write_projection(
                     self.database.as_ref(),
                     expected,
@@ -301,7 +301,7 @@ impl CostAnalysisService {
                 .await
             }
             (FingerprintConflict | InvalidReference | CorruptChild, _)
-            | (MissingProjection | StaleRevision, None) => {
+            | (MissingProjection, None) => {
                 return Err(RebuildExecutionError::Integrity);
             }
         };
@@ -311,10 +311,7 @@ impl CostAnalysisService {
                 | ProjectionWriteOutcome::Replaced
                 | ProjectionWriteOutcome::NoOp,
             ) => Ok(()),
-            Ok(
-                ProjectionWriteOutcome::SkippedLowerRevision
-                | ProjectionWriteOutcome::SkippedStaleEpoch,
-            ) => Err(RebuildExecutionError::Unstable),
+            Ok(ProjectionWriteOutcome::SkippedStaleEpoch) => Err(RebuildExecutionError::Unstable),
             Err(_) => Err(RebuildExecutionError::Storage),
         }
     }
@@ -415,15 +412,13 @@ mod tests {
     use super::*;
     use crate::{
         config::CostAnalysisConfig,
-        cost::rating::{CostFactDraft, RatingFingerprint, RatingTrigger},
         database::{
             TestDatabase,
-            cost_fact::{CostFactRepository, PersistedCostFact},
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
         service::{
             cost_analysis::{CostAnalysisProjectionHealth, CostAnalysisProjectionMode},
-            request_evidence::EvidenceEnvelopeV10,
+            request_evidence::EvidenceEnvelopeV11,
         },
     };
 
@@ -431,11 +426,13 @@ mod tests {
         let request_id = format!("75b00000-0000-4000-8000-{suffix:012x}");
         let record = success_record_fixture(&request_id, received_at);
         let envelope =
-            EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
                 .unwrap();
         for attempt in 0..50 {
             match RequestRecordRepository::persist_envelope(database, &envelope).await {
-                Ok(PersistOutcome::Inserted { request_record_id })
+                Ok(PersistOutcome::Inserted {
+                    request_record_id, ..
+                })
                 | Ok(PersistOutcome::AlreadyPersisted { request_record_id }) => {
                     return request_record_id;
                 }
@@ -447,43 +444,6 @@ mod tests {
             }
         }
         unreachable!("request persistence retry loop must return")
-    }
-
-    async fn latest_cost_fact(
-        database: &TestDatabase,
-        request_record_id: i64,
-    ) -> PersistedCostFact {
-        let source = CostAnalysisRepository::load_source_batch(
-            database,
-            &[request_record_id],
-            DatabaseWorkload::Foreground,
-        )
-        .await
-        .unwrap()
-        .snapshots
-        .pop()
-        .unwrap();
-        let super::super::projection::LatestCostFactSource::Valid(cost_fact) =
-            source.latest_cost_fact
-        else {
-            panic!("fixture should have valid CostFact");
-        };
-        cost_fact
-    }
-
-    fn rerate(source: &PersistedCostFact) -> CostFactDraft {
-        CostFactDraft::try_new(
-            RatingTrigger::ManualRerate,
-            Some("concurrent rebuild rerate".into()),
-            source.fact.status(),
-            source.fact.context().cloned(),
-            source.fact.calculated().cloned(),
-            source.fact.known_subtotal().cloned(),
-            source.fact.lines().to_vec(),
-            source.fact.issues().to_vec(),
-            RatingFingerprint::from_bytes([92; 32]),
-        )
-        .unwrap()
     }
 
     async fn wait_for_terminal(service: &CostAnalysisService) -> super::super::CostAnalysisStatus {
@@ -503,7 +463,6 @@ mod tests {
         for suffix in 1..=20 {
             ids.push(insert_request(database, suffix, now - 30_000 + suffix as i64).await);
         }
-        let first_cost_fact = latest_cost_fact(database, ids[0]).await;
         let service = Arc::new(CostAnalysisService::new(
             database.runtime(),
             CostAnalysisConfig {
@@ -520,11 +479,6 @@ mod tests {
             Err(CostAnalysisError::RebuildInProgress)
         );
 
-        let appended =
-            CostFactRepository::append_manual(database, ids[0], &rerate(&first_cost_fact))
-                .await
-                .unwrap();
-        assert_eq!(appended.aggregate.revision, 2);
         ids.push(insert_request(database, 21, now - 500).await);
 
         let status = wait_for_terminal(&service).await;
@@ -553,7 +507,6 @@ mod tests {
                 .values()
                 .all(|projection| projection.parent.projection_epoch == 2)
         );
-        assert_eq!(projections[&ids[0]].parent.source_cost_fact_revision, 2);
     }
 
     #[tokio::test]

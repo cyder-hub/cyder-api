@@ -3,14 +3,15 @@ use crate::{
     cost::rate_card::BindingExpectation,
     database::model::{Model, ModelDetail, ModelSummaryItem},
     database::model_source_binding::ModelSourceConfig,
-    schema::enum_def::ModelKind,
+    schema::enum_def::{BillingMode, ModelKind},
     service::{
         admin::model::{
-            CreateModelInput, ModelRateCardBindingSummary, ModelRateCardMutationResult,
-            ModelRateCardSummary, ModelRateCardWarning, ModelSourceConfigSummary,
-            ModelSourceExplain, ModelSourceSnapshotOwner, PublishRateCardDraftAndBindCommand,
-            QuickCreateRateCardAndBindCommand, SetModelRateCardCommand, UnbindModelRateCardCommand,
-            UpdateModelInput, load_model_source_config_summaries,
+            CreateModelInput, ModelBillingReadiness, ModelRateCardBindingSummary,
+            ModelRateCardMutationResult, ModelRateCardSummary, ModelRateCardWarning,
+            ModelSourceConfigSummary, ModelSourceExplain, ModelSourceSnapshotOwner,
+            PublishRateCardDraftAndBindCommand, QuickCreateRateCardAndBindCommand,
+            SetModelRateCardCommand, UnbindModelRateCardCommand, UpdateModelInput,
+            load_model_source_config_summaries, project_model_billing_readiness,
         },
         admin::rate_card::RateCardSummary,
         app_state::{AppState, StateRouter, create_state_router},
@@ -37,6 +38,7 @@ pub struct InsertModelRequest {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub model_kind: ModelKind,
+    pub billing_mode: BillingMode,
     #[serde(default = "default_true")]
     pub is_enabled: bool,
     pub source_config: Option<ModelSourceConfig>,
@@ -48,6 +50,7 @@ struct ModelResponse {
     model: Model,
     source_config: ModelSourceConfigSummary,
     rate_card: Option<ModelRateCardSummary>,
+    billing_readiness: ModelBillingReadiness,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -56,6 +59,7 @@ struct ModelSummaryResponse {
     summary: ModelSummaryItem,
     source_config: ModelSourceConfigSummary,
     rate_card: Option<ModelRateCardSummary>,
+    billing_readiness: ModelBillingReadiness,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -64,6 +68,21 @@ struct ModelDetailResponse {
     detail: ModelDetail,
     source_config: ModelSourceConfigSummary,
     rate_card: Option<ModelRateCardSummary>,
+    billing_readiness: ModelBillingReadiness,
+}
+
+async fn global_fx_ready(app_state: &AppState) -> Result<bool, BaseError> {
+    app_state
+        .admin
+        .fx_rate
+        .status()
+        .await
+        .map(|status| status.latest_fact_id.is_some())
+        .map_err(|_| {
+            BaseError::DatabaseFatal(Some(
+                "failed to load global FX readiness for Model response".to_string(),
+            ))
+        })
 }
 
 async fn insert_model(
@@ -79,6 +98,7 @@ async fn insert_model(
                 model_name: request.model_name,
                 real_model_name: request.real_model_name,
                 model_kind: request.model_kind,
+                billing_mode: request.billing_mode,
                 is_enabled: request.is_enabled,
             },
             request.source_config,
@@ -91,6 +111,11 @@ async fn insert_model(
         .await?;
 
     Ok(HttpResult::new(ModelResponse {
+        billing_readiness: project_model_billing_readiness(
+            created_model.billing_mode,
+            false,
+            false,
+        ),
         model: created_model,
         source_config,
         rate_card: None,
@@ -112,6 +137,7 @@ pub struct UpdateModelRequest {
     pub model_name: String,
     pub real_model_name: Option<String>,
     pub model_kind: Option<ModelKind>,
+    pub billing_mode: BillingMode,
     pub is_enabled: bool,
 }
 
@@ -133,6 +159,7 @@ async fn update_model(
             UpdateModelInput {
                 model_name: request.model_name,
                 real_model_name: request.real_model_name,
+                billing_mode: request.billing_mode,
                 is_enabled: request.is_enabled,
             },
         )
@@ -160,6 +187,17 @@ async fn list_models(
         .model
         .load_rate_card_summaries(&models.iter().map(|model| model.id).collect::<Vec<_>>())
         .await?;
+    let needs_fx = models.iter().any(|model| {
+        model.billing_mode == BillingMode::Metered
+            && rate_cards
+                .get(&model.id)
+                .is_some_and(|rate_card| rate_card.current_version.is_some())
+    });
+    let fx_ready = if needs_fx {
+        global_fx_ready(&app_state).await?
+    } else {
+        false
+    };
     let response = models
         .into_iter()
         .map(|model| {
@@ -169,8 +207,17 @@ async fn list_models(
                     model.id
                 )))
             })?;
+            let rate_card = rate_cards.remove(&model.id);
+            let billing_readiness = project_model_billing_readiness(
+                model.billing_mode,
+                rate_card
+                    .as_ref()
+                    .is_some_and(|rate_card| rate_card.current_version.is_some()),
+                fx_ready,
+            );
             Ok(ModelResponse {
-                rate_card: rate_cards.remove(&model.id),
+                rate_card,
+                billing_readiness,
                 model,
                 source_config,
             })
@@ -203,6 +250,17 @@ async fn list_model_summaries(
                 .collect::<Vec<_>>(),
         )
         .await?;
+    let needs_fx = summaries.iter().any(|summary| {
+        summary.billing_mode == BillingMode::Metered
+            && rate_cards
+                .get(&summary.id)
+                .is_some_and(|rate_card| rate_card.current_version.is_some())
+    });
+    let fx_ready = if needs_fx {
+        global_fx_ready(&app_state).await?
+    } else {
+        false
+    };
     let response = summaries
         .into_iter()
         .map(|summary| {
@@ -212,8 +270,17 @@ async fn list_model_summaries(
                     summary.id
                 )))
             })?;
+            let rate_card = rate_cards.remove(&summary.id);
+            let billing_readiness = project_model_billing_readiness(
+                summary.billing_mode,
+                rate_card
+                    .as_ref()
+                    .is_some_and(|rate_card| rate_card.current_version.is_some()),
+                fx_ready,
+            );
             Ok(ModelSummaryResponse {
-                rate_card: rate_cards.remove(&summary.id),
+                rate_card,
+                billing_readiness,
                 summary,
                 source_config,
             })
@@ -238,7 +305,20 @@ async fn get_model_detail(
         .load_rate_card_summaries(&[id])
         .await?
         .remove(&id);
+    let rate_card_ready = rate_card
+        .as_ref()
+        .is_some_and(|rate_card| rate_card.current_version.is_some());
+    let fx_ready = if detail.model.billing_mode == BillingMode::Metered && rate_card_ready {
+        global_fx_ready(&app_state).await?
+    } else {
+        false
+    };
     Ok(HttpResult::new(ModelDetailResponse {
+        billing_readiness: project_model_billing_readiness(
+            detail.model.billing_mode,
+            rate_card_ready,
+            fx_ready,
+        ),
         detail,
         source_config,
         rate_card,
@@ -490,12 +570,15 @@ mod tests {
     use serde_json::{Value, json};
     use tower::util::ServiceExt;
 
-    use crate::cost::rate_card::{PriceBandCandidate, PriceItemCandidate, RateCardConfigCandidate};
+    use crate::cost::rate_card::{
+        CurrencyCode, PriceBandCandidate, PriceItemCandidate, RateCardConfigCandidate,
+    };
     use crate::database::TestDatabase;
     use crate::database::model::Model;
     use crate::database::provider::{NewProvider, Provider, UpdateProviderData};
     use crate::database::upstream_source::{NewUpstreamSource, UpstreamSource};
     use crate::schema::enum_def::{ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+    use crate::service::admin::fx_rate::RecordManualFxRateCommand;
     use crate::service::admin::model::MODEL_RATE_CARD_SUMMARY_QUERY_COUNT;
     use crate::service::admin::rate_card::{
         CreateRateCardCommand, CreateRateCardDraftCommand, RateCardCardLifecycleCommand,
@@ -725,6 +808,7 @@ mod tests {
                         "model_name": "configured-model",
                         "real_model_name": null,
                         "model_kind": "CHAT",
+                        "billing_mode": "METERED",
                         "is_enabled": true,
                         "source_config": {
                             "source_selection_mode": "EXPLICIT",
@@ -745,6 +829,11 @@ mod tests {
                 "model create failed: {create_body}"
             );
             assert_eq!(create_body["code"], 0);
+            assert_eq!(create_body["data"]["billing_mode"], "METERED");
+            assert_eq!(
+                create_body["data"]["billing_readiness"],
+                "RATE_CARD_NOT_READY"
+            );
             assert_eq!(
                 create_body["data"]["source_config"]["source_selection_mode"],
                 "EXPLICIT"
@@ -781,6 +870,7 @@ mod tests {
                         "model_name": "configured-model",
                         "real_model_name": null,
                         "model_kind": "EMBEDDING",
+                        "billing_mode": "METERED",
                         "is_enabled": true,
                     }),
                 ),
@@ -899,12 +989,25 @@ mod tests {
                     json!({
                         "model_name": "configured-model-renamed",
                         "real_model_name": null,
+                        "billing_mode": "FREE",
                         "is_enabled": true,
                     }),
                 ),
             )
             .await;
             assert_eq!(core_update.status(), StatusCode::OK);
+            let core_update_body = response_json(core_update).await;
+            assert_eq!(core_update_body["data"]["billing_mode"], "FREE");
+            let free_detail = send(
+                &app_state,
+                empty_request(Method::GET, &format!("/model/{model_id}/detail")),
+            )
+            .await;
+            assert_eq!(free_detail.status(), StatusCode::OK);
+            assert_eq!(
+                response_json(free_detail).await["data"]["billing_readiness"],
+                "FREE"
+            );
             let config_after_core_update = send(
                 &app_state,
                 empty_request(Method::GET, &format!("/model/{model_id}/source-config")),
@@ -952,6 +1055,7 @@ mod tests {
                 &crate::database::model::UpdateModelData {
                     model_name: None,
                     real_model_name: Some(None),
+                    billing_mode: None,
                     is_enabled: Some(false),
                 },
             )
@@ -1043,6 +1147,7 @@ mod tests {
                     name,
                     None,
                     ModelKind::Chat,
+                    crate::schema::enum_def::BillingMode::Metered,
                     true,
                 )
                 .await
@@ -1130,9 +1235,14 @@ mod tests {
             let by_id = |id: i64| items.iter().find(|item| item["id"] == id).unwrap();
             assert_eq!(by_id(models[0].id)["rate_card"], Value::Null);
             assert_eq!(
+                by_id(models[0].id)["billing_readiness"],
+                "RATE_CARD_NOT_READY"
+            );
+            assert_eq!(
                 by_id(models[1].id)["rate_card"]["current_version"]["id"],
                 current.summary.current_version.as_ref().unwrap().id
             );
+            assert_eq!(by_id(models[1].id)["billing_readiness"], "FX_NOT_READY");
             assert_eq!(
                 by_id(models[2].id)["rate_card"]["current_version"],
                 Value::Null
@@ -1182,6 +1292,30 @@ mod tests {
             next_future_version_id
         );
         assert_eq!(detail["data"]["rate_card"]["binding_revision"], 0);
+        assert_eq!(detail["data"]["billing_readiness"], "FX_NOT_READY");
+
+        app_state
+            .admin
+            .fx_rate
+            .record_manual(RecordManualFxRateCommand {
+                operation_id: uuid::Uuid::new_v4(),
+                base_currency: CurrencyCode::parse("USD").unwrap(),
+                quote_currency: CurrencyCode::parse("CNY").unwrap(),
+                rate_picos: 7_000_000_000_000,
+                reason: "Model readiness fixture".to_string(),
+            })
+            .await
+            .unwrap();
+        let ready_response = send(
+            &app_state,
+            empty_request(Method::GET, &format!("/model/{}/detail", models[1].id)),
+        )
+        .await;
+        assert_eq!(ready_response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(ready_response).await["data"]["billing_readiness"],
+            "METERED_READY"
+        );
     }
 
     #[tokio::test]
@@ -1200,6 +1334,7 @@ mod tests {
                     &format!("batch-{index:03}"),
                     None,
                     ModelKind::Chat,
+                    crate::schema::enum_def::BillingMode::Metered,
                     true,
                 )
                 .await
@@ -1251,6 +1386,7 @@ mod tests {
             "command-chat",
             None,
             ModelKind::Chat,
+            crate::schema::enum_def::BillingMode::Metered,
             true,
         )
         .await

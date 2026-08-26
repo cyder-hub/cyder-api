@@ -181,7 +181,10 @@ const events = [
     reason: "EXPECTED_FIELD_MISSING",
     affected_fields: ["token.cache_read", "reasoning_output_tokens"],
   }),
-  common(18, "COLLECTION_TRUNCATED", "EVIDENCE", {
+  common(18, "BILLING_DECISION", "BILLING", {
+    reason: "RATE_CARD_NOT_READY",
+  }),
+  common(19, "COLLECTION_TRUNCATED", "EVIDENCE", {
     limit: 128,
     observed: 300,
     recorded: 127,
@@ -192,8 +195,8 @@ const events = [
   }),
 ];
 
-test("all 18 v3 kinds have exhaustive typed field presentations", () => {
-  assert.equal(events.length, 18);
+test("all 19 v3 kinds have exhaustive typed field presentations", () => {
+  assert.equal(events.length, 19);
   assert.deepEqual(
     events.map((event) => event.kind),
     [
@@ -214,6 +217,7 @@ test("all 18 v3 kinds have exhaustive typed field presentations", () => {
       "TRANSFORM_SEGMENT_SUMMARIZED",
       "TRANSFORM_ISSUE_GROUPED",
       "USAGE_OBSERVATION_DEGRADED",
+      "BILLING_DECISION",
       "COLLECTION_TRUNCATED",
     ],
   );
@@ -228,6 +232,11 @@ test("all 18 v3 kinds have exhaustive typed field presentations", () => {
       assert.ok("value" in field);
     }
   }
+  assert.equal(diagnosticKindIsProblem("BILLING_DECISION", "MODEL_FREE"), false);
+  assert.equal(
+    diagnosticKindIsProblem("BILLING_DECISION", "CREDIT_BALANCE_EXHAUSTED"),
+    true,
+  );
 });
 
 test("Timeline preserves API sequence even when elapsed times are equal", () => {
@@ -242,7 +251,7 @@ test("Patch projection is typed, includes truncation, and preserves event order"
   const projected = patchDiagnosticEvents(events);
   assert.deepEqual(
     projected.map((event) => event.sequence),
-    [10, 11, 12, 13, 14, 18],
+    [10, 11, 12, 13, 14, 19],
   );
   assert.deepEqual(
     patchEventsByKind(projected, ["PATCH_RULE_APPLIED", "PATCH_CONFLICT"]).map(

@@ -1,4 +1,5 @@
 import type {
+  BillingDiagnosticReason,
   DiagnosticEventKind,
   RequestDiagnosticEvent,
   RequestDiagnosticTimeline,
@@ -28,7 +29,10 @@ const unreachableEvent = (event: never): never => {
   throw new Error(`Unsupported diagnostic event: ${String(event)}`);
 };
 
-export const diagnosticKindIsProblem = (kind: DiagnosticEventKind) => {
+export const diagnosticKindIsProblem = (
+  kind: DiagnosticEventKind,
+  billingReason: BillingDiagnosticReason | null = null,
+) => {
   switch (kind) {
     case "SOURCE_SELECTION_FAILED":
     case "ACL_DENIED":
@@ -40,6 +44,8 @@ export const diagnosticKindIsProblem = (kind: DiagnosticEventKind) => {
     case "USAGE_OBSERVATION_DEGRADED":
     case "COLLECTION_TRUNCATED":
       return true;
+    case "BILLING_DECISION":
+      return billingReason !== "MODEL_FREE";
     case "SOURCE_SELECTED":
     case "ACL_ALLOWED":
     case "GOVERNANCE_ADMITTED":
@@ -222,6 +228,8 @@ export const diagnosticFields = (
           mono: true,
         }),
       ];
+    case "BILLING_DECISION":
+      return [enumField("reason", event.detail.reason)];
     case "COLLECTION_TRUNCATED":
       return [
         field("limit", event.detail.limit),

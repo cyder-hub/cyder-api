@@ -1360,7 +1360,7 @@ const REQUIRED_R44_EXECUTABLE_EVIDENCE: [(&str, &str); 12] = [
     ),
     (
         "r4-4-envelope-transaction",
-        "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-4-writer-runtime",
@@ -1421,7 +1421,7 @@ const REQUIRED_R45_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
     ),
     (
         "r4-5-envelope-artifact-transaction",
-        "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-5-local-path-safety",
@@ -1494,7 +1494,7 @@ const REQUIRED_R46_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
     ),
     (
         "r4-6-envelope-artifact-transaction",
-        "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-6-plaintext-reservation",
@@ -1567,7 +1567,7 @@ const REQUIRED_R47_EXECUTABLE_EVIDENCE: [(&str, &str); 16] = [
     ),
     (
         "r4-7-envelope-artifact-transaction",
-        "database::request_record::tests::postgres_v10_persist_envelope_matches_atomic_idempotent_race_contract",
+        "database::request_record::tests::postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract",
     ),
     (
         "r4-7-incremental-single-member",
@@ -1822,10 +1822,10 @@ fn expected_transform_runtime_contract() -> TransformRuntimeContract {
     }
 }
 
-const REQUIRED_ERROR_EVIDENCE: [(&str, &str); 8] = [
+const REQUIRED_ERROR_EVIDENCE: [(&str, &str); 10] = [
     (
         "error-contract-unit",
-        "proxy::error::response::tests::protocol_error_contracts_cover_all_116_proxy_and_8_router_combinations",
+        "proxy::error::response::tests::protocol_error_contracts_cover_all_112_proxy_and_8_router_combinations",
     ),
     (
         "error-contract-golden",
@@ -1834,6 +1834,14 @@ const REQUIRED_ERROR_EVIDENCE: [(&str, &str); 8] = [
     (
         "error-contract-router",
         "proxy::error_contract_regression::router_and_ingress_rejections_use_protocol_contracts",
+    ),
+    (
+        "billing-error-contract",
+        "proxy::error::response::tests::credit_balance_exhausted_has_exact_four_protocol_safe_detail_golden",
+    ),
+    (
+        "billing-preflight-error-direct",
+        "proxy::direct_execution_regression::four_public_downstream_metered_missing_binding_fails_before_upstream_send",
     ),
     (
         "response-limit-raw-four-protocol",
@@ -1918,6 +1926,8 @@ fn expected_downstream_error_contracts() -> DownstreamErrorContracts {
         "error-contract-unit".to_string(),
         "error-contract-golden".to_string(),
         "error-contract-router".to_string(),
+        "billing-error-contract".to_string(),
+        "billing-preflight-error-direct".to_string(),
         "response-limit-raw-four-protocol".to_string(),
         "response-limit-decoded-four-protocol".to_string(),
         "response-encoding-four-protocol".to_string(),
@@ -2453,8 +2463,8 @@ const REQUIRED_R72_EVIDENCE: [(&str, &str); 19] = [
         "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage",
     ),
     (
-        "r7-2-evidence-v10",
-        "service::request_evidence::envelope::tests::canonical_v10_usage_fact_presence_quantity_source_and_status_are_digest_sensitive",
+        "r7-2-evidence-v11",
+        "service::request_evidence::envelope::tests::canonical_v11_usage_fact_presence_quantity_source_and_status_are_digest_sensitive",
     ),
     (
         "r7-2-diagnostic-v3",
@@ -2496,7 +2506,7 @@ fn validate_usage_fact_contract(
     let required_contract_evidence = [
         "r7-2-usage-domain-registry",
         "r7-2-generation-usage-32-cells",
-        "r7-2-evidence-v10",
+        "r7-2-evidence-v11",
         "r7-2-diagnostic-v3",
         "r7-2-manager-usage-contract",
         "r7-2-manager-openapi",
@@ -2512,7 +2522,7 @@ fn validate_usage_fact_contract(
     ];
     if contract.owner != "R7.2"
         || contract.schema_version != 1
-        || contract.evidence_schema_version != 10
+        || contract.evidence_schema_version != 11
         || contract.diagnostic_schema_version != 3
         || contract.storage != "request_record_shared_primary_key_wide_row"
         || contract.fact_source != "upstream_wire_observation_only"
@@ -2539,7 +2549,7 @@ fn validate_usage_fact_contract(
             != required_lifecycle_evidence
     {
         return Err(
-            "usage_fact_contract must pin the R7.2 V1/V10/V3 upstream-wire and lifecycle boundary"
+            "usage_fact_contract must pin the R7.2 V1/V11/V3 upstream-wire and lifecycle boundary"
                 .to_string(),
         );
     }
@@ -4406,7 +4416,7 @@ mod tests {
         assert_eq!(matrix.usage_fact_contract.fields.len(), 10);
         assert_eq!(matrix.generation_usage_cells.len(), 32);
         assert_eq!(matrix.usage_fact_contract.schema_version, 1);
-        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 10);
+        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 11);
         assert_eq!(matrix.usage_fact_contract.diagnostic_schema_version, 3);
 
         let mut matrix = canonical_matrix();

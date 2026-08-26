@@ -16,7 +16,9 @@ use crate::{
     schema::enum_def::DownstreamProtocol,
 };
 
-use super::{ProxyError, ProxyErrorCode, upstream::UpstreamErrorPayload};
+use super::{
+    CreditBalanceResponseDetail, ProxyError, ProxyErrorCode, upstream::UpstreamErrorPayload,
+};
 
 const ANTHROPIC_REQUEST_ID: HeaderName = HeaderName::from_static("request-id");
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
@@ -60,6 +62,7 @@ impl ProtocolErrorResponseAdapter {
             category: proxy_error_category(error.code(), self.downstream_protocol),
             message: error.public_message(),
             upstream_error: error.upstream_error(),
+            credit_balance: error.response_hints().credit_balance(),
         };
         self.try_render(fact, error.response_hints().retry_after(), HeaderMap::new())
     }
@@ -86,6 +89,7 @@ impl ProtocolErrorResponseAdapter {
             category: rejection.category(self.downstream_protocol),
             message: rejection.public_message(),
             upstream_error: None,
+            credit_balance: None,
         };
         self.render(fact, None, standard_headers)
     }
@@ -115,6 +119,7 @@ impl ProtocolErrorResponseAdapter {
                         error_type: fact.category,
                         param: None,
                         code: fact.code,
+                        credit_balance: fact.credit_balance.map(Into::into),
                     },
                     upstream_error: fact.upstream_error,
                 })
@@ -125,6 +130,7 @@ impl ProtocolErrorResponseAdapter {
                     error_type: fact.category,
                     message: fact.message,
                     code: fact.code,
+                    credit_balance: fact.credit_balance.map(Into::into),
                 },
                 request_id: self.request_id.as_str(),
                 upstream_error: fact.upstream_error,
@@ -134,15 +140,11 @@ impl ProtocolErrorResponseAdapter {
                     code: fact.status.as_u16(),
                     message: fact.message,
                     status: fact.category,
-                    details: [GoogleRpcErrorInfo {
-                        detail_type: "type.googleapis.com/google.rpc.ErrorInfo",
-                        reason: fact.code.to_ascii_uppercase(),
-                        domain: "cyder.gateway",
-                        metadata: GoogleRpcErrorInfoMetadata {
-                            request_id: self.request_id.as_str(),
-                            cyder_code: fact.code,
-                        },
-                    }],
+                    details: gemini_error_details(
+                        self.request_id.as_str(),
+                        fact.code,
+                        fact.credit_balance,
+                    ),
                 },
                 upstream_error: fact.upstream_error,
             }),
@@ -212,6 +214,7 @@ struct ProtocolResponseFact<'a> {
     category: &'a str,
     message: &'a str,
     upstream_error: Option<&'a UpstreamErrorPayload>,
+    credit_balance: Option<CreditBalanceResponseDetail>,
 }
 
 #[derive(Serialize)]
@@ -236,6 +239,8 @@ struct OpenAiError<'a> {
     error_type: &'a str,
     param: Option<&'a str>,
     code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credit_balance: Option<CreditBalanceDetail>,
 }
 
 #[derive(Serialize)]
@@ -254,6 +259,8 @@ struct AnthropicError<'a> {
     error_type: &'a str,
     message: &'a str,
     code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credit_balance: Option<CreditBalanceDetail>,
 }
 
 #[derive(Serialize)]
@@ -268,7 +275,14 @@ struct GeminiError<'a> {
     code: u16,
     message: &'a str,
     status: &'a str,
-    details: [GoogleRpcErrorInfo<'a>; 1],
+    details: Vec<GeminiErrorDetail<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum GeminiErrorDetail<'a> {
+    ErrorInfo(GoogleRpcErrorInfo<'a>),
+    CreditBalance(GeminiCreditBalanceDetail),
 }
 
 #[derive(Serialize)]
@@ -284,6 +298,61 @@ struct GoogleRpcErrorInfo<'a> {
 struct GoogleRpcErrorInfoMetadata<'a> {
     request_id: &'a str,
     cyder_code: &'a str,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct CreditBalanceDetail {
+    currency: &'static str,
+    available_amount_micros: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_replenishment_at: Option<i64>,
+}
+
+impl From<CreditBalanceResponseDetail> for CreditBalanceDetail {
+    fn from(detail: CreditBalanceResponseDetail) -> Self {
+        Self {
+            currency: detail.currency(),
+            available_amount_micros: detail.available_amount_micros(),
+            next_replenishment_at: detail.next_replenishment_at(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct GeminiCreditBalanceDetail {
+    #[serde(rename = "@type")]
+    detail_type: &'static str,
+    currency: &'static str,
+    available_amount_micros: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_replenishment_at: Option<i64>,
+}
+
+fn gemini_error_details<'a>(
+    request_id: &'a str,
+    code: &'a str,
+    credit_balance: Option<CreditBalanceResponseDetail>,
+) -> Vec<GeminiErrorDetail<'a>> {
+    let mut details = vec![GeminiErrorDetail::ErrorInfo(GoogleRpcErrorInfo {
+        detail_type: "type.googleapis.com/google.rpc.ErrorInfo",
+        reason: code.to_ascii_uppercase(),
+        domain: "cyder.gateway",
+        metadata: GoogleRpcErrorInfoMetadata {
+            request_id,
+            cyder_code: code,
+        },
+    })];
+    if let Some(detail) = credit_balance {
+        details.push(GeminiErrorDetail::CreditBalance(
+            GeminiCreditBalanceDetail {
+                detail_type: "type.googleapis.com/cyder.gateway.CreditBalance",
+                currency: detail.currency(),
+                available_amount_micros: detail.available_amount_micros(),
+                next_replenishment_at: detail.next_replenishment_at(),
+            },
+        ));
+    }
+    details
 }
 
 const fn downstream_protocol_name(protocol: DownstreamProtocol) -> &'static str {
@@ -375,8 +444,10 @@ const fn openai_error_type(code: ProxyErrorCode) -> &'static str {
         ProxyErrorCode::RateLimitError
         | ProxyErrorCode::ConcurrencyLimitError
         | ProxyErrorCode::QuotaExhaustedError
+        | ProxyErrorCode::CreditBalanceExhausted
         | ProxyErrorCode::UpstreamRateLimitError => "rate_limit_error",
         ProxyErrorCode::RequestPatchConflictError
+        | ProxyErrorCode::BillingServiceUnavailable
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
@@ -407,8 +478,10 @@ const fn anthropic_error_type(code: ProxyErrorCode) -> &'static str {
         ProxyErrorCode::RateLimitError
         | ProxyErrorCode::ConcurrencyLimitError
         | ProxyErrorCode::QuotaExhaustedError
+        | ProxyErrorCode::CreditBalanceExhausted
         | ProxyErrorCode::UpstreamRateLimitError => "rate_limit_error",
         ProxyErrorCode::RequestPatchConflictError
+        | ProxyErrorCode::BillingServiceUnavailable
         | ProxyErrorCode::ServerError
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
@@ -437,6 +510,7 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
         ProxyErrorCode::RateLimitError
         | ProxyErrorCode::ConcurrencyLimitError
         | ProxyErrorCode::QuotaExhaustedError
+        | ProxyErrorCode::CreditBalanceExhausted
         | ProxyErrorCode::UpstreamRateLimitError => "RESOURCE_EXHAUSTED",
         ProxyErrorCode::ClientCancelledError => "CANCELLED",
         ProxyErrorCode::RequestPatchConflictError
@@ -444,6 +518,7 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
         | ProxyErrorCode::ProtocolTransformError
         | ProxyErrorCode::ProviderConfigurationError
         | ProxyErrorCode::DownstreamSendError => "INTERNAL",
+        ProxyErrorCode::BillingServiceUnavailable => "UNAVAILABLE",
         ProxyErrorCode::UpstreamAuthenticationError
         | ProxyErrorCode::UpstreamUnexpectedStatusError
         | ProxyErrorCode::UpstreamConnectError
@@ -456,7 +531,10 @@ const fn gemini_error_status(code: ProxyErrorCode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProtocolErrorResponseAdapter, RouterRejection, proxy_error_category};
+    use super::{
+        CreditBalanceResponseDetail, ProtocolErrorResponseAdapter, RouterRejection,
+        proxy_error_category,
+    };
     use crate::{
         proxy::{
             ResponseVisibility,
@@ -634,7 +712,7 @@ mod tests {
         retry_after: Option<&'static str>,
     }
 
-    const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 26] = [
+    const EXPECTED_PROXY_CONTRACTS: [ExpectedProxyContract; 28] = [
         ExpectedProxyContract {
             code: ProxyErrorCode::AuthenticationError,
             stable_code: "authentication_error",
@@ -781,6 +859,29 @@ mod tests {
                 "rate_limit_error",
                 "RESOURCE_EXHAUSTED",
             ],
+            upstream: None,
+            retry_after: None,
+        },
+        ExpectedProxyContract {
+            code: ProxyErrorCode::CreditBalanceExhausted,
+            stable_code: "credit_balance_exhausted",
+            status: 429,
+            message: "The API key credit balance is exhausted.",
+            categories: [
+                "rate_limit_error",
+                "rate_limit_error",
+                "rate_limit_error",
+                "RESOURCE_EXHAUSTED",
+            ],
+            upstream: None,
+            retry_after: None,
+        },
+        ExpectedProxyContract {
+            code: ProxyErrorCode::BillingServiceUnavailable,
+            stable_code: "service_unavailable",
+            status: 503,
+            message: "The service is temporarily unavailable.",
+            categories: ["server_error", "server_error", "api_error", "UNAVAILABLE"],
             upstream: None,
             retry_after: None,
         },
@@ -1186,7 +1287,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn protocol_error_contracts_cover_all_104_proxy_and_8_router_combinations() {
+    async fn protocol_error_contracts_cover_all_112_proxy_and_8_router_combinations() {
         assert_eq!(EXPECTED_PROXY_CONTRACTS.len(), ProxyErrorCode::ALL.len());
         assert_eq!(EXPECTED_ROUTER_CONTRACTS.len(), RouterRejection::ALL.len());
         assert_eq!(DownstreamProtocol::ALL.len(), 4);
@@ -1215,7 +1316,7 @@ mod tests {
                 proxy_combinations += 1;
             }
         }
-        assert_eq!(proxy_combinations, 104);
+        assert_eq!(proxy_combinations, 112);
 
         let mut router_combinations = 0;
         for (expected, actual_rejection) in
@@ -1259,6 +1360,100 @@ mod tests {
             }
         }
         assert_eq!(router_combinations, 8);
+    }
+
+    #[tokio::test]
+    async fn credit_balance_exhausted_has_exact_four_protocol_safe_detail_golden() {
+        for protocol in DownstreamProtocol::ALL {
+            let request_id = RequestId::new();
+            let request_id_value = request_id.as_str().to_string();
+            let response = ProtocolErrorResponseAdapter::new(protocol, request_id)
+                .proxy_error_response(
+                    ProxyError::gateway(
+                        ProxyErrorCode::CreditBalanceExhausted,
+                        ExecutionStage::Governance,
+                        ResponseVisibility::NotVisible,
+                        None,
+                        "private account=91 redis=down fx_fact=72",
+                    )
+                    .with_credit_balance_detail(CreditBalanceResponseDetail::new(
+                        "USD",
+                        -2,
+                        Some(1_900_000_000_000),
+                    ))
+                    .with_retry_after(Duration::from_millis(1_001)),
+                );
+
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(
+                response.headers().get(CONTENT_TYPE).unwrap(),
+                "application/json"
+            );
+            assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), "2");
+            assert!(
+                response
+                    .headers()
+                    .keys()
+                    .all(|name| !name.as_str().contains("credit")),
+                "credit facts must stay in the JSON error detail, not response headers"
+            );
+            let body = response_body(response).await;
+            let credit = json!({
+                "currency": "USD",
+                "available_amount_micros": -2,
+                "next_replenishment_at": 1_900_000_000_000_i64
+            });
+            let expected = match protocol {
+                DownstreamProtocol::Openai | DownstreamProtocol::Responses => json!({
+                    "error": {
+                        "message": "The API key credit balance is exhausted.",
+                        "type": "rate_limit_error",
+                        "param": null,
+                        "code": "credit_balance_exhausted",
+                        "credit_balance": credit
+                    }
+                }),
+                DownstreamProtocol::Anthropic => json!({
+                    "type": "error",
+                    "error": {
+                        "type": "rate_limit_error",
+                        "message": "The API key credit balance is exhausted.",
+                        "code": "credit_balance_exhausted",
+                        "credit_balance": credit
+                    },
+                    "request_id": request_id_value
+                }),
+                DownstreamProtocol::Gemini => json!({
+                    "error": {
+                        "code": 429,
+                        "message": "The API key credit balance is exhausted.",
+                        "status": "RESOURCE_EXHAUSTED",
+                        "details": [
+                            {
+                                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                                "reason": "CREDIT_BALANCE_EXHAUSTED",
+                                "domain": "cyder.gateway",
+                                "metadata": {
+                                    "request_id": request_id_value,
+                                    "cyder_code": "credit_balance_exhausted"
+                                }
+                            },
+                            {
+                                "@type": "type.googleapis.com/cyder.gateway.CreditBalance",
+                                "currency": "USD",
+                                "available_amount_micros": -2,
+                                "next_replenishment_at": 1_900_000_000_000_i64
+                            }
+                        ]
+                    }
+                }),
+            };
+            assert_eq!(body, expected, "{protocol:?}");
+            let rendered = body.to_string();
+            for forbidden in ["account=91", "redis", "fx_fact"] {
+                assert!(!rendered.contains(forbidden), "leaked {forbidden}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -1392,6 +1587,13 @@ mod tests {
                 payload.clone(),
                 "provider returned 429",
             ));
+            assert!(
+                upstream_response
+                    .headers()
+                    .keys()
+                    .all(|name| !name.as_str().contains("credit")),
+                "ordinary upstream errors must not expose credit headers"
+            );
             assert!(upstream_response.headers().get(RETRY_AFTER).is_none());
             let body = response_body(upstream_response).await;
             assert_eq!(body["upstream_error"], expected_payload);

@@ -616,6 +616,7 @@ mod tests {
                 model_name: "model".to_string(),
                 real_model_name: Some("upstream-model".to_string()),
                 model_kind: ModelKind::Chat,
+                billing_mode: crate::schema::enum_def::BillingMode::Metered,
                 source_selection_mode: "ordered".to_string(),
                 source_bindings: vec![],
                 rate_card_binding: None,

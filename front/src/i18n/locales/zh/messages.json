@@ -68,6 +68,13 @@
       "viewRuntime": "查看 Runtime",
       "viewRecords": "查看请求记录"
     },
+    "fx": {
+      "title": "汇率就绪状态",
+      "loading": "正在加载汇率就绪状态...",
+      "loadFailed": "汇率就绪状态当前不可用，请重试或打开汇率页面处理。",
+      "summary": "Provider {provider} · 最近成功 {time}",
+      "action": "打开汇率页面"
+    },
     "kpi": {
       "requests": "今日请求",
       "success": "成功",
@@ -233,6 +240,7 @@
     "provider": "渠道",
     "providerRuntime": "渠道 Runtime",
     "cost": "成本分析",
+    "fxRate": "汇率",
     "apiKey": "API密钥",
     "rateCard": "Rate Cards",
     "promotion": "Promotion",
@@ -243,6 +251,145 @@
       "traffic": "流量",
       "resources": "资源",
       "governance": "治理"
+    }
+  },
+  "fxRatePage": {
+    "title": "汇率",
+    "description": "管理 METERED 结算使用的不可变汇率事实，并查看服务端判定的来源健康状态。",
+    "status": {
+      "title": "汇率来源状态",
+      "loading": "正在加载汇率来源状态...",
+      "loadFailed": "加载汇率来源状态失败：{error}",
+      "mode": "模式",
+      "provider": "Provider",
+      "lastSuccess": "最近成功",
+      "age": "服务端报告时效",
+      "providerDate": "Provider 日期",
+      "fetchedAt": "抓取时间",
+      "activeFact": "当前事实",
+      "lastError": "最近抓取结果"
+    },
+    "health": {
+      "MISSING": {
+        "label": "缺失",
+        "description": "当前没有不可变汇率事实；需要换算的 METERED 请求会被阻止。"
+      },
+      "HEALTHY": {
+        "label": "健康",
+        "description": "自动来源具有当前可用的不可变汇率事实。"
+      },
+      "STALE": {
+        "label": "陈旧",
+        "description": "最新不可变事实仍可使用，但服务端报告的时效已超过健康窗口。"
+      },
+      "FETCH_FAILED": {
+        "label": "抓取失败",
+        "description": "最近一次自动抓取失败；已有不可变事实保持不变。"
+      },
+      "MANUAL_OVERRIDE": {
+        "label": "手工覆盖",
+        "description": "当前使用手工观测；请检查证据，并在合适时恢复自动刷新。"
+      },
+      "DISABLED": {
+        "label": "自动来源已停用",
+        "description": "自动抓取已停用；已有不可变事实仍然可用。"
+      }
+    },
+    "mode": {
+      "manual": "手工覆盖",
+      "automatic": "自动",
+      "disabled": "自动来源已停用"
+    },
+    "age": {
+      "minutes": "{count} 分钟",
+      "hours": "{count} 小时",
+      "days": "{count} 天"
+    },
+    "manual": {
+      "action": "录入手工汇率",
+      "title": "录入手工汇率",
+      "description": "追加一对正向与反向不可变事实；这是管理员证据命令，不会编辑历史。",
+      "base": "基础币种",
+      "quote": "报价币种",
+      "rate": "汇率",
+      "rateHelp": "请输入 1 {base} 等于多少 {quote}，最多 12 位小数。",
+      "reason": "证据原因",
+      "operationId": "幂等操作 ID",
+      "submit": "记录事实",
+      "success": "手工汇率观测已记录。",
+      "replayed": "服务端已确认此前记录的同一手工观测。"
+    },
+    "validation": {
+      "CURRENCY_REQUIRED": "请输入两个币种代码。",
+      "CURRENCY_INVALID": "币种代码必须恰好包含三个 ASCII 字母。",
+      "PAIR_SAME": "基础币种和报价币种必须不同。",
+      "RATE_REQUIRED": "请输入汇率。",
+      "RATE_INVALID": "请使用不含符号、分隔符或指数的普通正十进制数。",
+      "RATE_TOO_PRECISE": "汇率最多包含 12 位小数。",
+      "RATE_TOO_LARGE": "缩放后的汇率超过支持的正整数范围。",
+      "RATE_POSITIVE": "汇率必须大于零。",
+      "REASON_REQUIRED": "请输入证据原因。",
+      "REASON_TOO_LONG": "证据原因不得超过 500 个字符。"
+    },
+    "automatic": {
+      "title": "自动来源",
+      "description": "ECB 是唯一注册的 adapter；endpoint 与规范化规则由服务端固定，不接受任意 URL。",
+      "enable": "启用 ECB",
+      "disable": "停用 ECB",
+      "refresh": "立即刷新",
+      "revision": "当前来源 revision：{revision}",
+      "refreshSuccess": "ECB 刷新完成，服务端状态已重新加载。",
+      "refreshFailed": "ECB 刷新以安全失败结束：{error}",
+      "disabledSuccess": "自动汇率来源已停用。"
+    },
+    "facts": {
+      "title": "不可变汇率事实",
+      "description": "按降序 keyset 展示手工与 ECB 观测历史；事实只读。",
+      "empty": "尚未记录汇率事实。",
+      "loadFailed": "加载汇率事实失败：{error}",
+      "loadMore": "加载更早事实",
+      "pair": "币种对 / 事实",
+      "source": "来源 / 类型",
+      "ratio": "规范化比例",
+      "derivation": "派生方式",
+      "observed": "观测时间",
+      "reason": "证据",
+      "providerDate": "Provider 日期",
+      "publishedAt": "发布时间",
+      "fetchedAt": "抓取时间",
+      "publishedShort": "发布",
+      "fetchedShort": "抓取",
+      "parents": "父事实：{ids}"
+    },
+    "derivation": {
+      "DIRECT": "直接",
+      "INVERSE": "反向",
+      "TRIANGULATED": "三角换算"
+    },
+    "providerErrors": {
+      "PROVIDER_REGISTRY_INVALID": "注册的 Provider 配置不可用。",
+      "PROVIDER_UNAVAILABLE": "注册的 Provider 当前不可用。",
+      "FETCH_TIMEOUT": "Provider 请求超时。",
+      "FETCH_TRANSPORT": "Provider 传输失败。",
+      "FETCH_REDIRECT": "Provider 返回了不允许的重定向。",
+      "FETCH_HTTP_STATUS": "Provider 返回了失败状态。",
+      "FETCH_CONTENT_TYPE": "Provider 返回了不支持的内容类型。",
+      "FETCH_CONTENT_ENCODING": "Provider 返回了不支持的编码。",
+      "FETCH_BODY_TOO_LARGE": "Provider 响应超过安全上限。",
+      "FETCH_BODY": "无法读取 Provider 响应。",
+      "PARSE_CSV": "无法解析 Provider 数据集。",
+      "PARSE_LIMIT": "Provider 数据集超过规范化上限。",
+      "PARSE_RATE": "Provider 数据集包含无效汇率。",
+      "PARSE_TARGET_MISSING": "Provider 数据集缺少必需的目标币种。",
+      "NORMALIZE_OBSERVATION": "无法规范化 Provider 观测。",
+      "UNKNOWN": "自动 Provider 以安全内部类别失败。"
+    },
+    "errors": {
+      "validation": "汇率命令被拒绝，请检查输入值。",
+      "conflictReloaded": "汇率来源已变化或操作 ID 冲突；当前服务端状态已重载，请检查并提交新意图。",
+      "refreshInProgress": "已有汇率刷新正在执行，当前状态已重载。",
+      "unavailable": "汇率操作暂时不可用；当前事实保持不变。",
+      "unknown": "汇率操作失败，显示的事实未被更改。"
     }
   },
   "costPage": {
@@ -352,14 +499,14 @@
     },
     "projection": {
       "title": "投影新鲜度",
-      "description": "分析数据来自终态请求证据派生的 revision-aware 投影。",
+      "description": "分析数据来自终态请求证据派生的当前不可变投影。",
       "healthy": "健康",
       "degraded": "降级",
       "rebuilding": "重建中",
       "rebuildFailed": "重建失败",
       "unavailable": "不可用",
       "epoch": "Epoch {epoch}",
-      "rebuildingDescription": "投影正在重建；新 epoch 就绪前不会展示陈旧分析。",
+      "rebuildingDescription": "投影正在重建；新 epoch 就绪前不会展示已被替代的分析。",
       "rebuildFailedDescription": "最近一次重建失败。再次重建前请检查恢复状态。",
       "analysisHiddenRebuilding": "新投影 epoch 重建期间，分析数据已隐藏。",
       "analysisHiddenFailed": "投影重建失败，分析数据已隐藏。",
@@ -382,13 +529,12 @@
       "preview": "刷新预览",
       "run": "执行修复",
       "rebuildTitle": "完整重建",
-      "rebuildDescription": "重建会创建新投影 epoch，并在验证成功前隐藏陈旧分析。",
+      "rebuildDescription": "重建会创建新投影 epoch，并在验证成功前隐藏已被替代的分析。",
       "rebuild": "开始完整重建",
       "counts": {
         "scanned": "已扫描",
         "pending": "待处理",
         "missing": "缺失投影",
-        "stale": "旧 revision",
         "conflict": "指纹冲突",
         "corrupt": "损坏子项",
         "invalid": "无效引用",
@@ -527,8 +673,8 @@
       "costEvent": "成本事件时间",
       "protocol": "Wire 协议",
       "localCost": "本地成本证据",
-      "revision": "CostFact revision",
       "calculated": "计算金额",
+      "sourceCalculated": "原币 CostFact 金额",
       "knownSubtotal": "已知小计",
       "contextState": "计价上下文",
       "rateCard": "Rate Card / 版本",
@@ -539,7 +685,11 @@
       "comparison": "比较状态 / 原因",
       "snapshotEvidence": "这是历史快照证据，不会用当前资源数据替换。",
       "contextUnavailable": "历史上下文不可用",
-      "openRecord": "打开请求记录"
+      "openRecord": "打开请求记录",
+      "settlementTitle": "额度结算",
+      "settlementDescription": "请求级结算事实独立加载，绝不会改变 Cost Explorer 的原币汇总。",
+      "settlementLoading": "正在加载结算事实……",
+      "settlementLoadFailed": "结算事实当前不可用；上方原币成本保持不变。"
     },
     "errors": {
       "scopeTooLarge": "当前范围超过 1,000,000 条投影请求，请缩小时间范围或筛选条件。",
@@ -788,34 +938,20 @@
     },
     "cost": {
       "title": "成本事实",
-      "description": "查看该请求不可变的本地计价 revision，以及独立的上游报告成本证据。下列金额全部来自服务端持久化事实。",
+      "description": "查看该请求唯一且不可变的本地 CostFact，以及独立的上游报告成本证据。下列金额全部来自服务端持久化事实。",
       "loading": "正在加载成本事实……",
-      "latest": "最新",
-      "latestSummary": "最新 revision 摘要",
-      "revision": "Revision {revision}",
-      "history": "Revision 历史（{count}）",
-      "appendOnly": "仅追加，最新在前",
+      "localFact": "本地 CostFact",
+      "lines": "计价明细（{count}）",
+      "issues": "计价问题（{count}）",
       "knownSubtotalHelp": "已知小计不是总额。",
-      "contextMissing": "该 revision 没有冻结的计价上下文。",
-      "snapshotLinkHelp": "即使当前 Rate Card 链接已经失效，此快照仍是权威证据。",
-      "baseBand": "基础价格档",
-      "tierBand": "总输入 Token 从 {threshold} 起的阶梯",
-      "perQuantity": "每 {quantity}",
-      "actions": {
-        "rerate": "重新计价请求",
-        "confirmRerate": "追加重新计价 revision",
-        "openRateCard": "打开当前 Rate Card"
-      },
       "empty": {
-        "title": "没有 CostFact revision",
-        "description": "该请求没有可用的不可变本地成本事实。报告成本证据和全局 Evidence Writer 状态彼此独立。",
-        "noRevisions": "仅追加 revision 历史为空。"
+        "title": "没有 CostFact",
+        "description": "该请求没有可用的不可变本地成本事实。报告成本证据和全局 Evidence Writer 状态彼此独立。"
       },
       "errors": {
         "title": "成本事实当前不可用",
         "fetch": "加载成本事实失败",
-        "runtime": "加载 Evidence Writer runtime 失败",
-        "rerate": "重新计价该请求失败"
+        "runtime": "加载 Evidence Writer runtime 失败"
       },
       "runtime": {
         "loading": "正在加载全局 Evidence Writer 健康状态……",
@@ -826,6 +962,17 @@
         "schema": "Evidence V{version}",
         "globalHelp": "这些是进程级全局计数，不能证明该请求存在或导致了 Evidence gap。"
       },
+      "settlement": {
+        "title": "额度结算",
+        "description": "原币 CostFact 与账户币种扣减是两个独立的不可变事实；结算缺失时绝不会把未知敞口推断为零。",
+        "empty": "该请求没有额度结算事实；账户扣减与未知敞口均不可用。",
+        "openCredit": "额度账户 #{id}",
+        "status": {
+          "SETTLED": "已结算",
+          "PARTIALLY_SETTLED": "部分结算",
+          "UNSETTLED": "未结算"
+        }
+      },
       "reported": {
         "title": "上游报告成本",
         "description": "报告成本证据与本地计价相互独立，绝不会用于替代或重算本地 CostFact。",
@@ -833,7 +980,6 @@
       },
       "comparison": {
         "title": "服务端比较",
-        "serverRatio": "服务端比率 {ratio}",
         "state": {
           "COMPARABLE": "可比较",
           "DIFFERENCE_ONLY": "仅有差额",
@@ -841,7 +987,7 @@
         },
         "reason": {
           "LOCAL_ZERO": "本地计价金额为零，因此比率无定义",
-          "LOCAL_NOT_RATED": "本地 revision 未完整计价",
+          "LOCAL_NOT_RATED": "本地 CostFact 未完整计价",
           "REPORTED_EVIDENCE_MISSING": "未持久化报告成本证据",
           "REPORTED_ABSENT": "已配置生产者未观测到报告金额",
           "REPORTED_INVALID": "已配置生产者观测到无效报告金额",
@@ -860,10 +1006,6 @@
         "UNRATED": "未计价",
         "RATING_FAILED": "计价失败",
         "NOT_BILLABLE": "不可计费"
-      },
-      "trigger": {
-        "INITIAL": "初始计价",
-        "MANUAL_RERATE": "手动重新计价"
       },
       "contextState": {
         "RESOLVED": "已解析",
@@ -920,29 +1062,27 @@
         "issues": "计价问题（{count}）"
       },
       "fields": {
-        "calculated": "计价金额",
+        "calculated": "原币 CostFact 金额",
         "knownSubtotal": "已知小计",
         "lineCount": "计价明细数",
         "issueCount": "问题数",
-        "reason": "审计原因",
         "schemaVersion": "事实 Schema",
         "engineVersion": "计价引擎",
         "fingerprint": "输入指纹",
+        "inputFingerprint": "输入指纹",
+        "nonBillableReason": "不可计费原因",
         "contextState": "上下文状态",
         "pricingAt": "计价时间",
         "providerId": "Provider ID",
         "modelId": "模型 ID",
         "sourceId": "Source ID",
         "rateCardId": "Rate Card ID",
-        "bindingRevision": "绑定 revision",
         "versionId": "Version ID",
         "versionNumber": "Version 编号",
-        "versionRevision": "Version revision",
         "modelKind": "模型类型",
         "currency": "币种",
         "effectiveFrom": "生效时间",
         "promotionId": "Promotion ID",
-        "promotionRevision": "Promotion revision",
         "promotionTarget": "Promotion 目标",
         "promotionMultiplier": "Promotion 乘数",
         "startsAt": "开始时间",
@@ -957,6 +1097,7 @@
         "usageSource": "用量来源",
         "band": "价格档",
         "quotedAmount": "报价金额",
+        "lineAmount": "明细金额",
         "pricingQuantity": "计价数量",
         "chargeTrigger": "计费触发",
         "triggerMatched": "触发已满足",
@@ -976,7 +1117,15 @@
         "observedAt": "观测时间",
         "originalSize": "原始字节数",
         "truncated": "详情已截断",
-        "sha256": "详情 SHA-256"
+        "sha256": "详情 SHA-256",
+        "settlementSourceAmount": "结算原币金额",
+        "settlementAccountAmount": "账户币种扣减",
+        "unknownExposure": "未知敞口增量",
+        "settledAt": "结算时间",
+        "creditAccount": "额度账户",
+        "fxFact": "FX 事实",
+        "creditTransaction": "额度交易",
+        "settlementFailure": "结算失败原因"
       },
       "values": {
         "unavailable": "不可用",
@@ -984,28 +1133,11 @@
         "none": "无",
         "yes": "是",
         "no": "否",
-        "initialReason": "网关初始计价",
         "target": "{scope} #{id}",
         "base": "基础档",
         "tier": "从 {threshold} 起的阶梯",
-        "noLines": "该 revision 没有计价明细。",
-        "noIssues": "该 revision 没有计价问题。"
-      },
-      "rerate": {
-        "title": "重新计价该请求",
-        "description": "按原计价时间使用当前模型绑定规则。该操作只会追加或复用不可变 revision，不会编辑历史。",
-        "reason": "审计原因",
-        "reasonHelp": "必填，最多 500 个字符；不接受控制字符。",
-        "unavailableEvidence": "服务端缺少必需的不可变请求证据，无法重新计价。",
-        "validation": {
-          "REQUIRED": "请输入审计原因。",
-          "TOO_LONG": "最多使用 500 个字符。",
-          "CONTROL": "请移除原因中的控制字符。"
-        },
-        "outcome": {
-          "CREATED": "已追加新的不可变重新计价 revision，并刷新历史。",
-          "REUSED": "未产生新指纹；已复用现有不可变 revision，并刷新历史。"
-        }
+        "noLines": "该事实没有计价明细。",
+        "noIssues": "该事实没有计价问题。"
       }
     },
     "diagnostics": {
@@ -1037,6 +1169,7 @@
         "TRANSFORM_SEGMENT_SUMMARIZED": "转换段摘要",
         "TRANSFORM_ISSUE_GROUPED": "转换问题分组",
         "USAGE_OBSERVATION_DEGRADED": "用量观察降级",
+        "BILLING_DECISION": "计费决策",
         "COLLECTION_TRUNCATED": "证据收集被截断"
       },
       "fields": {
@@ -1133,6 +1266,14 @@
         "TRANSFORM": "协议转换",
         "EVIDENCE": "证据",
         "USAGE": "用量",
+        "BILLING": "计费",
+        "MODEL_FREE": "模型免费",
+        "RATE_CARD_NOT_READY": "费率卡未就绪",
+        "FX_RATE_MISSING": "汇率缺失",
+        "FX_PAIR_MISSING": "货币对汇率缺失",
+        "CREDIT_BALANCE_EXHAUSTED": "额度余额已耗尽",
+        "CREDIT_STATE_UNAVAILABLE": "额度状态不可用",
+        "SETTLEMENT_UNKNOWN": "结算状态未知",
         "receive": "接收",
         "authentication": "认证",
         "parse": "解析",
@@ -1962,6 +2103,40 @@
       "failed": "敏感操作验证失败。"
     }
   },
+  "modelBilling": {
+    "label": "计费模式",
+    "statusAria": "计费模式 {mode}；就绪状态 {readiness}",
+    "readinessTitle": "已保存的计费就绪状态",
+    "serverOwnedHelp": "此状态由服务端在重新加载后返回，不从表单草稿自行推断。",
+    "openRateCard": "配置 Rate Card",
+    "futureOnlyHelp": "切换计费模式仅影响未来请求；历史 CostFact 与额度结算保持不变。",
+    "mode": {
+      "FREE": "FREE",
+      "METERED": "METERED"
+    },
+    "modeHelp": {
+      "FREE": "FREE 请求不要求 Rate Card、FX 或额度准入。",
+      "METERED": "价格未就绪时仍可保存 METERED；缺失前置条件会明确显示，请求会在上游发送前失败。"
+    },
+    "readiness": {
+      "FREE": {
+        "label": "FREE",
+        "description": "已保存模型为免费模式；Rate Card 与 FX 均为可选。"
+      },
+      "METERED_READY": {
+        "label": "计费已就绪",
+        "description": "当前 Rate Card 与全局 FX fact 已存在；请求仍会在发送时检查具体汇率对与额度。"
+      },
+      "RATE_CARD_NOT_READY": {
+        "label": "Rate Card 未就绪",
+        "description": "已保存的 METERED 模型没有当前生效的 Rate Card；请求运行前需先绑定或发布。"
+      },
+      "FX_NOT_READY": {
+        "label": "FX 未就绪",
+        "description": "Rate Card 已生效，但当前没有全局 FX fact；请求运行前需先配置 FX。"
+      }
+    }
+  },
   "modelPage": {
     "title": "模型库",
     "actions": {
@@ -1984,6 +2159,7 @@
       "model": "模型",
       "kind": "类型",
       "realModel": "真实模型",
+      "billing": "计费",
       "sourceConfig": "Source 配置",
       "rateCard": "Rate Card",
       "enabled": "启用"
@@ -1993,6 +2169,8 @@
   "modelRateCard": {
     "title": "Rate Card 绑定",
     "description": "可绑定兼容的共享 Card，或为普通对话价格使用原子快捷路径。高级 Tier 与 UTC TOU 配置始终留在 Rate Card 全页。",
+    "descriptionFree": "FREE 模型可选配置。绑定 Card 不会使模型开始计费，只有切换为 METERED 才会生效。",
+    "descriptionMetered": "METERED 模型在发送前必须具备当前生效的 Rate Card；允许绑定无当前 Version 的 Card，但会明确显示为不可用。",
     "current": "当前绑定",
     "next": "下一 v{version}",
     "state": {
@@ -2397,6 +2575,120 @@
     "confirmSensitiveDescription": "请确认此操作。需要时，系统会在执行前要求完成当前会话的敏感操作验证。",
     "confirmRotate": "确定要轮换 API Key \"{name}\" 吗？旧密钥会立即失效。",
     "copyFailed": "复制 API Key 失败。"
+  },
+  "creditAccount": {
+    "title": "信用账户",
+    "description": "此 API Key 的服务端余额、风险暴露、补充计划和不可变交易历史。",
+    "status": {
+      "OPEN": "开放",
+      "CLOSED": "已关闭"
+    },
+    "negative": "负余额",
+    "negativeWarning": "该账户已透支。可用余额恢复为正数前，计费请求会继续被阻止。",
+    "available": "可用余额",
+    "lifetimeConsumed": "累计消耗",
+    "currency": "账户币种",
+    "openingBalance": "初始余额",
+    "moneyHelp": "请输入非负十进制数，最多 6 位小数；系统会以精确整数微单位提交。",
+    "zeroBalanceWarning": "零余额是真实限制：计费请求会停止；它不表示无限额度。",
+    "unknownExposure": "未知风险暴露",
+    "inFlight": "进行中预留",
+    "nextGrant": "下次补充",
+    "sourceTimestamp": "源快照时间",
+    "loadFailed": "加载信用账户失败：{error}",
+    "mutationFailed": "更新信用账户失败：{error}",
+    "conflictReloaded": "服务端账户已发生变化。当前状态已重新加载，请检查表单后再次提交。",
+    "create": {
+      "title": "信用账户",
+      "description": "每个 API Key 都有一个账户。请选择币种并明确填写初始余额，也可立即配置由服务端调度的补充计划。"
+    },
+    "validation": {
+      "REQUIRED": "请输入金额。",
+      "FORMAT": "请使用不含指数、最多 6 位小数的非负十进制金额。",
+      "TOO_LARGE": "金额超过管理员上限 9,223,372.036854。",
+      "MUST_BE_POSITIVE": "此金额必须大于零。",
+      "CAP_BELOW_GRANT": "固定补充的余额上限不得小于补充金额。",
+      "REASON_REQUIRED": "请输入本次调整原因。",
+      "REASON_TOO_LONG": "原因不得超过 500 个字符。"
+    },
+    "adjust": {
+      "title": "调整余额",
+      "description": "增加和扣减必须填写正数；设定余额会替换当前余额，并允许设为零。",
+      "operation": "操作",
+      "operations": {
+        "ADD": "增加",
+        "DEDUCT": "扣减",
+        "SET_TO": "设定余额为"
+      },
+      "amount": "金额",
+      "reason": "原因",
+      "operationId": "幂等操作 ID",
+      "setToZeroHint": "把余额设为零会停止计费请求；零不表示无限额度。",
+      "submit": "执行调整",
+      "success": "服务端已确认余额调整。"
+    },
+    "plan": {
+      "title": "余额补充计划",
+      "configureOnCreate": "配置余额补充计划",
+      "serverTimezoneHint": "计划按服务端配置时区执行；创建后可在账户详情中查看该时区。",
+      "dialogTitle": "配置余额补充",
+      "timezoneDescription": "服务端将在 {timezone} 时区计算此计划。",
+      "mode": "模式",
+      "interval": "周期",
+      "modes": {
+        "FIXED_GRANT": "固定补充",
+        "TOP_UP_TO": "补足到目标"
+      },
+      "intervals": {
+        "DAILY": "每日",
+        "WEEKLY": "每周",
+        "MONTHLY": "每月"
+      },
+      "grantAmount": "补充金额",
+      "capAmount": "余额上限",
+      "targetAmount": "目标余额",
+      "grantShort": "补充",
+      "capShort": "上限",
+      "targetShort": "目标",
+      "amount": "计划金额",
+      "timezone": "服务端时区",
+      "nextScheduled": "下次计划补充",
+      "none": "无计划",
+      "noPlan": "尚未配置余额补充计划；新计划将使用 {timezone}。",
+      "enabled": "已启用",
+      "disabled": "已停用",
+      "create": "创建计划",
+      "edit": "编辑计划",
+      "disable": "停用计划",
+      "disableTitle": "停用余额补充计划？",
+      "disableDescription": "未来的计划补充将停止；已有计划版本、周期和交易仍保持不可变。",
+      "success": "服务端已确认余额补充计划。",
+      "disableSuccess": "余额补充计划已停用。"
+    },
+    "currencyChange": {
+      "title": "更改币种",
+      "description": "仅当账户不存在事实、交易、周期、启用计划或进行中预留时，才可更改币种。",
+      "submit": "更改币种",
+      "success": "服务端已确认账户币种。"
+    },
+    "transactions": {
+      "title": "交易记录",
+      "description": "只读账本事实；历史金额永不重新计价。",
+      "empty": "尚无信用账户交易记录。",
+      "loadFailed": "加载交易记录失败：{error}",
+      "loadMore": "加载更早交易",
+      "cycle": "补充周期 #{id}",
+      "noReason": "无原因摘要",
+      "viewRecordCost": "打开请求记录成本",
+      "kinds": {
+        "OPENING_GRANT": "初始额度",
+        "PERIODIC_GRANT": "周期补充",
+        "MANUAL_ADD": "手动增加",
+        "MANUAL_DEDUCT": "手动扣减",
+        "MANUAL_SET": "手动设定",
+        "COST_DEBIT": "请求成本扣减"
+      }
+    }
   },
   "apiKeyEditModal": {
     "titleEdit": "编辑 API Key",
@@ -3202,6 +3494,8 @@
       "loadDataFailed": "加载模型数据失败，ID: {modelId}。",
       "nameRequired": "模型名称不能为空。",
       "updateSuccess": "模型更新成功。",
+      "reloadAfterSaveFailed": "模型已保存，但无法重新加载服务端计费就绪状态。请先刷新，再进行下一次修改。",
+      "reloadAfterCreateFailed": "模型已创建，但无法重新加载服务端计费就绪状态。请先刷新模型列表，再进行下一次修改。",
       "saveFailed": "保存模型失败: {error}",
       "createSuccess": "模型创建成功。",
       "createFailed": "创建模型失败：{error}"

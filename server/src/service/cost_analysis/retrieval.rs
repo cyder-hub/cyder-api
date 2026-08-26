@@ -542,7 +542,6 @@ pub(super) fn decode_request_detail(
         usage_meters: detail_usage_meters(parent)?,
         usage_details: detail_usage_details(parent)?,
         local_cost: RequestLocalCostDetail {
-            source_cost_fact_revision: parent.source_cost_fact_revision,
             rating_status,
             context_state: decode_optional_enum(parent.context_state.as_deref())?,
             currency_code: local_currency,
@@ -868,7 +867,7 @@ mod tests {
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
             runtime::DatabaseWorkload,
         },
-        service::request_evidence::EvidenceEnvelopeV10,
+        service::request_evidence::EvidenceEnvelopeV11,
     };
 
     fn scope(timezone: &str, provider_id: Option<i64>) -> NormalizedCostAnalysisScope {
@@ -959,13 +958,15 @@ mod tests {
     ) -> i64 {
         let record = success_record_fixture(request_id, received_at);
         let envelope =
-            EvidenceEnvelopeV10::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+            EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
                 .unwrap();
         let request_record_id = match RequestRecordRepository::persist_envelope(database, &envelope)
             .await
             .unwrap()
         {
-            PersistOutcome::Inserted { request_record_id } => request_record_id,
+            PersistOutcome::Inserted {
+                request_record_id, ..
+            } => request_record_id,
             outcome => panic!("unexpected persistence outcome: {outcome:?}"),
         };
         service.refresh_request(request_record_id).await.unwrap();

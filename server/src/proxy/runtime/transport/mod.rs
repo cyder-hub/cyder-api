@@ -32,29 +32,41 @@ use self::{
 };
 use crate::proxy::utility::UtilityResponseKind;
 use crate::{
+    cost::picos_to_json_safe_micros,
     proxy::{
-        ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
-        TimeoutPhase,
+        CreditBalanceResponseDetail, ExecutionStage, ProxyError, ProxyErrorCode,
+        ResponseVisibility, ResponseVisibilityTracker, TimeoutPhase,
         cancellation::{CancellationDropGuard, ProxyCancellationContext},
         logging::{RequestEvidenceContext, RequestEvidenceStatus},
         runtime::api_key_lease::ApiKeyRequestLeaseFinalizer,
     },
-    schema::enum_def::{DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
+    schema::enum_def::{BillingMode, DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
     service::{
         app_state::AppState,
-        rating_context::{
-            RatingContextResolution, RatingDispatchTarget, resolve_dispatch_rating_context,
+        billing_context::{
+            BillingContextResolution, BillingDispatchTarget, BillingPreflightFailure,
+            BillingPreflightFailureKind, resolve_dispatch_billing_context,
+        },
+        request_evidence::{
+            BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticDetailV3,
+            RequestEvidenceHandle,
         },
         upstream_response::normalize_content_type,
     },
-    usage::{UsageBillability, UsageProducerProfile},
+    usage::UsageProducerProfile,
 };
 
 const RATING_CONTEXT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
 
 enum DispatchStartError {
-    RatingBoundaryCrossed(i64),
+    BillingBoundaryCrossed(i64),
+    BillingRefresh(BillingPreflightFailure),
     Evidence(ProxyError),
+}
+
+enum BillingLookupError {
+    Proxy(ProxyError),
+    Preflight(BillingPreflightFailure),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -129,23 +141,22 @@ fn lookup_deadline_error(
         phase,
         ExecutionStage::Connect,
         ResponseVisibility::NotVisible,
-        format!("rating context lookup exceeded the proxy {phase:?} deadline"),
+        format!("billing context lookup exceeded the proxy {phase:?} deadline"),
     );
     cancellation.try_terminate_error(&error);
     error
 }
 
-async fn resolve_rating_context_before_dispatch<F>(
+async fn resolve_billing_context_before_dispatch<F>(
     cancellation: &ProxyCancellationContext,
     deadline: ProxySendDeadline,
-    target: RatingDispatchTarget,
-    pricing_at: i64,
+    billing_context_deadline: Instant,
     resolution: F,
-) -> Result<RatingContextResolution, ProxyError>
+) -> Result<BillingContextResolution, BillingLookupError>
 where
-    F: std::future::Future<Output = RatingContextResolution>,
+    F: std::future::Future<Output = Result<BillingContextResolution, BillingPreflightFailure>>,
 {
-    let bounded_deadline = (Instant::now() + RATING_CONTEXT_LOOKUP_TIMEOUT)
+    let bounded_deadline = billing_context_deadline
         .min(deadline.request_send_deadline)
         .min(deadline.total_deadline);
     let bounded_sleep = tokio::time::sleep_until(bounded_deadline);
@@ -153,18 +164,121 @@ where
     tokio::pin!(resolution);
     tokio::select! {
         biased;
-        _ = cancellation.cancelled() => Err(cancellation.cancellation_error(
+        _ = cancellation.cancelled() => Err(BillingLookupError::Proxy(cancellation.cancellation_error(
             ExecutionStage::Connect,
             ResponseVisibility::NotVisible,
-        ).await),
+        ).await)),
         _ = &mut bounded_sleep => {
             if deadline.timeout_phase_at(Instant::now()).is_some() {
-                Err(lookup_deadline_error(cancellation, deadline))
+                Err(BillingLookupError::Proxy(lookup_deadline_error(cancellation, deadline)))
             } else {
-                Ok(RatingContextResolution::lookup_timed_out(target, pricing_at))
+                Err(BillingLookupError::Preflight(BillingPreflightFailure::new(
+                    BillingPreflightFailureKind::LookupTimeout,
+                )))
             }
         },
-        resolution = &mut resolution => Ok(resolution),
+        resolution = &mut resolution => resolution.map_err(BillingLookupError::Preflight),
+    }
+}
+
+fn billing_preflight_proxy_error(failure: &BillingPreflightFailure, now_ms: i64) -> ProxyError {
+    if failure.kind == BillingPreflightFailureKind::CreditBalanceExhausted
+        && let Some(snapshot) = failure.credit_snapshot.as_ref()
+        && let Ok(available_amount_micros) =
+            picos_to_json_safe_micros(i128::from(snapshot.facts.available_amount_picos))
+    {
+        let mut error = ProxyError::gateway(
+            ProxyErrorCode::CreditBalanceExhausted,
+            ExecutionStage::Governance,
+            ResponseVisibility::NotVisible,
+            None,
+            "billing preflight rejected request: credit balance exhausted",
+        )
+        .with_credit_balance_detail(CreditBalanceResponseDetail::new(
+            snapshot.facts.currency.as_str(),
+            available_amount_micros,
+            failure.next_replenishment_at,
+        ));
+        if let Some(next_replenishment_at) = failure.next_replenishment_at {
+            let remaining_ms = i128::from(next_replenishment_at)
+                .saturating_sub(i128::from(now_ms))
+                .max(0)
+                .min(i128::from(u64::MAX));
+            error = error.with_retry_after(Duration::from_millis(
+                u64::try_from(remaining_ms).expect("clamped retry duration must fit u64"),
+            ));
+        }
+        return error;
+    }
+
+    ProxyError::gateway(
+        ProxyErrorCode::BillingServiceUnavailable,
+        ExecutionStage::Governance,
+        ResponseVisibility::NotVisible,
+        None,
+        format!(
+            "billing preflight rejected request: {}",
+            failure.kind.as_str()
+        ),
+    )
+}
+
+const fn billing_diagnostic_reason(kind: BillingPreflightFailureKind) -> BillingDiagnosticReasonV1 {
+    match kind {
+        BillingPreflightFailureKind::MissingRateCardBinding
+        | BillingPreflightFailureKind::MissingRateCardVersion
+        | BillingPreflightFailureKind::InvalidRateCardBinding
+        | BillingPreflightFailureKind::RateCardUnavailable
+        | BillingPreflightFailureKind::InvalidRateCardSnapshot
+        | BillingPreflightFailureKind::ModelKindMismatch
+        | BillingPreflightFailureKind::PromotionUnavailable
+        | BillingPreflightFailureKind::InvalidRatingContext
+        | BillingPreflightFailureKind::PricingBoundaryCrossed => {
+            BillingDiagnosticReasonV1::RateCardNotReady
+        }
+        BillingPreflightFailureKind::GlobalFxMissing
+        | BillingPreflightFailureKind::FxUnavailable
+        | BillingPreflightFailureKind::FxIntegrity => BillingDiagnosticReasonV1::FxRateMissing,
+        BillingPreflightFailureKind::FxPairMissing => BillingDiagnosticReasonV1::FxPairMissing,
+        BillingPreflightFailureKind::CreditBalanceExhausted => {
+            BillingDiagnosticReasonV1::CreditBalanceExhausted
+        }
+        BillingPreflightFailureKind::CreditAccountMissing
+        | BillingPreflightFailureKind::CreditAccountClosed
+        | BillingPreflightFailureKind::CreditUnavailable
+        | BillingPreflightFailureKind::CreditIntegrity
+        | BillingPreflightFailureKind::CreditCurrencyMismatch
+        | BillingPreflightFailureKind::LookupTimeout => {
+            BillingDiagnosticReasonV1::CreditStateUnavailable
+        }
+    }
+}
+
+fn record_billing_diagnostic(evidence: &RequestEvidenceHandle, reason: BillingDiagnosticReasonV1) {
+    if let Err(error) = evidence.record_diagnostic(
+        ExecutionStage::Governance,
+        DiagnosticDetailV3::BillingDecision(BillingDecisionDetailV1 { reason }),
+    ) {
+        crate::error_event!(
+            "billing.diagnostic_record_failed",
+            reason = reason.as_str(),
+            error = error.to_string(),
+        );
+    }
+}
+
+fn materialize_billing_lookup_error(
+    error: BillingLookupError,
+    now_ms: i64,
+    evidence: &RequestEvidenceHandle,
+) -> ProxyError {
+    match error {
+        BillingLookupError::Proxy(error) => error,
+        BillingLookupError::Preflight(failure) => {
+            crate::warn_event!("billing.preflight_rejected", reason = failure.kind.as_str(),);
+            record_billing_diagnostic(evidence, billing_diagnostic_reason(failure.kind));
+            billing_preflight_proxy_error(&failure, now_ms)
+        }
     }
 }
 
@@ -181,7 +295,7 @@ pub(in crate::proxy) async fn send_materialized_request(
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
     response_mode: ProxyResponseMode,
     usage_profile: UsageProducerProfile,
-    rating_target: RatingDispatchTarget,
+    billing_target: BillingDispatchTarget,
     reported_cost_profile: ReportedCostProfile,
     input_image_count: i64,
     response_visibility: ResponseVisibilityTracker,
@@ -245,41 +359,43 @@ pub(in crate::proxy) async fn send_materialized_request(
     );
 
     let send_deadline = prepare_send_deadline(&cancellation, &proxy_timeouts);
-    let mut rating_resolution = if usage_profile.billability() == UsageBillability::Billable {
-        let pricing_at = Utc::now().timestamp_millis().max(0);
-        match resolve_rating_context_before_dispatch(
-            &cancellation,
-            send_deadline,
-            rating_target,
-            pricing_at,
-            resolve_dispatch_rating_context(&app_state.catalog, rating_target, pricing_at),
-        )
-        .await
-        {
-            Ok(resolution) => Some(resolution),
-            Err(proxy_error) => {
-                drop_cancellation_guard.disarm();
-                cancellation.try_terminate_error(&proxy_error);
-                let completed_at = Utc::now().timestamp_millis();
-                let mut context = evidence_context.lock().await;
-                finalize_send_failure_evidence_context(
-                    &mut context,
-                    &url,
-                    completed_at,
-                    &proxy_error,
-                );
-                api_key_request_lease.release().await;
-                return Err(ProxyRequestFailure {
-                    error: proxy_error,
-                    evidence_context: context.clone(),
-                    final_response_attempted: false,
-                });
-            }
-        }
-    } else {
-        None
-    };
+    let billing_context_deadline = (Instant::now() + RATING_CONTEXT_LOOKUP_TIMEOUT)
+        .min(send_deadline.request_send_deadline)
+        .min(send_deadline.total_deadline);
+    let pricing_at = Utc::now().timestamp_millis().max(0);
     let evidence = evidence_context.lock().await.evidence.clone();
+    let mut billing_resolution = match resolve_billing_context_before_dispatch(
+        &cancellation,
+        send_deadline,
+        billing_context_deadline,
+        resolve_dispatch_billing_context(&app_state, billing_target, pricing_at),
+    )
+    .await
+    {
+        Ok(resolution) => resolution,
+        Err(error) => {
+            let proxy_error = materialize_billing_lookup_error(
+                error,
+                Utc::now().timestamp_millis().max(0),
+                &evidence,
+            );
+            drop_cancellation_guard.disarm();
+            cancellation.try_terminate_error(&proxy_error);
+            let completed_at = Utc::now().timestamp_millis();
+            let mut context = evidence_context.lock().await;
+            finalize_send_failure_evidence_context(&mut context, &url, completed_at, &proxy_error);
+            api_key_request_lease.release().await;
+            return Err(ProxyRequestFailure {
+                error: proxy_error,
+                evidence_context: context.clone(),
+                final_response_attempted: false,
+            });
+        }
+    };
+    if billing_resolution.snapshot().billing_mode == BillingMode::Free {
+        record_billing_diagnostic(&evidence, BillingDiagnosticReasonV1::ModelFree);
+    }
+    let mut billing_boundary_reloads = 0_u8;
     let response = loop {
         let send_result = send_with_prepared_deadline_observed(
             &cancellation,
@@ -289,24 +405,20 @@ pub(in crate::proxy) async fn send_materialized_request(
                 .body(data.clone()),
             "LLM request",
             send_deadline,
-            || {
+            || async {
                 let request_sent_at = Utc::now().timestamp_millis().max(0);
-                let repriced_resolution = match rating_resolution.as_ref() {
-                    Some(resolution) => Some(
-                        resolution
-                            .at_pricing_time(request_sent_at)
-                            .ok_or(DispatchStartError::RatingBoundaryCrossed(request_sent_at))?,
-                    ),
-                    None => None,
-                };
-                let rating_context = repriced_resolution
-                    .as_ref()
-                    .and_then(|resolution| resolution.snapshot.clone());
+                let billing_context = billing_resolution
+                    .at_pricing_time(&app_state.database, request_sent_at)
+                    .await
+                    .map_err(DispatchStartError::BillingRefresh)?
+                    .ok_or(DispatchStartError::BillingBoundaryCrossed(request_sent_at))?;
+                let rating_context = billing_context.rating_context.clone();
                 debug_assert!(
-                    rating_context
-                        .as_ref()
-                        .is_none_or(|context| context.pricing_at() == request_sent_at),
-                    "dispatch timing and RatingContext must share one UTC millisecond",
+                    billing_context.pricing_at == request_sent_at
+                        && rating_context
+                            .as_ref()
+                            .is_none_or(|context| context.pricing_at() == request_sent_at),
+                    "dispatch timing, RatingContext, and BillingContext must share one UTC millisecond",
                 );
                 let usage_started = evidence
                     .begin_usage_observation(usage_profile, input_image_count)
@@ -334,20 +446,31 @@ pub(in crate::proxy) async fn send_materialized_request(
                         reason = "duplicate_or_terminal",
                     );
                 }
-                if let Some(failure) = repriced_resolution
-                    .as_ref()
-                    .and_then(|resolution| resolution.failure)
-                {
-                    crate::warn_event!(
-                        "cost.rating_context_resolution_degraded",
-                        reason = failure.as_str(),
-                    );
-                }
                 if !evidence.freeze_rating_context(rating_context) {
                     crate::warn_event!(
                         "cost.rating_context_not_frozen",
                         reason = "duplicate_or_terminal",
                     );
+                }
+                if !evidence.freeze_billing_context(billing_context) {
+                    return Err(DispatchStartError::Evidence(ProxyError::gateway(
+                        ProxyErrorCode::ServerError,
+                        ExecutionStage::Connect,
+                        ResponseVisibility::NotVisible,
+                        None,
+                        "failed to freeze the immutable BillingContext at dispatch",
+                    )));
+                }
+                if let Some(credit_lease) = billing_resolution.take_credit_lease()
+                    && !evidence.attach_credit_lease(credit_lease)
+                {
+                    return Err(DispatchStartError::Evidence(ProxyError::gateway(
+                        ProxyErrorCode::ServerError,
+                        ExecutionStage::Connect,
+                        ResponseVisibility::NotVisible,
+                        None,
+                        "failed to attach the credit admission lease at dispatch",
+                    )));
                 }
                 cancellation
                     .timing()
@@ -358,44 +481,96 @@ pub(in crate::proxy) async fn send_materialized_request(
         .await;
         match send_result {
             Ok(response) => break response,
-            Err(ObservedSendError::BeforeDispatch(DispatchStartError::RatingBoundaryCrossed(
+            Err(ObservedSendError::BeforeDispatch(DispatchStartError::BillingBoundaryCrossed(
                 pricing_at,
             ))) => {
-                rating_resolution = Some(
-                    match resolve_rating_context_before_dispatch(
-                        &cancellation,
-                        send_deadline,
-                        rating_target,
-                        pricing_at,
-                        resolve_dispatch_rating_context(
-                            &app_state.catalog,
-                            rating_target,
-                            pricing_at,
+                if billing_boundary_reloads >= 1 {
+                    record_billing_diagnostic(
+                        &evidence,
+                        BillingDiagnosticReasonV1::RateCardNotReady,
+                    );
+                    let proxy_error = billing_preflight_proxy_error(
+                        &BillingPreflightFailure::new(
+                            BillingPreflightFailureKind::PricingBoundaryCrossed,
                         ),
-                    )
-                    .await
-                    {
-                        Ok(resolution) => resolution,
-                        Err(proxy_error) => {
-                            drop_cancellation_guard.disarm();
-                            cancellation.try_terminate_error(&proxy_error);
-                            let completed_at = Utc::now().timestamp_millis();
-                            let mut context = evidence_context.lock().await;
-                            finalize_send_failure_evidence_context(
-                                &mut context,
-                                &url,
-                                completed_at,
-                                &proxy_error,
-                            );
-                            api_key_request_lease.release().await;
-                            return Err(ProxyRequestFailure {
-                                error: proxy_error,
-                                evidence_context: context.clone(),
-                                final_response_attempted: false,
-                            });
-                        }
-                    },
+                        Utc::now().timestamp_millis().max(0),
+                    );
+                    drop_cancellation_guard.disarm();
+                    cancellation.try_terminate_error(&proxy_error);
+                    let completed_at = Utc::now().timestamp_millis();
+                    let mut context = evidence_context.lock().await;
+                    finalize_send_failure_evidence_context(
+                        &mut context,
+                        &url,
+                        completed_at,
+                        &proxy_error,
+                    );
+                    api_key_request_lease.release().await;
+                    return Err(ProxyRequestFailure {
+                        error: proxy_error,
+                        evidence_context: context.clone(),
+                        final_response_attempted: false,
+                    });
+                }
+                billing_boundary_reloads += 1;
+                billing_resolution.release_credit_lease().await;
+                billing_resolution = match resolve_billing_context_before_dispatch(
+                    &cancellation,
+                    send_deadline,
+                    billing_context_deadline,
+                    resolve_dispatch_billing_context(&app_state, billing_target, pricing_at),
+                )
+                .await
+                {
+                    Ok(resolution) => resolution,
+                    Err(error) => {
+                        let proxy_error = materialize_billing_lookup_error(
+                            error,
+                            Utc::now().timestamp_millis().max(0),
+                            &evidence,
+                        );
+                        drop_cancellation_guard.disarm();
+                        cancellation.try_terminate_error(&proxy_error);
+                        let completed_at = Utc::now().timestamp_millis();
+                        let mut context = evidence_context.lock().await;
+                        finalize_send_failure_evidence_context(
+                            &mut context,
+                            &url,
+                            completed_at,
+                            &proxy_error,
+                        );
+                        api_key_request_lease.release().await;
+                        return Err(ProxyRequestFailure {
+                            error: proxy_error,
+                            evidence_context: context.clone(),
+                            final_response_attempted: false,
+                        });
+                    }
+                };
+            }
+            Err(ObservedSendError::BeforeDispatch(DispatchStartError::BillingRefresh(failure))) => {
+                let proxy_error = materialize_billing_lookup_error(
+                    BillingLookupError::Preflight(failure),
+                    Utc::now().timestamp_millis().max(0),
+                    &evidence,
                 );
+                billing_resolution.release_credit_lease().await;
+                drop_cancellation_guard.disarm();
+                cancellation.try_terminate_error(&proxy_error);
+                let completed_at = Utc::now().timestamp_millis();
+                let mut context = evidence_context.lock().await;
+                finalize_send_failure_evidence_context(
+                    &mut context,
+                    &url,
+                    completed_at,
+                    &proxy_error,
+                );
+                api_key_request_lease.release().await;
+                return Err(ProxyRequestFailure {
+                    error: proxy_error,
+                    evidence_context: context.clone(),
+                    final_response_attempted: false,
+                });
             }
             Err(ObservedSendError::BeforeDispatch(DispatchStartError::Evidence(proxy_error)))
             | Err(ObservedSendError::Request(proxy_error)) => {
@@ -498,26 +673,48 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE};
     use tokio::time::Instant;
 
-    use super::{ProxySendDeadline, is_sse_response, resolve_rating_context_before_dispatch};
+    use super::{
+        BillingLookupError, ProxySendDeadline, billing_diagnostic_reason,
+        billing_preflight_proxy_error, is_sse_response, resolve_billing_context_before_dispatch,
+    };
     use crate::{
+        credit::AccountCurrency,
         proxy::{ProxyErrorCode, TimeoutPhase, cancellation::ProxyCancellationContext},
-        schema::enum_def::ModelKind,
+        schema::enum_def::CreditAccountStatus,
         service::{
-            cache::types::CacheModelRateCardBinding,
-            rating_context::{RatingContextResolution, RatingDispatchTarget},
+            billing_context::{
+                BillingContextResolution, BillingPreflightFailure, BillingPreflightFailureKind,
+            },
+            request_evidence::BillingDiagnosticReasonV1,
+            runtime::credit::{CreditRuntimeFacts, CreditRuntimeRevision, CreditRuntimeSnapshot},
         },
     };
 
-    fn rating_target() -> RatingDispatchTarget {
-        RatingDispatchTarget {
-            provider_id: 1,
-            model_id: 2,
-            model_kind: ModelKind::Chat,
-            upstream_source_id: 3,
-            rate_card_binding: Some(CacheModelRateCardBinding {
-                rate_card_id: 4,
-                revision: 5,
+    fn exhausted_failure(
+        available_amount_picos: i64,
+        next_replenishment_at: Option<i64>,
+    ) -> BillingPreflightFailure {
+        BillingPreflightFailure {
+            kind: BillingPreflightFailureKind::CreditBalanceExhausted,
+            credit_snapshot: Some(CreditRuntimeSnapshot {
+                facts: CreditRuntimeFacts {
+                    account_id: 1,
+                    api_key_id: 2,
+                    currency: AccountCurrency::Usd,
+                    status: CreditAccountStatus::Open,
+                    revision: CreditRuntimeRevision {
+                        projection: 3,
+                        account: 4,
+                    },
+                    available_amount_picos,
+                    consumed_amount_picos: 0,
+                    unknown_exposure_count: 0,
+                    updated_at: 1,
+                },
+                verified_at: 1,
+                in_flight_count: 0,
             }),
+            next_replenishment_at,
         }
     }
 
@@ -547,37 +744,129 @@ mod tests {
         assert!(!is_sse_response(StatusCode::OK, &duplicate));
     }
 
+    #[test]
+    fn billing_errors_map_to_stable_public_contracts_and_retry_boundaries() {
+        let known =
+            billing_preflight_proxy_error(&exhausted_failure(-1_500_000, Some(2_001)), 1_000);
+        assert_eq!(known.code(), ProxyErrorCode::CreditBalanceExhausted);
+        assert_eq!(known.status_code(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            known
+                .response_hints()
+                .credit_balance()
+                .unwrap()
+                .available_amount_micros(),
+            -2
+        );
+        assert_eq!(
+            known
+                .response_hints()
+                .retry_after()
+                .map(|value| value.get()),
+            Some(2)
+        );
+
+        let unknown = billing_preflight_proxy_error(&exhausted_failure(0, None), 1_000);
+        assert_eq!(unknown.response_hints().retry_after(), None);
+        assert_eq!(
+            unknown
+                .response_hints()
+                .credit_balance()
+                .unwrap()
+                .next_replenishment_at(),
+            None
+        );
+
+        let past = billing_preflight_proxy_error(&exhausted_failure(-500_000, Some(999)), 1_000);
+        assert_eq!(
+            past.response_hints().retry_after().map(|value| value.get()),
+            Some(1)
+        );
+        assert_eq!(
+            past.response_hints()
+                .credit_balance()
+                .unwrap()
+                .available_amount_micros(),
+            -1
+        );
+
+        let failures = [
+            (
+                BillingPreflightFailureKind::MissingRateCardBinding,
+                BillingDiagnosticReasonV1::RateCardNotReady,
+            ),
+            (
+                BillingPreflightFailureKind::GlobalFxMissing,
+                BillingDiagnosticReasonV1::FxRateMissing,
+            ),
+            (
+                BillingPreflightFailureKind::FxPairMissing,
+                BillingDiagnosticReasonV1::FxPairMissing,
+            ),
+            (
+                BillingPreflightFailureKind::CreditUnavailable,
+                BillingDiagnosticReasonV1::CreditStateUnavailable,
+            ),
+        ];
+        for (kind, diagnostic_reason) in failures {
+            let failure = BillingPreflightFailure::new(kind);
+            let error = billing_preflight_proxy_error(&failure, 1_000);
+            assert_eq!(error.code(), ProxyErrorCode::BillingServiceUnavailable);
+            assert_eq!(error.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                error.public_message(),
+                "The service is temporarily unavailable."
+            );
+            assert_eq!(error.response_hints().credit_balance(), None);
+            assert_eq!(billing_diagnostic_reason(kind), diagnostic_reason);
+        }
+
+        let registry = BillingDiagnosticReasonV1::ALL
+            .map(BillingDiagnosticReasonV1::as_str)
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(registry.len(), BillingDiagnosticReasonV1::ALL.len());
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn stalled_rating_lookup_fails_open_within_its_bound() {
+    async fn stalled_metered_billing_lookup_fails_closed_within_its_bound() {
         let cancellation = ProxyCancellationContext::new();
         let now = Instant::now();
-        let resolution = resolve_rating_context_before_dispatch(
+        let error = match resolve_billing_context_before_dispatch(
             &cancellation,
             ProxySendDeadline::new(now, Duration::from_secs(60), Duration::from_secs(300)),
-            rating_target(),
-            100,
-            pending::<RatingContextResolution>(),
+            now + Duration::from_secs(1),
+            pending::<Result<BillingContextResolution, BillingPreflightFailure>>(),
         )
         .await
-        .expect("rating lookup timeout must fail open");
+        {
+            Ok(_) => panic!("billing lookup timeout must fail closed"),
+            Err(error) => error,
+        };
 
-        assert!(resolution.snapshot.is_some());
-        assert_eq!(resolution.failure.unwrap().as_str(), "lookup_timeout");
+        assert!(matches!(
+            error,
+            BillingLookupError::Preflight(failure)
+                if failure.kind.as_str() == "lookup_timeout"
+        ));
     }
 
     #[tokio::test(start_paused = true)]
     async fn proxy_request_deadline_stops_rating_lookup_before_dispatch() {
         let cancellation = ProxyCancellationContext::new();
         let now = Instant::now();
-        let error = resolve_rating_context_before_dispatch(
+        let error = match resolve_billing_context_before_dispatch(
             &cancellation,
             ProxySendDeadline::new(now, Duration::from_millis(500), Duration::from_secs(5)),
-            rating_target(),
-            100,
-            pending::<RatingContextResolution>(),
+            now + Duration::from_millis(500),
+            pending::<Result<BillingContextResolution, BillingPreflightFailure>>(),
         )
         .await
-        .expect_err("proxy deadline must supervise rating lookup");
+        {
+            Ok(_) => panic!("proxy deadline must supervise billing lookup"),
+            Err(BillingLookupError::Proxy(error)) => error,
+            Err(BillingLookupError::Preflight(_)) => panic!("expected proxy deadline"),
+        };
 
         assert_eq!(error.code(), ProxyErrorCode::UpstreamTimeoutError);
         assert_eq!(error.timeout_phase(), Some(TimeoutPhase::RequestSend));
@@ -588,15 +877,18 @@ mod tests {
         let cancellation = ProxyCancellationContext::new();
         cancellation.cancel_now("client disconnected during rating lookup");
         let now = Instant::now();
-        let error = resolve_rating_context_before_dispatch(
+        let error = match resolve_billing_context_before_dispatch(
             &cancellation,
             ProxySendDeadline::new(now, Duration::from_secs(60), Duration::from_secs(300)),
-            rating_target(),
-            100,
-            pending::<RatingContextResolution>(),
+            now + Duration::from_secs(1),
+            pending::<Result<BillingContextResolution, BillingPreflightFailure>>(),
         )
         .await
-        .expect_err("client cancellation must stop rating lookup");
+        {
+            Ok(_) => panic!("client cancellation must stop billing lookup"),
+            Err(BillingLookupError::Proxy(error)) => error,
+            Err(BillingLookupError::Preflight(_)) => panic!("expected cancellation"),
+        };
 
         assert_eq!(error.code(), ProxyErrorCode::ClientCancelledError);
     }

@@ -838,6 +838,7 @@ mod tests {
                 model_name: "model-name".to_string(),
                 real_model_name: None,
                 model_kind: ModelKind::Chat,
+                billing_mode: crate::schema::enum_def::BillingMode::Metered,
                 source_selection_mode: "INHERIT_ALL".to_string(),
                 source_bindings: vec![],
                 rate_card_binding: None,

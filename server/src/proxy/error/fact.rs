@@ -3,14 +3,52 @@ use std::{fmt, num::NonZeroU64, time::Duration};
 
 pub(crate) use crate::schema::enum_def::{ExecutionStage, ProxyErrorCode, TimeoutPhase};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CreditBalanceResponseDetail {
+    currency: &'static str,
+    available_amount_micros: i64,
+    next_replenishment_at: Option<i64>,
+}
+
+impl CreditBalanceResponseDetail {
+    pub(crate) const fn new(
+        currency: &'static str,
+        available_amount_micros: i64,
+        next_replenishment_at: Option<i64>,
+    ) -> Self {
+        Self {
+            currency,
+            available_amount_micros,
+            next_replenishment_at,
+        }
+    }
+
+    pub(crate) const fn currency(self) -> &'static str {
+        self.currency
+    }
+
+    pub(crate) const fn available_amount_micros(self) -> i64 {
+        self.available_amount_micros
+    }
+
+    pub(crate) const fn next_replenishment_at(self) -> Option<i64> {
+        self.next_replenishment_at
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ErrorResponseHints {
     retry_after: Option<RetryAfterSeconds>,
+    credit_balance: Option<CreditBalanceResponseDetail>,
 }
 
 impl ErrorResponseHints {
     pub(crate) const fn retry_after(self) -> Option<RetryAfterSeconds> {
         self.retry_after
+    }
+
+    pub(crate) const fn credit_balance(self) -> Option<CreditBalanceResponseDetail> {
+        self.credit_balance
     }
 }
 
@@ -39,7 +77,7 @@ pub(crate) enum ProxyLogLevel {
 
 impl ProxyErrorCode {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 26] = [
+    pub(crate) const ALL: [Self; 28] = [
         Self::AuthenticationError,
         Self::ApiKeyDisabledError,
         Self::ApiKeyExpiredError,
@@ -51,6 +89,8 @@ impl ProxyErrorCode {
         Self::RateLimitError,
         Self::ConcurrencyLimitError,
         Self::QuotaExhaustedError,
+        Self::CreditBalanceExhausted,
+        Self::BillingServiceUnavailable,
         Self::ClientCancelledError,
         Self::ServerError,
         Self::ProtocolTransformError,
@@ -81,6 +121,8 @@ impl ProxyErrorCode {
             Self::RateLimitError => "rate_limit_error",
             Self::ConcurrencyLimitError => "concurrency_limit_error",
             Self::QuotaExhaustedError => "quota_exhausted_error",
+            Self::CreditBalanceExhausted => "credit_balance_exhausted",
+            Self::BillingServiceUnavailable => "service_unavailable",
             Self::ClientCancelledError => "client_cancelled_error",
             Self::ServerError => "server_error",
             Self::ProtocolTransformError => "protocol_transform_error",
@@ -114,7 +156,9 @@ impl ProxyErrorCode {
             Self::RateLimitError
             | Self::ConcurrencyLimitError
             | Self::QuotaExhaustedError
+            | Self::CreditBalanceExhausted
             | Self::UpstreamRateLimitError => StatusCode::TOO_MANY_REQUESTS,
+            Self::BillingServiceUnavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::ClientCancelledError => {
                 StatusCode::from_u16(499).expect("499 should be a valid status code")
             }
@@ -150,6 +194,8 @@ impl ProxyErrorCode {
             Self::RateLimitError => "The API key rate limit was exceeded.",
             Self::ConcurrencyLimitError => "The API key concurrency limit was exceeded.",
             Self::QuotaExhaustedError => "The API key quota was exhausted.",
+            Self::CreditBalanceExhausted => "The API key credit balance is exhausted.",
+            Self::BillingServiceUnavailable => "The service is temporarily unavailable.",
             Self::ClientCancelledError => "The client cancelled the request.",
             Self::ServerError => "The gateway encountered an internal error.",
             Self::ProtocolTransformError => {
@@ -190,9 +236,11 @@ impl ProxyErrorCode {
             | Self::RateLimitError
             | Self::ConcurrencyLimitError
             | Self::QuotaExhaustedError
+            | Self::CreditBalanceExhausted
             | Self::ClientCancelledError => ProxyLogLevel::Debug,
             Self::RequestPatchConflictError
             | Self::ServerError
+            | Self::BillingServiceUnavailable
             | Self::ProtocolTransformError
             | Self::ProviderConfigurationError
             | Self::DownstreamSendError
@@ -222,6 +270,7 @@ impl ProxyErrorCode {
                 | Self::RateLimitError
                 | Self::ConcurrencyLimitError
                 | Self::QuotaExhaustedError
+                | Self::CreditBalanceExhausted
         )
     }
 
@@ -357,6 +406,19 @@ impl ProxyError {
         self
     }
 
+    pub(crate) fn with_credit_balance_detail(
+        mut self,
+        detail: CreditBalanceResponseDetail,
+    ) -> Self {
+        assert_eq!(
+            self.code,
+            ProxyErrorCode::CreditBalanceExhausted,
+            "only credit balance exhaustion may expose a balance detail"
+        );
+        self.response_hints.credit_balance = Some(detail);
+        self
+    }
+
     pub(crate) const fn code(&self) -> ProxyErrorCode {
         self.code
     }
@@ -478,7 +540,7 @@ mod tests {
 
     #[test]
     fn stable_error_metadata_is_exhaustive_and_unique() {
-        assert_eq!(ProxyErrorCode::ALL.len(), 26);
+        assert_eq!(ProxyErrorCode::ALL.len(), 28);
         let codes = ProxyErrorCode::ALL
             .iter()
             .map(|code| code.as_str())
@@ -486,7 +548,14 @@ mod tests {
         assert_eq!(codes.len(), ProxyErrorCode::ALL.len());
 
         for code in ProxyErrorCode::ALL {
-            assert!(code.as_str().ends_with("_error"));
+            assert!(
+                code.as_str().ends_with("_error")
+                    || matches!(
+                        code,
+                        ProxyErrorCode::CreditBalanceExhausted
+                            | ProxyErrorCode::BillingServiceUnavailable
+                    )
+            );
             assert!(!code.default_public_message().is_empty());
             assert!(code.status_code().is_client_error() || code.status_code().is_server_error());
             assert!(matches!(
@@ -601,6 +670,14 @@ mod tests {
             (
                 ProxyErrorCode::QuotaExhaustedError,
                 StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                ProxyErrorCode::CreditBalanceExhausted,
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                ProxyErrorCode::BillingServiceUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
             ),
             (
                 ProxyErrorCode::ClientCancelledError,

@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
 use crate::{
-    schema::enum_def::ModelKind,
+    schema::enum_def::{BillingMode, CostNonBillableReason, ModelKind},
     usage::{UsageEvidenceSource, UsageMeter},
 };
 
@@ -17,10 +17,9 @@ use crate::cost::{
     rate_card::{ChargeTrigger, CurrencyCode, RateCardConfigCandidate, ValidatedPublishedConfig},
 };
 
-pub const COST_FACT_SCHEMA_VERSION: u16 = 1;
+pub const COST_FACT_SCHEMA_VERSION: u16 = 2;
 pub const RATING_ENGINE_VERSION: u16 = 1;
 pub const MAX_RATING_ISSUE_MESSAGE_CHARS: usize = 512;
-pub const MAX_RERATE_REASON_CHARS: usize = 500;
 pub const MAX_REPORTED_COST_RAW_SCALAR_CHARS: usize = 128;
 pub const MAX_REPORTED_COST_ERROR_CODE_CHARS: usize = 64;
 pub const MAX_REPORTED_COST_DETAILS_BYTES: usize = 16_384;
@@ -44,13 +43,6 @@ impl RatingStatus {
         Self::RatingFailed,
         Self::NotBillable,
     ];
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RatingTrigger {
-    Initial,
-    ManualRerate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -715,8 +707,8 @@ impl CostFactIssue {
 pub struct CostFactDraft {
     schema_version: u16,
     engine_version: u16,
-    trigger: RatingTrigger,
-    reason: Option<String>,
+    billing_mode: BillingMode,
+    non_billable_reason: Option<CostNonBillableReason>,
     status: RatingStatus,
     context: Option<RatingContextSnapshot>,
     calculated: Option<MoneyPicos>,
@@ -729,8 +721,6 @@ pub struct CostFactDraft {
 impl CostFactDraft {
     #[allow(clippy::too_many_arguments)]
     pub fn try_new(
-        trigger: RatingTrigger,
-        reason: Option<String>,
         status: RatingStatus,
         context: Option<RatingContextSnapshot>,
         calculated: Option<MoneyPicos>,
@@ -739,7 +729,45 @@ impl CostFactDraft {
         issues: Vec<CostFactIssue>,
         input_fingerprint: RatingFingerprint,
     ) -> Result<Self, CostFactValidationError> {
-        validate_reason(trigger, reason.as_deref())?;
+        Self::try_new_with_billing(
+            BillingMode::Metered,
+            (status == RatingStatus::NotBillable).then_some(CostNonBillableReason::CountTokens),
+            status,
+            context,
+            calculated,
+            known_subtotal,
+            lines,
+            issues,
+            input_fingerprint,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new_with_billing(
+        billing_mode: BillingMode,
+        non_billable_reason: Option<CostNonBillableReason>,
+        status: RatingStatus,
+        context: Option<RatingContextSnapshot>,
+        calculated: Option<MoneyPicos>,
+        known_subtotal: Option<MoneyPicos>,
+        lines: Vec<CostFactLine>,
+        issues: Vec<CostFactIssue>,
+        input_fingerprint: RatingFingerprint,
+    ) -> Result<Self, CostFactValidationError> {
+        match (billing_mode, status, non_billable_reason) {
+            (
+                BillingMode::Free,
+                RatingStatus::NotBillable,
+                Some(CostNonBillableReason::ModelFree),
+            )
+            | (
+                BillingMode::Metered,
+                RatingStatus::NotBillable,
+                Some(CostNonBillableReason::CountTokens),
+            ) => {}
+            (BillingMode::Metered, status, None) if status != RatingStatus::NotBillable => {}
+            _ => return Err(CostFactValidationError::InvalidBillingContract),
+        }
         match status {
             RatingStatus::Rated if calculated.is_some() && known_subtotal.is_none() => {}
             RatingStatus::PartiallyRated if calculated.is_none() && known_subtotal.is_some() => {}
@@ -794,8 +822,8 @@ impl CostFactDraft {
         Ok(Self {
             schema_version: COST_FACT_SCHEMA_VERSION,
             engine_version: RATING_ENGINE_VERSION,
-            trigger,
-            reason,
+            billing_mode,
+            non_billable_reason,
             status,
             context,
             calculated,
@@ -814,12 +842,12 @@ impl CostFactDraft {
         self.engine_version
     }
 
-    pub const fn trigger(&self) -> RatingTrigger {
-        self.trigger
+    pub const fn billing_mode(&self) -> BillingMode {
+        self.billing_mode
     }
 
-    pub fn reason(&self) -> Option<&str> {
-        self.reason.as_deref()
+    pub const fn non_billable_reason(&self) -> Option<CostNonBillableReason> {
+        self.non_billable_reason
     }
 
     pub const fn status(&self) -> RatingStatus {
@@ -871,6 +899,8 @@ pub enum CostFactValidationError {
     NegativeAmount,
     #[error("cost fact status and amount nullability are inconsistent")]
     InvalidStatusAmounts,
+    #[error("billing mode, rating status, and non-billable reason are inconsistent")]
+    InvalidBillingContract,
     #[error("billable cost fact requires a rating context")]
     MissingContext,
     #[error("not-billable cost fact cannot contain context, lines, or issues")]
@@ -887,27 +917,6 @@ pub enum CostFactValidationError {
     InvalidIssueOrdinal,
     #[error("cost fact currencies must match the frozen rate card currency")]
     CurrencyMismatch,
-    #[error(
-        "initial rating must not have a reason and manual rerating requires 1 to 500 non-control characters"
-    )]
-    InvalidReason,
-}
-
-fn validate_reason(
-    trigger: RatingTrigger,
-    reason: Option<&str>,
-) -> Result<(), CostFactValidationError> {
-    match (trigger, reason) {
-        (RatingTrigger::Initial, None) => Ok(()),
-        (RatingTrigger::ManualRerate, Some(value))
-            if !value.trim().is_empty()
-                && value.chars().count() <= MAX_RERATE_REASON_CHARS
-                && !value.chars().any(char::is_control) =>
-        {
-            Ok(())
-        }
-        _ => Err(CostFactValidationError::InvalidReason),
-    }
 }
 
 fn validate_positive_id(value: i64, field: &'static str) -> Result<(), CostFactValidationError> {
@@ -1182,8 +1191,6 @@ mod tests {
         let failed = context(RatingContextState::ResolutionFailed);
 
         let rated = CostFactDraft::try_new(
-            RatingTrigger::Initial,
-            None,
             RatingStatus::Rated,
             Some(resolved.clone()),
             Some(money(0)),
@@ -1196,8 +1203,6 @@ mod tests {
         assert_eq!(rated.calculated().unwrap().amount_picos, 0);
 
         let partial = CostFactDraft::try_new(
-            RatingTrigger::Initial,
-            None,
             RatingStatus::PartiallyRated,
             Some(resolved.clone()),
             None,
@@ -1210,8 +1215,6 @@ mod tests {
         assert_eq!(partial.known_subtotal().unwrap().amount_picos, 0);
 
         CostFactDraft::try_new(
-            RatingTrigger::Initial,
-            None,
             RatingStatus::Unrated,
             Some(missing.clone()),
             None,
@@ -1222,8 +1225,6 @@ mod tests {
         )
         .unwrap();
         CostFactDraft::try_new(
-            RatingTrigger::Initial,
-            None,
             RatingStatus::RatingFailed,
             Some(failed.clone()),
             None,
@@ -1234,8 +1235,6 @@ mod tests {
         )
         .unwrap();
         CostFactDraft::try_new(
-            RatingTrigger::Initial,
-            None,
             RatingStatus::NotBillable,
             None,
             None,
@@ -1248,8 +1247,6 @@ mod tests {
 
         assert!(
             CostFactDraft::try_new(
-                RatingTrigger::Initial,
-                None,
                 RatingStatus::Rated,
                 Some(resolved.clone()),
                 None,
@@ -1262,8 +1259,6 @@ mod tests {
         );
         assert!(
             CostFactDraft::try_new(
-                RatingTrigger::Initial,
-                None,
                 RatingStatus::Unrated,
                 Some(missing),
                 Some(money(0)),
@@ -1276,8 +1271,6 @@ mod tests {
         );
         assert!(
             CostFactDraft::try_new(
-                RatingTrigger::Initial,
-                None,
                 RatingStatus::NotBillable,
                 Some(resolved.clone()),
                 None,
@@ -1291,12 +1284,10 @@ mod tests {
     }
 
     #[test]
-    fn manual_reason_and_safe_message_are_validated_but_not_fingerprint_inputs() {
+    fn safe_messages_are_validated_but_not_fingerprint_inputs() {
         let resolved = context(RatingContextState::Resolved);
         let input_fingerprint = fingerprint(Some(&resolved));
         let fact_a = CostFactDraft::try_new(
-            RatingTrigger::ManualRerate,
-            Some("operator reason A".to_string()),
             RatingStatus::Unrated,
             Some(resolved.clone()),
             None,
@@ -1316,8 +1307,6 @@ mod tests {
         )
         .unwrap();
         let fact_b = CostFactDraft::try_new(
-            RatingTrigger::ManualRerate,
-            Some("operator reason B".to_string()),
             RatingStatus::Unrated,
             Some(resolved),
             None,

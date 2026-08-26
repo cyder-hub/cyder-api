@@ -406,11 +406,13 @@ pub(in crate::proxy) async fn send_materialized_request(
             "LLM request",
             send_deadline,
             || async {
-                let request_sent_at = Utc::now().timestamp_millis().max(0);
-                let billing_context = billing_resolution
-                    .at_pricing_time(&app_state.database, request_sent_at)
+                let dispatch = billing_resolution
+                    .at_dispatch_boundary(&app_state.database)
                     .await
-                    .map_err(DispatchStartError::BillingRefresh)?
+                    .map_err(DispatchStartError::BillingRefresh)?;
+                let request_sent_at = dispatch.pricing_at;
+                let billing_context = dispatch
+                    .snapshot
                     .ok_or(DispatchStartError::BillingBoundaryCrossed(request_sent_at))?;
                 let rating_context = billing_context.rating_context.clone();
                 debug_assert!(

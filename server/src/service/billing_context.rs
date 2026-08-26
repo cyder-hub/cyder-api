@@ -1,3 +1,4 @@
+use chrono::Utc;
 use serde::Serialize;
 
 use crate::{
@@ -234,6 +235,11 @@ pub(crate) struct BillingContextResolution {
     credit_lease: Option<CreditRuntimeLease>,
 }
 
+pub(crate) struct BillingDispatchResolution {
+    pub(crate) pricing_at: i64,
+    pub(crate) snapshot: Option<BillingContextSnapshot>,
+}
+
 impl BillingContextResolution {
     pub(crate) fn snapshot(&self) -> &BillingContextSnapshot {
         &self.snapshot
@@ -297,6 +303,59 @@ impl BillingContextResolution {
                     credit,
                 )
                 .map(Some)
+            }
+        }
+    }
+
+    /// Performs the final asynchronous FX lookup before assigning the dispatch
+    /// timestamp. The returned context is then revalidated synchronously at
+    /// that timestamp so a Rate Card or Promotion boundary crossed during the
+    /// lookup cannot be sent with stale pricing facts.
+    pub(crate) async fn at_dispatch_boundary(
+        &self,
+        database: &DatabaseRuntime,
+    ) -> Result<BillingDispatchResolution, BillingPreflightFailure> {
+        let lookup_at = Utc::now().timestamp_millis().max(0);
+        let prepared = self.at_pricing_time(database, lookup_at).await?;
+        let pricing_at = Utc::now().timestamp_millis().max(0);
+        let snapshot = match prepared {
+            Some(prepared) => self.finalize_dispatch_context(prepared, pricing_at)?,
+            None => None,
+        };
+        Ok(BillingDispatchResolution {
+            pricing_at,
+            snapshot,
+        })
+    }
+
+    fn finalize_dispatch_context(
+        &self,
+        prepared: BillingContextSnapshot,
+        pricing_at: i64,
+    ) -> Result<Option<BillingContextSnapshot>, BillingPreflightFailure> {
+        if prepared.billing_mode != self.snapshot.billing_mode || prepared.pricing_at > pricing_at {
+            return Err(BillingPreflightFailure::new(
+                BillingPreflightFailureKind::InvalidRatingContext,
+            ));
+        }
+        match prepared.billing_mode {
+            BillingMode::Free => Ok(Some(BillingContextSnapshot::free(pricing_at))),
+            BillingMode::Metered => {
+                let Some(rating_context) = self
+                    .rating_resolution
+                    .as_ref()
+                    .and_then(|resolution| resolution.at_pricing_time(pricing_at))
+                    .and_then(|resolution| resolution.snapshot)
+                else {
+                    return Ok(None);
+                };
+                let fx = prepared.fx.ok_or_else(|| {
+                    BillingPreflightFailure::new(BillingPreflightFailureKind::FxIntegrity)
+                })?;
+                let credit = prepared.credit.ok_or_else(|| {
+                    BillingPreflightFailure::new(BillingPreflightFailureKind::CreditIntegrity)
+                })?;
+                BillingContextSnapshot::metered(pricing_at, rating_context, fx, credit).map(Some)
             }
         }
     }
@@ -866,6 +925,56 @@ mod tests {
             dispatch.fx.as_ref().unwrap().ratio,
             FxRatio::try_new(8, 1).unwrap()
         );
+        resolution.release_credit_lease().await;
+        app_state.shutdown_persistence().await;
+    }
+
+    #[tokio::test]
+    async fn dispatch_finalization_retimes_prepared_facts_after_async_lookup() {
+        let (app_state, target, _) = seeded_app(
+            "billing-dispatch-final-timestamp.sqlite",
+            SeedOptions {
+                billing_mode: BillingMode::Metered,
+                binding: true,
+                version: true,
+                rate_currency: "USD",
+                fx_pair: Some(("USD", "CNY")),
+                account: Some(("CNY", 10)),
+            },
+        )
+        .await;
+        let mut resolution = resolve_dispatch_billing_context(&app_state, target, 200)
+            .await
+            .unwrap();
+        let prepared = resolution
+            .at_pricing_time(&app_state.database, 300)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prepared.pricing_at, 300);
+
+        let dispatch = resolution
+            .finalize_dispatch_context(prepared, 350)
+            .unwrap()
+            .expect("the selected pricing facts remain valid at dispatch");
+        assert_eq!(dispatch.pricing_at, 350);
+        assert_eq!(dispatch.rating_context.as_ref().unwrap().pricing_at(), 350);
+        assert!(dispatch.fx.as_ref().unwrap().fetched_at <= dispatch.pricing_at);
+        assert!(dispatch.fx.as_ref().unwrap().created_at <= dispatch.pricing_at);
+
+        let before_dispatch_lookup = Utc::now().timestamp_millis().max(0);
+        let observed = resolution
+            .at_dispatch_boundary(&app_state.database)
+            .await
+            .unwrap();
+        let after_dispatch_lookup = Utc::now().timestamp_millis().max(0);
+        assert!(observed.pricing_at >= before_dispatch_lookup);
+        assert!(observed.pricing_at <= after_dispatch_lookup);
+        assert_eq!(
+            observed.snapshot.as_ref().unwrap().pricing_at,
+            observed.pricing_at
+        );
+
         resolution.release_credit_lease().await;
         app_state.shutdown_persistence().await;
     }

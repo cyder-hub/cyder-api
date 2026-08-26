@@ -403,6 +403,7 @@ impl CreditRuntimeStore for UnavailableStore {
 struct ToggleReplaceStore {
     inner: Arc<MemoryCreditRuntimeStore>,
     fail_replace: Arc<AtomicBool>,
+    replace_failure: CreditRuntimeStoreError,
 }
 
 #[async_trait]
@@ -417,9 +418,7 @@ impl CreditRuntimeStore for ToggleReplaceStore {
         verified_at: i64,
     ) -> Result<CreditRuntimeReplaceOutcome, CreditRuntimeStoreError> {
         if self.fail_replace.load(Ordering::Acquire) {
-            return Err(CreditRuntimeStoreError::Integrity(
-                "scripted post-commit replace failure".to_string(),
-            ));
+            return Err(self.replace_failure.clone());
         }
         self.inner.replace_if_newer(facts, verified_at).await
     }
@@ -607,6 +606,9 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
     let primary = Arc::new(ToggleReplaceStore {
         inner: Arc::clone(&inner),
         fail_replace: Arc::clone(&fail_replace),
+        replace_failure: CreditRuntimeStoreError::Integrity(
+            "scripted post-commit replace failure".to_string(),
+        ),
     });
     let service = CreditRuntimeService::with_source(
         primary,
@@ -655,6 +657,65 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
     assert_eq!(restored.facts.consumed_amount_picos, 125);
     assert_eq!(restored.facts.unknown_exposure_count, 2);
     assert_eq!(restored.in_flight_count, 0);
+}
+
+#[tokio::test]
+async fn recovered_primary_cannot_admit_an_older_positive_balance_than_fallback() {
+    let before = account(25, 100);
+    let mut committed = before.clone();
+    committed.projection.revision += 1;
+    committed.projection.available_amount_picos = -25;
+    committed.projection.consumed_amount_picos = 125;
+    committed.projection.last_transaction_id = Some(30_025);
+    committed.projection.updated_at += 1;
+
+    let inner = Arc::new(MemoryCreditRuntimeStore::default());
+    let now = chrono::Utc::now().timestamp_millis();
+    inner
+        .replace_if_newer(CreditRuntimeFacts::from_account(&before), now)
+        .await
+        .unwrap();
+    let fail_replace = Arc::new(AtomicBool::new(false));
+    let primary = Arc::new(ToggleReplaceStore {
+        inner: Arc::clone(&inner),
+        fail_replace: Arc::clone(&fail_replace),
+        replace_failure: CreditRuntimeStoreError::Unavailable("scripted Redis outage".to_string()),
+    });
+    let service = CreditRuntimeService::with_source(
+        primary,
+        Arc::new(FakeSource {
+            accounts: Arc::new(vec![committed.clone()]),
+            unavailable: Arc::new(AtomicBool::new(false)),
+        }),
+    );
+
+    let warmup = service.admit(before.id).await.unwrap();
+    warmup.release().await;
+    fail_replace.store(true, Ordering::Release);
+    service
+        .publish_snapshot(&committed)
+        .await
+        .expect("fallback publication must preserve the committed negative balance");
+
+    fail_replace.store(false, Ordering::Release);
+    let blocked = service.admit(before.id).await;
+    assert!(matches!(
+        blocked,
+        Err(CreditAdmissionError::Exhausted(snapshot))
+            if snapshot.facts.revision.projection == committed.projection.revision
+                && snapshot.facts.available_amount_picos == -25
+    ));
+    assert_eq!(
+        service.in_flight_count(before.id).await.unwrap(),
+        0,
+        "the rejected provisional primary lease must be released",
+    );
+    let stale_primary = inner.snapshot(before.id, now + 1).await.unwrap().unwrap();
+    assert_eq!(
+        stale_primary.facts.revision.projection,
+        before.projection.revision
+    );
+    assert_eq!(stale_primary.facts.available_amount_picos, 100);
 }
 
 #[tokio::test]

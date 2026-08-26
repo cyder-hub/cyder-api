@@ -212,9 +212,9 @@ impl CreditRuntimeService {
         let lease_id = Uuid::new_v4().hyphenated().to_string();
         match self.primary.admit(account_id, &lease_id, now_ms).await {
             Ok(CreditRuntimeAdmissionOutcome::Admitted(snapshot)) => {
-                let stores = self
+                let (snapshot, stores) = self
                     .mirror_admission(&snapshot, &lease_id, now_ms, true)
-                    .await;
+                    .await?;
                 return Ok(CreditRuntimeLease::new(snapshot, lease_id, stores));
             }
             Ok(CreditRuntimeAdmissionOutcome::Exhausted(snapshot)) => {
@@ -369,11 +369,11 @@ impl CreditRuntimeService {
             .map_err(map_store_admission_error)?;
         match store.admit(account_id, &lease_id, now_ms).await {
             Ok(CreditRuntimeAdmissionOutcome::Admitted(snapshot)) => {
-                let stores = if mirror_fallback {
+                let (snapshot, stores) = if mirror_fallback {
                     self.mirror_admission(&snapshot, &lease_id, now_ms, true)
-                        .await
+                        .await?
                 } else {
-                    vec![store]
+                    (snapshot, vec![store])
                 };
                 Ok(CreditRuntimeLease::new(snapshot, lease_id, stores))
             }
@@ -404,26 +404,55 @@ impl CreditRuntimeService {
         lease_id: &str,
         now_ms: i64,
         include_primary: bool,
-    ) -> Vec<Arc<dyn CreditRuntimeStore>> {
+    ) -> Result<(CreditRuntimeSnapshot, Vec<Arc<dyn CreditRuntimeStore>>), CreditAdmissionError>
+    {
         let mut stores = Vec::<Arc<dyn CreditRuntimeStore>>::new();
         if include_primary {
             stores.push(Arc::clone(&self.primary));
         }
-        if self
+        if let Err(error) = self
             .fallback
             .replace_if_newer(snapshot.facts.clone(), snapshot.verified_at)
             .await
-            .is_ok()
-            && matches!(
-                self.fallback
-                    .admit(snapshot.facts.account_id, lease_id, now_ms)
-                    .await,
-                Ok(CreditRuntimeAdmissionOutcome::Admitted(_))
-            )
         {
-            stores.push(self.fallback.clone());
+            release_all(snapshot.facts.account_id, lease_id, &stores).await;
+            return Err(map_store_admission_error(error));
         }
-        stores
+        match self
+            .fallback
+            .admit(snapshot.facts.account_id, lease_id, now_ms)
+            .await
+        {
+            Ok(CreditRuntimeAdmissionOutcome::Admitted(authoritative)) => {
+                stores.push(self.fallback.clone());
+                Ok((authoritative, stores))
+            }
+            Ok(CreditRuntimeAdmissionOutcome::Exhausted(authoritative)) => {
+                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                Err(CreditAdmissionError::Exhausted(authoritative))
+            }
+            Ok(CreditRuntimeAdmissionOutcome::Closed(authoritative)) => {
+                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                Err(CreditAdmissionError::Closed(authoritative))
+            }
+            Ok(CreditRuntimeAdmissionOutcome::MutationBlocked(_)) => {
+                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                Err(CreditAdmissionError::StateUnavailable(
+                    "credit account identity mutation is in progress".to_string(),
+                ))
+            }
+            Ok(CreditRuntimeAdmissionOutcome::Missing)
+            | Ok(CreditRuntimeAdmissionOutcome::Untrusted(_)) => {
+                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                Err(CreditAdmissionError::StateUnavailable(
+                    "mirrored credit runtime state was not admissible".to_string(),
+                ))
+            }
+            Err(error) => {
+                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                Err(map_store_admission_error(error))
+            }
+        }
     }
 
     pub async fn publish_snapshot(

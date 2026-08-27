@@ -18,7 +18,7 @@ chrono = "0.4.43"
 chrono-tz = "0.10.4"
 cyder-tools = { version = "0.1.2", features = ["auth"] }
 dashmap = "6.1.0"
-diesel = { version = "2.3.12", features = ["128-column-tables", "postgres", "returning_clauses_for_sqlite_3_35", "sqlite", "serde_json"] }
+diesel = { version = "2.3.12", features = ["64-column-tables", "postgres", "returning_clauses_for_sqlite_3_35", "sqlite", "serde_json"] }
 diesel-async = { version = "0.9.2", features = ["postgres", "sqlite", "bb8"] }
 diesel-derive-enum = { version = "3.0.0-beta.1", features = ["postgres", "sqlite"] }
 diesel_migrations = "2.3.1"
@@ -29,7 +29,7 @@ httpdate = "1.0.3"
 ipnet = { version = "2.11.0", features = ["serde"] }
 jsonwebtoken = { version = "10.3.0", features = ["aws_lc_rs"] }
 libsqlite3-sys = { version = "0.35.0", features = ["bundled"] }
-openssl = { version = "0.10.75", features = ["vendored"] }
+openssl-sys = { version = "0.9.111", features = ["vendored"] }
 paste = "1.0.15"
 pq-sys = { version = "0.7.5", features = ["bundled"] }
 rand = "0.9.2"

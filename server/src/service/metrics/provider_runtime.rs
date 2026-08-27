@@ -5,12 +5,11 @@ use std::sync::Arc;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::controller::BaseError;
+use super::MetricsError;
 use crate::database::metrics::{
     MetricRequestWindowAggregate, MetricUsageAggregate, list_http_status_rollup_minutes,
 };
-use crate::database::model::Model;
-use crate::database::provider::{Provider, ProviderApiKeyRepository};
+use crate::database::provider::ProviderApiKeyRepository;
 use crate::database::provider_runtime::{
     ProviderRuntimeAggregate, ProviderRuntimeStatusCodeCount,
     get_provider_runtime_aggregates_in_range,
@@ -217,7 +216,7 @@ impl MetricsService {
         start_time_ms: i64,
         end_time_ms: i64,
         provider_id_filter: Option<i64>,
-    ) -> Result<Vec<ProviderRuntimeAggregate>, BaseError> {
+    ) -> Result<Vec<ProviderRuntimeAggregate>, MetricsError> {
         if !self.config().enabled {
             return self
                 .provider_runtime_request_record_fallback(
@@ -255,8 +254,9 @@ impl MetricsService {
         start_time_ms: i64,
         end_time_ms: i64,
         provider_id_filter: Option<i64>,
-    ) -> Result<Vec<ProviderRuntimeAggregate>, BaseError> {
-        let providers = Provider::list_all(self.database()).await?;
+    ) -> Result<Vec<ProviderRuntimeAggregate>, MetricsError> {
+        let providers =
+            crate::database::provider::ProviderRepository::list_all(self.database()).await?;
         let source_to_provider = providers
             .into_iter()
             .flat_map(|provider| {
@@ -377,7 +377,7 @@ impl MetricsService {
         end_time_ms: i64,
         provider_id_filter: Option<i64>,
         reason: &'static str,
-    ) -> Result<Vec<ProviderRuntimeAggregate>, BaseError> {
+    ) -> Result<Vec<ProviderRuntimeAggregate>, MetricsError> {
         if !self.config().request_record_query_fallback_enabled {
             return Ok(Vec::new());
         }
@@ -409,12 +409,13 @@ impl MetricsService {
         &self,
         window: ProviderRuntimeWindow,
         only_enabled: bool,
-    ) -> Result<Vec<ProviderRuntimeItem>, BaseError> {
-        let mut providers = Provider::list_all(self.database()).await?;
+    ) -> Result<Vec<ProviderRuntimeItem>, MetricsError> {
+        let mut providers =
+            crate::database::provider::ProviderRepository::list_all(self.database()).await?;
         if only_enabled {
             providers.retain(|provider| provider.is_enabled);
         }
-        let models = Model::list_all(self.database()).await?;
+        let models = crate::database::model::ModelRepository::list_all(self.database()).await?;
         let provider_api_keys =
             ProviderApiKeyRepository::list_all_summaries(self.database()).await?;
 
@@ -551,11 +552,12 @@ impl MetricsService {
         window: ProviderRuntimeWindow,
         items: &mut [ProviderRuntimeItem],
         only_enabled: bool,
-    ) -> Result<ProviderRuntimeSummary, BaseError> {
+    ) -> Result<ProviderRuntimeSummary, MetricsError> {
         let runtime_state_backend =
             runtime_backend_status_for_provider_items(app_state, items).await;
         apply_runtime_backend_status_to_items(items, &runtime_state_backend);
-        let mut providers = Provider::list_all(self.database()).await?;
+        let mut providers =
+            crate::database::provider::ProviderRepository::list_all(self.database()).await?;
         if only_enabled {
             providers.retain(|provider| provider.is_enabled);
         }

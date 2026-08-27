@@ -1,3 +1,4 @@
+use crate::domain::request_evidence::ArtifactFailureCodeV4;
 use std::{convert::Infallible, time::Duration};
 
 use chrono::Utc;
@@ -12,7 +13,7 @@ use crate::{
         runtime::transport::lifecycle::{ProxyTerminationCause, TotalWatchdogResult},
     },
     service::{
-        artifact::{ArtifactFailureCodeV4, ArtifactStore},
+        artifact::ArtifactStore,
         upstream_response::{
             CapturedErrorBody, CompleteResponseBody, ResponseBodyReadTimeouts,
             UpstreamResponseReadError, capture_error_response_body_with_timeouts,
@@ -397,6 +398,7 @@ pub(super) async fn capture_error_response_with_deadline(
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::request_evidence::ArtifactFailureCodeV4;
     use std::{
         sync::{
             Arc,
@@ -420,8 +422,8 @@ mod tests {
     };
     use crate::service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactFailureCodeV4,
-            ArtifactPlaintextReservation, ArtifactStore,
+            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactPlaintextReservation,
+            ArtifactStore,
         },
         infra::HttpClientBundle,
     };

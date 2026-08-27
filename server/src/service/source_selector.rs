@@ -2,32 +2,14 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::service::cache::types::{
     CacheModel, CacheModelSourceBinding, CacheProvider, CacheUpstreamSource,
 };
 use crate::service::upstream_profile::upstream_runtime_profile;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SourceSelectionReason {
-    ProtocolMatch,
-    ProviderDefaultTransform,
-    ModelDefaultTransform,
-}
-
-impl SourceSelectionReason {
-    pub fn as_key(self) -> &'static str {
-        match self {
-            Self::ProtocolMatch => "protocol_match",
-            Self::ProviderDefaultTransform => "provider_default_transform",
-            Self::ModelDefaultTransform => "model_default_transform",
-        }
-    }
-
-    pub fn transform_required(self) -> bool {
-        !matches!(self, Self::ProtocolMatch)
-    }
-}
+use crate::{
+    domain::request_evidence::SourceSelectionReason,
+    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceSelectionMode {

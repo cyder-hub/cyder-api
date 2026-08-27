@@ -7,14 +7,12 @@ use futures::FutureExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use crate::cost::rating::{
+use crate::domain::cost::rating::{
     CostFactDraft, RatingContextSnapshot, RatingIssueCode, RatingStatus, ReportedCostEvidence,
 };
-use crate::service::{
-    artifact::ArtifactCaptureHandle, billing_context::BillingContextSnapshot,
-    runtime::credit::CreditRuntimeLease,
-};
-use crate::usage::UsageFact;
+use crate::domain::request_evidence::BillingContextSnapshot;
+use crate::domain::usage::UsageFact;
+use crate::service::{artifact::ArtifactCaptureHandle, runtime::credit::CreditRuntimeLease};
 
 use super::{
     DiagnosticEventV3, EvidenceAdmissionResult, EvidenceEnvelopeV11,
@@ -74,9 +72,12 @@ impl FrozenRequestEvidence {
             self.diagnostic_events,
             artifact_initial_manifests,
         ) {
-            Ok(envelope) => envelope
-                .retain_artifact_ownership(artifact_ownership)
-                .retain_credit_lease(self.credit_lease),
+            Ok(envelope) => EvidenceSubmission::with_resources(
+                sequence,
+                envelope,
+                artifact_ownership,
+                self.credit_lease,
+            ),
             Err(error) => {
                 let (reason, category) = envelope_failure(&error);
                 crate::error_event!(
@@ -89,10 +90,7 @@ impl FrozenRequestEvidence {
             }
         };
 
-        match writer
-            .admit_submission(EvidenceSubmission::new(sequence, envelope))
-            .await
-        {
+        match writer.admit_submission(envelope).await {
             EvidenceAdmissionResult::Accepted(_) => RequestEvidenceFinish::Submitted,
             EvidenceAdmissionResult::Gap { .. } => RequestEvidenceFinish::WriterRejected,
         }

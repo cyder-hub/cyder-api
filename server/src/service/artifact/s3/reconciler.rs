@@ -1,5 +1,6 @@
 //! S3 reconciliation cursor and transport boundary.
 
+use crate::domain::request_evidence::RequestRecordId;
 use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
@@ -10,10 +11,7 @@ use super::{
     ArtifactS3Client, ArtifactS3MultipartUploadId, ArtifactS3Namespace, ArtifactS3ObjectKey,
     ArtifactS3RuntimeError,
 };
-use crate::service::{
-    artifact::{ArtifactKindV4, ArtifactObjectKeyV1},
-    request_evidence::RequestRecordId,
-};
+use crate::service::artifact::{ArtifactKindV4, ArtifactObjectKeyV1};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ArtifactS3ContinuationToken(Zeroizing<String>);
@@ -196,6 +194,7 @@ pub(crate) struct ArtifactS3ReconcileBatch<T> {
     pub(crate) items: Vec<T>,
     pub(crate) examined: u64,
     pub(crate) unknown: u64,
+    #[cfg(test)]
     pub(crate) generation: u64,
 }
 
@@ -270,6 +269,7 @@ impl<T: ArtifactS3ReconcileTransport> ArtifactS3Reconciler<T> {
             items,
             examined,
             unknown,
+            #[cfg(test)]
             generation: cursor.generation,
         })
     }
@@ -316,6 +316,7 @@ impl<T: ArtifactS3ReconcileTransport> ArtifactS3Reconciler<T> {
             items,
             examined,
             unknown,
+            #[cfg(test)]
             generation: cursor.generation,
         })
     }
@@ -368,6 +369,7 @@ impl<T: ArtifactS3ReconcileTransport> ArtifactS3Reconciler<T> {
             items,
             examined,
             unknown,
+            #[cfg(test)]
             generation: cursor.generation,
         })
     }

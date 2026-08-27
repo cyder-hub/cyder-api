@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use cyder_api::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
-use cyder_api::service::transform::quality::{
+use cyder_api::transform::quality::{
     BenchmarkScenarioMetrics, BenchmarkSummary, TransformQualityReport,
     build_transform_quality_report, load_benchmark_thresholds, write_transform_quality_report,
 };
-use cyder_api::service::transform::{StreamTransformer, transform_request_data, transform_result};
+use cyder_api::transform::{StreamTransformer, transform_request_data, transform_result};
 use cyder_api::utils::sse::SseEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -478,7 +478,7 @@ fn build_scenarios() -> Vec<Scenario> {
     let response_responses_tool_bytes = serde_json::to_vec(&response_responses_tool).unwrap().len();
 
     let anthropic_stream = load_sse_fixture(include_str!(
-        "../src/service/transform/testdata/anthropic_tool_use_json_delta.json"
+        "../src/transform/testdata/anthropic_tool_use_json_delta.json"
     ));
     let anthropic_stream_bytes = total_sse_bytes(&anthropic_stream);
 
@@ -933,7 +933,7 @@ fn build_openai_long_text_stream_fixture(chunk_count: usize) -> Vec<SseEvent> {
 
 fn build_long_responses_stream_fixture(repetitions: usize) -> Vec<SseEvent> {
     let template = load_sse_fixture(include_str!(
-        "../src/service/transform/testdata/responses_reasoning_function_call.json"
+        "../src/transform/testdata/responses_reasoning_function_call.json"
     ));
     let mut events = Vec::with_capacity(template.len() * repetitions);
 

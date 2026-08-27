@@ -113,7 +113,7 @@ evidence:
     summary: "Pins each of the four public downstream generation paths to one frozen OpenAI Source and exactly one real Chat Completions request."
   - id: r4-4-diagnostic-domain
     kind: test
-    reference: "service::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128"
+    reference: "domain::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128"
     summary: "Pins the sealed Diagnostic V3 collector to deterministic priority, contiguous sequence, typed Usage degradation, bounded Patch and Transform detail, and the 128-event hard limit."
   - id: r4-4-relational-security
     kind: test
@@ -469,7 +469,7 @@ evidence:
     summary: "Proves that the R3.16 baseline evidence contains exactly four public-downstream-to-OpenAI cells."
   - id: reachable-materializers-without-cell-regression
     kind: code
-    reference: "server/src/proxy/runtime/materializer.rs::select_generation_prepare_kind"
+    reference: "server/src/proxy/runtime/materializer/mod.rs::select_generation_prepare_kind"
     summary: "OpenAI and Gemini upstream materializers exist, but cells outside the representative suite lack complete direct-execution evidence."
   - id: advanced-transform-only
     kind: test
@@ -905,15 +905,15 @@ evidence:
     summary: "Executes the representative reasoning main path from every public downstream through one frozen OpenAI Source."
   - id: r3-16-reasoning-responses-diagnostic
     kind: test
-    reference: "service::transform::facade::tests::responses_reasoning_effort_maps_to_openai_and_summary_is_safely_ignored"
+    reference: "transform::facade::tests::responses_reasoning_effort_maps_to_openai_and_summary_is_safely_ignored"
     summary: "Pins Responses effort mapping and the typed controlled-loss fact for ignored summary semantics."
   - id: r3-16-reasoning-anthropic-diagnostic
     kind: test
-    reference: "service::transform::facade::tests::anthropic_qualitative_reasoning_maps_to_openai_without_injecting_cot"
+    reference: "transform::facade::tests::anthropic_qualitative_reasoning_maps_to_openai_without_injecting_cot"
     summary: "Pins Anthropic qualitative reasoning mapping and proves no chain-of-thought text is synthesized."
   - id: r3-16-reasoning-gemini-diagnostic
     kind: test
-    reference: "service::transform::facade::tests::gemini_reasoning_controls_map_to_openai_with_budget_sentinels"
+    reference: "transform::facade::tests::gemini_reasoning_controls_map_to_openai_with_budget_sentinels"
     summary: "Pins Gemini thinking-level and sentinel mapping with bounded controlled-loss diagnostics."
   - id: r3-16-reasoning-conflict-reject
     kind: test
@@ -929,15 +929,15 @@ evidence:
     summary: "Executes image, supported audio, file_data, and same-target file inputs through one OpenAI call for every downstream."
   - id: r3-16-multimodal-responses-diagnostic
     kind: test
-    reference: "service::transform::facade::tests::responses_multimodal_input_maps_to_openai_image_audio_and_file_parts"
+    reference: "transform::facade::tests::responses_multimodal_input_maps_to_openai_image_audio_and_file_parts"
     summary: "Pins Responses multimodal mapping and audited safe metadata loss."
   - id: r3-16-multimodal-anthropic-diagnostic
     kind: test
-    reference: "service::transform::facade::tests::anthropic_multimodal_input_maps_to_openai_without_textualizing_payloads"
+    reference: "transform::facade::tests::anthropic_multimodal_input_maps_to_openai_without_textualizing_payloads"
     summary: "Pins Anthropic image/document mapping without textualizing binary payloads."
   - id: r3-16-multimodal-gemini-diagnostic
     kind: test
-    reference: "service::transform::facade::tests::gemini_multimodal_input_classifies_inline_media_for_openai"
+    reference: "transform::facade::tests::gemini_multimodal_input_classifies_inline_media_for_openai"
     summary: "Pins Gemini inline image/audio/file classification and controlled metadata loss."
   - id: r3-16-multimodal-reject
     kind: test
@@ -949,15 +949,15 @@ evidence:
     summary: "Executes JSON schema requirements from every downstream and preserves constraints at the OpenAI target."
   - id: r3-16-structured-responses-transform
     kind: test
-    reference: "service::transform::facade::tests::responses_structured_outputs_preserve_json_object_and_schema_contracts"
+    reference: "transform::facade::tests::responses_structured_outputs_preserve_json_object_and_schema_contracts"
     summary: "Pins lossless Responses JSON object/schema mapping including name, strict, and schema constraints."
   - id: r3-16-structured-anthropic-diagnostic
     kind: test
-    reference: "service::transform::facade::tests::anthropic_structured_output_synthesizes_a_stable_openai_name"
+    reference: "transform::facade::tests::anthropic_structured_output_synthesizes_a_stable_openai_name"
     summary: "Pins Anthropic JSON schema mapping with stable synthesized name and a typed controlled-loss fact."
   - id: r3-16-structured-gemini-diagnostic
     kind: test
-    reference: "service::transform::facade::tests::gemini_structured_output_preserves_constraints_and_drops_only_property_ordering"
+    reference: "transform::facade::tests::gemini_structured_output_preserves_constraints_and_drops_only_property_ordering"
     summary: "Pins Gemini JSON schema constraint preservation and the audited property-ordering loss."
   - id: r3-16-structured-reject
     kind: test
@@ -969,11 +969,11 @@ evidence:
     summary: "Executes portable function definitions, selection, parallel control, call/result correlation, and strict through one OpenAI call."
   - id: r3-16-tools-cross-wire-transform
     kind: test
-    reference: "service::transform::facade::tests::portable_tool_controls_from_each_cross_wire_protocol_reach_openai"
+    reference: "transform::facade::tests::portable_tool_controls_from_each_cross_wire_protocol_reach_openai"
     summary: "Pins typed tool-control mappings for Responses, Anthropic, and Gemini with controlled-loss diagnostics."
   - id: r3-16-tools-stable-results
     kind: test
-    reference: "service::transform::facade::tests::missing_tool_call_ids_are_stable_and_structured_results_are_canonical_text"
+    reference: "transform::facade::tests::missing_tool_call_ids_are_stable_and_structured_results_are_canonical_text"
     summary: "Pins stable synthesized IDs and deterministic structured-result textualization without logging payloads."
   - id: r3-16-tools-reject
     kind: test
@@ -981,7 +981,7 @@ evidence:
     summary: "Pins forced built-in/custom provider tools to payload-safe zero-call rejection."
   - id: r3-16-profile-field-policy
     kind: test
-    reference: "service::transform::providers::openai::target::tests::profiles_apply_distinct_unknown_field_policies"
+    reference: "transform::providers::openai::target::tests::profiles_apply_distinct_unknown_field_policies"
     summary: "Pins official-known/unknown passthrough, compatible core passthrough, and Gemini recursive-closed Chat field policy."
   - id: r3-16-profile-source-contract
     kind: test
@@ -1081,11 +1081,11 @@ evidence:
     summary: "Pins the R3.11-to-R3.12 destructive migration, historical suffix rename, preserved governance/metrics, removed configuration tables, and new Source-bound constraints."
   - id: r3-15-transform-quality-contract
     kind: test
-    reference: "service::transform::quality::tests::test_transform_contract_summary_covers_failures_outcomes_and_accounting"
+    reference: "transform::quality::tests::test_transform_contract_summary_covers_failures_outcomes_and_accounting"
     summary: "Pins eleven production-entry transform outcomes, failure origins, semantic accounting, diagnostic overflow, and Gate closure."
   - id: r3-15-transform-payload-free-contract
     kind: test
-    reference: "service::transform::quality::tests::test_transform_contract_report_omits_payload_and_safe_summary"
+    reference: "transform::quality::tests::test_transform_contract_report_omits_payload_and_safe_summary"
     summary: "Pins the quality report to payload-free aggregate facts without fixture content, hashes, or per-payload safe summaries."
   - id: r3-15-same-wire-passthrough
     kind: test
@@ -1117,23 +1117,23 @@ evidence:
     summary: "Proves explicitly enabled Embeddings on a regular OPENAI_COMPATIBLE Source reaches /v1/embeddings once and records OpenAI usage."
   - id: r7-2-usage-domain-registry
     kind: test
-    reference: "usage::fact::tests::registry_is_closed_stable_and_separates_rating_from_details"
+    reference: "domain::usage::fact::tests::registry_is_closed_stable_and_separates_rating_from_details"
     summary: "Pins the closed seven rating Meter plus three non-additive detail registry, stable ordering, and arbitrary-key rejection."
   - id: r7-2-openai-usage-producer
     kind: test
-    reference: "service::transform::providers::openai::usage::tests::exact_usage_maps_mutually_exclusive_tokens_and_explicit_details"
+    reference: "transform::providers::openai::usage::tests::exact_usage_maps_mutually_exclusive_tokens_and_explicit_details"
     summary: "Pins strict OpenAI wire evidence, exact cache subtraction, explicit reasoning only, and no total-based fallback."
   - id: r7-2-responses-usage-producer
     kind: test
-    reference: "service::transform::providers::responses::usage::tests::exact_top_level_and_nested_terminal_usage_map_without_double_counting"
+    reference: "transform::providers::responses::usage::tests::exact_top_level_and_nested_terminal_usage_map_without_double_counting"
     summary: "Pins Responses top-level and terminal snapshots to one exact canonical observation without double accumulation."
   - id: r7-2-anthropic-usage-producer
     kind: test
-    reference: "service::transform::providers::anthropic::usage::tests::non_stream_preserves_four_mutually_exclusive_components_and_zero"
+    reference: "transform::providers::anthropic::usage::tests::non_stream_preserves_four_mutually_exclusive_components_and_zero"
     summary: "Pins Anthropic uncached, cache-write, cache-read, and output as four independent reported components including known zero."
   - id: r7-2-gemini-usage-producer
     kind: test
-    reference: "service::transform::providers::gemini::usage::tests::strict_usage_maps_official_equation_and_complete_modality_details"
+    reference: "transform::providers::gemini::usage::tests::strict_usage_maps_official_equation_and_complete_modality_details"
     summary: "Pins Gemini's official total equation, exact derived components, reasoning subset, and complete modality evidence."
   - id: r7-2-generation-usage-32-cells
     kind: test
@@ -1169,11 +1169,11 @@ evidence:
     summary: "Proves CountTokens dispatch is not billable and never becomes Generation token consumption."
   - id: r7-2-evidence-v11
     kind: test
-    reference: "service::request_evidence::envelope::tests::canonical_v11_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
+    reference: "service::request_evidence::envelope_tests::canonical_v11_usage_fact_presence_quantity_source_and_status_are_digest_sensitive"
     summary: "Pins UsageFact presence, quantity, source, and status into the sole Evidence V11 canonical digest."
   - id: r7-2-diagnostic-v3
     kind: test
-    reference: "service::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping"
+    reference: "domain::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping"
     summary: "Pins Diagnostic V3 Usage scope and typed observation-degraded details to one sealed mapping."
   - id: r7-2-manager-usage-contract
     kind: test

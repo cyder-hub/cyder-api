@@ -41,7 +41,7 @@ fn readiness_status(
 
 async fn ready_handler(State(app_state): State<Arc<AppState>>) -> impl IntoResponse {
     let mut db_status = "ok";
-    if let Err(e) = app_state.database.readiness_probe().await {
+    if let Err(e) = app_state.database().readiness_probe().await {
         crate::warn_event!(
             "system.readiness_degraded",
             component = "database",
@@ -161,7 +161,7 @@ mod tests {
         let release = Arc::new(Semaphore::new(0));
         let mut holders = Vec::new();
         for _ in 0..CONFIG.db_pool_size {
-            let database = Arc::clone(&app_state.database);
+            let database = Arc::clone(&app_state.database());
             let started = Arc::clone(&started);
             let release = Arc::clone(&release);
             holders.push(tokio::spawn(async move {
@@ -185,7 +185,7 @@ mod tests {
             .await
             .expect("all database holders should start")
             .forget();
-        assert_eq!(app_state.database.snapshot().waiting, 0);
+        assert_eq!(app_state.database().snapshot().waiting, 0);
 
         let unavailable = ready_handler(State(Arc::clone(&app_state)))
             .await
@@ -199,14 +199,14 @@ mod tests {
                 .expect("unavailable readiness should be JSON"),
             json!({"status": "error", "database": "error", "redis": null})
         );
-        assert_eq!(app_state.database.snapshot().waiting, 0);
+        assert_eq!(app_state.database().snapshot().waiting, 0);
         assert_eq!(
             health_handler().await.into_response().status(),
             StatusCode::OK,
             "liveness must remain independent from database readiness"
         );
         app_state
-            .catalog
+            .catalog()
             .get_models_catalog()
             .await
             .expect("warm catalog reads must not be globally gated by readiness");

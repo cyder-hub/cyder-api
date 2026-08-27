@@ -7,13 +7,13 @@ use super::{
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 use crate::{
-    controller::BaseError,
+    database::error::PersistenceError,
     db_object_no_default,
-    schema::enum_def::{RequestOperation, UpstreamProtocol},
-    usage::{
+    domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFact,
         UsageFinality, UsageMeter, UsageProducerProfile, UsageValue,
     },
+    schema::enum_def::{RequestOperation, UpstreamProtocol},
 };
 
 db_object_no_default! {
@@ -50,6 +50,7 @@ db_object_no_default! {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct PersistedUsageFact {
     pub(crate) request_record_id: i64,
     pub(crate) fact: UsageFact,
@@ -105,7 +106,7 @@ impl UsageFactRepository {
                                 .collect::<Vec<_>>()
                         })
                         .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
+                            PersistenceError::DatabaseFatal(Some(format!(
                                 "Failed to eager-load UsageFacts: {error}"
                             )))
                         })
@@ -119,7 +120,7 @@ impl UsageFactRepository {
                 let request_record_id = row.request_record_id;
                 decode_fact(row, operation, protocol)
                     .map(|fact| (request_record_id, fact))
-                    .map_err(|message| BaseError::DatabaseFatal(Some(message)))
+                    .map_err(|message| PersistenceError::DatabaseFatal(Some(message)))
             })
             .collect()
     }
@@ -142,7 +143,7 @@ impl UsageFactRepository {
                             .await
                             .map(|row| row.from_db())
                             .map_err(|error| {
-                                BaseError::DatabaseFatal(Some(format!(
+                                PersistenceError::DatabaseFatal(Some(format!(
                                     "Failed to insert UsageFact for RequestRecord {}: {error}",
                                     row.request_record_id
                                 )))
@@ -184,7 +185,9 @@ pub(crate) fn encode_row(request_record_id: i64, fact: &UsageFact) -> DbResult<U
     Ok(UsageFactRow {
         request_record_id,
         schema_version: i16::try_from(fact.schema_version()).map_err(|_| {
-            BaseError::InternalServerError(Some("UsageFact schema version exceeds i16".into()))
+            PersistenceError::InternalServerError(Some(
+                "UsageFact schema version exceeds i16".into(),
+            ))
         })?,
         billability: match fact.billability() {
             UsageBillability::NotBillable => 0,
@@ -353,7 +356,7 @@ fn required_pair(value: UsageValue) -> DbResult<(i64, i16)> {
     let (quantity, source) = encode_value(value);
     match (quantity, source) {
         (Some(quantity), Some(source)) => Ok((quantity, source)),
-        _ => Err(BaseError::InternalServerError(Some(
+        _ => Err(PersistenceError::InternalServerError(Some(
             "request.count must be a known UsageFact value".into(),
         ))),
     }
@@ -386,7 +389,7 @@ mod tests {
     use super::*;
     use crate::{
         database::TestDatabase,
-        usage::{UsageObservation, UsageQuantity},
+        domain::usage::{UsageObservation, UsageQuantity},
     };
 
     async fn insert_parent(database: &TestDatabase, record_id: i64, request_id: &str) {

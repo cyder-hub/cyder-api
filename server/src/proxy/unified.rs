@@ -6,7 +6,7 @@ use super::{ProxyError, pipeline::OperationAdapter};
 use crate::{schema::enum_def::DownstreamProtocol, service::app_state::AppState};
 
 /// Unified proxy handler for the four public downstream generation protocols.
-pub async fn unified_proxy_handler(
+pub(super) async fn unified_proxy_handler(
     app_state: Arc<AppState>,
     query_params: HashMap<String, String>,
     downstream_protocol: DownstreamProtocol,

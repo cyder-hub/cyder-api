@@ -149,13 +149,7 @@ pub(crate) enum ArtifactCaptureResolutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::{
-        artifact::{
-            ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
-            ArtifactFailureCodeV4, ArtifactKindV4, FailedArtifactManifestInputV4,
-        },
-        request_evidence::RequestRecordId,
-    };
+    use crate::domain::request_evidence::*;
 
     const REQUEST_ID: &str = "018f0f52-9f87-7d6b-bc11-493b7a1a4fb2";
 

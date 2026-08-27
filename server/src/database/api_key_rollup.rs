@@ -8,7 +8,7 @@ use super::{
     DbResult,
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
-use crate::controller::BaseError;
+use crate::database::error::PersistenceError;
 use crate::db_object;
 
 db_object! {
@@ -65,8 +65,10 @@ db_object! {
     }
 }
 
-impl ApiKeyRollupDaily {
-    pub async fn list_by_bucket(
+pub struct ApiKeyRollupRepository;
+
+impl ApiKeyRollupRepository {
+    pub async fn list_daily_by_bucket(
         database: &DatabaseRuntime,
         api_key_id: i64,
         day_bucket: i64,
@@ -86,7 +88,7 @@ impl ApiKeyRollupDaily {
                                 rows.into_iter().map(ApiKeyRollupDailyDb::from_db).collect()
                             })
                             .map_err(|error| {
-                                BaseError::DatabaseFatal(Some(format!(
+                                PersistenceError::DatabaseFatal(Some(format!(
                                     "Failed to load api key daily rollup for key {} bucket {}: {}",
                                     api_key_id, day_bucket, error
                                 )))
@@ -97,7 +99,7 @@ impl ApiKeyRollupDaily {
             .await
     }
 
-    pub async fn list_for_day(
+    pub async fn list_daily_for_day(
         database: &DatabaseRuntime,
         day_bucket: i64,
     ) -> DbResult<Vec<ApiKeyRollupDaily>> {
@@ -117,7 +119,7 @@ impl ApiKeyRollupDaily {
                             rows.into_iter().map(ApiKeyRollupDailyDb::from_db).collect()
                         })
                         .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
+                            PersistenceError::DatabaseFatal(Some(format!(
                                 "Failed to load api key daily rollups for bucket {day_bucket}: {error}"
                             )))
                         })
@@ -128,7 +130,7 @@ impl ApiKeyRollupDaily {
     }
 
     #[cfg(test)]
-    pub async fn upsert(
+    pub async fn upsert_daily(
         database: &DatabaseRuntime,
         entry: &NewApiKeyRollupDaily,
     ) -> DbResult<ApiKeyRollupDaily> {
@@ -165,7 +167,7 @@ impl ApiKeyRollupDaily {
                         .await
                         .map(ApiKeyRollupDailyDb::from_db)
                         .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
+                            PersistenceError::DatabaseFatal(Some(format!(
                                 "Failed to upsert api key daily rollup for key {} bucket {}: {}",
                                 entry.api_key_id, entry.day_bucket, error
                             )))
@@ -177,8 +179,8 @@ impl ApiKeyRollupDaily {
     }
 }
 
-impl ApiKeyRollupMonthly {
-    pub async fn list_by_bucket(
+impl ApiKeyRollupRepository {
+    pub async fn list_monthly_by_bucket(
         database: &DatabaseRuntime,
         api_key_id: i64,
         month_bucket: i64,
@@ -200,7 +202,7 @@ impl ApiKeyRollupMonthly {
                                     .collect()
                             })
                             .map_err(|error| {
-                                BaseError::DatabaseFatal(Some(format!(
+                                PersistenceError::DatabaseFatal(Some(format!(
                                     "Failed to load api key monthly rollup for key {} bucket {}: {}",
                                     api_key_id, month_bucket, error
                                 )))
@@ -211,7 +213,7 @@ impl ApiKeyRollupMonthly {
             .await
     }
 
-    pub async fn list_for_month(
+    pub async fn list_monthly_for_month(
         database: &DatabaseRuntime,
         month_bucket: i64,
     ) -> DbResult<Vec<ApiKeyRollupMonthly>> {
@@ -231,7 +233,7 @@ impl ApiKeyRollupMonthly {
                             rows.into_iter().map(ApiKeyRollupMonthlyDb::from_db).collect()
                         })
                         .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
+                            PersistenceError::DatabaseFatal(Some(format!(
                                 "Failed to load api key monthly rollups for bucket {month_bucket}: {error}"
                             )))
                         })
@@ -242,7 +244,7 @@ impl ApiKeyRollupMonthly {
     }
 
     #[cfg(test)]
-    pub async fn upsert(
+    pub async fn upsert_monthly(
         database: &DatabaseRuntime,
         entry: &NewApiKeyRollupMonthly,
     ) -> DbResult<ApiKeyRollupMonthly> {
@@ -280,7 +282,7 @@ impl ApiKeyRollupMonthly {
                         .await
                         .map(ApiKeyRollupMonthlyDb::from_db)
                         .map_err(|error| {
-                            BaseError::DatabaseFatal(Some(format!(
+                            PersistenceError::DatabaseFatal(Some(format!(
                                 "Failed to upsert api key monthly rollup for key {} bucket {}: {}",
                                 entry.api_key_id, entry.month_bucket, error
                             )))

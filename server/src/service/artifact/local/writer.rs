@@ -1,3 +1,4 @@
+use crate::domain::request_evidence::RequestRecordId;
 use std::{fmt, io, io::Read, io::Write, os::fd::OwnedFd};
 
 use bytes::Bytes;
@@ -13,9 +14,8 @@ use super::{
     ArtifactStagingNonceV1, LocalArtifactFileError, LocalArtifactFinalization,
     LocalArtifactObjectReader, LocalArtifactRoot, LocalFinalObjectKeyV1, LocalStagingKeyV1,
 };
-use crate::service::{
-    artifact::{ArtifactCodecError, ArtifactCodecWriter, ArtifactHashingReader, ArtifactKindV4},
-    request_evidence::RequestRecordId,
+use crate::service::artifact::{
+    ArtifactCodecError, ArtifactCodecWriter, ArtifactHashingReader, ArtifactKindV4,
 };
 
 const READ_BUFFER_BYTES: usize = 64 * 1024;

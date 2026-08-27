@@ -1,9 +1,10 @@
+use crate::domain::request_evidence::TransformFailureOrigin;
 use axum::http::HeaderValue;
 use reqwest::{Error as ReqwestError, StatusCode};
 use std::fmt;
 
-use crate::service::transform::{TransformFailure, TransformFailureOrigin};
 use crate::service::upstream_response::UpstreamHttpErrorKind;
+use crate::transform::TransformFailure;
 
 pub(crate) mod fact;
 pub(crate) mod response;
@@ -272,13 +273,12 @@ mod tests {
         ResponseVisibility, classify_request_body_error, classify_reqwest_error,
         classify_transform_failure, classify_upstream_status, protocol_transform_error,
     };
+    use crate::domain::request_evidence::{
+        TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
+    };
     use crate::{
-        proxy::request_context::RequestId,
-        schema::enum_def::DownstreamProtocol,
-        service::transform::{
-            TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
-            diagnostics::transform_failure,
-        },
+        proxy::request_context::RequestId, schema::enum_def::DownstreamProtocol,
+        transform::diagnostics::transform_failure,
     };
     use axum::{body::to_bytes, http::HeaderValue};
     use reqwest::StatusCode;

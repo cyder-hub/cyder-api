@@ -25,7 +25,7 @@ use super::{
         LocalArtifactWriteError, LocalFinalObjectKeyV1, LocalStagingKeyV1,
     },
 };
-use crate::service::request_evidence::RequestRecordId;
+use crate::domain::request_evidence::RequestRecordId;
 
 const STAGING_NONCE_HEX_LEN: usize = 32;
 

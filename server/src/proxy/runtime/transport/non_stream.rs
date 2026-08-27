@@ -1,3 +1,8 @@
+use crate::domain::request_evidence::{
+    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
+    FailedArtifactManifestInputV4, RequestRecordId, TransformAction, TransformOutcomeKind,
+    TransformPhase, TransformReasonCode, TransformSegmentV3, TransformSemanticUnit,
+};
 use std::sync::Arc;
 
 use axum::http::header::CONTENT_TYPE;
@@ -10,6 +15,7 @@ use super::{
 };
 use crate::{
     config::{NonStreamResponseConfig, ProxyTimeoutConfig},
+    domain::usage::{UsageEvidenceSource, UsageMeter},
     proxy::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
         cancellation::ProxyCancellationContext,
@@ -31,31 +37,28 @@ use crate::{
     schema::enum_def::ReportedCostProfile,
     service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactContentEncodingV4,
-            ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
-            ArtifactPlaintextReservation, ArtifactStore, FailedArtifactManifestInputV4,
+            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactPlaintextReservation,
+            ArtifactStore,
         },
         reported_cost::observe_non_stream_body,
-        request_evidence::{RequestEvidenceHandle, RequestRecordId, TransformSegmentV3},
-        transform::{
-            ResponseApplicationOutcome, TransformAction, TransformDiagnosticCollector,
-            TransformDiagnosticFact, TransformFailure, TransformOutcomeKind,
-            TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformSafeSummary,
-            TransformSemanticUnit, protocols_share_wire_format,
-            providers::anthropic::observe_anthropic_response_usage_bytes,
-            providers::gemini::observe_gemini_usage_bytes,
-            providers::openai::{
-                observe_openai_embedding_usage_bytes, observe_openai_rerank_usage_bytes,
-                observe_openai_response_usage_bytes,
-            },
-            providers::responses::observe_responses_usage_bytes,
-            response::materialized_response_output_image_count,
-        },
+        request_evidence::RequestEvidenceHandle,
         upstream_response::{
             UpstreamResponseArtifactBody, normalize_content_type, parse_content_encoding,
         },
     },
-    usage::{UsageEvidenceSource, UsageMeter},
+    transform::{
+        ResponseApplicationOutcome, TransformDiagnosticCollector, TransformDiagnosticFact,
+        TransformFailure, TransformOutcomeSummary, TransformSafeSummary,
+        protocols_share_wire_format,
+        providers::anthropic::observe_anthropic_response_usage_bytes,
+        providers::gemini::observe_gemini_usage_bytes,
+        providers::openai::{
+            observe_openai_embedding_usage_bytes, observe_openai_rerank_usage_bytes,
+            observe_openai_response_usage_bytes,
+        },
+        providers::responses::observe_responses_usage_bytes,
+        response::materialized_response_output_image_count,
+    },
 };
 use tokio::sync::Mutex as TokioMutex;
 

@@ -3,12 +3,13 @@ use bincode::{Decode, Encode};
 // These structures contain only the fields needed for cache operations,
 // reducing memory footprint and improving cache performance.
 
-use crate::database::model_source_binding::ModelSourceBinding;
 use crate::database::request_patch::RequestPatchVariantAggregate;
-use crate::database::{api_key::ApiKey, api_key_acl_rule::ApiKeyAclRule};
+use crate::domain::api_key::{ApiKey, ApiKeyAclRule};
+use crate::domain::model::ModelSourceBinding;
+use crate::domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 use crate::schema::enum_def::{
-    Action, BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RequestPatchOperation,
-    RequestPatchPlacement, RuleScope, UpstreamProfileType,
+    Action, BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RuleScope,
+    UpstreamProfileType,
 };
 use serde::{Deserialize, Serialize, de};
 use serde_with::serde_as;
@@ -102,11 +103,12 @@ pub struct CachePromotionTimelineEntry {
 impl CachePromotionTimelineEntry {
     pub fn try_into_snapshot(
         self,
-        target: crate::cost::promotion::PromotionTarget,
-    ) -> Result<crate::cost::promotion::PromotionSnapshot, String> {
-        let multiplier = crate::cost::promotion::PromotionMultiplier::from_ppm(self.multiplier_ppm)
-            .map_err(|error| error.to_string())?;
-        crate::cost::promotion::PromotionSnapshot::try_new(
+        target: crate::domain::cost::promotion::PromotionTarget,
+    ) -> Result<crate::domain::cost::promotion::PromotionSnapshot, String> {
+        let multiplier =
+            crate::domain::cost::promotion::PromotionMultiplier::from_ppm(self.multiplier_ppm)
+                .map_err(|error| error.to_string())?;
+        crate::domain::cost::promotion::PromotionSnapshot::try_new(
             self.promotion_id,
             self.revision,
             target,
@@ -128,11 +130,11 @@ pub struct CachePromotionTimeline {
 }
 
 impl CachePromotionTimeline {
-    pub fn target(&self) -> Result<crate::cost::promotion::PromotionTarget, String> {
+    pub fn target(&self) -> Result<crate::domain::cost::promotion::PromotionTarget, String> {
         match self.scope.as_str() {
-            "PROVIDER" => crate::cost::promotion::PromotionTarget::provider(self.target_id)
+            "PROVIDER" => crate::domain::cost::promotion::PromotionTarget::provider(self.target_id)
                 .map_err(|error| error.to_string()),
-            "MODEL" => crate::cost::promotion::PromotionTarget::model(self.target_id)
+            "MODEL" => crate::domain::cost::promotion::PromotionTarget::model(self.target_id)
                 .map_err(|error| error.to_string()),
             _ => Err("cached Promotion timeline has an unknown scope".to_string()),
         }
@@ -171,18 +173,22 @@ impl CacheRateCardTimeline {
     pub fn resolve(
         &self,
         pricing_at: i64,
-    ) -> Result<CachePublishedVersionRef, crate::cost::rate_card::PublishedVersionResolutionError>
-    {
+    ) -> Result<
+        CachePublishedVersionRef,
+        crate::domain::cost::rate_card::PublishedVersionResolutionError,
+    > {
         let entries = self
             .versions
             .iter()
-            .map(|version| crate::cost::rate_card::PublishedTimelineEntry {
-                rate_card_id: self.rate_card_id,
-                version_id: version.version_id,
-                effective_from: version.effective_from,
-            })
+            .map(
+                |version| crate::domain::cost::rate_card::PublishedTimelineEntry {
+                    rate_card_id: self.rate_card_id,
+                    version_id: version.version_id,
+                    effective_from: version.effective_from,
+                },
+            )
             .collect::<Vec<_>>();
-        let selected = crate::cost::rate_card::resolve_published_version(
+        let selected = crate::domain::cost::rate_card::resolve_published_version(
             self.rate_card_id,
             &entries,
             pricing_at,
@@ -233,7 +239,9 @@ pub struct CachePublishedVersionSnapshot {
 }
 
 impl CachePublishedVersionSnapshot {
-    pub fn from_domain(snapshot: &crate::cost::rate_card::PublishedVersionSnapshot) -> Self {
+    pub fn from_domain(
+        snapshot: &crate::domain::cost::rate_card::PublishedVersionSnapshot,
+    ) -> Self {
         let config = snapshot.config().config();
         Self {
             rate_card_id: snapshot.rate_card_id(),
@@ -265,10 +273,10 @@ impl CachePublishedVersionSnapshot {
 
     pub fn try_into_domain(
         self,
-    ) -> Result<crate::cost::rate_card::PublishedVersionSnapshot, String> {
-        let currency = crate::cost::rate_card::CurrencyCode::parse(&self.currency_code)
+    ) -> Result<crate::domain::cost::rate_card::PublishedVersionSnapshot, String> {
+        let currency = crate::domain::cost::rate_card::CurrencyCode::parse(&self.currency_code)
             .map_err(|error| error.to_string())?;
-        let config = crate::cost::rate_card::RateCardConfigCandidate {
+        let config = crate::domain::cost::rate_card::RateCardConfigCandidate {
             effective_from: Some(self.effective_from),
             base: Some(domain_band(self.base)?),
             tiers: self
@@ -279,18 +287,22 @@ impl CachePublishedVersionSnapshot {
             tou_windows: self
                 .tou_windows
                 .into_iter()
-                .map(|window| crate::cost::rate_card::TouWindowCandidate {
-                    weekday: window.weekday,
-                    start_minute: window.start_minute,
-                    end_minute: window.end_minute,
-                    multiplier_ppm: window.multiplier_ppm,
-                })
+                .map(
+                    |window| crate::domain::cost::rate_card::TouWindowCandidate {
+                        weekday: window.weekday,
+                        start_minute: window.start_minute,
+                        end_minute: window.end_minute,
+                        multiplier_ppm: window.multiplier_ppm,
+                    },
+                )
                 .collect(),
         };
-        let config =
-            crate::cost::rate_card::ValidatedPublishedConfig::try_new(self.model_kind, config)
-                .map_err(|error| error.to_string())?;
-        crate::cost::rate_card::PublishedVersionSnapshot::try_new(
+        let config = crate::domain::cost::rate_card::ValidatedPublishedConfig::try_new(
+            self.model_kind,
+            config,
+        )
+        .map_err(|error| error.to_string())?;
+        crate::domain::cost::rate_card::PublishedVersionSnapshot::try_new(
             self.rate_card_id,
             self.version_id,
             self.version_number,
@@ -304,7 +316,7 @@ impl CachePublishedVersionSnapshot {
     }
 }
 
-fn cache_band(band: &crate::cost::rate_card::PriceBandCandidate) -> CacheRateCardPriceBand {
+fn cache_band(band: &crate::domain::cost::rate_card::PriceBandCandidate) -> CacheRateCardPriceBand {
     CacheRateCardPriceBand {
         min_total_input_tokens: band.min_total_input_tokens,
         items: band
@@ -315,10 +327,10 @@ fn cache_band(band: &crate::cost::rate_card::PriceBandCandidate) -> CacheRateCar
                 amount_picos: item.amount_picos,
                 pricing_quantity: item.pricing_quantity,
                 charge_trigger: item.charge_trigger.map(|trigger| match trigger {
-                    crate::cost::rate_card::ChargeTrigger::UpstreamSuccess => {
+                    crate::domain::cost::rate_card::ChargeTrigger::UpstreamSuccess => {
                         "UPSTREAM_SUCCESS".to_string()
                     }
-                    crate::cost::rate_card::ChargeTrigger::UpstreamDispatched => {
+                    crate::domain::cost::rate_card::ChargeTrigger::UpstreamDispatched => {
                         "UPSTREAM_DISPATCHED".to_string()
                     }
                 }),
@@ -329,28 +341,28 @@ fn cache_band(band: &crate::cost::rate_card::PriceBandCandidate) -> CacheRateCar
 
 fn domain_band(
     band: CacheRateCardPriceBand,
-) -> Result<crate::cost::rate_card::PriceBandCandidate, String> {
+) -> Result<crate::domain::cost::rate_card::PriceBandCandidate, String> {
     use std::str::FromStr;
 
-    Ok(crate::cost::rate_card::PriceBandCandidate {
+    Ok(crate::domain::cost::rate_card::PriceBandCandidate {
         min_total_input_tokens: band.min_total_input_tokens,
         items: band
             .items
             .into_iter()
             .map(|item| {
-                let meter = crate::usage::UsageMeter::from_str(&item.meter)
+                let meter = crate::domain::usage::UsageMeter::from_str(&item.meter)
                     .map_err(|error| error.to_string())?;
                 let charge_trigger = match item.charge_trigger.as_deref() {
                     None => None,
                     Some("UPSTREAM_SUCCESS") => {
-                        Some(crate::cost::rate_card::ChargeTrigger::UpstreamSuccess)
+                        Some(crate::domain::cost::rate_card::ChargeTrigger::UpstreamSuccess)
                     }
                     Some("UPSTREAM_DISPATCHED") => {
-                        Some(crate::cost::rate_card::ChargeTrigger::UpstreamDispatched)
+                        Some(crate::domain::cost::rate_card::ChargeTrigger::UpstreamDispatched)
                     }
                     Some(value) => return Err(format!("invalid charge trigger {value}")),
                 };
-                Ok(crate::cost::rate_card::PriceItemCandidate {
+                Ok(crate::domain::cost::rate_card::PriceItemCandidate {
                     meter,
                     amount_picos: item.amount_picos,
                     pricing_quantity: item.pricing_quantity,
@@ -390,8 +402,8 @@ pub struct CacheUpstreamSource {
     pub is_default: bool,
 }
 
-impl From<crate::database::upstream_source::UpstreamSource> for CacheUpstreamSource {
-    fn from(source: crate::database::upstream_source::UpstreamSource) -> Self {
+impl From<crate::domain::provider::UpstreamSource> for CacheUpstreamSource {
+    fn from(source: crate::domain::provider::UpstreamSource) -> Self {
         Self {
             id: source.id,
             profile_type: source.profile_type,
@@ -410,24 +422,12 @@ impl From<crate::database::upstream_source::UpstreamSource> for CacheUpstreamSou
     }
 }
 
-/// Immutable Source-bound Variant snapshot carried by the shared catalog.
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheRequestPatchVariant {
-    pub id: i64,
-    pub source_id: i64,
-    pub model_id: Option<i64>,
-    pub suffix: Option<String>,
-    pub enabled: bool,
-    pub expose_in_models: bool,
-    pub rules: Vec<CacheRequestPatchRule>,
-}
-
 /// Cached aggregate catalog used by `/models` style listing endpoints
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
 pub struct CacheModelsCatalog {
     pub providers: Vec<CacheProvider>,
     pub models: Vec<CacheModel>,
-    pub request_patch_variants: Vec<CacheRequestPatchVariant>,
+    pub request_patch_variants: Vec<CatalogRequestPatchVariant>,
 }
 
 /// Cached provider API key selection. Secret material remains encrypted at rest and in cache.
@@ -482,163 +482,7 @@ pub struct CacheApiKeyAclRule {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub enum RequestPatchVariantOrigin {
-    SourceBase,
-    ModelBase,
-    SourceSuffix,
-    ModelSuffix,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RequestPatchSource {
-    Variant {
-        variant_id: i64,
-        origin: RequestPatchVariantOrigin,
-    },
-}
-
-impl RequestPatchSource {
-    pub fn rule_id(&self) -> Option<i64> {
-        match self {
-            Self::Variant { .. } => None,
-        }
-    }
-
-    pub fn label(&self) -> String {
-        match self {
-            Self::Variant { variant_id, origin } => {
-                format!("request patch Variant {variant_id} ({origin:?})")
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub enum RequestPatchExplainStatus {
-    Effective,
-    Overridden,
-    Conflicted,
-    Masked,
-    Dormant,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub enum RequestPatchTargetRelation {
-    Equal,
-    LowerAncestorOfHigher,
-    LowerDescendantOfHigher,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheRequestPatchRule {
-    pub id: i64,
-    pub variant_id: i64,
-    pub placement: RequestPatchPlacement,
-    pub target: String,
-    pub operation: RequestPatchOperation,
-    pub value_json: Option<String>,
-    pub description: Option<String>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheResolvedRequestPatch {
-    pub placement: RequestPatchPlacement,
-    pub target: String,
-    pub operation: RequestPatchOperation,
-    pub value_json: Option<String>,
-    pub source_variant_id: i64,
-    pub source_rule_id: i64,
-    pub source_origin: RequestPatchVariantOrigin,
-    pub overridden_rule_ids: Vec<i64>,
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct RuntimeResolvedRequestPatch {
-    pub placement: RequestPatchPlacement,
-    pub target: String,
-    pub operation: RequestPatchOperation,
-    pub value_json: Option<String>,
-    pub source: RequestPatchSource,
-    pub source_rule_id: Option<i64>,
-    pub source_origin: Option<RequestPatchVariantOrigin>,
-    pub overridden_rule_ids: Vec<i64>,
-    pub overridden_sources: Vec<RequestPatchSource>,
-    pub description: Option<String>,
-}
-
-impl RuntimeResolvedRequestPatch {
-    pub fn source_label(&self) -> String {
-        self.source.label()
-    }
-}
-
-impl From<CacheResolvedRequestPatch> for RuntimeResolvedRequestPatch {
-    fn from(rule: CacheResolvedRequestPatch) -> Self {
-        let source = RequestPatchSource::Variant {
-            variant_id: rule.source_variant_id,
-            origin: rule.source_origin.clone(),
-        };
-        let overridden_sources = Vec::new();
-
-        Self {
-            placement: rule.placement,
-            target: rule.target,
-            operation: rule.operation,
-            value_json: rule.value_json,
-            source_rule_id: Some(rule.source_rule_id),
-            source_origin: Some(rule.source_origin),
-            source,
-            overridden_rule_ids: rule.overridden_rule_ids,
-            overridden_sources,
-            description: rule.description,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct RuntimeRequestPatchConflict {
-    pub placement: RequestPatchPlacement,
-    pub lower_priority_source: RequestPatchSource,
-    pub lower_priority_rule_id: i64,
-    pub higher_priority_source: RequestPatchSource,
-    pub higher_priority_rule_id: i64,
-    pub lower_priority_target: String,
-    pub higher_priority_target: String,
-    pub target_relation: RequestPatchTargetRelation,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheRequestPatchConflict {
-    pub lower_priority_variant_id: i64,
-    pub lower_priority_rule_id: i64,
-    pub higher_priority_variant_id: i64,
-    pub higher_priority_rule_id: i64,
-    pub lower_priority_origin: RequestPatchVariantOrigin,
-    pub higher_priority_origin: RequestPatchVariantOrigin,
-    pub placement: RequestPatchPlacement,
-    pub lower_priority_target: String,
-    pub higher_priority_target: String,
-    pub target_relation: RequestPatchTargetRelation,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
-pub struct CacheRequestPatchExplainEntry {
-    pub rule: CacheRequestPatchRule,
-    pub origin: RequestPatchVariantOrigin,
-    pub status: RequestPatchExplainStatus,
-    pub effective_rule_id: Option<i64>,
-    pub conflict_with_rule_ids: Vec<i64>,
-    pub message: Option<String>,
-}
-
-impl From<RequestPatchVariantAggregate> for CacheRequestPatchVariant {
+impl From<RequestPatchVariantAggregate> for CatalogRequestPatchVariant {
     fn from(aggregate: RequestPatchVariantAggregate) -> Self {
         Self {
             id: aggregate.variant.id,
@@ -650,7 +494,7 @@ impl From<RequestPatchVariantAggregate> for CacheRequestPatchVariant {
             rules: aggregate
                 .rules
                 .into_iter()
-                .map(|rule| CacheRequestPatchRule {
+                .map(|rule| CatalogRequestPatchRule {
                     id: rule.id,
                     variant_id: rule.variant_id,
                     placement: rule.placement,
@@ -696,14 +540,14 @@ impl CacheApiKey {
 
 impl CacheModel {
     pub fn from_db_with_bindings(
-        db: crate::database::model::Model,
+        db: crate::domain::model::Model,
         source_bindings: Vec<ModelSourceBinding>,
     ) -> Self {
         Self::from_db_with_bindings_and_rate_card(db, source_bindings, None)
     }
 
     pub fn from_db_with_bindings_and_rate_card(
-        db: crate::database::model::Model,
+        db: crate::domain::model::Model,
         source_bindings: Vec<ModelSourceBinding>,
         rate_card_binding: Option<crate::database::rate_card::PersistedModelRateCardBinding>,
     ) -> Self {
@@ -908,8 +752,8 @@ impl From<crate::database::provider::ProviderApiKeySelection> for CacheProviderK
     }
 }
 
-impl From<crate::database::provider::ProviderAggregate> for CacheProvider {
-    fn from(db: crate::database::provider::ProviderAggregate) -> Self {
+impl From<crate::domain::provider::ProviderAggregate> for CacheProvider {
+    fn from(db: crate::domain::provider::ProviderAggregate) -> Self {
         Self {
             id: db.id,
             provider_key: db.provider_key.clone(),
@@ -940,7 +784,7 @@ impl From<ApiKeyAclRule> for CacheApiKeyAclRule {
     }
 }
 
-impl From<crate::database::request_patch::RequestPatchRule> for CacheRequestPatchRule {
+impl From<crate::database::request_patch::RequestPatchRule> for CatalogRequestPatchRule {
     fn from(db: crate::database::request_patch::RequestPatchRule) -> Self {
         Self {
             id: db.id,

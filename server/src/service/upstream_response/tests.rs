@@ -1,0 +1,789 @@
+use crate::domain::request_evidence::{
+    ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
+};
+use std::{
+    io::Write as _,
+    sync::{Arc, Mutex},
+};
+
+use flate2::{Compression, write::GzEncoder};
+use reqwest::header::HeaderValue;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::oneshot,
+};
+
+use super::*;
+use crate::{
+    config::RequestArtifactConfig,
+    service::artifact::{
+        ArtifactCaptureRequestV4, ArtifactWriter,
+        local::{LocalArtifactRoot, LocalArtifactRootPolicy},
+    },
+};
+
+#[derive(Default)]
+struct RejectingArtifactStore {
+    reservations: Mutex<Vec<usize>>,
+}
+
+impl ArtifactStore for RejectingArtifactStore {
+    fn try_reserve_plaintext(
+        &self,
+        plaintext_bytes: usize,
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
+        self.reservations.lock().unwrap().push(plaintext_bytes);
+        Err(ArtifactFailureCodeV4::ByteCapacityExhausted)
+    }
+
+    fn capture(
+        &self,
+        _request: crate::service::artifact::ArtifactCaptureRequestV4,
+    ) -> crate::service::artifact::ArtifactCaptureHandle {
+        panic!("response reader must not submit directly to the Artifact Store")
+    }
+
+    fn capture_with_plaintext_reservation(
+        &self,
+        _request: crate::service::artifact::ArtifactCaptureRequestV4,
+        _reservation: ArtifactPlaintextReservation,
+    ) -> crate::service::artifact::ArtifactCaptureHandle {
+        panic!("response reader must transfer capture ownership to the transport")
+    }
+}
+
+fn limits(raw: usize, decoded: usize) -> NonStreamResponseConfig {
+    NonStreamResponseConfig {
+        raw_body_limit_bytes: raw,
+        decoded_body_limit_bytes: decoded,
+    }
+}
+
+fn gzip(input: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(input).unwrap();
+    encoder.finish().unwrap()
+}
+
+async fn response(headers: &[(&str, &str)], body: &[u8]) -> Response {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut wire = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        wire.push_str(name);
+        wire.push_str(": ");
+        wire.push_str(value);
+        wire.push_str("\r\n");
+    }
+    wire.push_str("\r\n");
+    let body = body.to_vec();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 1024];
+        let _ = socket.read(&mut request).await;
+        socket.write_all(wire.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+    });
+    reqwest::Client::new()
+        .get(format!("http://{address}/response"))
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn chunked_response(headers: &[(&str, &str)], chunks: &[&[u8]]) -> Response {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut wire =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n".to_string();
+    for (name, value) in headers {
+        wire.push_str(name);
+        wire.push_str(": ");
+        wire.push_str(value);
+        wire.push_str("\r\n");
+    }
+    wire.push_str("\r\n");
+    let chunks = chunks
+        .iter()
+        .map(|chunk| chunk.to_vec())
+        .collect::<Vec<_>>();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 1024];
+        let _ = socket.read(&mut request).await;
+        socket.write_all(wire.as_bytes()).await.unwrap();
+        for chunk in chunks {
+            socket
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await
+                .unwrap();
+            socket.write_all(&chunk).await.unwrap();
+            socket.write_all(b"\r\n").await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        socket.write_all(b"0\r\n\r\n").await.unwrap();
+    });
+    reqwest::Client::new()
+        .get(format!("http://{address}/response"))
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn response_with_declared_length(declared_length: usize, body: &[u8]) -> Response {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let wire = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {declared_length}\r\nConnection: close\r\n\r\n"
+    );
+    let body = body.to_vec();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 1024];
+        let _ = socket.read(&mut request).await;
+        socket.write_all(wire.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+    });
+    reqwest::Client::new()
+        .get(format!("http://{address}/response"))
+        .send()
+        .await
+        .unwrap()
+}
+
+fn artifact_writer_config(max_buffered_plaintext_bytes: usize) -> RequestArtifactConfig {
+    RequestArtifactConfig {
+        backend: crate::config::RequestArtifactBackendConfig::Local(
+            crate::config::RequestArtifactLocalBackendConfig {
+                min_free_bytes: 1,
+                min_free_percent: 1,
+                ..Default::default()
+            },
+        ),
+        queue_capacity: 4,
+        worker_concurrency: 1,
+        max_buffered_plaintext_bytes,
+        completion_timeout_seconds: 30,
+        shutdown_drain_timeout_seconds: 30,
+        ..RequestArtifactConfig::default()
+    }
+}
+
+fn artifact_root_fixture() -> (tempfile::TempDir, Arc<LocalArtifactRoot>) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = Arc::new(
+        LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
+            temp.path().join("artifacts"),
+            temp.path().join("data"),
+            temp.path().join("config"),
+            temp.path().join("db"),
+            temp.path().join("repo"),
+            None,
+        ))
+        .unwrap(),
+    );
+    (temp, root)
+}
+
+async fn hanging_chunked_response(first_chunk: Option<&[u8]>) -> (Response, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release_tx, release_rx) = oneshot::channel();
+    let first_chunk = first_chunk.map(ToOwned::to_owned);
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 1024];
+        let _ = socket.read(&mut request).await;
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        if let Some(chunk) = first_chunk {
+            let _ = socket
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await;
+            let _ = socket.write_all(&chunk).await;
+            let _ = socket.write_all(b"\r\n").await;
+        }
+        let _ = release_rx.await;
+        let _ = socket.write_all(b"0\r\n\r\n").await;
+    });
+    let response = reqwest::Client::new()
+        .get(format!("http://{address}/response"))
+        .send()
+        .await
+        .unwrap();
+    (response, release_tx)
+}
+
+#[tokio::test]
+async fn safe_http_error_message_never_copies_url_query_from_reqwest() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let marker = "manager-query-secret";
+    let error = reqwest::Client::new()
+        .get(format!("http://{address}/auxiliary?api_key={marker}"))
+        .send()
+        .await
+        .expect_err("closed local address must reject the request");
+    assert!(error.url().unwrap().as_str().contains(marker));
+
+    let message = safe_http_error_message("Auxiliary request failed", &error);
+    assert_eq!(message, "Auxiliary request failed (connect)");
+    assert!(!message.contains(marker));
+    assert!(!message.contains(&address.to_string()));
+}
+
+#[test]
+fn content_encoding_accepts_only_absent_identity_or_single_gzip() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(
+        parse_content_encoding(&headers).unwrap(),
+        UpstreamContentEncoding::Identity
+    );
+    headers.insert(CONTENT_ENCODING, HeaderValue::from_static(" GZip "));
+    assert_eq!(
+        parse_content_encoding(&headers).unwrap(),
+        UpstreamContentEncoding::Gzip
+    );
+    for value in ["", "br", "gzip, identity", "deflate", "zstd"] {
+        headers.insert(CONTENT_ENCODING, HeaderValue::from_str(value).unwrap());
+        assert_eq!(
+            parse_content_encoding(&headers),
+            Err(UpstreamResponseReadError::InvalidContentEncoding)
+        );
+    }
+    headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    headers.append(CONTENT_ENCODING, HeaderValue::from_static("identity"));
+    assert_eq!(
+        parse_content_encoding(&headers),
+        Err(UpstreamResponseReadError::InvalidContentEncoding)
+    );
+}
+
+#[test]
+fn accept_encoding_is_owned_by_the_gateway_and_has_only_two_fixed_forms() {
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("br, zstd"));
+    apply_upstream_accept_encoding(&mut headers, false);
+    assert_eq!(headers.get(ACCEPT_ENCODING).unwrap(), "gzip, identity");
+
+    apply_upstream_accept_encoding(&mut headers, true);
+    assert_eq!(headers.get(ACCEPT_ENCODING).unwrap(), "identity");
+}
+
+#[test]
+fn content_type_is_bounded_normalized_and_parameter_limited() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("Application/Problem+JSON; Charset=UTF-8; profile=private"),
+    );
+    assert_eq!(
+        normalize_content_type(&headers),
+        Some(NormalizedContentType {
+            essence: "application/problem+json".to_string(),
+            value: "application/problem+json; charset=utf-8".to_string(),
+        })
+    );
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=latin1"),
+    );
+    assert_eq!(
+        normalize_content_type(&headers).unwrap().value,
+        "text/event-stream"
+    );
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("not a media type"));
+    assert!(normalize_content_type(&headers).is_none());
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_str(&format!("text/plain; x={}", "a".repeat(257))).unwrap(),
+    );
+    assert!(normalize_content_type(&headers).is_none());
+}
+
+#[test]
+fn content_length_accepts_identical_values_and_rejects_conflicts() {
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_LENGTH, HeaderValue::from_static("5, 5"));
+    assert_eq!(parse_content_length(&headers).unwrap(), Some(5));
+    headers.insert(CONTENT_LENGTH, HeaderValue::from_static("5, 6"));
+    assert_eq!(
+        parse_content_length(&headers),
+        Err(UpstreamResponseReadError::InvalidContentLength)
+    );
+    headers.insert(CONTENT_LENGTH, HeaderValue::from_static("-1"));
+    assert_eq!(
+        parse_content_length(&headers),
+        Err(UpstreamResponseReadError::InvalidContentLength)
+    );
+    headers.insert(CONTENT_LENGTH, HeaderValue::from_static("5,"));
+    assert_eq!(
+        parse_content_length(&headers),
+        Err(UpstreamResponseReadError::InvalidContentLength)
+    );
+    headers.insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_static("184467440737095516160"),
+    );
+    assert_eq!(
+        parse_content_length(&headers),
+        Err(UpstreamResponseReadError::InvalidContentLength)
+    );
+}
+
+#[test]
+fn artifact_failure_mapping_is_stage_exact_and_never_claims_a_body_size() {
+    let cases = [
+        (
+            UpstreamResponseReadError::InvalidContentEncoding,
+            ArtifactFailureCodeV4::BodyDecodeFailed,
+        ),
+        (
+            UpstreamResponseReadError::InvalidGzip,
+            ArtifactFailureCodeV4::BodyDecodeFailed,
+        ),
+        (
+            UpstreamResponseReadError::InvalidContentLength,
+            ArtifactFailureCodeV4::BodyReadFailed,
+        ),
+        (
+            UpstreamResponseReadError::RawBodyLimitExceeded {
+                limit_bytes: 4,
+                observed_bytes: 5,
+            },
+            ArtifactFailureCodeV4::BodyLimitExceeded,
+        ),
+        (
+            UpstreamResponseReadError::DecodedBodyLimitExceeded {
+                limit_bytes: 4,
+                observed_bytes: 5,
+            },
+            ArtifactFailureCodeV4::BodyLimitExceeded,
+        ),
+        (
+            UpstreamResponseReadError::Timeout {
+                phase: TimeoutPhase::FirstByte,
+            },
+            ArtifactFailureCodeV4::BodyReadFailed,
+        ),
+        (
+            UpstreamResponseReadError::Transport { kind: "body" },
+            ArtifactFailureCodeV4::BodyReadFailed,
+        ),
+    ];
+    for (error, expected) in cases {
+        assert_eq!(error.artifact_failure_code(), expected, "{error:?}");
+    }
+}
+
+#[tokio::test]
+async fn complete_identity_allows_exact_boundary_and_rejects_content_length_plus_one() {
+    let body = read_complete_response_body(response(&[], b"12345").await, &limits(5, 5))
+        .await
+        .unwrap();
+    assert_eq!(body.bytes, Bytes::from_static(b"12345"));
+    assert_eq!(body.raw_bytes, 5);
+    assert_eq!(body.decoded_bytes, 5);
+    assert_eq!(body.encoding, UpstreamContentEncoding::Identity);
+
+    let error = read_complete_response_body(response(&[], b"123456").await, &limits(5, 10))
+        .await
+        .err()
+        .expect("raw limit must reject the response");
+    assert_eq!(
+        error,
+        UpstreamResponseReadError::RawBodyLimitExceeded {
+            limit_bytes: 5,
+            observed_bytes: 6,
+        }
+    );
+}
+
+#[tokio::test]
+async fn complete_identity_reads_split_chunked_transport_without_content_length() {
+    let body = read_complete_response_body(
+        chunked_response(&[], &[b"a", b"bc", b"def"]).await,
+        &limits(6, 6),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body.bytes, Bytes::from_static(b"abcdef"));
+    assert_eq!(body.raw_bytes, 6);
+    assert_eq!(body.decoded_bytes, 6);
+    assert_eq!(body.encoding, UpstreamContentEncoding::Identity);
+}
+
+#[tokio::test]
+async fn complete_empty_identity_and_gzip_are_exact_application_bodies() {
+    let identity = read_complete_response_body(response(&[], b"").await, &limits(64, 64))
+        .await
+        .unwrap();
+    assert!(identity.bytes.is_empty());
+    assert_eq!(identity.raw_bytes, 0);
+    assert_eq!(identity.decoded_bytes, 0);
+
+    let encoded = gzip(b"");
+    let compressed = read_complete_response_body(
+        response(&[("Content-Encoding", "gzip")], &encoded).await,
+        &limits(64, 64),
+    )
+    .await
+    .unwrap();
+    assert!(compressed.bytes.is_empty());
+    assert_eq!(compressed.raw_bytes, encoded.len());
+    assert_eq!(compressed.decoded_bytes, 0);
+    assert_eq!(compressed.encoding, UpstreamContentEncoding::Gzip);
+}
+
+#[tokio::test]
+async fn declared_body_shortfall_is_a_read_failure_and_has_no_exact_size() {
+    let error = read_complete_response_body(
+        response_with_declared_length(6, b"abc").await,
+        &limits(64, 64),
+    )
+    .await
+    .expect_err("a body shorter than Content-Length must fail closed");
+    assert!(matches!(
+        &error,
+        UpstreamResponseReadError::Transport { .. }
+            | UpstreamResponseReadError::InvalidContentLength
+    ));
+    assert_eq!(
+        error.artifact_failure_code(),
+        ArtifactFailureCodeV4::BodyReadFailed
+    );
+
+    let store = RejectingArtifactStore::default();
+    let capture_error = capture_error_response_body(
+        response_with_declared_length(6, b"abc").await,
+        &limits(64, 64),
+        2,
+        &store,
+    )
+    .await
+    .err()
+    .expect("read failure must override the earlier capacity rejection");
+    assert!(matches!(
+        &capture_error,
+        UpstreamResponseReadError::Transport { .. }
+            | UpstreamResponseReadError::InvalidContentLength
+    ));
+    assert_eq!(
+        capture_error.artifact_failure_code(),
+        ArtifactFailureCodeV4::BodyReadFailed
+    );
+    assert_eq!(*store.reservations.lock().unwrap(), vec![6]);
+
+    let framed = read_complete_response_body(
+        response_with_declared_length(3, b"abcdef").await,
+        &limits(64, 64),
+    )
+    .await
+    .unwrap();
+    assert_eq!(framed.bytes, Bytes::from_static(b"abc"));
+    assert_eq!(framed.raw_bytes, 3);
+}
+
+#[tokio::test]
+async fn timed_complete_read_distinguishes_first_byte_and_response_idle() {
+    let (response, release) = hanging_chunked_response(None).await;
+    let error = read_complete_response_body_with_timeouts(
+        response,
+        &limits(64, 64),
+        Some(ResponseBodyReadTimeouts {
+            first_byte: Duration::from_millis(50),
+            response_idle: Duration::from_millis(50),
+        }),
+        |_, _, _| {},
+    )
+    .await
+    .expect_err("missing first raw body chunk should time out");
+    assert_eq!(
+        error,
+        UpstreamResponseReadError::Timeout {
+            phase: TimeoutPhase::FirstByte,
+        }
+    );
+    let _ = release.send(());
+
+    let (response, release) = hanging_chunked_response(Some(b"a")).await;
+    let error = read_complete_response_body_with_timeouts(
+        response,
+        &limits(64, 64),
+        Some(ResponseBodyReadTimeouts {
+            first_byte: Duration::from_millis(100),
+            response_idle: Duration::from_millis(50),
+        }),
+        |_, _, _| {},
+    )
+    .await
+    .expect_err("active response idle should time out after the first chunk");
+    assert_eq!(
+        error,
+        UpstreamResponseReadError::Timeout {
+            phase: TimeoutPhase::ResponseIdle,
+        }
+    );
+    let _ = release.send(());
+}
+
+#[tokio::test]
+async fn gzip_supports_multiple_members_and_enforces_decoded_limit() {
+    let mut encoded = gzip(b"abc");
+    encoded.extend_from_slice(&gzip(b"def"));
+    let body = read_complete_response_body(
+        response(&[("Content-Encoding", "gzip")], &encoded).await,
+        &limits(encoded.len(), 6),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body.bytes, Bytes::from_static(b"abcdef"));
+    assert_eq!(body.decoded_bytes, 6);
+    assert_eq!(body.encoding, UpstreamContentEncoding::Gzip);
+
+    let error = read_complete_response_body(
+        response(&[("Content-Encoding", "gzip")], &gzip(b"abcdefg")).await,
+        &limits(128, 6),
+    )
+    .await
+    .err()
+    .expect("decoded limit must reject the response");
+    assert_eq!(
+        error,
+        UpstreamResponseReadError::DecodedBodyLimitExceeded {
+            limit_bytes: 6,
+            observed_bytes: 7,
+        }
+    );
+}
+
+#[tokio::test]
+async fn gzip_rejects_truncation_checksum_failure_and_trailing_garbage() {
+    let encoded = gzip(b"payload");
+    let truncated = &encoded[..encoded.len() - 1];
+    for invalid in [
+        truncated.to_vec(),
+        {
+            let mut checksum = encoded.clone();
+            let last = checksum.len() - 8;
+            checksum[last] ^= 0xff;
+            checksum
+        },
+        {
+            let mut trailing = encoded.clone();
+            trailing.extend_from_slice(b"garbage");
+            trailing
+        },
+    ] {
+        let error = read_complete_response_body(
+            response(&[("Content-Encoding", "gzip")], &invalid).await,
+            &limits(1024, 1024),
+        )
+        .await
+        .err()
+        .expect("invalid gzip must be rejected");
+        assert_eq!(error, UpstreamResponseReadError::InvalidGzip);
+    }
+}
+
+#[tokio::test]
+async fn error_capture_preserves_prefix_and_reports_hard_limit() {
+    let store = RejectingArtifactStore::default();
+    let body =
+        capture_error_response_body(response(&[], b"abcdefghij").await, &limits(5, 8), 3, &store)
+            .await
+            .unwrap();
+    assert_eq!(body.captured, Bytes::from_static(b"abc"));
+    assert_eq!(body.raw_bytes, 6);
+    assert_eq!(body.decoded_bytes, 5);
+    assert_eq!(body.encoding, UpstreamContentEncoding::Identity);
+    assert!(body.truncated);
+    assert_eq!(body.hard_limit_reached, Some(ResponseBodyLimitKind::Raw));
+    assert!(matches!(
+        body.artifact,
+        UpstreamResponseArtifactBody::Failed {
+            failure_code: ArtifactFailureCodeV4::BodyLimitExceeded,
+            original_size_bytes: None,
+        }
+    ));
+}
+
+#[tokio::test]
+async fn error_capture_reserves_declared_identity_or_decoded_limit_and_capacity_is_eof_only() {
+    let store = RejectingArtifactStore::default();
+    let known = capture_error_response_body(
+        response(&[], b"abcdefghij").await,
+        &limits(64, 32),
+        3,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(known.captured, Bytes::from_static(b"abc"));
+    assert!(known.truncated);
+    assert_eq!(known.hard_limit_reached, None);
+    assert!(matches!(
+        known.artifact,
+        UpstreamResponseArtifactBody::Failed {
+            failure_code: ArtifactFailureCodeV4::ByteCapacityExhausted,
+            original_size_bytes: Some(10),
+        }
+    ));
+
+    let unknown = capture_error_response_body(
+        chunked_response(&[], &[b"abc", b"def"]).await,
+        &limits(64, 32),
+        3,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(unknown.captured, Bytes::from_static(b"abc"));
+    assert!(matches!(
+        unknown.artifact,
+        UpstreamResponseArtifactBody::Failed {
+            failure_code: ArtifactFailureCodeV4::ByteCapacityExhausted,
+            original_size_bytes: Some(6),
+        }
+    ));
+
+    let encoded = gzip(b"gzip-body");
+    let compressed = capture_error_response_body(
+        response(&[("Content-Encoding", "gzip")], &encoded).await,
+        &limits(128, 32),
+        4,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(compressed.captured, Bytes::from_static(b"gzip"));
+    assert_eq!(compressed.raw_bytes, encoded.len());
+    assert_eq!(compressed.decoded_bytes, 9);
+    assert!(matches!(
+        compressed.artifact,
+        UpstreamResponseArtifactBody::Failed {
+            failure_code: ArtifactFailureCodeV4::ByteCapacityExhausted,
+            original_size_bytes: Some(9),
+        }
+    ));
+
+    assert_eq!(*store.reservations.lock().unwrap(), vec![10, 32, 32]);
+}
+
+#[tokio::test]
+async fn decode_and_decoded_limit_override_capacity_failure() {
+    let store = RejectingArtifactStore::default();
+    let decoded_limit = capture_error_response_body(
+        response(&[("Content-Encoding", "gzip")], &gzip(b"abcdefghij")).await,
+        &limits(128, 5),
+        3,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(decoded_limit.captured, Bytes::from_static(b"abc"));
+    assert_eq!(
+        decoded_limit.hard_limit_reached,
+        Some(ResponseBodyLimitKind::Decoded)
+    );
+    assert!(matches!(
+        decoded_limit.artifact,
+        UpstreamResponseArtifactBody::Failed {
+            failure_code: ArtifactFailureCodeV4::BodyLimitExceeded,
+            original_size_bytes: None,
+        }
+    ));
+
+    let invalid_gzip = capture_error_response_body(
+        response(&[("Content-Encoding", "gzip")], b"not-gzip").await,
+        &limits(128, 64),
+        3,
+        &store,
+    )
+    .await
+    .err()
+    .expect("invalid gzip must override Artifact capacity failure");
+    assert_eq!(invalid_gzip, UpstreamResponseReadError::InvalidGzip);
+    assert_eq!(
+        invalid_gzip.artifact_failure_code(),
+        ArtifactFailureCodeV4::BodyDecodeFailed
+    );
+}
+
+#[tokio::test]
+async fn reserved_error_body_shrinks_and_transfers_without_copy_or_double_counting() {
+    let (_temp, root) = artifact_root_fixture();
+    let writer = ArtifactWriter::start(root, artifact_writer_config(32)).await;
+    let empty = capture_error_response_body(response(&[], b"").await, &limits(64, 32), 3, &writer)
+        .await
+        .unwrap();
+    assert!(empty.captured.is_empty());
+    assert_eq!(empty.raw_bytes, 0);
+    assert_eq!(empty.decoded_bytes, 0);
+    let UpstreamResponseArtifactBody::Complete {
+        bytes: empty_bytes,
+        plaintext_reservation: empty_reservation,
+    } = empty.artifact
+    else {
+        panic!("an empty complete body must retain a transferable reservation")
+    };
+    assert!(empty_bytes.is_empty());
+    assert_eq!(empty_reservation.reserved_bytes(), 0);
+    drop(empty_reservation);
+
+    let body = capture_error_response_body(
+        chunked_response(&[], &[b"abcde", b"fghij"]).await,
+        &limits(64, 32),
+        3,
+        &writer,
+    )
+    .await
+    .unwrap();
+    let captured = body.captured;
+    let UpstreamResponseArtifactBody::Complete {
+        bytes,
+        plaintext_reservation,
+    } = body.artifact
+    else {
+        panic!("successful reservation must retain the complete application body")
+    };
+    assert_eq!(captured, Bytes::from_static(b"abc"));
+    assert_eq!(bytes, Bytes::from_static(b"abcdefghij"));
+    assert_eq!(captured.as_ptr(), bytes.as_ptr());
+    assert_eq!(plaintext_reservation.reserved_bytes(), 10);
+    assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 10);
+
+    let capture = ArtifactCaptureRequestV4::try_new(
+        "0f1cc9e5-12f7-45eb-a020-71a0b742fef5",
+        ArtifactKindV4::UpstreamResponse,
+        ArtifactContentTypeV4::Text,
+        ArtifactContentEncodingV4::Identity,
+        bytes,
+        1_724_000_000_000,
+    )
+    .unwrap();
+    let manifest = writer
+        .capture_with_plaintext_reservation(capture, plaintext_reservation)
+        .resolve()
+        .await
+        .unwrap();
+    assert_eq!(
+        manifest.capture_outcome(),
+        ArtifactCaptureOutcomeV4::Complete
+    );
+    assert_eq!(manifest.original_size_bytes(), Some(10));
+    writer.close_and_drain().await;
+    let snapshot = writer.runtime_snapshot();
+    assert_eq!(snapshot.buffered_plaintext_bytes, 0);
+    assert_eq!(snapshot.disk_reserved_bytes, 0);
+    assert_eq!(snapshot.in_flight, 0);
+}

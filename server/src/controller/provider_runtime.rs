@@ -5,7 +5,7 @@ use axum::{
     routing::get,
 };
 
-use crate::controller::BaseError;
+use crate::controller::ManagerApiError;
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::service::metrics::provider_runtime::{
     ProviderRuntimeListParams, ProviderRuntimeSnapshot, matches_status_filter, search_matches,
@@ -16,16 +16,16 @@ use crate::utils::HttpResult;
 async fn provider_runtime_snapshot(
     State(app_state): State<Arc<AppState>>,
     Query(params): Query<ProviderRuntimeListParams>,
-) -> Result<HttpResult<ProviderRuntimeSnapshot>, BaseError> {
+) -> Result<HttpResult<ProviderRuntimeSnapshot>, ManagerApiError> {
     let window = params
         .window
-        .unwrap_or_else(|| app_state.metrics.default_provider_runtime_window());
+        .unwrap_or_else(|| app_state.metrics().default_provider_runtime_window());
     let mut items = app_state
-        .metrics
+        .metrics()
         .build_provider_runtime_items(window, params.only_enabled)
         .await?;
     let summary = app_state
-        .metrics
+        .metrics()
         .provider_runtime_summary_from_items(&app_state, window, &mut items, params.only_enabled)
         .await?;
 
@@ -41,7 +41,7 @@ async fn provider_runtime_snapshot(
     Ok(HttpResult::new(ProviderRuntimeSnapshot { items, summary }))
 }
 
-pub fn create_provider_runtime_router() -> StateRouter {
+pub(super) fn create_provider_runtime_router() -> StateRouter {
     create_state_router().nest(
         "/provider/runtime",
         create_state_router().route("/snapshot", get(provider_runtime_snapshot)),
@@ -62,39 +62,35 @@ mod tests {
     use super::create_provider_runtime_router;
     use crate::config::{CacheBackendType, MetricsConfig, RuntimeStateBackendType};
     use crate::database::TestDatabase;
-    use crate::database::provider::{NewProvider, Provider};
-    use crate::database::upstream_source::NewUpstreamSource;
+    use crate::database::provider::NewProvider;
+    use crate::database::provider::NewUpstreamSource;
     use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
     use crate::service::app_state::{AppState, create_test_app_state};
-    use crate::service::metrics::MetricsService;
     use crate::service::runtime::{RuntimeStateBackendHealth, RuntimeStateBackendStatus};
 
     fn with_metrics_config(
         app_state: Arc<AppState>,
         metrics_config: MetricsConfig,
     ) -> Arc<AppState> {
-        Arc::new(AppState {
-            metrics: Arc::new(MetricsService::new(
-                Arc::clone(&app_state.database),
-                metrics_config,
-            )),
-            ..(*app_state).clone()
-        })
+        Arc::new(
+            (*app_state)
+                .clone()
+                .with_metrics_config_for_test(metrics_config),
+        )
     }
 
     fn with_unavailable_redis_runtime_backend(app_state: Arc<AppState>) -> Arc<AppState> {
-        Arc::new(AppState {
-            runtime_backend_status: Arc::new(RuntimeStateBackendStatus {
+        Arc::new((*app_state).clone().with_runtime_backend_operator_for_test(
+            RuntimeStateBackendStatus {
                 catalog_cache_backend: CacheBackendType::Memory,
                 configured_backend: RuntimeStateBackendType::Redis,
                 effective_backend: RuntimeStateBackendType::Redis,
                 fallback_reason: None,
                 last_error: None,
                 last_checked_at: 1,
-            }),
-            runtime_backend_health: Arc::new(RuntimeStateBackendHealth::redis_without_pool()),
-            ..(*app_state).clone()
-        })
+            },
+            RuntimeStateBackendHealth::redis_without_pool(),
+        ))
     }
 
     async fn send(app_state: &Arc<AppState>, uri: &str) -> axum::response::Response {
@@ -123,7 +119,7 @@ mod tests {
         id: i64,
         is_enabled: bool,
     ) {
-        Provider::create(
+        crate::database::provider::ProviderRepository::create(
             database,
             &NewProvider {
                 id,
@@ -162,7 +158,7 @@ mod tests {
         id: i64,
         is_enabled: bool,
     ) {
-        Provider::create_optional(
+        crate::database::provider::ProviderRepository::create_optional(
             database,
             &NewProvider {
                 id,

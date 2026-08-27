@@ -160,7 +160,7 @@ impl BodyCancellationFinalizer {
         let stop = CancellationToken::new();
         let task_stop = stop.clone();
         let task_app_state = Arc::clone(&app_state);
-        app_state.infra.spawn_request_cleanup(async move {
+        app_state.infra().spawn_request_cleanup(async move {
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {

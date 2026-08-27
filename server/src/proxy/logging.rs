@@ -1,3 +1,4 @@
+use crate::domain::request_evidence::TransformSegmentV3;
 use reqwest::StatusCode;
 
 use crate::{
@@ -8,11 +9,10 @@ use crate::{
     },
     schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
     service::{
-        cache::types::CacheApiKey,
-        provider_http::normalize_provider_base_url,
-        request_evidence::{RequestEvidenceHandle, TransformSegmentV3},
-        transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
+        cache::types::CacheApiKey, provider_http::normalize_provider_base_url,
+        request_evidence::RequestEvidenceHandle,
     },
+    transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
     utils::ID_GENERATOR,
 };
 
@@ -52,7 +52,7 @@ pub(crate) struct RequestEvidenceContext {
 
 impl RequestEvidenceContext {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         _api_key: &CacheApiKey,
         provider_api_key_id: Option<i64>,
         requested_model_name: &str,
@@ -259,16 +259,16 @@ fn transform_summary_log_level(
 }
 
 fn transform_failure_log_level(
-    origin: crate::service::transform::TransformFailureOrigin,
+    origin: crate::domain::request_evidence::TransformFailureOrigin,
 ) -> crate::logging::StructuredEventLevel {
     match origin {
-        crate::service::transform::TransformFailureOrigin::DownstreamInput
-        | crate::service::transform::TransformFailureOrigin::TargetCapability => {
+        crate::domain::request_evidence::TransformFailureOrigin::DownstreamInput
+        | crate::domain::request_evidence::TransformFailureOrigin::TargetCapability => {
             crate::logging::StructuredEventLevel::Debug
         }
-        crate::service::transform::TransformFailureOrigin::UpstreamPayload
-        | crate::service::transform::TransformFailureOrigin::TargetEncoding
-        | crate::service::transform::TransformFailureOrigin::InternalInvariant => {
+        crate::domain::request_evidence::TransformFailureOrigin::UpstreamPayload
+        | crate::domain::request_evidence::TransformFailureOrigin::TargetEncoding
+        | crate::domain::request_evidence::TransformFailureOrigin::InternalInvariant => {
             crate::logging::StructuredEventLevel::Error
         }
     }
@@ -323,12 +323,12 @@ fn safe_source_base_url_snapshot(base_url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::request_evidence::*;
     use crate::{
         logging::StructuredEventLevel,
-        service::transform::{
-            TransformAction, TransformDiagnosticCollector, TransformDiagnosticFact,
-            TransformFailureOrigin, TransformOutcomeKind, TransformPhase, TransformReasonCode,
-            TransformSafeSummary, TransformSemanticUnit, transform_failure,
+        transform::{
+            TransformDiagnosticCollector, TransformDiagnosticFact, TransformSafeSummary,
+            transform_failure,
         },
     };
 

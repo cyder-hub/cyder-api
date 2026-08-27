@@ -19,21 +19,24 @@ The codebase already has:
 - deep protocol transformation, including streaming/tool/reasoning/multimodal paths
 - provider/model/api-key management
 - API key governance with expiry, RPM, concurrency, request quotas, and token quotas
+- immutable UsageFact evidence for billable gateway operations
+- versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
 - provider runtime aggregation and dashboard operational signals
 - request patch rules with explain/conflict/runtime trace
 - request-level log persistence with status, timing, and token summaries
 
 R7.1 deliberately removed the legacy Cost Catalog, pricing/rating/ledger
 runtime, monetary API-key budgets, request cost snapshots, Manager contracts,
-and frontend cost surfaces. The current baseline has no active cost domain.
-R7.2—R7.6 must rebuild Usage, Rate Card, CostFact, analysis, and monetary budget
-contracts from scratch without reading or adapting legacy facts.
+and frontend cost surfaces. R7.2—R7.6 then rebuilt UsageFact, Rate Card,
+CostFact, Cost Analysis, and Credit Account contracts from explicit new domain
+models. These active domains do not read, adapt, or expose legacy cost facts.
 
 Model routes, request attempts, retry/fallback, request replay/bundles,
 alert/notification delivery, and the generic System Config control plane were
 deliberately removed before 1.0. Do not restore their old DTOs, tables,
-configuration layers, or disabled skeletons. Future designs must follow the
-records under `task/refactor/` and begin from explicit domain contracts.
+configuration layers, or disabled skeletons. Future designs must begin from
+explicit domain contracts and respect the ownership rules in
+[`docs/backend-architecture.md`](docs/backend-architecture.md).
 
 The most important remaining capability work is manager auth hardening and
 careful productization of transform diagnostics without recreating the retired
@@ -80,11 +83,13 @@ When deciding what to build next, bias toward those areas.
 ### Backend
 
 - `server/migrations`: SQL migrations for SQLite and PostgreSQL
+- `server/src/domain`: pure business contracts and invariants
 - `server/src/database`: DB models and persistence logic
 - `server/src/schema`: Diesel-generated schema
 - `server/src/controller`: management API handlers
 - `server/src/proxy`: gateway runtime path, auth, routing, execution, and logging
-- `server/src/service`: app state, transform, cache, redis, runtime state, and request patch logic
+- `server/src/service`: application services, composition, cache, runtime state, evidence, artifacts, and request patch logic
+- `server/src/transform`: protocol transformation, audit, and quality contracts
 - `server/src/utils`: shared support utilities
 
 ## Routing And Product Guidance
@@ -96,7 +101,7 @@ Good investments:
 - direct provider/model execution stability
 - observability and runtime operations
 - API key governance
-- usage visibility and future cost capabilities built from explicit R7 contracts
+- usage visibility, rate-card governance, cost analysis, and credit operations
 - manager authentication hardening
 - transform diagnostics with explicit evidence contracts
 

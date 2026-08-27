@@ -1,0 +1,856 @@
+use super::*;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_guarded_stream_worker(
+    app_state: Arc<AppState>,
+    cancellation: ProxyCancellationContext,
+    coordinator: ProxyTerminationCoordinator,
+    evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
+    model_str: String,
+    response: reqwest::Response,
+    url: String,
+    status_code: StatusCode,
+    mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    reported_cost_profile: ReportedCostProfile,
+    proxy_timeouts: ProxyTimeoutConfig,
+    sse_response_limits: SseResponseConfig,
+    response_visibility: ResponseVisibilityTracker,
+    response_committed: oneshot::Receiver<StreamingResponseArtifactSessions>,
+    sender: mpsc::Sender<BodyFrame>,
+    request_id: RequestId,
+    log_id: i64,
+    worker_completed: oneshot::Sender<()>,
+) {
+    let _worker_completion = StreamWorkerCompletion(Some(worker_completed));
+    let stream_artifact_sessions = match response_committed.await {
+        Ok(sessions) => sessions,
+        Err(_) => {
+            api_key_request_lease.release().await;
+            return;
+        }
+    };
+    let StreamingResponseArtifactSessions {
+        upstream_response,
+        downstream_response,
+    } = stream_artifact_sessions;
+    let mut upstream_capture = StreamResponseArtifactCapture::new(upstream_response);
+    let mut downstream_capture = DownstreamResponseArtifactCapture::new(
+        downstream_response,
+        sse_response_limits.downstream_body_limit_bytes,
+    );
+    debug_assert!(
+        response_visibility.current() >= ResponseVisibility::HeadersCommitted,
+        "guarded stream worker must not consume upstream bytes before downstream headers commit"
+    );
+
+    let mut stream = response.bytes_stream();
+    let mut transformer = StreamTransformer::new(upstream_protocol, downstream_protocol);
+    if !transformer.enable_reported_cost_observation(reported_cost_profile) {
+        crate::warn_event!(
+            "cost.reported_stream_observer_not_enabled",
+            reason = "duplicate_or_incompatible_upstream_protocol",
+        );
+    }
+    let mut parser = SseParser::new(sse_response_limits.clone());
+    let mut upstream_body_limit =
+        SseBodyLimitCounter::new(sse_response_limits.upstream_body_limit_bytes);
+    let mut saw_nonempty_raw_body = false;
+    let mut downstream_terminal_observed = false;
+    let mut active_read_deadline = None;
+
+    loop {
+        let wait_started_at = Instant::now();
+        let (read_timeout, read_phase) = if saw_nonempty_raw_body {
+            (proxy_timeouts.response_idle(), TimeoutPhase::ResponseIdle)
+        } else {
+            (proxy_timeouts.first_byte(), TimeoutPhase::FirstByte)
+        };
+        let read_deadline =
+            *active_read_deadline.get_or_insert_with(|| wait_started_at + read_timeout);
+        let watchdog = coordinator.arm_total_watchdog(
+            cancellation
+                .total_deadline()
+                .expect("proxy total deadline must be initialized before guarded Body"),
+        );
+        let read_result = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                upstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
+                downstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
+                sync_stream_usage_to_evidence_context(
+                    &evidence_context,
+                    &mut transformer,
+                    false,
+                )
+                .await;
+                snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
+                return;
+            },
+            result = timeout_at(read_deadline, stream.next()) => match result {
+                Ok(Some(Ok(chunk))) => Ok(Some(chunk)),
+                Ok(Some(Err(error))) => {
+                    if error.is_timeout() {
+                        Err(ProxyError::upstream_timeout(
+                            read_phase,
+                            ExecutionStage::UpstreamResponse,
+                            response_visibility.current(),
+                            format!("LLM stream transport failed during {read_phase:?}"),
+                        ))
+                    } else {
+                        Err(ProxyError::gateway(
+                            ProxyErrorCode::UpstreamResponseError,
+                            ExecutionStage::UpstreamResponse,
+                            response_visibility.current(),
+                            None,
+                            format!("LLM stream transport failed: {error}"),
+                        ))
+                    }
+                }
+                Ok(None) => Ok(None),
+                Err(_) => Err(ProxyError::upstream_timeout(
+                    read_phase,
+                    ExecutionStage::UpstreamResponse,
+                    response_visibility.current(),
+                    format!("LLM stream timed out during the {read_phase:?} phase"),
+                )),
+            },
+            watchdog_result = watchdog.wait() => match watchdog_timeout_phase(
+                watchdog_result,
+                &cancellation,
+                &coordinator,
+            ) {
+                Some(phase) => Err(ProxyError::upstream_timeout(
+                    phase,
+                    ExecutionStage::UpstreamResponse,
+                    response_visibility.current(),
+                    format!("LLM stream exceeded the {phase:?} timeout"),
+                )),
+                None => {
+                    let partial_reason = if cancellation.is_cancelled() {
+                        ArtifactPartialReasonV4::ClientCancelled
+                    } else {
+                        ArtifactPartialReasonV4::ExecutionInterrupted
+                    };
+                    upstream_capture.finish_partial(partial_reason);
+                    downstream_capture.finish_partial(partial_reason);
+                    snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
+                    return;
+                }
+            },
+        };
+
+        let at_eof = matches!(read_result, Ok(None));
+        let mut upstream_limit_exceeded = false;
+        let mut next_item = match read_result {
+            Ok(Some(chunk)) => {
+                let received_at = Instant::now();
+                cancellation.timing().observe_upstream_raw_chunk(
+                    &chunk,
+                    Utc::now().timestamp_millis(),
+                    wait_started_at,
+                    received_at,
+                );
+                if !chunk.is_empty() {
+                    saw_nonempty_raw_body = true;
+                    active_read_deadline = None;
+                }
+
+                let decision = upstream_body_limit.take_prefix(chunk.len());
+                upstream_limit_exceeded = decision.limit_exceeded;
+                let allowed_chunk = chunk.slice(..decision.accepted_prefix_bytes);
+                let allowed_chunk = match validate_stream_chunk(
+                    allowed_chunk,
+                    sse_response_limits.buffer_limit_bytes,
+                    &response_visibility,
+                ) {
+                    Ok(chunk) => chunk,
+                    Err(failure) => {
+                        let proxy_error = ProxyError::gateway(
+                            ProxyErrorCode::UpstreamResponseError,
+                            ExecutionStage::UpstreamResponse,
+                            failure.response_visibility.current(),
+                            None,
+                            failure.operator_message,
+                        );
+                        parser.finish_abnormally();
+                        upstream_capture
+                            .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                        snapshot_and_record_stream_transform_summary_once(
+                            &evidence_context,
+                            &transformer,
+                        )
+                        .await;
+                        finalize_guarded_stream_failure(
+                            &app_state,
+                            &cancellation,
+                            &coordinator,
+                            &sender,
+                            &mut downstream_capture,
+                            &evidence_context,
+                            &url,
+                            status_code,
+                            &response_visibility,
+                            &mut api_key_request_lease,
+                            &proxy_error,
+                        )
+                        .await;
+                        return;
+                    }
+                };
+                parser
+                    .feed_raw(&allowed_chunk)
+                    .map(|record| record.map(SseNormalFinishItem::Record))
+            }
+            Ok(None) => parser.finish_raw(),
+            Err(proxy_error) => {
+                parser.finish_abnormally();
+                upstream_capture.finish_partial(partial_reason_for_proxy_error(&proxy_error));
+                snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                    .await;
+                finalize_guarded_stream_failure(
+                    &app_state,
+                    &cancellation,
+                    &coordinator,
+                    &sender,
+                    &mut downstream_capture,
+                    &evidence_context,
+                    &url,
+                    status_code,
+                    &response_visibility,
+                    &mut api_key_request_lease,
+                    &proxy_error,
+                )
+                .await;
+                return;
+            }
+        };
+
+        loop {
+            let item = match next_item {
+                Ok(Some(item)) => item,
+                Ok(None) => break,
+                Err(parse_error) => {
+                    parser.finish_abnormally();
+                    upstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                    let proxy_error = upstream_stream_error(
+                        ProxyErrorCode::UpstreamResponseError,
+                        &response_visibility,
+                        format!("SSE response parsing failed: {parse_error}"),
+                    );
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
+                    finalize_guarded_stream_failure(
+                        &app_state,
+                        &cancellation,
+                        &coordinator,
+                        &sender,
+                        &mut downstream_capture,
+                        &evidence_context,
+                        &url,
+                        status_code,
+                        &response_visibility,
+                        &mut api_key_request_lease,
+                        &proxy_error,
+                    )
+                    .await;
+                    return;
+                }
+            };
+
+            let frame = match item {
+                SseNormalFinishItem::Record(SseRawRecord { raw, frame }) => {
+                    upstream_capture.try_append(raw);
+                    frame
+                }
+                SseNormalFinishItem::Tail(tail) => {
+                    debug_assert!(at_eof, "SSE tail is only available at normal EOF");
+                    upstream_capture.try_append(tail);
+                    next_item = parser.finish_raw();
+                    continue;
+                }
+            };
+
+            if let SseFrame::Event(event) = frame {
+                let transform_output = match transformer.transform_event_with_observation(event) {
+                    Ok(output) => output,
+                    Err(failure) => {
+                        parser.finish_abnormally();
+                        if transformer.source_termination().is_some()
+                            || failure.semantic_unit == TransformSemanticUnit::StreamError
+                        {
+                            upstream_capture.finish_complete();
+                        } else {
+                            upstream_capture
+                                .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                        }
+                        let proxy_error = transform_failure_to_proxy_error(
+                            &failure,
+                            response_visibility.current(),
+                        );
+                        snapshot_and_record_stream_transform_failure_once(
+                            &evidence_context,
+                            &transformer,
+                            &failure,
+                        )
+                        .await;
+                        sync_stream_usage_to_evidence_context(
+                            &evidence_context,
+                            &mut transformer,
+                            false,
+                        )
+                        .await;
+                        if matches!(
+                            transformer.source_termination(),
+                            Some(SourceStreamTermination::Failed)
+                        ) || failure.semantic_unit == TransformSemanticUnit::StreamError
+                        {
+                            sync_stream_usage_to_evidence_context(
+                                &evidence_context,
+                                &mut transformer,
+                                true,
+                            )
+                            .await;
+                            evidence_context
+                                .lock()
+                                .await
+                                .evidence
+                                .record_upstream_outcome(
+                                    crate::schema::enum_def::UpstreamOutcome::Failed,
+                                );
+                        }
+                        finalize_guarded_transform_failure(
+                            &app_state,
+                            &cancellation,
+                            &coordinator,
+                            &sender,
+                            &mut downstream_capture,
+                            &evidence_context,
+                            &url,
+                            status_code,
+                            &response_visibility,
+                            &mut api_key_request_lease,
+                            downstream_protocol,
+                            &request_id,
+                            &proxy_error,
+                        )
+                        .await;
+                        return;
+                    }
+                };
+                let meaningful_output_observed = transform_output.value.meaningful_output_observed;
+                let transformed_events = transform_output.value.events;
+                sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, false)
+                    .await;
+                let source_termination = transformer.source_termination();
+                if let Some(source_termination) = source_termination {
+                    sync_stream_usage_to_evidence_context(
+                        &evidence_context,
+                        &mut transformer,
+                        true,
+                    )
+                    .await;
+                    evidence_context
+                        .lock()
+                        .await
+                        .evidence
+                        .record_upstream_outcome(match source_termination {
+                            SourceStreamTermination::Succeeded => {
+                                crate::schema::enum_def::UpstreamOutcome::Succeeded
+                            }
+                            SourceStreamTermination::Failed => {
+                                crate::schema::enum_def::UpstreamOutcome::Failed
+                            }
+                        });
+                }
+                if source_termination.is_some() && !upstream_limit_exceeded {
+                    upstream_capture.finish_complete();
+                }
+                let transformed_event_count = transformed_events.len();
+                let produced_terminal_event_index = source_termination
+                    .is_some()
+                    .then(|| transformed_event_count.checked_sub(1))
+                    .flatten();
+                for (event_index, transformed_event) in transformed_events.into_iter().enumerate() {
+                    let downstream_openai_done =
+                        is_downstream_openai_done_event(downstream_protocol, &transformed_event);
+                    let downstream_event_terminal =
+                        is_downstream_terminal_event(downstream_protocol, &transformed_event);
+                    downstream_terminal_observed |= downstream_event_terminal;
+                    let downstream_done_sentinel = is_sse_done_sentinel(&transformed_event);
+                    let transformed_chunk = transformed_event.to_bytes().freeze();
+                    let chunk_is_nonempty = !transformed_chunk.is_empty();
+                    let downstream_terminal = produced_terminal_event_index == Some(event_index)
+                        || downstream_done_sentinel;
+                    if !downstream_capture.try_append_event(&transformed_chunk, downstream_terminal)
+                    {
+                        parser.finish_abnormally();
+                        upstream_capture
+                            .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                        let proxy_error = downstream_body_limit_error(
+                            &response_visibility,
+                            sse_response_limits.downstream_body_limit_bytes,
+                        );
+                        snapshot_and_record_stream_transform_summary_once(
+                            &evidence_context,
+                            &transformer,
+                        )
+                        .await;
+                        finalize_guarded_stream_failure(
+                            &app_state,
+                            &cancellation,
+                            &coordinator,
+                            &sender,
+                            &mut downstream_capture,
+                            &evidence_context,
+                            &url,
+                            status_code,
+                            &response_visibility,
+                            &mut api_key_request_lease,
+                            &proxy_error,
+                        )
+                        .await;
+                        return;
+                    }
+                    let delivery = if downstream_terminal {
+                        send_terminal_body_event(
+                            &sender,
+                            transformed_chunk,
+                            &cancellation,
+                            &coordinator,
+                        )
+                        .await
+                    } else {
+                        send_body_frame(&sender, Ok(transformed_chunk), &cancellation, &coordinator)
+                            .await
+                    };
+                    if let Err(delivery_error) = delivery {
+                        let partial_reason = partial_reason_for_delivery_error(delivery_error);
+                        upstream_capture.finish_partial(partial_reason);
+                        downstream_capture.finish_partial(partial_reason);
+                        let proxy_error = match delivery_error {
+                            FrameDeliveryError::ClientCancelled
+                            | FrameDeliveryError::DownstreamDropped => {
+                                snapshot_and_record_stream_transform_summary_once(
+                                    &evidence_context,
+                                    &transformer,
+                                )
+                                .await;
+                                cancellation.cancel_now(
+                                    "downstream stopped consuming the guarded stream body",
+                                );
+                                return;
+                            }
+                            FrameDeliveryError::Timeout { phase } => ProxyError::upstream_timeout(
+                                phase,
+                                ExecutionStage::DownstreamSend,
+                                response_visibility.current(),
+                                format!("guarded stream body exceeded the {phase:?} timeout"),
+                            ),
+                        };
+                        snapshot_and_record_stream_transform_summary_once(
+                            &evidence_context,
+                            &transformer,
+                        )
+                        .await;
+                        coordinator.try_terminate_error(&proxy_error);
+                        finalize_streaming_error_and_release(
+                            &app_state,
+                            &cancellation,
+                            &coordinator,
+                            &evidence_context,
+                            &url,
+                            status_code,
+                            &mut api_key_request_lease,
+                            &proxy_error,
+                        )
+                        .await;
+                        return;
+                    }
+                    if chunk_is_nonempty {
+                        let delivered_at = tokio::time::Instant::now();
+                        let delivered_wall_clock_ms = Utc::now().timestamp_millis();
+                        cancellation
+                            .timing()
+                            .mark_first_response_body(delivered_wall_clock_ms, delivered_at);
+                        if meaningful_output_observed {
+                            cancellation
+                                .timing()
+                                .mark_first_token(delivered_wall_clock_ms, delivered_at);
+                        }
+                    }
+                    if downstream_openai_done && !upstream_limit_exceeded {
+                        upstream_capture.finish_complete();
+                        downstream_capture.finish_complete();
+                        finalize_guarded_stream_success(
+                            &app_state,
+                            &cancellation,
+                            &coordinator,
+                            &evidence_context,
+                            transformer,
+                            &url,
+                            status_code,
+                            &model_str,
+                            &mut api_key_request_lease,
+                        )
+                        .await;
+                        return;
+                    }
+                }
+                if !upstream_limit_exceeded {
+                    match source_termination {
+                        Some(SourceStreamTermination::Succeeded) => {
+                            if downstream_terminal_observed {
+                                downstream_capture.finish_complete();
+                            } else {
+                                downstream_capture
+                                    .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                            }
+                            finalize_guarded_stream_success(
+                                &app_state,
+                                &cancellation,
+                                &coordinator,
+                                &evidence_context,
+                                transformer,
+                                &url,
+                                status_code,
+                                &model_str,
+                                &mut api_key_request_lease,
+                            )
+                            .await;
+                            return;
+                        }
+                        Some(SourceStreamTermination::Failed) => {
+                            if downstream_terminal_observed {
+                                downstream_capture.finish_complete();
+                            } else {
+                                downstream_capture
+                                    .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                            }
+                            let proxy_error = upstream_stream_error(
+                                ProxyErrorCode::UpstreamResponseError,
+                                &response_visibility,
+                                "Upstream stream reported an application failure",
+                            );
+                            snapshot_and_record_stream_transform_summary_once(
+                                &evidence_context,
+                                &transformer,
+                            )
+                            .await;
+                            sync_stream_usage_to_evidence_context(
+                                &evidence_context,
+                                &mut transformer,
+                                true,
+                            )
+                            .await;
+                            evidence_context
+                                .lock()
+                                .await
+                                .evidence
+                                .record_upstream_outcome(
+                                    crate::schema::enum_def::UpstreamOutcome::Failed,
+                                );
+                            coordinator.try_terminate_error(&proxy_error);
+                            finalize_streaming_error_and_release(
+                                &app_state,
+                                &cancellation,
+                                &coordinator,
+                                &evidence_context,
+                                &url,
+                                status_code,
+                                &mut api_key_request_lease,
+                                &proxy_error,
+                            )
+                            .await;
+                            return;
+                        }
+                        None => {}
+                    }
+                }
+            }
+
+            next_item = if at_eof {
+                parser.finish_raw()
+            } else {
+                parser
+                    .feed_raw(&[])
+                    .map(|record| record.map(SseNormalFinishItem::Record))
+            };
+        }
+        if upstream_limit_exceeded {
+            parser.finish_abnormally();
+            upstream_capture.finish_partial(ArtifactPartialReasonV4::BodyLimitExceeded);
+            let proxy_error = upstream_stream_error(
+                ProxyErrorCode::UpstreamResponseError,
+                &response_visibility,
+                format!(
+                    "SSE upstream application body exceeded {} bytes",
+                    sse_response_limits.upstream_body_limit_bytes
+                ),
+            );
+            snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                .await;
+            finalize_guarded_stream_failure(
+                &app_state,
+                &cancellation,
+                &coordinator,
+                &sender,
+                &mut downstream_capture,
+                &evidence_context,
+                &url,
+                status_code,
+                &response_visibility,
+                &mut api_key_request_lease,
+                &proxy_error,
+            )
+            .await;
+            return;
+        }
+        if at_eof {
+            upstream_capture.finish_complete();
+            break;
+        }
+    }
+
+    if cancellation.is_cancelled() {
+        downstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
+        snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
+        return;
+    }
+    if let Err(failure) = transformer.validate_source_termination() {
+        sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, false).await;
+        let proxy_error = transform_failure_to_proxy_error(&failure, response_visibility.current());
+        snapshot_and_record_stream_transform_failure_once(
+            &evidence_context,
+            &transformer,
+            &failure,
+        )
+        .await;
+        finalize_guarded_transform_failure(
+            &app_state,
+            &cancellation,
+            &coordinator,
+            &sender,
+            &mut downstream_capture,
+            &evidence_context,
+            &url,
+            status_code,
+            &response_visibility,
+            &mut api_key_request_lease,
+            downstream_protocol,
+            &request_id,
+            &proxy_error,
+        )
+        .await;
+        return;
+    }
+    sync_stream_usage_to_evidence_context(&evidence_context, &mut transformer, true).await;
+    evidence_context
+        .lock()
+        .await
+        .evidence
+        .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded);
+    let eof_events = match transformer.finalize_source_eof_events() {
+        Ok(success) => success.value,
+        Err(failure) => {
+            let proxy_error =
+                transform_failure_to_proxy_error(&failure, response_visibility.current());
+            snapshot_and_record_stream_transform_failure_once(
+                &evidence_context,
+                &transformer,
+                &failure,
+            )
+            .await;
+            finalize_guarded_transform_failure(
+                &app_state,
+                &cancellation,
+                &coordinator,
+                &sender,
+                &mut downstream_capture,
+                &evidence_context,
+                &url,
+                status_code,
+                &response_visibility,
+                &mut api_key_request_lease,
+                downstream_protocol,
+                &request_id,
+                &proxy_error,
+            )
+            .await;
+            return;
+        }
+    };
+    let eof_emitted_openai_done = eof_events
+        .iter()
+        .any(|event| is_downstream_openai_done_event(downstream_protocol, event));
+    for event in eof_events {
+        downstream_terminal_observed |= is_downstream_terminal_event(downstream_protocol, &event);
+        let downstream_terminal = is_sse_done_sentinel(&event);
+        let event_bytes = event.to_bytes().freeze();
+        if !downstream_capture.try_append_event(&event_bytes, downstream_terminal) {
+            let proxy_error = downstream_body_limit_error(
+                &response_visibility,
+                sse_response_limits.downstream_body_limit_bytes,
+            );
+            snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                .await;
+            finalize_guarded_stream_failure(
+                &app_state,
+                &cancellation,
+                &coordinator,
+                &sender,
+                &mut downstream_capture,
+                &evidence_context,
+                &url,
+                status_code,
+                &response_visibility,
+                &mut api_key_request_lease,
+                &proxy_error,
+            )
+            .await;
+            return;
+        }
+        let delivery = if downstream_terminal {
+            send_terminal_body_event(&sender, event_bytes, &cancellation, &coordinator).await
+        } else {
+            send_body_frame(&sender, Ok(event_bytes), &cancellation, &coordinator).await
+        };
+        if let Err(delivery_error) = delivery {
+            downstream_capture.finish_partial(partial_reason_for_delivery_error(delivery_error));
+            match delivery_error {
+                FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
+                    cancellation.cancel_now("downstream stopped consuming the guarded stream body");
+                }
+                FrameDeliveryError::Timeout { phase } => {
+                    let proxy_error = ProxyError::upstream_timeout(
+                        phase,
+                        ExecutionStage::DownstreamSend,
+                        response_visibility.current(),
+                        format!("guarded stream body exceeded the {phase:?} timeout"),
+                    );
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
+                    coordinator.try_terminate_error(&proxy_error);
+                    finalize_streaming_error_and_release(
+                        &app_state,
+                        &cancellation,
+                        &coordinator,
+                        &evidence_context,
+                        &url,
+                        status_code,
+                        &mut api_key_request_lease,
+                        &proxy_error,
+                    )
+                    .await;
+                }
+            }
+            return;
+        }
+    }
+    if downstream_protocol == DownstreamProtocol::Openai
+        && upstream_protocol == UpstreamProtocol::Gemini
+        && !eof_emitted_openai_done
+    {
+        crate::debug_event!(
+            "proxy.stream_done_synthesized",
+            request_id = &request_id,
+            log_id = log_id,
+            downstream_protocol = format!("{downstream_protocol:?}"),
+            upstream_protocol = format!("{upstream_protocol:?}"),
+        );
+        let done = Bytes::from_static(b"data: [DONE]\n\n");
+        downstream_terminal_observed = true;
+        if !downstream_capture.try_append_event(&done, true) {
+            let proxy_error = downstream_body_limit_error(
+                &response_visibility,
+                sse_response_limits.downstream_body_limit_bytes,
+            );
+            snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
+                .await;
+            finalize_guarded_stream_failure(
+                &app_state,
+                &cancellation,
+                &coordinator,
+                &sender,
+                &mut downstream_capture,
+                &evidence_context,
+                &url,
+                status_code,
+                &response_visibility,
+                &mut api_key_request_lease,
+                &proxy_error,
+            )
+            .await;
+            return;
+        }
+        let delivery = send_terminal_body_event(&sender, done, &cancellation, &coordinator).await;
+        if let Err(delivery_error) = delivery {
+            downstream_capture.finish_partial(partial_reason_for_delivery_error(delivery_error));
+            match delivery_error {
+                FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
+                    cancellation.cancel_now("downstream stopped consuming the guarded stream body");
+                }
+                FrameDeliveryError::Timeout { phase } => {
+                    let proxy_error = ProxyError::upstream_timeout(
+                        phase,
+                        ExecutionStage::DownstreamSend,
+                        response_visibility.current(),
+                        format!("guarded stream body exceeded the {phase:?} timeout"),
+                    );
+                    snapshot_and_record_stream_transform_summary_once(
+                        &evidence_context,
+                        &transformer,
+                    )
+                    .await;
+                    coordinator.try_terminate_error(&proxy_error);
+                    finalize_streaming_error_and_release(
+                        &app_state,
+                        &cancellation,
+                        &coordinator,
+                        &evidence_context,
+                        &url,
+                        status_code,
+                        &mut api_key_request_lease,
+                        &proxy_error,
+                    )
+                    .await;
+                }
+            }
+            return;
+        }
+    }
+    if downstream_terminal_observed {
+        downstream_capture.finish_complete();
+    } else {
+        downstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+    }
+    finalize_guarded_stream_success(
+        &app_state,
+        &cancellation,
+        &coordinator,
+        &evidence_context,
+        transformer,
+        &url,
+        status_code,
+        &model_str,
+        &mut api_key_request_lease,
+    )
+    .await;
+}

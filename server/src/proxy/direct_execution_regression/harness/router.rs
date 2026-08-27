@@ -1,0 +1,1177 @@
+impl RouterFixture {
+    pub(super) async fn new(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+    ) -> Self {
+        Self::new_with_default_action(context, fixture, base_url, Action::Allow).await
+    }
+
+    pub(super) async fn new_deepseek(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+    ) -> Self {
+        Self::new_with_default_action_and_identity(
+            context,
+            fixture,
+            base_url,
+            Action::Allow,
+            "deepseek-provider",
+            "DeepSeek Provider",
+            "deepseek-chat",
+        )
+        .await
+    }
+
+    pub(super) async fn new_zen(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+    ) -> Self {
+        Self::new_with_default_action_and_identity(
+            context,
+            fixture,
+            base_url,
+            Action::Allow,
+            "zen-provider",
+            "Zen Provider",
+            "zen-chat",
+        )
+        .await
+    }
+
+    async fn new_with_model_kind(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+        model_kind: ModelKind,
+    ) -> Self {
+        Self::new_with_default_action_identity_and_kind(
+            context,
+            fixture,
+            base_url,
+            Action::Allow,
+            "kind-guard-provider",
+            "Kind Guard Provider",
+            "kind-guard-model",
+            model_kind,
+        )
+        .await
+    }
+
+    async fn new_with_default_action(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+        default_action: Action,
+    ) -> Self {
+        Self::new_with_default_action_and_identity(
+            context,
+            fixture,
+            base_url,
+            default_action,
+            "baseline-provider",
+            "Baseline Provider",
+            "baseline-model",
+        )
+        .await
+    }
+
+    async fn new_with_default_action_and_identity(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+        default_action: Action,
+        provider_key_prefix: &str,
+        provider_name_prefix: &str,
+        model_name: &str,
+    ) -> Self {
+        Self::new_with_default_action_identity_and_kind(
+            context,
+            fixture,
+            base_url,
+            default_action,
+            provider_key_prefix,
+            provider_name_prefix,
+            model_name,
+            ModelKind::Chat,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn new_with_default_action_identity_and_kind(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+        default_action: Action,
+        provider_key_prefix: &str,
+        provider_name_prefix: &str,
+        model_name: &str,
+        model_kind: ModelKind,
+    ) -> Self {
+        let nonce = ID_GENERATOR.generate_id();
+        let endpoint = match fixture.profile_type {
+            UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
+            _ => format!("{base_url}/v1"),
+        };
+        let provider_key = format!("{provider_key_prefix}-{nonce}");
+        let provider_name = format!("{provider_name_prefix} {nonce}");
+        let app_state = create_test_app_state(context).await;
+        let bootstrapped = app_state
+            .admin()
+            .provider
+            .bootstrap_provider_persist(BootstrapProviderCommand {
+                provider_id: nonce,
+                provider_key: provider_key.clone(),
+                name: provider_name.clone(),
+                source: crate::service::admin::provider::UpstreamSourceCreateInput {
+                    profile_type: fixture.profile_type.clone(),
+                    reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+                    base_url: Some(endpoint),
+                    use_proxy: false,
+                    chat_completions_enabled: None,
+                    chat_completions_path_override: None,
+                    embeddings_enabled: None,
+                    embeddings_path_override: None,
+                    rerank_enabled: None,
+                    rerank_path_override: None,
+                    is_enabled: true,
+                    is_default: true,
+                },
+                provider_api_key_mode: ProviderApiKeyMode::Queue,
+                api_key: PROVIDER_SECRET.to_string(),
+                api_key_description: Some("direct execution regression".to_string()),
+                model_name: model_name.to_string(),
+                real_model_name: Some(UPSTREAM_MODEL.to_string()),
+                model_kind,
+                billing_mode: crate::schema::enum_def::BillingMode::Free,
+            })
+            .await
+            .expect("provider fixture should bootstrap");
+        let downstream_key_name = format!("direct-execution-key-{nonce}");
+        let created_key = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+            &app_state.database(),
+            &CreateApiKeyPayload {
+                name: downstream_key_name.clone(),
+                description: Some("direct execution regression".to_string()),
+                default_action: Some(default_action),
+                is_enabled: Some(true),
+                expires_at: None,
+                rate_limit_rpm: None,
+                max_concurrent_requests: None,
+                quota_daily_requests: None,
+                quota_daily_tokens: None,
+                quota_monthly_tokens: None,
+                acl_rules: None,
+                credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    crate::domain::credit::AccountCurrency::Cny,
+                ),
+            },
+        )
+        .await
+        .expect("downstream key fixture should create");
+        let downstream_api_key_id = created_key.reveal.id;
+        let downstream_key = created_key.reveal.api_key;
+        Self {
+            app_state,
+            downstream_key,
+            downstream_key_name,
+            downstream_api_key_id,
+            provider_id: bootstrapped.provider.id,
+            provider_key,
+            provider_name,
+            source_id: bootstrapped.provider.upstream_sources[0].id,
+            provider_key_id: bootstrapped.created_key.id,
+            model_id: bootstrapped.created_model.id,
+            model_name: bootstrapped.created_model.model_name,
+            canonical_request_ids: AsyncMutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) async fn remember_canonical_request_id(
+        &self,
+        response: Response<Body>,
+    ) -> Response<Body> {
+        if let Some(request_id) = response
+            .headers()
+            .get(&X_REQUEST_ID)
+            .and_then(|value| value.to_str().ok())
+        {
+            uuid::Uuid::parse_str(request_id).expect("canonical request id should be a UUID");
+            self.canonical_request_ids
+                .lock()
+                .await
+                .push(request_id.to_string());
+        }
+        response
+    }
+
+    pub(super) fn requested_model(&self) -> String {
+        format!("{}/{}", self.provider_key, self.model_name)
+    }
+
+    async fn replace_proxy_request_config(&mut self, proxy_request: ProxyRequestConfig) {
+        let mut app_state = (*self.app_state).clone();
+        *app_state.infra_mut_for_test() = Arc::new(
+            AppInfra::new_with_config(OutboundHttpConfig::default(), proxy_request, None).await,
+        );
+        self.app_state = Arc::new(app_state);
+    }
+
+    fn replace_proxy_request_config_for_timeout_test(&mut self, proxy_request: ProxyRequestConfig) {
+        let mut app_state = (*self.app_state).clone();
+        *app_state.infra_mut_for_test() =
+            Arc::new(AppInfra::new_with_unvalidated_proxy_request_for_test(
+                OutboundHttpConfig::default(),
+                proxy_request,
+            ));
+        self.app_state = Arc::new(app_state);
+    }
+
+    async fn replace_default_source_profile(
+        &self,
+        base_url: &str,
+        profile_type: UpstreamProfileType,
+    ) -> i64 {
+        let endpoint = match &profile_type {
+            UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
+            UpstreamProfileType::Vertex => format!(
+                "{base_url}/v1/projects/project-fixture/locations/us-central1/publishers/google/models"
+            ),
+            _ => format!("{base_url}/v1"),
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let source = crate::database::provider::UpstreamSourceRepository::create(
+            &self.app_state.database(),
+            &NewUpstreamSource {
+                id: ID_GENERATOR.generate_id(),
+                provider_id: self.provider_id,
+                profile_type: profile_type.clone(),
+                base_url: endpoint,
+                use_proxy: false,
+                is_enabled: true,
+                is_default: false,
+                created_at: now,
+                updated_at: now,
+                ..NewUpstreamSource::test_defaults(profile_type)
+            },
+        )
+        .await
+        .expect("replacement Source should be created");
+        crate::database::provider::UpstreamSourceRepository::update(
+            &self.app_state.database(),
+            self.source_id,
+            self.provider_id,
+            &UpdateUpstreamSourceData {
+                base_url: None,
+                use_proxy: None,
+                is_enabled: Some(false),
+                is_default: Some(false),
+                updated_at: now.saturating_add(1),
+                ..UpdateUpstreamSourceData::test_defaults()
+            },
+        )
+        .await
+        .expect("original Source should be disabled");
+        crate::database::provider::UpstreamSourceRepository::update(
+            &self.app_state.database(),
+            source.id,
+            self.provider_id,
+            &UpdateUpstreamSourceData {
+                base_url: None,
+                use_proxy: None,
+                is_enabled: Some(true),
+                is_default: Some(true),
+                updated_at: now.saturating_add(1),
+                ..UpdateUpstreamSourceData::test_defaults()
+            },
+        )
+        .await
+        .expect("replacement Source should become default");
+        self.app_state
+            .catalog()
+            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .await
+            .expect("Source replacement should invalidate catalog");
+        source.id
+    }
+
+    async fn replace_default_openai_profile_in_place(
+        &self,
+        base_url: &str,
+        profile_type: UpstreamProfileType,
+    ) -> i64 {
+        match profile_type {
+            UpstreamProfileType::Openai
+            | UpstreamProfileType::OpenaiCompatible
+            | UpstreamProfileType::GeminiOpenai => {}
+            _ => panic!("in-place replacement is only for the unique OpenAI wire family"),
+        }
+        let endpoint = format!("{base_url}/v1");
+        let now = chrono::Utc::now().timestamp_millis();
+        crate::database::provider::UpstreamSourceRepository::replace_profile_for_test(
+            &self.app_state.database(),
+            self.source_id,
+            profile_type,
+            endpoint,
+            now,
+        )
+        .await
+        .expect("OpenAI wire Profile should update in place");
+        self.app_state
+            .catalog()
+            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .await
+            .expect("in-place Source Profile replacement should invalidate catalog");
+        self.source_id
+    }
+
+    async fn replace_default_gemini_profile_in_place(
+        &self,
+        base_url: &str,
+        profile_type: UpstreamProfileType,
+    ) -> i64 {
+        match profile_type {
+            UpstreamProfileType::Gemini | UpstreamProfileType::Vertex => {}
+            _ => panic!("in-place replacement is only for the unique Gemini wire family"),
+        }
+        let endpoint = match &profile_type {
+            UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
+            UpstreamProfileType::Vertex => format!(
+                "{base_url}/v1/projects/project-fixture/locations/us-central1/publishers/google/models"
+            ),
+            _ => unreachable!(),
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        crate::database::provider::UpstreamSourceRepository::replace_profile_for_test(
+            &self.app_state.database(),
+            self.source_id,
+            profile_type,
+            endpoint,
+            now,
+        )
+        .await
+        .expect("Gemini wire Profile should update in place");
+        self.app_state
+            .catalog()
+            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .await
+            .expect("Gemini wire Profile replacement should invalidate catalog");
+        self.source_id
+    }
+
+    async fn prepare_cached_vertex_credential(&self, access_token: &str) {
+        self.app_state
+            .admin()
+            .provider
+            .replace_provider_api_key(
+                self.provider_id,
+                self.provider_key_id,
+                ReplaceProviderApiKeyInput {
+                    api_key: r#"{"client_email":"svc@example.com","token_uri":"https://oauth2.googleapis.com/token","private_key_id":"fixture-key","private_key":"not-used-with-cached-token"}"#
+                        .to_string(),
+                },
+            )
+            .await
+            .expect("Vertex service account fixture should replace provider credential");
+        cache_vertex_token_for_test(self.provider_key_id, access_token);
+    }
+
+    async fn update_source_operation(&self, update: UpdateUpstreamSourceData) {
+        crate::database::provider::UpstreamSourceRepository::update(
+            &self.app_state.database(),
+            self.source_id,
+            self.provider_id,
+            &update,
+        )
+        .await
+        .expect("Source operation test state should update");
+        self.app_state
+            .catalog()
+            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .await
+            .expect("Source operation update should invalidate catalog");
+    }
+
+    fn install_recording_persisted_sink(&self) -> Arc<RecordingPersistedSink> {
+        let sink = Arc::new(RecordingPersistedSink::default());
+        let persisted_sink: Arc<dyn RequestRecordPersistedSink> = sink.clone();
+        self.app_state
+            .test_persisted_sink()
+            .install_observer(persisted_sink);
+        sink
+    }
+
+    pub(super) async fn send(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+    ) -> Response<Body> {
+        self.send_with_client_identity(
+            fixture,
+            stream,
+            body,
+            SocketAddr::from(([127, 0, 0, 1], 3000)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            None,
+        )
+        .await
+    }
+
+    async fn send_with_cancellation(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        cancellation: ProxyCancellationContext,
+    ) -> Response<Body> {
+        self.send_with_client_identity(
+            fixture,
+            stream,
+            body,
+            SocketAddr::from(([127, 0, 0, 1], 3005)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            Some(cancellation),
+        )
+        .await
+    }
+
+    async fn send_with_client_identity(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        peer_addr: SocketAddr,
+        forwarded: Option<&str>,
+        resolver: Arc<ClientIdentityResolver>,
+        cancellation: Option<ProxyCancellationContext>,
+    ) -> Response<Body> {
+        let path_template = if stream {
+            &fixture.downstream_stream_path
+        } else {
+            &fixture.downstream_path
+        };
+        let mut uri = path_template.replace("$REQUESTED_MODEL", &self.requested_model());
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .header(CONTENT_TYPE, "application/json")
+            .header(&X_REQUEST_ID, "downstream-forged-request-id")
+            .header(&X_CLIENT_REQUEST_ID, DIRECT_CLIENT_REQUEST_ID);
+        match fixture.downstream_auth {
+            DownstreamAuth::Bearer => {
+                builder = builder.header("authorization", format!("Bearer {}", self.downstream_key))
+            }
+            DownstreamAuth::XApiKey => builder = builder.header("x-api-key", &self.downstream_key),
+            DownstreamAuth::GeminiQuery => {
+                let separator = if uri.contains('?') { '&' } else { '?' };
+                uri.push(separator);
+                uri.push_str("key=");
+                uri.push_str(&self.downstream_key);
+            }
+        }
+        let mut request = builder
+            .uri(uri)
+            .body(Body::from(
+                serde_json::to_vec(&render_value(body, &self.requested_model())).unwrap(),
+            ))
+            .expect("downstream request should build");
+        if let Some(forwarded) = forwarded {
+            request.headers_mut().insert(
+                "forwarded",
+                forwarded
+                    .parse()
+                    .expect("test Forwarded header should construct"),
+            );
+        }
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer_addr));
+        if let Some(cancellation) = cancellation {
+            request.extensions_mut().insert(cancellation);
+        }
+        let response = create_proxy_router(resolver)
+            .with_state(Arc::clone(&self.app_state))
+            .oneshot(request)
+            .await
+            .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
+    }
+
+    async fn send_raw_post(
+        &self,
+        uri: String,
+        body: Value,
+        auth: DownstreamAuth,
+    ) -> Response<Body> {
+        self.send_raw_method(Method::POST, uri, Some(body), Some(auth))
+            .await
+    }
+
+    async fn send_raw_method(
+        &self,
+        method: Method,
+        uri: String,
+        body: Option<Value>,
+        auth: Option<DownstreamAuth>,
+    ) -> Response<Body> {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(CONTENT_TYPE, "application/json");
+        match auth {
+            Some(DownstreamAuth::Bearer) => {
+                builder = builder.header("authorization", format!("Bearer {}", self.downstream_key))
+            }
+            Some(DownstreamAuth::XApiKey) => {
+                builder = builder.header("x-api-key", &self.downstream_key)
+            }
+            Some(DownstreamAuth::GeminiQuery) => {
+                panic!("Gemini query authentication must be included in the supplied URI")
+            }
+            None => {}
+        }
+        let mut request = builder
+            .body(match body {
+                Some(body) => Body::from(serde_json::to_vec(&body).unwrap()),
+                None => Body::empty(),
+            })
+            .expect("downstream utility request should build");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                3001,
+            ))));
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
+            &ClientIdentityConfig::default(),
+        )))
+        .with_state(Arc::clone(&self.app_state))
+        .oneshot(request)
+        .await
+        .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
+    }
+
+    async fn send_raw_post_with_cancellation(
+        &self,
+        uri: String,
+        body: Value,
+        auth: DownstreamAuth,
+        cancellation: ProxyCancellationContext,
+    ) -> Response<Body> {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(CONTENT_TYPE, "application/json");
+        match auth {
+            DownstreamAuth::Bearer => {
+                builder = builder.header("authorization", format!("Bearer {}", self.downstream_key))
+            }
+            DownstreamAuth::XApiKey => builder = builder.header("x-api-key", &self.downstream_key),
+            DownstreamAuth::GeminiQuery => {
+                panic!("Gemini query authentication must be included in the supplied URI")
+            }
+        }
+        let mut request = builder
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .expect("cancellable downstream utility request should build");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                3004,
+            ))));
+        request.extensions_mut().insert(cancellation);
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
+            &ClientIdentityConfig::default(),
+        )))
+        .with_state(Arc::clone(&self.app_state))
+        .oneshot(request)
+        .await
+        .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
+    }
+
+    async fn send_models(&self, path: &str, auth: DownstreamAuth) -> Response<Body> {
+        let mut uri = path.to_string();
+        let mut builder = Request::builder().method(Method::GET);
+        match auth {
+            DownstreamAuth::Bearer => {
+                builder = builder.header("authorization", format!("Bearer {}", self.downstream_key))
+            }
+            DownstreamAuth::XApiKey => builder = builder.header("x-api-key", &self.downstream_key),
+            DownstreamAuth::GeminiQuery => {
+                let separator = if uri.contains('?') { '&' } else { '?' };
+                uri.push(separator);
+                uri.push_str("key=");
+                uri.push_str(&self.downstream_key);
+            }
+        }
+        let mut request = builder
+            .uri(uri)
+            .body(Body::empty())
+            .expect("models request should build");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                3003,
+            ))));
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
+            &ClientIdentityConfig::default(),
+        )))
+        .with_state(Arc::clone(&self.app_state))
+        .oneshot(request)
+        .await
+        .expect("proxy models router should respond");
+        self.remember_canonical_request_id(response).await
+    }
+
+    async fn send_malformed_generation_body(
+        &self,
+        fixture: &DirectExecutionFixture,
+    ) -> Response<Body> {
+        let mut uri = fixture
+            .downstream_path
+            .replace("$REQUESTED_MODEL", &self.requested_model());
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .header(CONTENT_TYPE, "application/json")
+            .header(&X_CLIENT_REQUEST_ID, DIRECT_CLIENT_REQUEST_ID);
+        match fixture.downstream_auth {
+            DownstreamAuth::Bearer => {
+                builder = builder.header("authorization", format!("Bearer {}", self.downstream_key))
+            }
+            DownstreamAuth::XApiKey => builder = builder.header("x-api-key", &self.downstream_key),
+            DownstreamAuth::GeminiQuery => {
+                let separator = if uri.contains('?') { '&' } else { '?' };
+                uri.push(separator);
+                uri.push_str("key=");
+                uri.push_str(&self.downstream_key);
+            }
+        }
+        let mut request = builder
+            .uri(uri)
+            .body(Body::from("{not-json"))
+            .expect("malformed downstream request should build");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                3002,
+            ))));
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
+            &ClientIdentityConfig::default(),
+        )))
+        .with_state(Arc::clone(&self.app_state))
+        .oneshot(request)
+        .await
+        .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
+    }
+
+    async fn wait_for_record(&self, expected: RequestRecordStatus) -> RequestRecordRow {
+        self.wait_for_record_for_source(self.source_id, expected)
+            .await
+    }
+
+    async fn wait_for_record_without_source(
+        &self,
+        expected: RequestRecordStatus,
+    ) -> RequestRecordRow {
+        let request_id = self
+            .canonical_request_ids
+            .lock()
+            .await
+            .last()
+            .cloned()
+            .expect("proxy response should have a canonical request id");
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        loop {
+            self.app_state.flush_request_records().await;
+            if let Ok(record) =
+                RequestRecordRepository::get_by_request_id(&self.app_state.database(), &request_id)
+                    .await
+            {
+                assert_eq!(record.status, expected);
+                assert!(record.source_id.is_none());
+                assert!(record.source_profile_type.is_none());
+                assert!(record.source_selection_reason.is_none());
+                return record;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "RequestRecord {request_id} should reach {expected:?} before deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn wait_for_record_for_source(
+        &self,
+        source_id: i64,
+        expected: RequestRecordStatus,
+    ) -> RequestRecordRow {
+        let request_id = self
+            .canonical_request_ids
+            .lock()
+            .await
+            .last()
+            .cloned()
+            .expect("proxy response should have a canonical request id");
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        loop {
+            self.app_state.flush_request_records().await;
+            if let Ok(record) =
+                RequestRecordRepository::get_by_request_id(&self.app_state.database(), &request_id)
+                    .await
+            {
+                assert_eq!(record.status, expected);
+                assert_eq!(record.source_id, Some(source_id));
+                assert!(record.source_profile_type.is_some());
+                if expected == RequestRecordStatus::Success {
+                    assert!(record.source_base_url.is_some());
+                }
+                if let Some(endpoint) = record.source_base_url.as_deref() {
+                    assert!(!endpoint.contains('@'));
+                    assert!(!endpoint.contains('?'));
+                    assert!(!endpoint.contains('#'));
+                }
+                assert!(matches!(
+                    record.source_selection_reason.as_deref(),
+                    Some(
+                        "protocol_match" | "provider_default_transform" | "model_default_transform"
+                    )
+                ));
+                return record;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "RequestRecord {request_id} should reach {expected:?} before deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    pub(super) async fn request_records(&self) -> Vec<RequestRecordRow> {
+        self.app_state.flush_request_records().await;
+        let request_ids = self.canonical_request_ids.lock().await.clone();
+        let mut records = Vec::with_capacity(request_ids.len());
+        for request_id in request_ids {
+            if let Ok(record) =
+                RequestRecordRepository::get_by_request_id(&self.app_state.database(), &request_id)
+                    .await
+            {
+                records.push(record);
+            }
+        }
+        records
+    }
+
+    async fn wait_for_api_key_lease_release(&self) {
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        loop {
+            let snapshot = self
+                .app_state
+                .api_key_governance()
+                .get_api_key_governance_snapshot(self.downstream_api_key_id)
+                .await
+                .expect("API key governance snapshot should load");
+            if snapshot.current_concurrency == 0 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "API key request lease should release before deadline"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn replace_provider_secret(&self, secret: &str) {
+        self.app_state
+            .admin()
+            .provider
+            .replace_provider_api_key(
+                self.provider_id,
+                self.provider_key_id,
+                ReplaceProviderApiKeyInput {
+                    api_key: secret.to_string(),
+                },
+            )
+            .await
+            .expect("recipe Provider credential should be replaced");
+        self.app_state
+            .catalog()
+            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .await
+            .expect("recipe Provider credential replacement should invalidate catalog");
+    }
+
+    async fn corrupt_provider_secret_ciphertext(&self) {
+        ProviderApiKeyRepository::corrupt_secret_ciphertext_for_test(
+            &self.app_state.database(),
+            self.provider_id,
+            self.provider_key_id,
+        )
+        .await
+        .expect("provider credential ciphertext should be corrupted for the test");
+        self.app_state
+            .catalog()
+            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .await
+            .expect("corrupted provider credential should invalidate catalog");
+        self.app_state
+            .catalog()
+            .invalidate_provider_api_keys(self.provider_id)
+            .await
+            .expect("corrupted provider credential should refresh the key snapshot");
+    }
+
+    async fn assert_no_api_key_usage_charge(&self, case_name: &str) {
+        self.assert_api_key_known_token_lower_bound(case_name, 0)
+            .await;
+    }
+
+    async fn assert_api_key_known_token_lower_bound(&self, case_name: &str, expected: i64) {
+        let snapshot = self
+            .app_state
+            .api_key_governance()
+            .get_api_key_governance_snapshot(self.downstream_api_key_id)
+            .await
+            .expect("API key governance snapshot should load");
+        assert_eq!(
+            snapshot.daily_known_token_lower_bound, expected,
+            "{case_name}"
+        );
+        assert_eq!(
+            snapshot.monthly_known_token_lower_bound, expected,
+            "{case_name}"
+        );
+    }
+}
+
+async fn assert_single_persisted_terminal_fact(
+    sink: &RecordingPersistedSink,
+    expected_stage: ExecutionStage,
+    expected_visibility: ResponseVisibility,
+) {
+    let contexts = sink.contexts.lock().await;
+    assert_eq!(
+        contexts.len(),
+        1,
+        "exactly one terminal fact should persist"
+    );
+    assert_eq!(contexts[0].final_error_stage, Some(expected_stage));
+    assert_eq!(contexts[0].response_visibility, expected_visibility);
+}
+
+async fn assert_initial_cost_evidence(
+    app_state: &AppState,
+    record: &RequestRecordRow,
+    expected_status: RatingStatus,
+    expected_reported_profile: ReportedCostProfile,
+    expected_reported_state: ReportedCostState,
+    case_name: &str,
+) {
+    let cost_fact = CostFactRepository::load(&app_state.database(), record.internal_record_id())
+        .await
+        .expect("CostFact should load")
+        .expect("dispatched request should have one CostFact");
+    assert_eq!(
+        cost_fact.fact.status(),
+        expected_status,
+        "{case_name}: local rating status"
+    );
+    let reported =
+        ReportedCostEvidenceRepository::load(&app_state.database(), record.internal_record_id())
+            .await
+            .expect("reported cost evidence should load")
+            .expect("a dispatched request must persist one reported-cost observation");
+    assert_eq!(
+        reported.evidence.profile(),
+        expected_reported_profile,
+        "{case_name}: reported producer profile"
+    );
+    assert_eq!(
+        reported.evidence.state(),
+        expected_reported_state,
+        "{case_name}: reported producer state"
+    );
+    let projection = CostAnalysisRepository::load_projection(
+        &app_state.database(),
+        record.internal_record_id(),
+        DatabaseWorkload::Foreground,
+    )
+    .await
+    .expect("Cost Analysis projection lookup should succeed")
+    .expect("a dispatched terminal request must project after the evidence commit");
+    let expected_rating_status = serde_json::to_value(expected_status)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    let expected_reported_profile = serde_json::to_value(expected_reported_profile)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    let expected_reported_state = serde_json::to_value(expected_reported_state)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        projection.parent.rating_status.as_deref(),
+        Some(expected_rating_status.as_str()),
+        "{case_name}: projected rating status"
+    );
+    assert_eq!(
+        projection.parent.reported_profile, expected_reported_profile,
+        "{case_name}: projected reported profile"
+    );
+    assert_eq!(
+        projection.parent.reported_state, expected_reported_state,
+        "{case_name}: projected reported state"
+    );
+}
+
+async fn assert_pre_dispatch_has_no_cost_evidence(
+    app_state: &AppState,
+    record: &RequestRecordRow,
+    case_name: &str,
+) {
+    let usage = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        &app_state.database(),
+        record.internal_record_id(),
+    )
+    .await
+    .expect("pre-dispatch UsageFact lookup should succeed");
+    assert!(usage.is_none(), "{case_name}: no pre-dispatch UsageFact");
+    assert!(
+        CostFactRepository::load(&app_state.database(), record.internal_record_id())
+            .await
+            .expect("pre-dispatch CostFact should load")
+            .is_none(),
+        "{case_name}: no pre-dispatch CostFact"
+    );
+    assert!(
+        ReportedCostEvidenceRepository::load(&app_state.database(), record.internal_record_id())
+            .await
+            .expect("pre-dispatch reported cost lookup should succeed")
+            .is_none(),
+        "{case_name}: no pre-dispatch reported cost evidence"
+    );
+    let projection = CostAnalysisRepository::load_projection(
+        &app_state.database(),
+        record.internal_record_id(),
+        DatabaseWorkload::Foreground,
+    )
+    .await
+    .expect("pre-dispatch Cost Analysis lookup should succeed")
+    .expect("pre-dispatch terminal request must still have a coverage projection");
+    assert!(!projection.parent.upstream_dispatched, "{case_name}");
+    assert_eq!(projection.parent.rating_status, None, "{case_name}");
+    assert_eq!(projection.parent.usage_billability, None, "{case_name}");
+    assert_eq!(projection.parent.reported_profile, "NONE", "{case_name}");
+    assert_eq!(projection.parent.reported_state, "ABSENT", "{case_name}");
+    assert!(projection.gaps.is_empty(), "{case_name}");
+}
+
+async fn wait_for_evidence_writer_gauges(
+    writer: &EvidenceWriter,
+    in_flight: usize,
+    queue_depth: usize,
+    admission_waiters: usize,
+) {
+    timeout(WAIT_TIMEOUT, async {
+        loop {
+            let snapshot = writer.snapshot();
+            if snapshot.in_flight == in_flight
+                && snapshot.queue_depth == queue_depth
+                && snapshot.admission_waiters == admission_waiters
+            {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Evidence writer gauges should reach the expected state");
+}
+
+async fn wait_for_artifact_success(app_state: &AppState, minimum_success_total: u64) {
+    timeout(WAIT_TIMEOUT, async {
+        loop {
+            if app_state.artifact_writer().runtime_snapshot().success_total >= minimum_success_total
+            {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Artifact writer should complete the expected capture");
+}
+
+#[derive(Clone, Copy)]
+enum ExpectedStreamArtifact {
+    Complete,
+    Partial(ArtifactPartialReasonV4),
+}
+
+async fn assert_stream_response_facts_with_registered_response_artifacts(
+    app_state: &AppState,
+    request_id: &str,
+    expected_status: u16,
+    expected_upstream: ExpectedStreamArtifact,
+    expected_downstream: ExpectedStreamArtifact,
+) {
+    wait_for_artifact_success(app_state, 2).await;
+    let record = RequestRecordRepository::get_by_request_id(&app_state.database(), request_id)
+        .await
+        .expect("stream response facts should persist");
+    assert_eq!(record.actual_response_mode, ActualResponseMode::Streaming);
+    assert_eq!(
+        record.downstream_http_status,
+        Some(i32::from(expected_status))
+    );
+    let artifacts =
+        RequestRecordRepository::get_artifacts_by_request_id(&app_state.database(), request_id)
+            .await
+            .expect("stream request Artifact metadata should query");
+    assert_eq!(artifacts.len(), 4, "actual SSE must register four stages");
+    assert_eq!(
+        artifacts[0].initial_manifest.artifact_kind(),
+        crate::domain::request_evidence::ArtifactKindV4::DownstreamRequest
+    );
+    assert_eq!(
+        artifacts[1].initial_manifest.artifact_kind(),
+        crate::domain::request_evidence::ArtifactKindV4::UpstreamRequest
+    );
+    let upstream = &artifacts[2].initial_manifest;
+    assert_eq!(upstream.artifact_kind(), ArtifactKindV4::UpstreamResponse);
+    match expected_upstream {
+        ExpectedStreamArtifact::Complete => {
+            assert_eq!(
+                upstream.capture_outcome(),
+                ArtifactCaptureOutcomeV4::Complete,
+                "unexpected upstream manifest: {upstream:?}"
+            );
+            assert_eq!(upstream.partial_reason(), None);
+        }
+        ExpectedStreamArtifact::Partial(reason) => {
+            assert_eq!(
+                upstream.capture_outcome(),
+                ArtifactCaptureOutcomeV4::Partial
+            );
+            assert_eq!(upstream.partial_reason(), Some(reason));
+        }
+    }
+    assert!(upstream.original_size_bytes().is_some());
+    assert!(upstream.object_key().is_some());
+
+    let downstream = &artifacts[3].initial_manifest;
+    assert_eq!(
+        downstream.artifact_kind(),
+        ArtifactKindV4::DownstreamResponse
+    );
+    match expected_downstream {
+        ExpectedStreamArtifact::Complete => {
+            assert_eq!(
+                downstream.capture_outcome(),
+                ArtifactCaptureOutcomeV4::Complete,
+                "unexpected downstream manifest: {downstream:?}"
+            );
+            assert_eq!(downstream.partial_reason(), None);
+        }
+        ExpectedStreamArtifact::Partial(reason) => {
+            assert_eq!(
+                downstream.capture_outcome(),
+                ArtifactCaptureOutcomeV4::Partial,
+                "unexpected downstream manifest: {downstream:?}"
+            );
+            assert_eq!(downstream.partial_reason(), Some(reason));
+        }
+    }
+    assert!(downstream.original_size_bytes().is_some());
+    assert!(downstream.object_key().is_some());
+    assert_artifact_runtime_released(app_state, request_id).await;
+}
+
+async fn read_artifact_identity(
+    app_state: &AppState,
+    request_id: &str,
+    kind: ArtifactKindV4,
+) -> Bytes {
+    let mut stream = app_state
+        .artifact_reader()
+        .open(
+            RequestRecordId::parse(request_id).expect("test request id must be valid"),
+            kind,
+            ArtifactReadEncoding::Identity,
+        )
+        .await
+        .expect("readable Artifact should open");
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next_chunk().await {
+        body.extend_from_slice(&chunk.expect("Artifact chunk should be readable"));
+    }
+    stream.wait_finished().await;
+    Bytes::from(body)
+}
+
+async fn assert_complete_stream_response_artifacts(
+    app_state: &AppState,
+    request_id: &str,
+    expected_upstream: &[u8],
+    expected_downstream: &[u8],
+) {
+    assert_stream_response_facts_with_registered_response_artifacts(
+        app_state,
+        request_id,
+        200,
+        ExpectedStreamArtifact::Complete,
+        ExpectedStreamArtifact::Complete,
+    )
+    .await;
+    assert_eq!(
+        read_artifact_identity(app_state, request_id, ArtifactKindV4::UpstreamResponse).await,
+        expected_upstream,
+        "upstream response Artifact must preserve the exact application SSE bytes"
+    );
+    assert_eq!(
+        read_artifact_identity(app_state, request_id, ArtifactKindV4::DownstreamResponse).await,
+        expected_downstream,
+        "downstream response Artifact must equal the exact produced SSE bytes"
+    );
+}
+
+async fn assert_artifact_runtime_released(app_state: &AppState, request_id: &str) {
+    let snapshot = app_state.artifact_writer().runtime_snapshot();
+    assert_eq!(snapshot.queue_depth, 0);
+    assert_eq!(snapshot.buffered_plaintext_bytes, 0);
+    assert_eq!(snapshot.in_flight, 0);
+    assert_eq!(snapshot.disk_reserved_bytes, 0);
+    assert_eq!(snapshot.active_stream_sessions, 0);
+    assert_eq!(snapshot.queued_stream_batches, 0);
+    assert_eq!(snapshot.buffered_stream_batch_bytes, 0);
+    assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
+    let request_id = RequestRecordId::parse(request_id).expect("test request id must be valid");
+    for kind in [
+        crate::domain::request_evidence::ArtifactKindV4::DownstreamRequest,
+        crate::domain::request_evidence::ArtifactKindV4::UpstreamRequest,
+        crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse,
+        crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse,
+    ] {
+        assert!(
+            !app_state.artifact_writer().owns_artifact(&request_id, kind),
+            "persisted request must release {kind:?} ownership"
+        );
+    }
+}

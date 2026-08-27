@@ -1,12 +1,18 @@
 use crate::ingress::{
-    client_identity::{ClientIdentityResolver, manager_client_identity_middleware},
+    client_identity::{ClientIdentityRequestError, ClientIdentityResolver, resolve_http_request},
     web_security::manager_web_security_middleware,
 };
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::utils::auth::authorization_access_middleware;
 use api_key::create_api_key_management_router;
 use auth::create_auth_router;
-use axum::{http, middleware, response::IntoResponse};
+use axum::{
+    body::Body,
+    extract::{Request, State},
+    http,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
 use cost_analysis::create_cost_analysis_router;
 use credit_account::create_credit_account_router;
 use fx_rate::create_fx_rate_router;
@@ -26,6 +32,8 @@ use std::{
 use tower_http::services::{ServeDir, ServeFile};
 
 mod auth;
+#[cfg(test)]
+mod cost_analysis_end_to_end;
 mod error;
 mod metrics;
 
@@ -43,7 +51,7 @@ mod request_record;
 mod stat;
 mod system;
 
-pub use error::BaseError;
+use error::ManagerApiError;
 pub use system::create_system_router;
 
 pub fn create_manager_router(
@@ -107,6 +115,27 @@ fn create_manager_router_with_public_dir(
 
 pub async fn handle_404() -> impl IntoResponse {
     (http::StatusCode::NOT_FOUND, "not found")
+}
+
+async fn manager_client_identity_middleware(
+    State(resolver): State<Arc<ClientIdentityResolver>>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Response {
+    match resolve_http_request(&resolver, &request, "manager") {
+        Ok(identity) => {
+            request.extensions_mut().insert(identity);
+            next.run(request).await
+        }
+        Err(ClientIdentityRequestError::MissingConnectInfo) => {
+            ManagerApiError::InternalServerError(Some("client identity unavailable".to_string()))
+                .into_response()
+        }
+        Err(ClientIdentityRequestError::InvalidForwardingMetadata) => {
+            ManagerApiError::ParamInvalid(Some("invalid client forwarding metadata".to_string()))
+                .into_response()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -370,7 +399,7 @@ mod tests {
         (async {
             let app_state = create_test_app_state(database.clone()).await;
             let tokens = app_state
-                .admin
+                .admin()
                 .auth
                 .bootstrap("manager no-store contract password")
                 .await
@@ -799,7 +828,7 @@ mod tests {
         (async {
             let app_state = create_test_app_state(database.clone()).await;
             app_state
-                .admin
+                .admin()
                 .auth
                 .bootstrap("manager base path no-store password")
                 .await
@@ -864,7 +893,7 @@ mod tests {
         (async {
             let app_state = create_test_app_state(database.clone()).await;
             let tokens = app_state
-                .admin
+                .admin()
                 .auth
                 .bootstrap("manager removed portable route password")
                 .await
@@ -906,14 +935,14 @@ mod tests {
         (async {
             let app_state = create_test_app_state(database.clone()).await;
             let tokens = app_state
-                .admin
+                .admin()
                 .auth
                 .bootstrap("manager request record route password")
                 .await
                 .expect("manager bootstrap should succeed");
             let request_id = "7f1cc9e5-12f7-45eb-a020-71a0b742fef7";
             crate::database::request_record::RequestRecordRepository::insert(
-                &app_state.database,
+                &app_state.database(),
                 &crate::database::request_record::success_record_fixture(
                     request_id,
                     1_700_000_000_700,

@@ -1,3 +1,7 @@
+use crate::domain::request_evidence::{
+    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactInitialManifestV4, ArtifactKindV4,
+    ArtifactObjectKeyV1, CompleteArtifactManifestInputV4, RequestRecordId,
+};
 use diesel::{
     Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::SimpleConnection,
@@ -1024,16 +1028,7 @@ fn r46_migrations_use_only_typed_request_artifact_metadata() {
 
 #[test]
 fn request_artifact_row_mapping_is_typed_and_safe() {
-    use crate::{
-        database::request_artifact::{NewRequestArtifactRow, RequestArtifactRow},
-        service::{
-            artifact::{
-                ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactInitialManifestV4,
-                ArtifactKindV4, ArtifactObjectKeyV1, CompleteArtifactManifestInputV4,
-            },
-            request_evidence::RequestRecordId,
-        },
-    };
+    use crate::database::request_artifact::{NewRequestArtifactRow, RequestArtifactRow};
 
     let request_id = RequestRecordId::parse(REQUEST_ID).expect("request id should parse");
     let manifest = ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
@@ -1049,7 +1044,7 @@ fn request_artifact_row_mapping_is_typed_and_safe() {
         stored_size_bytes: 20,
         content_sha256: DIGEST.to_string(),
         object_sha256: OBJECT_DIGEST.to_string(),
-        storage_backend: crate::service::artifact::ArtifactStorageBackendV4::Local,
+        storage_backend: crate::domain::request_evidence::ArtifactStorageBackendV4::Local,
         captured_at: 200,
     })
     .expect("manifest should be valid");

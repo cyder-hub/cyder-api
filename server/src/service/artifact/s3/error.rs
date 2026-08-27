@@ -19,6 +19,7 @@ pub(crate) enum ArtifactObjectOperation {
 }
 
 impl ArtifactObjectOperation {
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 10] = [
         Self::StartupProbe,
         Self::Head,
@@ -190,6 +191,7 @@ pub(crate) enum ArtifactS3FailureKind {
     Tls,
     Protocol,
     Service,
+    #[cfg(test)]
     Corrupt,
     Cancelled,
     Unknown,
@@ -322,6 +324,7 @@ fn classify_error(
 
     match kind {
         ArtifactS3FailureKind::Cancelled => return Class::Cancelled,
+        #[cfg(test)]
         ArtifactS3FailureKind::Corrupt => return Class::Corrupt,
         ArtifactS3FailureKind::Timeout => return Class::Timeout,
         ArtifactS3FailureKind::Tls => return Class::Tls,

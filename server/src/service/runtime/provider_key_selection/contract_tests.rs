@@ -5,10 +5,9 @@ use super::{
 };
 use crate::config::SecretEncryptionConfig;
 use crate::database::TestDatabase;
-use crate::database::provider::{
-    NewProvider, NewProviderApiKey, Provider, ProviderApiKeyRepository, ProviderApiKeySummary,
-};
-use crate::database::upstream_source::NewUpstreamSource;
+use crate::database::provider::NewUpstreamSource;
+use crate::database::provider::{NewProvider, NewProviderApiKey, ProviderApiKeyRepository};
+use crate::domain::provider::{Provider, ProviderApiKeySummary};
 use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
 use crate::service::catalog::CatalogService;
 use crate::service::redis::RedisPool;
@@ -24,7 +23,7 @@ use uuid::Uuid;
 const TEST_REDIS_STATE_TTL: Duration = Duration::from_secs(60);
 
 async fn seed_provider(database: &crate::database::runtime::DatabaseRuntime, id: i64) -> Provider {
-    Provider::create(
+    crate::database::provider::ProviderRepository::create(
         database,
         &NewProvider {
             id,

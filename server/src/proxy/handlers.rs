@@ -12,7 +12,7 @@ use crate::{
     service::app_state::AppState,
 };
 
-pub async fn openai_utility_handler(
+pub(super) async fn openai_utility_handler(
     app_state: Arc<AppState>,
     params: HashMap<String, String>,
     request: Request<Body>,
@@ -33,7 +33,7 @@ pub async fn openai_utility_handler(
     .await
 }
 
-pub async fn list_models_handler(
+pub(super) async fn list_models_handler(
     app_state: Arc<AppState>,
     params: HashMap<String, String>,
     request: Request<Body>,

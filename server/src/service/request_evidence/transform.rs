@@ -1,7 +1,7 @@
-use crate::service::transform::{
-    TransformAction, TransformFailure, TransformFailureOrigin, TransformOutcomeKind,
-    TransformOutcomeSummary,
+use crate::domain::request_evidence::{
+    TransformAction, TransformFailureOrigin, TransformOutcomeKind,
 };
+use crate::transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
     DiagnosticDetailV3, DiagnosticValidationError, TransformIssueDetailV3,
@@ -165,15 +165,13 @@ fn invalid(field: &'static str, reason: &'static str) -> DiagnosticValidationErr
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::request_evidence::{
+        TransformPhase, TransformReasonCode, TransformSemanticUnit,
+    };
     use crate::{
         schema::enum_def::ExecutionStage,
-        service::{
-            request_evidence::{DiagnosticCollectorV3, RequestRecordId},
-            transform::{
-                TransformDiagnosticCollector, TransformDiagnosticFact, TransformPhase,
-                TransformReasonCode, TransformSemanticUnit,
-            },
-        },
+        service::request_evidence::{DiagnosticCollectorV3, RequestRecordId},
+        transform::{TransformDiagnosticCollector, TransformDiagnosticFact},
     };
 
     use super::*;

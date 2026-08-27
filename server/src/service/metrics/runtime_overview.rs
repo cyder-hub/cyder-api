@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 
-use crate::{controller::BaseError, database::metrics::MetricUsageAggregate};
+use crate::database::metrics::MetricUsageAggregate;
 
-use super::provider_runtime::{ProviderRuntimeItem, ProviderRuntimeLevel};
+use super::{
+    MetricsError,
+    provider_runtime::{ProviderRuntimeItem, ProviderRuntimeLevel},
+};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DashboardOperationalSignalsReadModel {
@@ -44,7 +47,7 @@ pub struct DashboardTopProviderReadItem {
 
 pub fn operational_signals_from_runtime_items(
     items: &[ProviderRuntimeItem],
-) -> Result<DashboardOperationalSignalsReadModel, BaseError> {
+) -> Result<DashboardOperationalSignalsReadModel, MetricsError> {
     let provider_items = aggregate_provider_runtime_items(items)?;
 
     let mut degraded_providers = provider_items
@@ -76,7 +79,7 @@ pub fn operational_signals_from_runtime_items(
 
 pub fn top_providers_from_runtime_items(
     items: &[ProviderRuntimeItem],
-) -> Result<Vec<DashboardTopProviderReadItem>, BaseError> {
+) -> Result<Vec<DashboardTopProviderReadItem>, MetricsError> {
     let mut top_providers = aggregate_provider_runtime_items(items)?
         .iter()
         .map(top_provider_item_from_runtime_item)
@@ -136,7 +139,7 @@ fn top_provider_item_from_runtime_item(item: &ProviderRuntimeItem) -> DashboardT
 
 fn aggregate_provider_runtime_items(
     items: &[ProviderRuntimeItem],
-) -> Result<Vec<ProviderRuntimeItem>, BaseError> {
+) -> Result<Vec<ProviderRuntimeItem>, MetricsError> {
     let mut providers = HashMap::<i64, ProviderRuntimeItem>::new();
     for item in items {
         if let Some(existing) = providers.get_mut(&item.provider_id) {
@@ -151,7 +154,7 @@ fn aggregate_provider_runtime_items(
 fn merge_provider_runtime_item(
     existing: &mut ProviderRuntimeItem,
     incoming: &ProviderRuntimeItem,
-) -> Result<(), BaseError> {
+) -> Result<(), MetricsError> {
     existing.request_count = existing
         .request_count
         .saturating_add(incoming.request_count);

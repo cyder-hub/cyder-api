@@ -3,7 +3,7 @@ use std::{collections::HashMap, str::FromStr};
 use async_trait::async_trait;
 use bb8_redis::redis::{Script, cmd};
 
-use crate::{credit::AccountCurrency, service::redis::RedisPool};
+use crate::{domain::credit::AccountCurrency, service::redis::RedisPool};
 
 use super::types::{
     CREDIT_RUNTIME_KEY_TTL_SECONDS, CREDIT_RUNTIME_LEASE_TTL_MS, CREDIT_RUNTIME_MUTATION_TTL_MS,

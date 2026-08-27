@@ -5,7 +5,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    credit::AccountCurrency, database::credit_account::CreditAccountSnapshot,
+    database::credit_account::CreditAccountSnapshot, domain::credit::AccountCurrency,
     schema::enum_def::CreditAccountStatus,
 };
 

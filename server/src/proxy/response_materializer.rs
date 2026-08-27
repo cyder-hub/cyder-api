@@ -1,3 +1,7 @@
+use crate::domain::request_evidence::{
+    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
+    FailedArtifactManifestInputV4, RequestRecordId,
+};
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, StatusCode},
@@ -12,12 +16,8 @@ use super::{
 use crate::{
     schema::enum_def::{ActualResponseMode, DownstreamProtocol},
     service::{
-        artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactContentEncodingV4,
-            ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4, ArtifactStore,
-            FailedArtifactManifestInputV4,
-        },
-        request_evidence::{RequestEvidenceHandle, RequestRecordId},
+        artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore},
+        request_evidence::RequestEvidenceHandle,
         upstream_response::normalize_content_type,
     },
 };
@@ -296,6 +296,7 @@ fn downstream_build_error(
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::request_evidence::*;
     use std::{
         sync::{Arc, Mutex},
         time::Instant,
@@ -311,14 +312,8 @@ mod tests {
             RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility,
         },
         service::{
-            artifact::{
-                ArtifactCaptureOutcomeV4, ArtifactInitialManifestV4, ArtifactObjectKeyV1,
-                ArtifactPlaintextReservation, CompleteArtifactManifestInputV4,
-            },
-            request_evidence::{
-                ApiKeySnapshot, EvidenceWriter, RequestEvidenceFinish, RequestEvidenceStart,
-                normalize_url,
-            },
+            artifact::ArtifactPlaintextReservation,
+            request_evidence::{EvidenceWriter, RequestEvidenceFinish, RequestEvidenceStart},
         },
     };
 
@@ -377,7 +372,8 @@ mod tests {
                     stored_size_bytes: parts.original_size_bytes.max(1),
                     content_sha256: "a".repeat(64),
                     object_sha256: "b".repeat(64),
-                    storage_backend: crate::service::artifact::ArtifactStorageBackendV4::Local,
+                    storage_backend:
+                        crate::domain::request_evidence::ArtifactStorageBackendV4::Local,
                     object_key,
                     captured_at: parts.captured_at,
                 })

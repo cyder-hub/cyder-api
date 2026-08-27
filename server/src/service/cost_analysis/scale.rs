@@ -4,13 +4,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{config::CostAnalysisConfig, cost::rate_card::CurrencyCode, database::TestDatabase};
+use crate::{
+    config::CostAnalysisConfig,
+    database::TestDatabase,
+    domain::cost::{
+        analysis::{CostAnalysisFilter, CostAnalysisTimeRange},
+        rate_card::CurrencyCode,
+    },
+};
 
 use super::{
     CostAnalysisError, CostAnalysisExportPreviewRequest, CostAnalysisExportRequest,
-    CostAnalysisFacetsRequest, CostAnalysisFilter, CostAnalysisInterval, CostAnalysisQueryRequest,
-    CostAnalysisScopeRequest, CostAnalysisService, CostAnalysisTimeRange, CostAnalysisTimezone,
-    MAX_EXPORT_ROWS,
+    CostAnalysisFacetsRequest, CostAnalysisInterval, CostAnalysisQueryRequest,
+    CostAnalysisScopeRequest, CostAnalysisService, CostAnalysisTimezone, MAX_EXPORT_ROWS,
 };
 
 const SCALE_ROWS: u64 = 1_000_000;

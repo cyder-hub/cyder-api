@@ -1,0 +1,1180 @@
+use std::io::Write;
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::{
+    domain::cost::rating::{
+        CostFactDraft, RatingContextSnapshot, RatingEngineInput, RatingRequestOutcome,
+        RatingStatus, ReportedCostEvidence, rate_cost_fact, rate_model_free_cost_fact,
+    },
+    domain::credit::{
+        CreditProjectionMutationDraft, CreditSettlementDraft, CreditTransactionDraft,
+        TerminalCreditSettlementDraft,
+    },
+    domain::usage::{UsageBillability, UsageFact, UsageProducerProfile},
+    schema::enum_def::{
+        ActualResponseMode, BillingMode, DownstreamProtocol, ExecutionStage, ModelKind,
+        ProxyErrorCode, RequestOperation, RequestRecordStatus, RequestStreamMode,
+        ResponseVisibility, TimeoutPhase, UpstreamOutcome, UpstreamProfileType, UpstreamProtocol,
+    },
+};
+
+use super::*;
+
+pub(crate) const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11: u32 = 11;
+pub(crate) const MAX_ARTIFACT_INITIAL_MANIFESTS_V4: usize = 4;
+
+/// Immutable, process-local payload admitted by the reliable evidence writer.
+///
+/// The canonical representation is streamed into a counter and SHA-256. The
+/// writer never retains a second full canonical byte buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EvidenceEnvelopeV11 {
+    request_id: RequestRecordId,
+    request_record: RequestRecord,
+    usage_fact: Option<UsageFact>,
+    billing_context: Option<BillingContextSnapshot>,
+    rating_context: Option<RatingContextSnapshot>,
+    initial_cost_fact: Option<CostFactDraft>,
+    credit_settlement: Option<CreditSettlementDraft>,
+    credit_transaction: Option<CreditTransactionDraft>,
+    credit_balance_projection: Option<CreditProjectionMutationDraft>,
+    reported_cost_evidence: Option<ReportedCostEvidence>,
+    diagnostic_events: Vec<DiagnosticEventV3>,
+    artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    canonical_size_bytes: usize,
+    content_sha256: String,
+    _sealed: (),
+}
+
+impl EvidenceEnvelopeV11 {
+    #[cfg(test)]
+    pub(crate) fn try_new(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        let usage_fact = test_usage_fact_for_record(&request_record)?;
+        Self::try_new_with_usage_fact(
+            request_id,
+            request_record,
+            usage_fact,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_new_with_usage_fact(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        usage_fact: Option<UsageFact>,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        Self::validate_request_parts(
+            &request_id,
+            &request_record,
+            usage_fact.as_ref(),
+            &diagnostic_events,
+        )?;
+        let (rating_context, initial_cost_fact, reported_cost_evidence) =
+            test_cost_evidence_for_record(&request_record, usage_fact.as_ref())?;
+        Self::try_new_with_cost_evidence(
+            request_id,
+            request_record,
+            usage_fact,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
+    pub(crate) fn try_new_with_cost_evidence(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        usage_fact: Option<UsageFact>,
+        rating_context: Option<RatingContextSnapshot>,
+        initial_cost_fact: Option<CostFactDraft>,
+        reported_cost_evidence: Option<ReportedCostEvidence>,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        Self::try_new_with_billing_evidence(
+            request_id,
+            request_record,
+            usage_fact,
+            None,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_new_with_billing_evidence(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        usage_fact: Option<UsageFact>,
+        billing_context: Option<BillingContextSnapshot>,
+        rating_context: Option<RatingContextSnapshot>,
+        initial_cost_fact: Option<CostFactDraft>,
+        reported_cost_evidence: Option<ReportedCostEvidence>,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        let terminal_credit =
+            build_terminal_credit_settlement(billing_context.as_ref(), initial_cost_fact.as_ref())?;
+        let (credit_settlement, credit_transaction, credit_balance_projection) = terminal_credit
+            .map_or((None, None, None), |draft| {
+                (
+                    Some(draft.settlement),
+                    draft.transaction,
+                    Some(draft.projection),
+                )
+            });
+        Self::validate_frozen_parts(
+            &request_id,
+            &request_record,
+            usage_fact.as_ref(),
+            billing_context.as_ref(),
+            rating_context.as_ref(),
+            initial_cost_fact.as_ref(),
+            credit_settlement.as_ref(),
+            credit_transaction.as_ref(),
+            credit_balance_projection.as_ref(),
+            reported_cost_evidence.as_ref(),
+            &diagnostic_events,
+        )?;
+        validate_artifact_initial_manifests(&request_id, &artifact_initial_manifests)?;
+
+        let canonical = CanonicalEnvelopeV11::new(
+            &request_id,
+            &request_record,
+            usage_fact.as_ref(),
+            billing_context.as_ref(),
+            rating_context.as_ref(),
+            initial_cost_fact.as_ref(),
+            credit_settlement.as_ref(),
+            credit_transaction.as_ref(),
+            credit_balance_projection.as_ref(),
+            reported_cost_evidence.as_ref(),
+            &diagnostic_events,
+            &artifact_initial_manifests,
+        );
+        let mut writer = DigestCountingWriter::default();
+        serde_json::to_writer(&mut writer, &canonical)
+            .map_err(|_| EvidenceEnvelopeValidationError::CanonicalEncodingFailed)?;
+        let (canonical_size_bytes, content_sha256) = writer.finish();
+
+        Ok(Self {
+            request_id,
+            request_record,
+            usage_fact,
+            billing_context,
+            rating_context,
+            initial_cost_fact,
+            credit_settlement,
+            credit_transaction,
+            credit_balance_projection,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+            canonical_size_bytes,
+            content_sha256,
+            _sealed: (),
+        })
+    }
+
+    pub(crate) fn validate_frozen_parts(
+        request_id: &RequestRecordId,
+        request_record: &RequestRecord,
+        usage_fact: Option<&UsageFact>,
+        billing_context: Option<&BillingContextSnapshot>,
+        rating_context: Option<&RatingContextSnapshot>,
+        initial_cost_fact: Option<&CostFactDraft>,
+        credit_settlement: Option<&CreditSettlementDraft>,
+        credit_transaction: Option<&CreditTransactionDraft>,
+        credit_balance_projection: Option<&CreditProjectionMutationDraft>,
+        reported_cost_evidence: Option<&ReportedCostEvidence>,
+        diagnostic_events: &[DiagnosticEventV3],
+    ) -> Result<(), EvidenceEnvelopeValidationError> {
+        Self::validate_request_parts(request_id, request_record, usage_fact, diagnostic_events)?;
+        validate_billing_context(request_record, usage_fact, billing_context, rating_context)?;
+        validate_cost_evidence(
+            request_record,
+            usage_fact,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+        )?;
+        validate_terminal_credit_drafts(
+            billing_context,
+            initial_cost_fact,
+            credit_settlement,
+            credit_transaction,
+            credit_balance_projection,
+        )
+    }
+
+    pub(crate) fn validate_request_parts(
+        request_id: &RequestRecordId,
+        request_record: &RequestRecord,
+        usage_fact: Option<&UsageFact>,
+        diagnostic_events: &[DiagnosticEventV3],
+    ) -> Result<(), EvidenceEnvelopeValidationError> {
+        if request_id != &request_record.request_id {
+            return Err(EvidenceEnvelopeValidationError::RequestIdMismatch);
+        }
+        validate_actual_response(
+            request_record.actual_response_mode,
+            request_record.downstream_http_status,
+        )
+        .map_err(|_| EvidenceEnvelopeValidationError::ActualResponseFactsInvalid)?;
+        validate_usage_fact(request_record, usage_fact)?;
+        validate_diagnostic_events(request_id, diagnostic_events)
+    }
+
+    pub(crate) fn request_id(&self) -> &RequestRecordId {
+        &self.request_id
+    }
+
+    pub(crate) const fn schema_version(&self) -> u32 {
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11
+    }
+
+    pub(crate) fn request_record(&self) -> &RequestRecord {
+        &self.request_record
+    }
+
+    pub(crate) fn usage_fact(&self) -> Option<&UsageFact> {
+        self.usage_fact.as_ref()
+    }
+
+    pub(crate) fn billing_context(&self) -> Option<&BillingContextSnapshot> {
+        self.billing_context.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rating_context(&self) -> Option<&RatingContextSnapshot> {
+        self.rating_context.as_ref()
+    }
+
+    pub(crate) fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
+        self.initial_cost_fact.as_ref()
+    }
+
+    pub(crate) fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
+        self.credit_settlement.as_ref()
+    }
+
+    pub(crate) fn credit_transaction(&self) -> Option<&CreditTransactionDraft> {
+        self.credit_transaction.as_ref()
+    }
+
+    pub(crate) fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
+        self.credit_balance_projection.as_ref()
+    }
+
+    pub(crate) fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
+        self.reported_cost_evidence.as_ref()
+    }
+
+    pub(crate) fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
+        &self.diagnostic_events
+    }
+
+    pub(crate) fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
+        &self.artifact_initial_manifests
+    }
+
+    pub(crate) const fn canonical_size_bytes(&self) -> usize {
+        self.canonical_size_bytes
+    }
+
+    pub(crate) fn content_sha256(&self) -> &str {
+        &self.content_sha256
+    }
+
+    #[cfg(test)]
+    pub(crate) fn canonical_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(&CanonicalEnvelopeV11::new(
+            &self.request_id,
+            &self.request_record,
+            self.usage_fact.as_ref(),
+            self.billing_context.as_ref(),
+            self.rating_context.as_ref(),
+            self.initial_cost_fact.as_ref(),
+            self.credit_settlement.as_ref(),
+            self.credit_transaction.as_ref(),
+            self.credit_balance_projection.as_ref(),
+            self.reported_cost_evidence.as_ref(),
+            &self.diagnostic_events,
+            &self.artifact_initial_manifests,
+        ))
+        .expect("canonical V11 test encoding should succeed")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub(crate) enum EvidenceEnvelopeValidationError {
+    #[error("evidence envelope request_id does not match RequestRecord")]
+    RequestIdMismatch,
+    #[error("evidence envelope RequestRecord actual response facts are invalid")]
+    ActualResponseFactsInvalid,
+    #[error("evidence envelope UsageFact is incompatible with the immutable request facts")]
+    UsageFactInvalid,
+    #[error("evidence envelope BillingContext is incompatible with the immutable request facts")]
+    BillingContextInvalid,
+    #[error("evidence envelope rating context is incompatible with the immutable request facts")]
+    RatingContextInvalid,
+    #[error("evidence envelope initial CostFact is missing or does not match deterministic rating")]
+    InitialCostFactInvalid,
+    #[error("evidence envelope terminal credit settlement draft is invalid")]
+    CreditSettlementInvalid,
+    #[error("evidence envelope reported cost evidence presence is invalid")]
+    ReportedCostEvidenceInvalid,
+    #[error("evidence envelope diagnostic event count exceeds the V3 collection bound")]
+    DiagnosticEventCountTooLarge,
+    #[error("evidence envelope diagnostic event request_id does not match the envelope")]
+    DiagnosticEventRequestIdMismatch,
+    #[error("evidence envelope diagnostic event sequence is not contiguous from one")]
+    DiagnosticEventSequenceInvalid,
+    #[error("evidence envelope diagnostic event schema version is unsupported")]
+    UnsupportedDiagnosticEventVersion,
+    #[error("evidence envelope diagnostic event kind/scope/detail mapping is invalid")]
+    DiagnosticEventMappingInvalid,
+    #[error("evidence envelope collection truncation event must be unique and last")]
+    DiagnosticTruncationInvalid,
+    #[error("evidence envelope artifact initial manifest count exceeds the V4 collection bound")]
+    ArtifactInitialManifestCountTooLarge,
+    #[error("evidence envelope artifact initial manifest is invalid")]
+    ArtifactInitialManifestInvalid,
+    #[error("evidence envelope artifact initial manifest request_id does not match the envelope")]
+    ArtifactInitialManifestRequestIdMismatch,
+    #[error("evidence envelope artifact initial manifest kind is duplicated")]
+    ArtifactInitialManifestKindDuplicate,
+    #[error("evidence envelope artifact initial manifests are not in canonical kind order")]
+    ArtifactInitialManifestOrderInvalid,
+    #[error("evidence envelope canonical encoding failed")]
+    CanonicalEncodingFailed,
+}
+
+fn validate_usage_fact(
+    request_record: &RequestRecord,
+    usage_fact: Option<&UsageFact>,
+) -> Result<(), EvidenceEnvelopeValidationError> {
+    if (request_record.upstream_outcome == UpstreamOutcome::NotDispatched) != usage_fact.is_none() {
+        return Err(EvidenceEnvelopeValidationError::UsageFactInvalid);
+    }
+    let Some(usage_fact) = usage_fact else {
+        return Ok(());
+    };
+    let protocol = request_record
+        .target
+        .as_ref()
+        .and_then(|target| target.source.as_ref())
+        .map(|source| source.upstream_protocol)
+        .ok_or(EvidenceEnvelopeValidationError::UsageFactInvalid)?;
+    let profile = UsageProducerProfile::for_request(protocol, request_record.operation)
+        .map_err(|_| EvidenceEnvelopeValidationError::UsageFactInvalid)?;
+    usage_fact
+        .validate_for_profile(profile)
+        .map_err(|_| EvidenceEnvelopeValidationError::UsageFactInvalid)
+}
+
+fn validate_billing_context(
+    request_record: &RequestRecord,
+    usage_fact: Option<&UsageFact>,
+    billing_context: Option<&BillingContextSnapshot>,
+    rating_context: Option<&RatingContextSnapshot>,
+) -> Result<(), EvidenceEnvelopeValidationError> {
+    let Some(context) = billing_context else {
+        // Legacy constructors remain available to focused envelope/database
+        // tests; the production finalizer always uses billing evidence.
+        return Ok(());
+    };
+    if usage_fact.is_none() {
+        return Err(EvidenceEnvelopeValidationError::BillingContextInvalid);
+    }
+    // `pricing_at` is the exact wall-clock instant captured in the synchronous
+    // dispatch callback. Request timing offsets deliberately use the monotonic
+    // clock, so reconstructing a wall-clock instant from `received_at` and an
+    // offset is not exact. The dispatch marker proves the request was sent;
+    // the frozen RatingContext below proves the pricing instant and target.
+    if context.schema_version != BILLING_CONTEXT_SCHEMA_VERSION
+        || request_record
+            .timing
+            .upstream_request_sent_after_ms
+            .is_none()
+    {
+        return Err(EvidenceEnvelopeValidationError::BillingContextInvalid);
+    }
+    match context.billing_mode {
+        BillingMode::Free => {
+            if context.rating_context.is_some()
+                || context.fx.is_some()
+                || context.credit.is_some()
+                || rating_context.is_some()
+            {
+                return Err(EvidenceEnvelopeValidationError::BillingContextInvalid);
+            }
+        }
+        BillingMode::Metered => {
+            let frozen_rating = context
+                .rating_context
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::BillingContextInvalid)?;
+            let fx = context
+                .fx
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::BillingContextInvalid)?;
+            let credit = context
+                .credit
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::BillingContextInvalid)?;
+            let target = request_record
+                .target
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::BillingContextInvalid)?;
+            let source = target
+                .source
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::BillingContextInvalid)?;
+            let version = frozen_rating
+                .version()
+                .ok_or(EvidenceEnvelopeValidationError::BillingContextInvalid)?;
+            if rating_context != Some(frozen_rating)
+                || frozen_rating.pricing_at() != context.pricing_at
+                || frozen_rating.provider_id() != target.provider.id
+                || frozen_rating.model_id() != target.model.id
+                || frozen_rating.upstream_source_id() != source.id
+                || credit.facts.api_key_id != request_record.api_key.id
+                || fx.source_currency != *version.currency()
+                || fx.account_currency.as_str() != credit.facts.currency.as_str()
+            {
+                return Err(EvidenceEnvelopeValidationError::BillingContextInvalid);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_cost_evidence(
+    request_record: &RequestRecord,
+    usage_fact: Option<&UsageFact>,
+    rating_context: Option<&RatingContextSnapshot>,
+    initial_cost_fact: Option<&CostFactDraft>,
+    reported_cost_evidence: Option<&ReportedCostEvidence>,
+) -> Result<(), EvidenceEnvelopeValidationError> {
+    let Some(usage_fact) = usage_fact else {
+        if rating_context.is_some()
+            || initial_cost_fact.is_some()
+            || reported_cost_evidence.is_some()
+        {
+            return Err(EvidenceEnvelopeValidationError::InitialCostFactInvalid);
+        }
+        return Ok(());
+    };
+
+    if reported_cost_evidence.is_none() {
+        return Err(EvidenceEnvelopeValidationError::ReportedCostEvidenceInvalid);
+    }
+    let fact = initial_cost_fact.ok_or(EvidenceEnvelopeValidationError::InitialCostFactInvalid)?;
+    if fact.billing_mode() == BillingMode::Free {
+        if rating_context.is_some() {
+            return Err(EvidenceEnvelopeValidationError::RatingContextInvalid);
+        }
+        let expected =
+            rate_model_free_cost_fact(usage_fact, rating_request_outcome(request_record))
+                .map_err(|_| EvidenceEnvelopeValidationError::InitialCostFactInvalid)?;
+        if fact != &expected {
+            return Err(EvidenceEnvelopeValidationError::InitialCostFactInvalid);
+        }
+        return Ok(());
+    }
+
+    match usage_fact.billability() {
+        UsageBillability::Billable => {
+            let context =
+                rating_context.ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+            let target = request_record
+                .target
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+            let source = target
+                .source
+                .as_ref()
+                .ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+            if context.provider_id() != target.provider.id
+                || context.model_id() != target.model.id
+                || context.upstream_source_id() != source.id
+            {
+                return Err(EvidenceEnvelopeValidationError::RatingContextInvalid);
+            }
+        }
+        UsageBillability::NotBillable if rating_context.is_some() => {
+            return Err(EvidenceEnvelopeValidationError::RatingContextInvalid);
+        }
+        UsageBillability::NotBillable => {}
+    }
+
+    let expected = rate_cost_fact(RatingEngineInput {
+        request_outcome: rating_request_outcome(request_record),
+        usage: usage_fact,
+        context: rating_context,
+    })
+    .map_err(|_| EvidenceEnvelopeValidationError::InitialCostFactInvalid)?;
+    if fact != &expected {
+        return Err(EvidenceEnvelopeValidationError::InitialCostFactInvalid);
+    }
+    Ok(())
+}
+
+pub(crate) fn build_initial_cost_fact(
+    request_record: &RequestRecord,
+    usage_fact: Option<&UsageFact>,
+    billing_context: Option<&BillingContextSnapshot>,
+    rating_context: Option<&RatingContextSnapshot>,
+) -> Result<Option<CostFactDraft>, EvidenceEnvelopeValidationError> {
+    usage_fact
+        .map(|usage| {
+            match billing_context.map(|context| context.billing_mode) {
+                Some(BillingMode::Free) => {
+                    rate_model_free_cost_fact(usage, rating_request_outcome(request_record))
+                }
+                Some(BillingMode::Metered) | None => rate_cost_fact(RatingEngineInput {
+                    request_outcome: rating_request_outcome(request_record),
+                    usage,
+                    context: rating_context,
+                }),
+            }
+            .map_err(|_| EvidenceEnvelopeValidationError::InitialCostFactInvalid)
+        })
+        .transpose()
+}
+
+pub(crate) fn build_terminal_credit_settlement(
+    billing_context: Option<&BillingContextSnapshot>,
+    initial_cost_fact: Option<&CostFactDraft>,
+) -> Result<Option<TerminalCreditSettlementDraft>, EvidenceEnvelopeValidationError> {
+    let Some(context) = billing_context else {
+        return Ok(None);
+    };
+    let Some(fact) = initial_cost_fact else {
+        return Ok(None);
+    };
+    match context.billing_mode {
+        BillingMode::Free => return Ok(None),
+        BillingMode::Metered if fact.status() == RatingStatus::NotBillable => return Ok(None),
+        BillingMode::Metered => {}
+    }
+    let fx = context
+        .fx
+        .as_ref()
+        .ok_or(EvidenceEnvelopeValidationError::CreditSettlementInvalid)?;
+    let credit = context
+        .credit
+        .as_ref()
+        .ok_or(EvidenceEnvelopeValidationError::CreditSettlementInvalid)?;
+    let source_amount = match fact.status() {
+        RatingStatus::Rated => fact.calculated(),
+        RatingStatus::PartiallyRated => fact.known_subtotal(),
+        RatingStatus::Unrated | RatingStatus::RatingFailed => None,
+        RatingStatus::NotBillable => unreachable!("not-billable facts returned above"),
+    };
+    if source_amount.is_some_and(|money| money.currency != fx.source_currency) {
+        return Err(EvidenceEnvelopeValidationError::CreditSettlementInvalid);
+    }
+    TerminalCreditSettlementDraft::from_metered_cost(
+        credit.facts.account_id,
+        fx.fact_id,
+        fx.source_currency.clone(),
+        credit.facts.currency,
+        fx.ratio,
+        fact.status(),
+        source_amount.map(|money| money.amount_picos),
+    )
+    .map(Some)
+    .map_err(|_| EvidenceEnvelopeValidationError::CreditSettlementInvalid)
+}
+
+fn validate_terminal_credit_drafts(
+    billing_context: Option<&BillingContextSnapshot>,
+    initial_cost_fact: Option<&CostFactDraft>,
+    credit_settlement: Option<&CreditSettlementDraft>,
+    credit_transaction: Option<&CreditTransactionDraft>,
+    credit_balance_projection: Option<&CreditProjectionMutationDraft>,
+) -> Result<(), EvidenceEnvelopeValidationError> {
+    match build_terminal_credit_settlement(billing_context, initial_cost_fact)? {
+        None if credit_settlement.is_none()
+            && credit_transaction.is_none()
+            && credit_balance_projection.is_none() =>
+        {
+            Ok(())
+        }
+        Some(expected)
+            if credit_settlement == Some(&expected.settlement)
+                && credit_transaction == expected.transaction.as_ref()
+                && credit_balance_projection == Some(&expected.projection) =>
+        {
+            Ok(())
+        }
+        _ => Err(EvidenceEnvelopeValidationError::CreditSettlementInvalid),
+    }
+}
+
+pub(crate) fn rating_request_outcome(record: &RequestRecord) -> RatingRequestOutcome {
+    match record.outcome.status {
+        crate::schema::enum_def::RequestRecordStatus::Success => RatingRequestOutcome::Succeeded,
+        crate::schema::enum_def::RequestRecordStatus::Cancelled => RatingRequestOutcome::Cancelled,
+        crate::schema::enum_def::RequestRecordStatus::Error
+            if record.upstream_outcome == UpstreamOutcome::Indeterminate =>
+        {
+            RatingRequestOutcome::Indeterminate
+        }
+        crate::schema::enum_def::RequestRecordStatus::Error => RatingRequestOutcome::Failed,
+    }
+}
+
+#[cfg(test)]
+fn test_usage_fact_for_record(
+    request_record: &RequestRecord,
+) -> Result<Option<UsageFact>, EvidenceEnvelopeValidationError> {
+    if request_record.upstream_outcome == UpstreamOutcome::NotDispatched {
+        return Ok(None);
+    }
+    let protocol = request_record
+        .target
+        .as_ref()
+        .and_then(|target| target.source.as_ref())
+        .map(|source| source.upstream_protocol)
+        .ok_or(EvidenceEnvelopeValidationError::UsageFactInvalid)?;
+    let profile = UsageProducerProfile::for_request(protocol, request_record.operation)
+        .map_err(|_| EvidenceEnvelopeValidationError::UsageFactInvalid)?;
+    let mut observation = crate::domain::usage::UsageObservation::dispatched(profile);
+    observation
+        .observe_meter(
+            crate::domain::usage::UsageMeter::ImageInputCount,
+            0,
+            crate::domain::usage::UsageEvidenceSource::DerivedExact,
+        )
+        .map_err(|_| EvidenceEnvelopeValidationError::UsageFactInvalid)?;
+    UsageFact::freeze(observation, crate::domain::usage::UsageFinality::NonFinal)
+        .map(|frozen| Some(frozen.fact))
+        .map_err(|_| EvidenceEnvelopeValidationError::UsageFactInvalid)
+}
+
+#[cfg(test)]
+pub(crate) fn test_cost_evidence_for_record(
+    request_record: &RequestRecord,
+    usage_fact: Option<&UsageFact>,
+) -> Result<
+    (
+        Option<RatingContextSnapshot>,
+        Option<CostFactDraft>,
+        Option<ReportedCostEvidence>,
+    ),
+    EvidenceEnvelopeValidationError,
+> {
+    let Some(usage_fact) = usage_fact else {
+        return Ok((None, None, None));
+    };
+    let rating_context = if usage_fact.billability() == UsageBillability::Billable {
+        let target = request_record
+            .target
+            .as_ref()
+            .ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+        let source = target
+            .source
+            .as_ref()
+            .ok_or(EvidenceEnvelopeValidationError::RatingContextInvalid)?;
+        let pricing_at = request_record.timing.received_at.saturating_add(
+            request_record
+                .timing
+                .upstream_request_sent_after_ms
+                .unwrap_or(0),
+        );
+        Some(
+            RatingContextSnapshot::try_new(
+                pricing_at,
+                target.provider.id,
+                target.model.id,
+                source.id,
+                None,
+                None,
+                None,
+                crate::domain::cost::rating::RatingContextState::MissingBinding,
+            )
+            .map_err(|_| EvidenceEnvelopeValidationError::RatingContextInvalid)?,
+        )
+    } else {
+        None
+    };
+    let cost_fact = rate_cost_fact(RatingEngineInput {
+        request_outcome: rating_request_outcome(request_record),
+        usage: usage_fact,
+        context: rating_context.as_ref(),
+    })
+    .map_err(|_| EvidenceEnvelopeValidationError::InitialCostFactInvalid)?;
+    let reported = ReportedCostEvidence::try_new(
+        crate::schema::enum_def::ReportedCostProfile::None,
+        crate::domain::cost::rating::ReportedCostState::Absent,
+        None,
+        None,
+        None,
+        None,
+        None,
+        request_record.timing.completed_at,
+    )
+    .map_err(|_| EvidenceEnvelopeValidationError::ReportedCostEvidenceInvalid)?;
+    Ok((rating_context, Some(cost_fact), Some(reported)))
+}
+
+fn validate_artifact_initial_manifests(
+    request_id: &RequestRecordId,
+    manifests: &[ArtifactInitialManifestV4],
+) -> Result<(), EvidenceEnvelopeValidationError> {
+    if manifests.len() > MAX_ARTIFACT_INITIAL_MANIFESTS_V4 {
+        return Err(EvidenceEnvelopeValidationError::ArtifactInitialManifestCountTooLarge);
+    }
+
+    let mut previous_kind: Option<ArtifactKindV4> = None;
+    for manifest in manifests {
+        manifest
+            .validate()
+            .map_err(|_| EvidenceEnvelopeValidationError::ArtifactInitialManifestInvalid)?;
+        if manifest.request_id() != request_id {
+            return Err(EvidenceEnvelopeValidationError::ArtifactInitialManifestRequestIdMismatch);
+        }
+        if let Some(previous_kind) = previous_kind {
+            if previous_kind == manifest.artifact_kind() {
+                return Err(EvidenceEnvelopeValidationError::ArtifactInitialManifestKindDuplicate);
+            }
+            if previous_kind.canonical_order() > manifest.artifact_kind().canonical_order() {
+                return Err(EvidenceEnvelopeValidationError::ArtifactInitialManifestOrderInvalid);
+            }
+        }
+        previous_kind = Some(manifest.artifact_kind());
+    }
+    Ok(())
+}
+
+fn validate_diagnostic_events(
+    request_id: &RequestRecordId,
+    events: &[DiagnosticEventV3],
+) -> Result<(), EvidenceEnvelopeValidationError> {
+    if events.len() > MAX_DIAGNOSTIC_EVENTS_V3 {
+        return Err(EvidenceEnvelopeValidationError::DiagnosticEventCountTooLarge);
+    }
+    let mut truncation_seen = false;
+    for (index, event) in events.iter().enumerate() {
+        if event.request_id() != request_id {
+            return Err(EvidenceEnvelopeValidationError::DiagnosticEventRequestIdMismatch);
+        }
+        if usize::from(event.sequence()) != index + 1 {
+            return Err(EvidenceEnvelopeValidationError::DiagnosticEventSequenceInvalid);
+        }
+        if event.event_schema_version() != super::DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3 {
+            return Err(EvidenceEnvelopeValidationError::UnsupportedDiagnosticEventVersion);
+        }
+        if event.scope() != event.detail().scope() || event.kind() != event.detail().kind() {
+            return Err(EvidenceEnvelopeValidationError::DiagnosticEventMappingInvalid);
+        }
+        if event.kind() == DiagnosticEventKindV3::CollectionTruncated {
+            if truncation_seen || index + 1 != events.len() {
+                return Err(EvidenceEnvelopeValidationError::DiagnosticTruncationInvalid);
+            }
+            truncation_seen = true;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct DigestCountingWriter {
+    digest: Sha256,
+    bytes: usize,
+}
+
+impl DigestCountingWriter {
+    fn finish(self) -> (usize, String) {
+        (self.bytes, format!("{:x}", self.digest.finalize()))
+    }
+}
+
+impl Write for DigestCountingWriter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(buffer.len())
+            .ok_or_else(|| std::io::Error::other("canonical evidence size overflow"))?;
+        self.digest.update(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalEnvelopeV11<'a> {
+    schema_version: u32,
+    request_id: &'a str,
+    request_record: CanonicalRequestRecordV11<'a>,
+    usage_fact: Option<&'a UsageFact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    billing_context: Option<&'a BillingContextSnapshot>,
+    rating_context: Option<&'a RatingContextSnapshot>,
+    cost_fact: Option<&'a CostFactDraft>,
+    credit_settlement: Option<&'a CreditSettlementDraft>,
+    credit_transaction: Option<&'a CreditTransactionDraft>,
+    credit_balance_projection: Option<&'a CreditProjectionMutationDraft>,
+    reported_cost_evidence: Option<&'a ReportedCostEvidence>,
+    diagnostic_events: &'a [DiagnosticEventV3],
+    artifact_initial_manifests: &'a [ArtifactInitialManifestV4],
+}
+
+impl<'a> CanonicalEnvelopeV11<'a> {
+    fn new(
+        request_id: &'a RequestRecordId,
+        record: &'a RequestRecord,
+        usage_fact: Option<&'a UsageFact>,
+        billing_context: Option<&'a BillingContextSnapshot>,
+        rating_context: Option<&'a RatingContextSnapshot>,
+        initial_cost_fact: Option<&'a CostFactDraft>,
+        credit_settlement: Option<&'a CreditSettlementDraft>,
+        credit_transaction: Option<&'a CreditTransactionDraft>,
+        credit_balance_projection: Option<&'a CreditProjectionMutationDraft>,
+        reported_cost_evidence: Option<&'a ReportedCostEvidence>,
+        diagnostic_events: &'a [DiagnosticEventV3],
+        artifact_initial_manifests: &'a [ArtifactInitialManifestV4],
+    ) -> Self {
+        Self {
+            schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
+            request_id: request_id.as_str(),
+            request_record: CanonicalRequestRecordV11::from(record),
+            usage_fact,
+            billing_context,
+            rating_context,
+            cost_fact: initial_cost_fact,
+            credit_settlement,
+            credit_transaction,
+            credit_balance_projection,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalRequestRecordV11<'a> {
+    identity: CanonicalIdentityV11<'a>,
+    request: CanonicalRequestV11<'a>,
+    target: Option<CanonicalTargetV11<'a>>,
+    upstream: Option<CanonicalUpstreamV11<'a>>,
+    outcome: CanonicalOutcomeV11<'a>,
+    timing: CanonicalTimingV11,
+}
+
+impl<'a> From<&'a RequestRecord> for CanonicalRequestRecordV11<'a> {
+    fn from(record: &'a RequestRecord) -> Self {
+        Self {
+            identity: CanonicalIdentityV11 {
+                request_id: record.request_id.as_str(),
+                client_request_id: record.client_request_id.as_deref(),
+                api_key: CanonicalApiKeyV11::from(&record.api_key),
+                client_ip: record.client_ip.as_deref(),
+            },
+            request: CanonicalRequestV11 {
+                operation: record.operation,
+                downstream_protocol: record.downstream_protocol,
+                stream_mode: record.stream_mode,
+                downstream_method: &record.downstream_method,
+                downstream_request_url: record
+                    .downstream_request_url
+                    .as_ref()
+                    .map(CanonicalUrlV11::from),
+                requested_model_name: record.requested_model_name.as_deref(),
+                base_requested_model_name: record.base_requested_model_name.as_deref(),
+                resolved_patch_suffix: record.resolved_patch_suffix.as_deref(),
+            },
+            target: record.target.as_ref().map(CanonicalTargetV11::from),
+            upstream: record.upstream.as_ref().map(CanonicalUpstreamV11::from),
+            outcome: CanonicalOutcomeV11::from(record),
+            timing: CanonicalTimingV11::from(&record.timing),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalIdentityV11<'a> {
+    request_id: &'a str,
+    client_request_id: Option<&'a str>,
+    api_key: CanonicalApiKeyV11<'a>,
+    client_ip: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct CanonicalApiKeyV11<'a> {
+    id: i64,
+    name: &'a str,
+    key_prefix: &'a str,
+    key_last4: &'a str,
+}
+
+impl<'a> From<&'a ApiKeySnapshot> for CanonicalApiKeyV11<'a> {
+    fn from(value: &'a ApiKeySnapshot) -> Self {
+        Self {
+            id: value.id,
+            name: &value.name,
+            key_prefix: &value.key_prefix,
+            key_last4: &value.key_last4,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalRequestV11<'a> {
+    operation: RequestOperation,
+    downstream_protocol: DownstreamProtocol,
+    stream_mode: RequestStreamMode,
+    downstream_method: &'a str,
+    downstream_request_url: Option<CanonicalUrlV11<'a>>,
+    requested_model_name: Option<&'a str>,
+    base_requested_model_name: Option<&'a str>,
+    resolved_patch_suffix: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct CanonicalUrlV11<'a> {
+    value: &'a str,
+    truncated: bool,
+    original_bytes: usize,
+}
+
+impl<'a> From<&'a UrlSnapshot> for CanonicalUrlV11<'a> {
+    fn from(value: &'a UrlSnapshot) -> Self {
+        Self {
+            value: value.value(),
+            truncated: value.truncated(),
+            original_bytes: value.original_bytes(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalTargetV11<'a> {
+    provider: CanonicalProviderV11<'a>,
+    model: CanonicalModelV11<'a>,
+    source: Option<CanonicalSourceV11<'a>>,
+}
+
+impl<'a> From<&'a TargetSnapshot> for CanonicalTargetV11<'a> {
+    fn from(value: &'a TargetSnapshot) -> Self {
+        Self {
+            provider: CanonicalProviderV11::from(&value.provider),
+            model: CanonicalModelV11::from(&value.model),
+            source: value.source.as_ref().map(CanonicalSourceV11::from),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalProviderV11<'a> {
+    id: i64,
+    provider_key: &'a str,
+    name: &'a str,
+}
+
+impl<'a> From<&'a ProviderSnapshot> for CanonicalProviderV11<'a> {
+    fn from(value: &'a ProviderSnapshot) -> Self {
+        Self {
+            id: value.id,
+            provider_key: &value.provider_key,
+            name: &value.name,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalModelV11<'a> {
+    id: i64,
+    name: &'a str,
+    real_model_name: &'a str,
+    model_kind: ModelKind,
+}
+
+impl<'a> From<&'a ModelSnapshot> for CanonicalModelV11<'a> {
+    fn from(value: &'a ModelSnapshot) -> Self {
+        Self {
+            id: value.id,
+            name: &value.name,
+            real_model_name: &value.real_model_name,
+            model_kind: value.model_kind,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalSourceV11<'a> {
+    id: i64,
+    profile_type: UpstreamProfileType,
+    base_url: Option<CanonicalUrlV11<'a>>,
+    upstream_protocol: UpstreamProtocol,
+    selection_reason: &'static str,
+    provider_key: Option<CanonicalProviderKeyV11<'a>>,
+}
+
+impl<'a> From<&'a SourceSnapshot> for CanonicalSourceV11<'a> {
+    fn from(value: &'a SourceSnapshot) -> Self {
+        Self {
+            id: value.id,
+            profile_type: value.profile_type,
+            base_url: value.base_url.as_ref().map(CanonicalUrlV11::from),
+            upstream_protocol: value.upstream_protocol,
+            selection_reason: value.selection_reason.as_key(),
+            provider_key: value
+                .provider_key
+                .as_ref()
+                .map(CanonicalProviderKeyV11::from),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalProviderKeyV11<'a> {
+    id: i64,
+    key_prefix: &'a str,
+    key_last4: &'a str,
+}
+
+impl<'a> From<&'a ProviderKeySnapshot> for CanonicalProviderKeyV11<'a> {
+    fn from(value: &'a ProviderKeySnapshot) -> Self {
+        Self {
+            id: value.id,
+            key_prefix: &value.key_prefix,
+            key_last4: &value.key_last4,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalUpstreamV11<'a> {
+    method: Option<&'a str>,
+    request_url: Option<CanonicalUrlV11<'a>>,
+    http_status: Option<u16>,
+}
+
+impl<'a> From<&'a UpstreamSnapshot> for CanonicalUpstreamV11<'a> {
+    fn from(value: &'a UpstreamSnapshot) -> Self {
+        Self {
+            method: value.method.as_deref(),
+            request_url: value.request_url.as_ref().map(CanonicalUrlV11::from),
+            http_status: value.http_status,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalOutcomeV11<'a> {
+    status: RequestRecordStatus,
+    stage: ExecutionStage,
+    visibility: ResponseVisibility,
+    upstream_outcome: UpstreamOutcome,
+    actual_response_mode: ActualResponseMode,
+    downstream_http_status: Option<u16>,
+    error: Option<CanonicalErrorV11<'a>>,
+}
+
+impl<'a> From<&'a RequestRecord> for CanonicalOutcomeV11<'a> {
+    fn from(record: &'a RequestRecord) -> Self {
+        Self {
+            status: record.outcome.status,
+            stage: record.outcome.stage,
+            visibility: record.outcome.visibility,
+            upstream_outcome: record.upstream_outcome,
+            actual_response_mode: record.actual_response_mode,
+            downstream_http_status: record.downstream_http_status,
+            error: record.outcome.error.as_ref().map(CanonicalErrorV11::from),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalErrorV11<'a> {
+    code: ProxyErrorCode,
+    http_status: u16,
+    timeout_phase: Option<TimeoutPhase>,
+    retry_after_seconds: Option<u64>,
+    summary: CanonicalNormalizedTextV11<'a>,
+}
+
+impl<'a> From<&'a ErrorFacts> for CanonicalErrorV11<'a> {
+    fn from(value: &'a ErrorFacts) -> Self {
+        Self {
+            code: value.code,
+            http_status: value.http_status,
+            timeout_phase: value.timeout_phase,
+            retry_after_seconds: value.retry_after_seconds,
+            summary: CanonicalNormalizedTextV11::from(&value.summary),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalNormalizedTextV11<'a> {
+    value: &'a str,
+    truncated: bool,
+    original_bytes: usize,
+}
+
+impl<'a> From<&'a NormalizedText> for CanonicalNormalizedTextV11<'a> {
+    fn from(value: &'a NormalizedText) -> Self {
+        Self {
+            value: value.value(),
+            truncated: value.truncated(),
+            original_bytes: value.original_bytes(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalTimingV11 {
+    received_at: i64,
+    completed_at: i64,
+    total_duration_ms: i64,
+    upstream_request_sent_after_ms: Option<i64>,
+    upstream_response_headers_after_ms: Option<i64>,
+    upstream_first_body_chunk_after_ms: Option<i64>,
+    first_response_body_after_ms: Option<i64>,
+    first_token_after_ms: Option<i64>,
+    max_upstream_response_idle_ms: Option<i64>,
+}
+
+impl From<&RequestTiming> for CanonicalTimingV11 {
+    fn from(value: &RequestTiming) -> Self {
+        Self {
+            received_at: value.received_at,
+            completed_at: value.completed_at,
+            total_duration_ms: value.total_duration_ms,
+            upstream_request_sent_after_ms: value.upstream_request_sent_after_ms,
+            upstream_response_headers_after_ms: value.upstream_response_headers_after_ms,
+            upstream_first_body_chunk_after_ms: value.upstream_first_body_chunk_after_ms,
+            first_response_body_after_ms: value.first_response_body_after_ms,
+            first_token_after_ms: value.first_token_after_ms,
+            max_upstream_response_idle_ms: value.max_upstream_response_idle_ms,
+        }
+    }
+}

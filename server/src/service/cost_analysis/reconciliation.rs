@@ -4,8 +4,8 @@ use crate::{
     config::CostAnalysisConfig,
     database::{
         cost_analysis::{
-            CostAnalysisProjectionStateRow, CostAnalysisRepository, ProjectionWriteOutcome,
-            StoredCostAnalysisProjection,
+            CostAnalysisProjectionStateRow, CostAnalysisRepository, CostAnalysisSourceSnapshot,
+            ProjectedCostAnalysisRequest, ProjectionWriteOutcome, StoredCostAnalysisProjection,
         },
         runtime::DatabaseWorkload,
     },
@@ -16,10 +16,7 @@ use super::{
     CostAnalysisReconciliationRequest, CostAnalysisReconciliationResult, CostAnalysisStatus,
     MAX_ANALYSIS_RANGE_MS, MAX_RECONCILIATION_BATCH_SIZE, ProjectionFreshness,
     ReconciliationClassification, ReconciliationCounts,
-    projection::{
-        CostAnalysisSourceSnapshot, ProjectedCostAnalysisRequest, ProjectionBuildError,
-        build_projection,
-    },
+    projection::{ProjectionBuildError, build_projection},
     service::CostAnalysisService,
 };
 
@@ -436,13 +433,12 @@ pub(super) fn status_from_state(
 mod tests {
     use super::*;
     use crate::{
+        database::cost_analysis::LatestCostFactSource,
         database::{
             TestDatabase,
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
-        service::{
-            cost_analysis::projection::LatestCostFactSource, request_evidence::EvidenceEnvelopeV11,
-        },
+        domain::request_evidence::EvidenceEnvelopeV11,
     };
 
     async fn insert_request(database: &TestDatabase, suffix: u64, received_at: i64) -> i64 {

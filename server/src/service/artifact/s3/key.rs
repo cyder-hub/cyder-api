@@ -1,13 +1,11 @@
+use crate::domain::request_evidence::RequestRecordId;
 use std::{fmt, net::IpAddr};
 
 use thiserror::Error;
 use url::{Host, Url};
 use uuid::Uuid;
 
-use crate::service::{
-    artifact::{ARTIFACT_ROOT_MARKER_NAME, ArtifactKindV4, ArtifactObjectKeyV1},
-    request_evidence::RequestRecordId,
-};
+use crate::service::artifact::{ARTIFACT_ROOT_MARKER_NAME, ArtifactKindV4, ArtifactObjectKeyV1};
 
 const ARTIFACT_S3_KEY_PREFIX_MAX_BYTES: usize = 512;
 
@@ -213,6 +211,7 @@ pub(crate) struct ArtifactS3ObjectKey {
 }
 
 impl ArtifactS3ObjectKey {
+    #[cfg(test)]
     pub(crate) const fn kind(&self) -> ArtifactS3ObjectKeyKind {
         self.kind
     }

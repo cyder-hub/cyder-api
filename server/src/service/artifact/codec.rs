@@ -12,7 +12,7 @@ use super::{
     ArtifactPartialReasonV4, ArtifactStreamCaptureRequestPartsV4, CompleteArtifactManifestInputV4,
     FailedArtifactManifestInputV4, PartialArtifactManifestInputV4,
 };
-use crate::service::request_evidence::RequestRecordId;
+use crate::domain::request_evidence::RequestRecordId;
 
 pub(crate) const ARTIFACT_GZIP_LEVEL: u32 = 6;
 pub(crate) const ARTIFACT_GZIP_OS_UNKNOWN: u8 = 255;

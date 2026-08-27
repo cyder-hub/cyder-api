@@ -1,4 +1,4 @@
-use crate::cost::{
+use crate::domain::cost::{
     MoneyOutputError, average_picos_to_json_safe_micros, picos_to_json_safe_micros,
     relative_difference_ppm,
 };
@@ -50,7 +50,7 @@ pub fn finalize_relative_difference_ppm(
 
 #[cfg(test)]
 mod tests {
-    use crate::cost::{JSON_SAFE_INTEGER_MAX, PICOS_PER_MICRO};
+    use crate::domain::cost::{JSON_SAFE_INTEGER_MAX, PICOS_PER_MICRO};
 
     use super::*;
 

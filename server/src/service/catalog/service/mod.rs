@@ -1,0 +1,349 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::config::{CONFIG, CacheBackendType};
+use crate::database::error::PersistenceError;
+use crate::database::model_source_binding::ModelSourceBindingRepository;
+use crate::database::promotion::PromotionRepository;
+use crate::database::provider::ProviderApiKeyRepository;
+use crate::database::rate_card::RateCardRepository;
+use crate::database::request_patch::RequestPatchVariantRepository;
+use crate::database::runtime::DatabaseRuntime;
+use crate::domain::api_key::ApiKey;
+use crate::domain::model::Model;
+use crate::domain::request_patch::CatalogRequestPatchVariant;
+use crate::service::app_state::AppStoreError;
+use crate::service::cache::CacheBackend;
+use crate::service::cache::memory::MemoryCacheBackend;
+use crate::service::cache::redis::RedisCacheBackend;
+use crate::service::cache::repository::{CacheRepository, DynCacheRepo};
+use crate::service::cache::types::{
+    CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog, CachePromotionTimeline,
+    CachePromotionTimelineEntry, CacheProvider, CacheProviderKey, CachePublishedVersionRef,
+    CachePublishedVersionSnapshot, CacheRateCardTimeline,
+};
+use crate::service::redis::{self, RedisPool};
+
+use super::keys::CacheKey;
+use super::reload::{
+    cache_backend_name, increment_failure_counter, summarize_failures, summarize_repo_names,
+};
+
+mod entity;
+mod reload_runtime;
+mod timeline;
+
+type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r315:";
+const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r314:";
+type ProviderApiKeysInvalidationHook = Arc<
+    dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone)]
+enum ProviderApiKeyRuntimeSnapshot {
+    Trusted(Arc<Vec<CacheProviderKey>>),
+    FailClosed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CatalogCacheBackendStatus {
+    pub configured_backend: CacheBackendType,
+    pub effective_backend: CacheBackendType,
+    pub fallback_reason: Option<String>,
+}
+
+#[derive(Debug, Error)]
+pub enum CatalogRateCardResolutionError {
+    #[error(transparent)]
+    Store(#[from] AppStoreError),
+    #[error(transparent)]
+    Resolution(#[from] crate::domain::cost::rate_card::PublishedVersionResolutionError),
+    #[error("published Rate Card version {version_id} disappeared from persistence")]
+    SnapshotMissing { version_id: i64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CatalogPromotionWinnerScope {
+    Provider,
+    Model,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogPromotionResolution {
+    pub provider_candidate: Option<crate::domain::cost::promotion::PromotionSnapshot>,
+    pub model_candidate: Option<crate::domain::cost::promotion::PromotionSnapshot>,
+    pub winner_scope: Option<CatalogPromotionWinnerScope>,
+    pub winner: Option<crate::domain::cost::promotion::PromotionSnapshot>,
+    pub next_change_at: Option<i64>,
+}
+
+pub struct CatalogService {
+    database: Arc<DatabaseRuntime>,
+    api_key_cache: CacheRepo<CacheApiKey>,
+    models_catalog_cache: CacheRepo<CacheModelsCatalog>,
+    provider_cache: CacheRepo<CacheProvider>,
+    model_cache: CacheRepo<CacheModel>,
+    promotion_timeline_cache: CacheRepo<CachePromotionTimeline>,
+    rate_card_timeline_cache: CacheRepo<CacheRateCardTimeline>,
+    published_rate_card_version_cache: CacheRepo<CachePublishedVersionSnapshot>,
+    provider_api_keys_cache: CacheRepo<Vec<CacheProviderKey>>,
+    backend_status: CatalogCacheBackendStatus,
+    negative_cache_ttl: Duration,
+    provider_api_keys_invalidation_hook:
+        tokio::sync::RwLock<Option<ProviderApiKeysInvalidationHook>>,
+    provider_api_key_runtime_snapshots:
+        tokio::sync::RwLock<HashMap<i64, ProviderApiKeyRuntimeSnapshot>>,
+    provider_api_key_refresh_lock: tokio::sync::Mutex<()>,
+}
+
+impl CatalogService {
+    pub async fn new(database: Arc<DatabaseRuntime>, force_memory_cache: bool) -> Self {
+        let negative_cache_ttl = CONFIG.cache.catalog_negative_ttl();
+        let ttl = Some(CONFIG.cache.catalog_ttl());
+        let redis_pool = if force_memory_cache {
+            None
+        } else {
+            redis::get_pool().await
+        };
+        let configured_backend = CONFIG.cache.catalog_backend();
+        let backend_status = select_catalog_cache_backend_status(
+            configured_backend.clone(),
+            force_memory_cache,
+            CONFIG.redis.is_some(),
+            redis_pool.is_some(),
+        );
+        let use_redis = backend_status.effective_backend == CacheBackendType::Redis;
+
+        crate::info_event!(
+            "cache.catalog.backend_selected",
+            configured_backend = cache_backend_name(backend_status.configured_backend.clone()),
+            effective_backend = cache_backend_name(backend_status.effective_backend.clone()),
+            fallback_reason = &backend_status.fallback_reason,
+        );
+
+        let pool = if use_redis { redis_pool.as_ref() } else { None };
+
+        if let Some(pool) = pool {
+            if let Err(error) = Self::clear_retired_catalog_cache_namespace(pool).await {
+                crate::warn_event!(
+                    "cache.catalog.retired_namespace_cleanup_failed",
+                    schema_prefix = RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
+                    error = &error,
+                );
+            } else {
+                crate::info_event!(
+                    "cache.catalog.retired_namespace_removed",
+                    schema_prefix = RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
+                );
+            }
+        }
+
+        Self {
+            database,
+            api_key_cache: Self::create_repo(ttl, pool),
+            models_catalog_cache: Self::create_repo(ttl, pool),
+            provider_cache: Self::create_repo(ttl, pool),
+            model_cache: Self::create_repo(ttl, pool),
+            promotion_timeline_cache: Self::create_repo(ttl, pool),
+            rate_card_timeline_cache: Self::create_repo(ttl, pool),
+            published_rate_card_version_cache: Self::create_repo(ttl, pool),
+            provider_api_keys_cache: Self::create_repo(ttl, pool),
+            backend_status,
+            negative_cache_ttl,
+            provider_api_keys_invalidation_hook: tokio::sync::RwLock::new(None),
+            provider_api_key_runtime_snapshots: tokio::sync::RwLock::new(HashMap::new()),
+            provider_api_key_refresh_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn backend_status(&self) -> CatalogCacheBackendStatus {
+        self.backend_status.clone()
+    }
+
+    pub(crate) fn database(&self) -> Arc<DatabaseRuntime> {
+        Arc::clone(&self.database)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rate_card_timeline_cache_for_test(
+        &mut self,
+        cache: Arc<dyn DynCacheRepo<CacheRateCardTimeline>>,
+    ) {
+        self.rate_card_timeline_cache = cache;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_promotion_timeline_cache_for_test(
+        &mut self,
+        cache: Arc<dyn DynCacheRepo<CachePromotionTimeline>>,
+    ) {
+        self.promotion_timeline_cache = cache;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn set_published_rate_card_version_for_test(
+        &self,
+        version_id: i64,
+        snapshot: &CachePublishedVersionSnapshot,
+    ) {
+        self.published_rate_card_version_cache
+            .set_positive(
+                &CacheKey::PublishedRateCardVersion(version_id).to_compact_string(),
+                snapshot,
+            )
+            .await
+            .expect("test published Rate Card cache injection should succeed");
+    }
+
+    pub(crate) async fn set_provider_api_keys_invalidation_hook(
+        &self,
+        hook: ProviderApiKeysInvalidationHook,
+    ) {
+        *self.provider_api_keys_invalidation_hook.write().await = Some(hook);
+    }
+
+    fn create_repo<T>(ttl: Option<Duration>, pool: Option<&RedisPool>) -> CacheRepo<T>
+    where
+        T: Serialize
+            + DeserializeOwned
+            + Send
+            + Sync
+            + Clone
+            + 'static
+            + bincode::Encode
+            + bincode::Decode<()>,
+    {
+        if let Some(pool) = pool {
+            let redis_config = CONFIG
+                .redis
+                .as_ref()
+                .expect("Redis config should exist if pool exists");
+            let key_prefix = format!(
+                "{}{}{}",
+                redis_config.key_prefix,
+                CONFIG.cache.catalog_redis_key_prefix(),
+                CATALOG_CACHE_SCHEMA_PREFIX,
+            );
+            let backend = RedisCacheBackend::new(pool.clone(), key_prefix);
+            Arc::new(CacheRepository::new(backend, ttl))
+        } else {
+            Arc::new(CacheRepository::new(MemoryCacheBackend::new(), ttl))
+        }
+    }
+
+    async fn clear_retired_catalog_cache_namespace(pool: &RedisPool) -> Result<(), String> {
+        let redis_config = CONFIG
+            .redis
+            .as_ref()
+            .ok_or_else(|| "redis config is missing".to_string())?;
+        let key_prefix = format!(
+            "{}{}{}",
+            redis_config.key_prefix,
+            CONFIG.cache.catalog_redis_key_prefix(),
+            RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
+        );
+        let retired_backend =
+            RedisCacheBackend::<CacheModelsCatalog>::new(pool.clone(), key_prefix);
+        retired_backend
+            .clear()
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    fn hash_api_key(key: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(key.as_bytes());
+        format!("{:x}", hasher.finalize())
+    }
+
+    async fn load_cache_api_key(&self, row: ApiKey) -> Result<CacheApiKey, AppStoreError> {
+        let acl_rules =
+            crate::database::api_key::ApiKeyRepository::load_acl_rules(&self.database, row.id)
+                .await
+                .map_err(|err| {
+                    AppStoreError::DatabaseError(format!(
+                        "failed to load api key ACL rules for {}: {:?}",
+                        row.id, err
+                    ))
+                })?;
+
+        Ok(CacheApiKey::from_db(row, acl_rules))
+    }
+
+    async fn load_cache_model(&self, row: Model) -> Result<CacheModel, AppStoreError> {
+        let source_bindings =
+            ModelSourceBindingRepository::list_visible_by_model_id(&self.database, row.id)
+                .await
+                .map_err(|error| {
+                    AppStoreError::DatabaseError(format!(
+                        "failed to load model source bindings: {error:?}"
+                    ))
+                })?;
+        let rate_card_binding =
+            RateCardRepository::load_bindings_for_models(&self.database, &[row.id])
+                .await
+                .map_err(|error| {
+                    AppStoreError::DatabaseError(format!(
+                        "failed to load model Rate Card binding: {error:?}"
+                    ))
+                })?
+                .remove(&row.id);
+        Ok(CacheModel::from_db_with_bindings_and_rate_card(
+            row,
+            source_bindings,
+            rate_card_binding,
+        ))
+    }
+}
+
+fn select_catalog_cache_backend_status(
+    configured_backend: CacheBackendType,
+    force_memory_cache: bool,
+    redis_configured: bool,
+    redis_available: bool,
+) -> CatalogCacheBackendStatus {
+    if force_memory_cache {
+        return CatalogCacheBackendStatus {
+            configured_backend,
+            effective_backend: CacheBackendType::Memory,
+            fallback_reason: Some("test_isolation".to_string()),
+        };
+    }
+
+    match configured_backend {
+        CacheBackendType::Memory => CatalogCacheBackendStatus {
+            configured_backend,
+            effective_backend: CacheBackendType::Memory,
+            fallback_reason: None,
+        },
+        CacheBackendType::Redis if redis_available => CatalogCacheBackendStatus {
+            configured_backend,
+            effective_backend: CacheBackendType::Redis,
+            fallback_reason: None,
+        },
+        CacheBackendType::Redis if !redis_configured => CatalogCacheBackendStatus {
+            configured_backend,
+            effective_backend: CacheBackendType::Memory,
+            fallback_reason: Some("redis_config_missing".to_string()),
+        },
+        CacheBackendType::Redis => CatalogCacheBackendStatus {
+            configured_backend,
+            effective_backend: CacheBackendType::Memory,
+            fallback_reason: Some("redis_unavailable".to_string()),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests;

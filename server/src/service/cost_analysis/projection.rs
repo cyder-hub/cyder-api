@@ -3,117 +3,29 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
-    cost::rating::{
+    database::{
+        cost_analysis::{
+            CostAnalysisGapProjectionRow, CostAnalysisRequestProjectionRow,
+            CostAnalysisSourceSnapshot, LatestCostFactSource, ProjectedCostAnalysisRequest,
+            RequestProjectionSource,
+        },
+        cost_fact::PersistedCostFact,
+        reported_cost_evidence::PersistedReportedCostEvidence,
+    },
+    domain::cost::rating::{
         RatingContextState, RatingFingerprint, RatingIssueCode, RatingStatus, ReportedCostEvidence,
         ReportedCostProfile, ReportedCostState,
     },
-    database::{
-        cost_analysis::{CostAnalysisGapProjectionRow, CostAnalysisRequestProjectionRow},
-        cost_fact::PersistedCostFact,
-        reported_cost_evidence::PersistedReportedCostEvidence,
-        request_record::RequestRecordRow,
-    },
-    schema::enum_def::{
-        DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProfileType, UpstreamProtocol,
-    },
-    usage::{
+    domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFact,
         UsageFinality, UsageMeter, UsageValue,
     },
+    schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProtocol},
 };
 
 use super::CostAnalysisGapCode;
 
 const SOURCE_FINGERPRINT_VERSION: u8 = 1;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct RequestProjectionSource {
-    pub(crate) request_record_id: i64,
-    pub(crate) request_id: String,
-    pub(crate) api_key_id: i64,
-    pub(crate) api_key_name: String,
-    pub(crate) api_key_prefix: String,
-    pub(crate) api_key_last4: String,
-    pub(crate) provider_id: Option<i64>,
-    pub(crate) provider_name: Option<String>,
-    pub(crate) model_id: Option<i64>,
-    pub(crate) model_name: Option<String>,
-    pub(crate) source_id: Option<i64>,
-    pub(crate) source_label: Option<String>,
-    pub(crate) downstream_protocol: DownstreamProtocol,
-    pub(crate) upstream_protocol: Option<UpstreamProtocol>,
-    pub(crate) model_kind: Option<ModelKind>,
-    pub(crate) request_status: RequestRecordStatus,
-    pub(crate) received_at: i64,
-    pub(crate) completed_at: i64,
-    pub(crate) persisted_at: i64,
-    pub(crate) upstream_request_sent_after_ms: Option<i64>,
-}
-
-impl From<&RequestRecordRow> for RequestProjectionSource {
-    fn from(row: &RequestRecordRow) -> Self {
-        Self {
-            request_record_id: row.record_id(),
-            request_id: row.request_id.clone(),
-            api_key_id: row.api_key_id,
-            api_key_name: row.api_key_name.clone(),
-            api_key_prefix: row.api_key_prefix.clone(),
-            api_key_last4: row.api_key_last4.clone(),
-            provider_id: row.provider_id,
-            provider_name: row.provider_name.clone(),
-            model_id: row.model_id,
-            model_name: row.model_name.clone(),
-            source_id: row.source_id,
-            source_label: source_snapshot_label(row.source_profile_type, row.source_id),
-            downstream_protocol: row.downstream_protocol,
-            upstream_protocol: row.upstream_protocol,
-            model_kind: row.model_kind,
-            request_status: row.status(),
-            received_at: row.received_at,
-            completed_at: row.completed_at,
-            persisted_at: row.persisted_at,
-            upstream_request_sent_after_ms: row.upstream_request_sent_after_ms,
-        }
-    }
-}
-
-fn source_snapshot_label(
-    profile: Option<UpstreamProfileType>,
-    source_id: Option<i64>,
-) -> Option<String> {
-    let source_id = source_id?;
-    let profile = match profile? {
-        UpstreamProfileType::Openai => "OpenAI",
-        UpstreamProfileType::OpenaiCompatible => "OpenAI-Compatible",
-        UpstreamProfileType::Gemini => "Gemini",
-        UpstreamProfileType::Vertex => "Vertex",
-        UpstreamProfileType::Anthropic => "Anthropic",
-        UpstreamProfileType::Responses => "Responses",
-        UpstreamProfileType::GeminiOpenai => "Gemini OpenAI-Compatible",
-    };
-    Some(format!("{profile} · #{source_id}"))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum LatestCostFactSource {
-    Missing,
-    Valid(PersistedCostFact),
-    Corrupt,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CostAnalysisSourceSnapshot {
-    pub(crate) request: RequestProjectionSource,
-    pub(crate) usage: Option<UsageFact>,
-    pub(crate) latest_cost_fact: LatestCostFactSource,
-    pub(crate) reported: Option<PersistedReportedCostEvidence>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct ProjectedCostAnalysisRequest {
-    pub(crate) parent: CostAnalysisRequestProjectionRow,
-    pub(crate) gaps: Vec<CostAnalysisGapProjectionRow>,
-}
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub(crate) enum ProjectionBuildError {
@@ -656,8 +568,9 @@ const fn gap_code_name(value: CostAnalysisGapCode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::enum_def::RequestRecordStatus;
     use crate::{
-        cost::{
+        domain::cost::{
             rate_card::{
                 ChargeTrigger, CurrencyCode, PriceBandCandidate, PriceItemCandidate,
                 RateCardConfigCandidate,
@@ -668,7 +581,7 @@ mod tests {
                 ReportedCostEvidence, ReportedUsdAmount,
             },
         },
-        usage::{UsageObservation, UsageProducerProfile},
+        domain::usage::{UsageObservation, UsageProducerProfile},
     };
 
     const REQUEST_ID: &str = "75a50000-0000-4000-8000-000000000075";

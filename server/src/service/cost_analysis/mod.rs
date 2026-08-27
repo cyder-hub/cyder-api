@@ -1,5 +1,3 @@
-#[cfg(test)]
-mod end_to_end;
 mod export;
 pub mod money;
 pub(crate) mod projection;
@@ -15,12 +13,16 @@ pub mod types;
 
 use thiserror::Error;
 
+use crate::domain::cost::analysis::{CostAnalysisTimeRange, MAX_ANALYSIS_RANGE_MS};
+
+#[cfg(test)]
+use crate::domain::cost::analysis::MAX_ANALYSIS_RANGE_DAYS;
+
 pub(crate) use export::CostAnalysisExportFile;
 pub(crate) use service::*;
 pub use time::{
-    CostAnalysisBucket, CostAnalysisBucketGranularity, CostAnalysisInterval, CostAnalysisTimeRange,
-    CostAnalysisTimezone, CostAnalysisTimezoneError, LocalDateTimeResolution, TimeRangeError,
-    resolve_effective_timezone,
+    CostAnalysisBucket, CostAnalysisBucketGranularity, CostAnalysisInterval, CostAnalysisTimezone,
+    CostAnalysisTimezoneError, LocalDateTimeResolution, resolve_effective_timezone,
 };
 pub use types::*;
 
@@ -31,8 +33,6 @@ pub const MAX_EXPORT_ROWS: u64 = 50_000;
 pub const MAX_BUCKETS: usize = 1_000;
 pub const DEFAULT_REQUEST_PAGE_SIZE: u16 = 50;
 pub const MAX_REQUEST_PAGE_SIZE: u16 = 200;
-pub const MAX_ANALYSIS_RANGE_DAYS: i64 = 1_827;
-pub const MAX_ANALYSIS_RANGE_MS: i64 = MAX_ANALYSIS_RANGE_DAYS * 86_400_000;
 pub const ALLOWED_TOP_N: [u16; 3] = [5, 10, 20];
 
 pub const QUERY_SCOPE_TOO_LARGE_CODE: u16 = 1517;

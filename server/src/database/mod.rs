@@ -1,4 +1,3 @@
-use crate::controller::BaseError;
 #[cfg(test)]
 use diesel::{Connection, connection::SimpleConnection};
 use diesel::{PgConnection, QueryableByName, RunQueryDsl, SqliteConnection, sql_types::Text};
@@ -24,9 +23,7 @@ pub mod credit_replenishment;
 pub mod error;
 pub mod fx;
 pub mod fx_rate;
-pub mod manager_auth_instance;
-pub mod manager_credential;
-pub mod manager_totp_recovery_code;
+pub mod manager_auth;
 pub mod metrics;
 pub mod model;
 pub mod model_source_binding;
@@ -34,7 +31,6 @@ pub mod promotion;
 pub mod provider;
 pub mod provider_runtime;
 pub mod rate_card;
-pub mod rate_card_lifecycle;
 pub mod reported_cost_evidence;
 pub mod request_artifact;
 pub mod request_diagnostic;
@@ -47,7 +43,6 @@ pub mod stat;
 pub mod test_support;
 #[cfg(test)]
 pub(crate) use test_support::TestDatabase;
-pub mod upstream_source;
 pub mod usage_fact;
 
 #[cfg(test)]
@@ -464,7 +459,7 @@ fn apply_test_sqlite_pragmas(
     ))
 }
 
-pub type DbResult<T> = Result<T, BaseError>;
+pub type DbResult<T> = Result<T, error::PersistenceError>;
 
 #[derive(Serialize)]
 pub struct ListResult<T> {

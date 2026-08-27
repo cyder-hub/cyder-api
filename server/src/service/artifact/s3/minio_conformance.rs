@@ -1,3 +1,4 @@
+use crate::domain::request_evidence::RequestRecordId;
 use std::{
     io::Read,
     panic::AssertUnwindSafe,
@@ -13,10 +14,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::service::{
-    artifact::{ArtifactKindV4, ArtifactObjectKeyV1, ArtifactObjectWriteSuccess},
-    request_evidence::RequestRecordId,
-};
+use crate::service::artifact::{ArtifactKindV4, ArtifactObjectKeyV1, ArtifactObjectWriteSuccess};
 
 const ENDPOINT_ENV: &str = "CYDER_S3_CONFORMANCE_ENDPOINT";
 const ACCESS_KEY_ENV: &str = "CYDER_S3_CONFORMANCE_ACCESS_KEY_ID";

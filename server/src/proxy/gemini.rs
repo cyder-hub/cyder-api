@@ -15,7 +15,7 @@ use crate::{
 const GEMINI_GENERATION_ACTIONS: [&str; 2] = ["generateContent", "streamGenerateContent"];
 const GEMINI_UTILITY_ACTIONS: [&str; 1] = ["countTokens"];
 
-pub async fn handle_gemini_request(
+pub(super) async fn handle_gemini_request(
     app_state: Arc<AppState>,
     path_segment: String,
     query_params: HashMap<String, String>,

@@ -2,8 +2,14 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::Utc;
 
-use crate::database::api_key_rollup::{ApiKeyRollupDaily, ApiKeyRollupMonthly};
+use crate::database::api_key_rollup::ApiKeyRollupRepository;
+use crate::database::error::PersistenceError;
 use crate::database::runtime::DatabaseRuntime;
+use crate::domain::api_key::{
+    ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
+    ApiKeyRequestLease, ApiKeyRollupBaseline, classify_api_key_authentication, day_bucket_start,
+    hash_api_key, month_bucket_start,
+};
 use crate::service::app_state::AppStoreError;
 use crate::service::cache::types::CacheApiKey;
 use crate::service::request_evidence::{
@@ -11,10 +17,7 @@ use crate::service::request_evidence::{
 };
 
 use super::memory_store::MemoryApiKeyRuntimeStore;
-use super::types::{
-    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
-    ApiKeyRollupBaseline, ApiKeyRuntimeStore, day_bucket_start, month_bucket_start,
-};
+use super::types::ApiKeyRuntimeStore;
 
 pub(crate) trait ApiKeyGovernanceClock: Send + Sync {
     fn now_ms(&self) -> i64;
@@ -88,23 +91,27 @@ impl ApiKeyGovernanceService {
     ) -> Result<ApiKeyRollupBaseline, AppStoreError> {
         let day_bucket = day_bucket_start(timestamp_ms);
         let month_bucket = month_bucket_start(timestamp_ms);
-        let daily_rows = ApiKeyRollupDaily::list_by_bucket(&self.database, api_key_id, day_bucket)
-            .await
-            .map_err(|err| {
-                AppStoreError::DatabaseError(format!(
-                    "failed to load api key daily rollup baseline for {}: {:?}",
-                    api_key_id, err
-                ))
-            })?;
-        let monthly_rows =
-            ApiKeyRollupMonthly::list_by_bucket(&self.database, api_key_id, month_bucket)
+        let daily_rows =
+            ApiKeyRollupRepository::list_daily_by_bucket(&self.database, api_key_id, day_bucket)
                 .await
                 .map_err(|err| {
                     AppStoreError::DatabaseError(format!(
-                        "failed to load api key monthly rollup baseline for {}: {:?}",
+                        "failed to load api key daily rollup baseline for {}: {:?}",
                         api_key_id, err
                     ))
                 })?;
+        let monthly_rows = ApiKeyRollupRepository::list_monthly_by_bucket(
+            &self.database,
+            api_key_id,
+            month_bucket,
+        )
+        .await
+        .map_err(|err| {
+            AppStoreError::DatabaseError(format!(
+                "failed to load api key monthly rollup baseline for {}: {:?}",
+                api_key_id, err
+            ))
+        })?;
 
         let mut baseline = ApiKeyRollupBaseline {
             day_bucket,
@@ -191,6 +198,25 @@ impl ApiKeyGovernanceService {
         self.store.snapshot(api_key_id).await
     }
 
+    pub async fn classify_api_key_secret(
+        &self,
+        secret: &str,
+    ) -> Result<ApiKeyAuthenticationState, AppStoreError> {
+        let secret_hash = hash_api_key(secret);
+        match crate::database::api_key::ApiKeyRepository::get_by_hash(&self.database, &secret_hash)
+            .await
+        {
+            Ok(api_key) => Ok(classify_api_key_authentication(
+                &api_key,
+                self.clock.now_ms(),
+            )),
+            Err(PersistenceError::NotFound(_)) => Ok(ApiKeyAuthenticationState::InvalidOrDeleted),
+            Err(error) => Err(AppStoreError::DatabaseError(format!(
+                "failed to classify API key authentication state: {error:?}"
+            ))),
+        }
+    }
+
     pub async fn list_api_key_governance_snapshots(
         &self,
     ) -> Result<Vec<ApiKeyGovernanceSnapshot>, AppStoreError> {
@@ -255,20 +281,21 @@ impl ApiKeyGovernanceService {
         let now_ms = self.clock.now_ms();
         let day_bucket = day_bucket_start(now_ms);
         let month_bucket = month_bucket_start(now_ms);
-        let daily_rows = ApiKeyRollupDaily::list_for_day(&self.database, day_bucket)
+        let daily_rows = ApiKeyRollupRepository::list_daily_for_day(&self.database, day_bucket)
             .await
             .map_err(|error| {
                 AppStoreError::DatabaseError(format!(
                     "failed to list current api key daily rollups: {error:?}"
                 ))
             })?;
-        let monthly_rows = ApiKeyRollupMonthly::list_for_month(&self.database, month_bucket)
-            .await
-            .map_err(|error| {
-                AppStoreError::DatabaseError(format!(
-                    "failed to list current api key monthly rollups: {error:?}"
-                ))
-            })?;
+        let monthly_rows =
+            ApiKeyRollupRepository::list_monthly_for_month(&self.database, month_bucket)
+                .await
+                .map_err(|error| {
+                    AppStoreError::DatabaseError(format!(
+                        "failed to list current api key monthly rollups: {error:?}"
+                    ))
+                })?;
         let mut baselines = BTreeMap::<i64, ApiKeyRollupBaseline>::new();
         for row in daily_rows {
             let baseline = baselines
@@ -326,14 +353,14 @@ impl RequestRecordPersistedSink for ApiKeyGovernanceService {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        memory_store::MemoryApiKeyRuntimeStore,
-        types::{ApiKeyGovernanceAdmissionError, day_bucket_start, month_bucket_start},
-    };
+    use super::super::memory_store::MemoryApiKeyRuntimeStore;
     use super::{ApiKeyGovernanceService, FixedApiKeyGovernanceClock};
     use crate::database::TestDatabase;
-    use crate::database::api_key::{ApiKey, CreateApiKeyPayload};
+    use crate::database::api_key::CreateApiKeyPayload;
     use crate::database::api_key_rollup::{NewApiKeyRollupDaily, NewApiKeyRollupMonthly};
+    use crate::domain::api_key::{
+        ApiKeyGovernanceAdmissionError, day_bucket_start, month_bucket_start,
+    };
     use crate::schema::enum_def::Action;
     use crate::service::app_state::AppStoreError;
     use crate::service::cache::types::CacheApiKey;
@@ -431,7 +458,7 @@ mod tests {
             TestDatabase::new_sqlite_default("api-key-governance-service-baseline.sqlite").await;
 
         (async {
-            let created = ApiKey::create_test_aggregate(
+            let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
                 &test_db_context,
                 &CreateApiKeyPayload {
                     name: "runtime-baseline".to_string(),
@@ -446,7 +473,7 @@ mod tests {
                     quota_monthly_tokens: None,
                     acl_rules: None,
                     credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                        crate::credit::AccountCurrency::Cny,
+                        crate::domain::credit::AccountCurrency::Cny,
                     ),
                 },
             )
@@ -457,7 +484,7 @@ mod tests {
             let day_bucket = day_bucket_start(now_ms);
             let month_bucket = month_bucket_start(now_ms);
 
-            crate::database::api_key_rollup::ApiKeyRollupDaily::upsert(
+            crate::database::api_key_rollup::ApiKeyRollupRepository::upsert_daily(
                 &test_db_context,
                 &NewApiKeyRollupDaily {
                     api_key_id: api_key.id,
@@ -472,7 +499,7 @@ mod tests {
             )
             .await
             .expect("daily rollup should insert");
-            crate::database::api_key_rollup::ApiKeyRollupMonthly::upsert(
+            crate::database::api_key_rollup::ApiKeyRollupRepository::upsert_monthly(
                 &test_db_context,
                 &NewApiKeyRollupMonthly {
                     api_key_id: api_key.id,

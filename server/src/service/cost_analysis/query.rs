@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    cost::{
+    domain::cost::{
         MoneyOutputError,
         rate_card::CurrencyCode,
         rating::{RatingStatus, ReportedCostState},
     },
+    domain::usage::{UsageBillability, UsageDetail, UsageMeter},
     schema::enum_def::ReportedCostProfile,
-    usage::{UsageBillability, UsageDetail, UsageMeter},
 };
 
 use super::{
@@ -437,7 +437,8 @@ impl CostAnalysisAccumulator {
     }
 }
 
-pub(crate) fn aggregate_cost_analysis(
+#[cfg(test)]
+fn aggregate_cost_analysis(
     rows: &[CostAnalysisKernelRow],
     scope: NormalizedCostAnalysisScope,
     freshness: ProjectionFreshness,
@@ -750,7 +751,10 @@ fn money_error(_: MoneyOutputError) -> CostAnalysisError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::cost_analysis::{CostAnalysisCurrencyScope, CostAnalysisFilter};
+    use crate::{
+        domain::cost::analysis::CostAnalysisFilter,
+        service::cost_analysis::CostAnalysisCurrencyScope,
+    };
 
     fn currency(value: &str) -> CurrencyCode {
         CurrencyCode::parse(value).unwrap()

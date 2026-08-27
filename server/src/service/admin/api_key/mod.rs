@@ -1,0 +1,438 @@
+use std::sync::Arc;
+
+use cyder_tools::log::{info, warn};
+
+use crate::database::api_key::{
+    ApiKeyDetail, ApiKeyDetailWithSecret, ApiKeyIssuance, ApiKeyReveal, ApiKeySummary,
+    CreateApiKeyPayload, UpdateApiKeyMetadataPayload, build_reveal, generate_api_key_secret,
+};
+use crate::database::credit_account::CreditAccountRepository;
+use crate::database::error::PersistenceError;
+use crate::logging::event_message_with_fields;
+use crate::service::runtime::credit::CreditRuntimeService;
+use crate::service::secret_encryption::{
+    EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
+};
+use crate::utils::ID_GENERATOR;
+
+use super::audit::{AdminAuditEvent, AdminAuditField};
+use super::await_cancellation_safe;
+use super::mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutationRunner};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiKeyAdminError {
+    #[error("API key persistence operation failed")]
+    Persistence(#[from] PersistenceError),
+    #[error("credit runtime operation failed")]
+    CreditRuntime(Option<String>),
+    #[error("API key secret is unavailable")]
+    SecretUnavailable,
+    #[error("API key administration invariant failed")]
+    Internal(Option<String>),
+}
+
+#[derive(Clone)]
+pub struct ApiKeyAdminService {
+    mutation_runner: Arc<AdminMutationRunner>,
+    secret_encryption: Arc<SecretEncryptionService>,
+    replenishment_timezone: chrono_tz::Tz,
+    credit_runtime: Arc<CreditRuntimeService>,
+}
+
+impl ApiKeyAdminService {
+    pub(crate) fn new(
+        mutation_runner: Arc<AdminMutationRunner>,
+        secret_encryption: Arc<SecretEncryptionService>,
+        replenishment_timezone: chrono_tz::Tz,
+        credit_runtime: Arc<CreditRuntimeService>,
+    ) -> Self {
+        Self {
+            mutation_runner,
+            secret_encryption,
+            replenishment_timezone,
+            credit_runtime,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mutation_runner(&self) -> &Arc<AdminMutationRunner> {
+        &self.mutation_runner
+    }
+
+    #[cfg(test)]
+    pub(crate) fn secret_encryption(&self) -> &Arc<SecretEncryptionService> {
+        &self.secret_encryption
+    }
+
+    pub async fn list_api_keys(&self) -> Result<Vec<ApiKeySummary>, ApiKeyAdminError> {
+        let database = self.mutation_runner.database();
+        let mut summaries =
+            crate::database::api_key::ApiKeyRepository::list_summary(&database).await?;
+        let metadata =
+            crate::database::api_key::ApiKeyRepository::list_reveal_metadata(&database).await?;
+        let in_flight_counts = futures::future::join_all(summaries.iter().map(|summary| {
+            let credit_runtime = Arc::clone(&self.credit_runtime);
+            let account_id = summary.credit_account.id;
+            async move { credit_runtime.in_flight_count(account_id).await }
+        }))
+        .await;
+        for (summary, in_flight_count) in summaries.iter_mut().zip(in_flight_counts) {
+            summary.credit_account.in_flight_count =
+                u64::from(in_flight_count.map_err(|error| {
+                    ApiKeyAdminError::CreditRuntime(Some(format!(
+                        "failed to load credit runtime count for account {}: {error}",
+                        summary.credit_account.id
+                    )))
+                })?);
+            if let Some(secret) = metadata.iter().find(|secret| secret.id == summary.id) {
+                summary.can_reveal = self.secret_encryption.can_reveal(
+                    secret.secret_tuple_complete,
+                    secret.secret_key_fingerprint.as_deref(),
+                );
+            }
+        }
+        Ok(summaries)
+    }
+
+    pub async fn get_api_key_detail(&self, id: i64) -> Result<ApiKeyDetail, ApiKeyAdminError> {
+        let database = self.mutation_runner.database();
+        let mut detail =
+            crate::database::api_key::ApiKeyRepository::get_detail(&database, id).await?;
+        self.apply_can_reveal(&mut detail).await?;
+        Ok(detail)
+    }
+
+    pub async fn ensure_api_key_exists(&self, id: i64) -> Result<(), ApiKeyAdminError> {
+        let database = self.mutation_runner.database();
+        Ok(
+            crate::database::api_key::ApiKeyRepository::get_by_id(&database, id)
+                .await
+                .map(|_| ())?,
+        )
+    }
+
+    pub async fn create_api_key(
+        &self,
+        payload: CreateApiKeyPayload,
+    ) -> Result<ApiKeyDetailWithSecret, ApiKeyAdminError> {
+        let service = self.clone();
+        await_cancellation_safe(async move { service.create_api_key_owned(payload).await })
+            .await
+            .map_err(api_key_mutation_task_error)?
+    }
+
+    async fn create_api_key_owned(
+        &self,
+        payload: CreateApiKeyPayload,
+    ) -> Result<ApiKeyDetailWithSecret, ApiKeyAdminError> {
+        let secret = SensitiveSecret::new(generate_api_key_secret());
+        let id = ID_GENERATOR.generate_id();
+        let encrypted = self.encrypt_for_current_mode(id, &secret)?;
+        let issuance = ApiKeyIssuance::new(id, secret.expose(), encrypted);
+        let database = self.mutation_runner.database();
+        let mut detail = crate::database::api_key::ApiKeyRepository::create_issued(
+            &database,
+            &payload,
+            &issuance,
+            self.replenishment_timezone,
+        )
+        .await?;
+        detail.can_reveal = issuance.has_encrypted_secret();
+        let reveal = ApiKeyReveal {
+            id: detail.id,
+            name: detail.name.clone(),
+            key_prefix: detail.key_prefix.clone(),
+            key_last4: detail.key_last4.clone(),
+            api_key: secret.to_unprotected_string(),
+            updated_at: detail.updated_at,
+            can_reveal: detail.can_reveal,
+        };
+        let created = ApiKeyDetailWithSecret { detail, reveal };
+        self.publish_credit_runtime(created.detail.credit_account.id)
+            .await;
+        self.run_post_commit_effects(vec![AdminMutationEffect::audit(
+            api_key_create_audit_event(&created.detail),
+        )])
+        .await;
+        Ok(created)
+    }
+
+    pub async fn update_api_key(
+        &self,
+        id: i64,
+        payload: UpdateApiKeyMetadataPayload,
+    ) -> Result<ApiKeyDetail, ApiKeyAdminError> {
+        let service = self.clone();
+        await_cancellation_safe(async move { service.update_api_key_owned(id, payload).await })
+            .await
+            .map_err(api_key_mutation_task_error)?
+    }
+
+    async fn update_api_key_owned(
+        &self,
+        id: i64,
+        payload: UpdateApiKeyMetadataPayload,
+    ) -> Result<ApiKeyDetail, ApiKeyAdminError> {
+        let database = self.mutation_runner.database();
+        let mut updated =
+            crate::database::api_key::ApiKeyRepository::update_metadata(&database, id, &payload)
+                .await?;
+        self.apply_can_reveal(&mut updated).await?;
+        self.run_post_commit_effects(vec![
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId { id }),
+            AdminMutationEffect::audit(api_key_audit_event(
+                "update",
+                updated.id,
+                &updated.name,
+                Some(updated.is_enabled),
+            )),
+        ])
+        .await;
+        Ok(updated)
+    }
+
+    pub async fn rotate_api_key(&self, id: i64) -> Result<ApiKeyReveal, ApiKeyAdminError> {
+        let service = self.clone();
+        await_cancellation_safe(async move { service.rotate_api_key_owned(id).await })
+            .await
+            .map_err(api_key_mutation_task_error)?
+    }
+
+    async fn rotate_api_key_owned(&self, id: i64) -> Result<ApiKeyReveal, ApiKeyAdminError> {
+        let database = self.mutation_runner.database();
+        let existing = crate::database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
+        let old_hash = existing.api_key_hash.clone();
+        let secret = SensitiveSecret::new(generate_api_key_secret());
+        let encrypted = self.encrypt_for_current_mode(id, &secret)?;
+        let issuance = ApiKeyIssuance::new(id, secret.expose(), encrypted);
+        let rotated =
+            crate::database::api_key::ApiKeyRepository::rotate_issued(&database, id, &issuance)
+                .await?;
+        let reveal = build_reveal(
+            &rotated,
+            secret.to_unprotected_string(),
+            issuance.has_encrypted_secret(),
+        );
+
+        self.run_post_commit_effects(vec![
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyHash {
+                api_key_hash: old_hash,
+            }),
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId {
+                id: rotated.id,
+            }),
+            AdminMutationEffect::audit(api_key_audit_event(
+                "rotate",
+                rotated.id,
+                &rotated.name,
+                Some(existing.is_enabled),
+            )),
+        ])
+        .await;
+        Ok(reveal)
+    }
+
+    pub async fn reveal_api_key(&self, id: i64) -> Result<ApiKeyReveal, ApiKeyAdminError> {
+        let database = self.mutation_runner.database();
+        let metadata =
+            crate::database::api_key::ApiKeyRepository::get_reveal_metadata(&database, id).await?;
+        if !self.secret_encryption.can_reveal(
+            metadata.secret_tuple_complete,
+            metadata.secret_key_fingerprint.as_deref(),
+        ) {
+            self.log_reveal_unavailable(id, "not_current_or_recoverable");
+            return Err(ApiKeyAdminError::SecretUnavailable);
+        }
+
+        let stored =
+            crate::database::api_key::ApiKeyRepository::get_stored_secret(&database, id).await?;
+        let encrypted = EncryptedSecret::from_parts(
+            stored.ciphertext,
+            stored.nonce,
+            stored.format_version,
+            stored.key_fingerprint,
+        )
+        .map_err(|_| {
+            self.log_reveal_unavailable(id, "invalid_stored_format");
+            ApiKeyAdminError::SecretUnavailable
+        })?;
+        let plaintext = self
+            .secret_encryption
+            .decrypt_current(SecretDomain::DownstreamApiKey(id), &encrypted)
+            .map_err(|_| {
+                self.log_reveal_unavailable(id, "authentication_failed");
+                ApiKeyAdminError::SecretUnavailable
+            })?;
+        info!(
+            "{}",
+            event_message_with_fields(
+                "manager.api_key_revealed",
+                &[("api_key_id", Some(id.to_string()))],
+            )
+        );
+        Ok(ApiKeyReveal {
+            id: stored.id,
+            name: stored.name,
+            key_prefix: stored.key_prefix,
+            key_last4: stored.key_last4,
+            api_key: plaintext.to_unprotected_string(),
+            updated_at: stored.updated_at,
+            can_reveal: true,
+        })
+    }
+
+    pub async fn delete_api_key(&self, id: i64) -> Result<(), ApiKeyAdminError> {
+        let service = self.clone();
+        await_cancellation_safe(async move { service.delete_api_key_owned(id).await })
+            .await
+            .map_err(api_key_mutation_task_error)?
+    }
+
+    async fn delete_api_key_owned(&self, id: i64) -> Result<(), ApiKeyAdminError> {
+        let database = self.mutation_runner.database();
+        let existing = crate::database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
+        let account = CreditAccountRepository::load_by_api_key(&database, id)
+            .await
+            .map_err(|error| {
+                ApiKeyAdminError::Persistence(PersistenceError::DatabaseFatal(Some(
+                    error.to_string(),
+                )))
+            })?
+            .ok_or_else(|| {
+                ApiKeyAdminError::Persistence(PersistenceError::DatabaseFatal(Some(format!(
+                    "API key {id} is missing its required credit account"
+                ))))
+            })?;
+        let api_key_hash = existing.api_key_hash.clone();
+        crate::database::api_key::ApiKeyRepository::delete(&database, id).await?;
+        self.publish_credit_runtime(account.id).await;
+
+        self.run_post_commit_effects(vec![
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyHash {
+                api_key_hash,
+            }),
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId { id }),
+            AdminMutationEffect::audit(api_key_audit_event(
+                "delete",
+                existing.id,
+                &existing.name,
+                Some(existing.is_enabled),
+            )),
+        ])
+        .await;
+        Ok(())
+    }
+
+    async fn run_post_commit_effects(&self, effects: Vec<AdminMutationEffect>) {
+        let _ = self.mutation_runner.execute(&effects).await;
+    }
+
+    async fn publish_credit_runtime(&self, account_id: i64) {
+        if let Err(error) = self.credit_runtime.publish_account(account_id).await {
+            crate::warn_event!(
+                "credit_runtime.post_commit_publish_failed",
+                source = "manager_api_key",
+                credit_account_id = account_id,
+                error = error.to_string(),
+            );
+        }
+    }
+
+    async fn apply_can_reveal(&self, detail: &mut ApiKeyDetail) -> Result<(), ApiKeyAdminError> {
+        let database = self.mutation_runner.database();
+        let metadata =
+            crate::database::api_key::ApiKeyRepository::get_reveal_metadata(&database, detail.id)
+                .await?;
+        detail.can_reveal = self.secret_encryption.can_reveal(
+            metadata.secret_tuple_complete,
+            metadata.secret_key_fingerprint.as_deref(),
+        );
+        Ok(())
+    }
+
+    fn encrypt_for_current_mode(
+        &self,
+        id: i64,
+        secret: &SensitiveSecret,
+    ) -> Result<Option<EncryptedSecret>, ApiKeyAdminError> {
+        if self.secret_encryption.downstream_mode() == crate::config::DownstreamSecretMode::OneTime
+        {
+            return Ok(None);
+        }
+        self.secret_encryption
+            .encrypt_current(SecretDomain::DownstreamApiKey(id), secret)
+            .map(Some)
+            .map_err(|_| {
+                ApiKeyAdminError::Internal(Some("failed to protect api key secret".to_string()))
+            })
+    }
+
+    fn log_reveal_unavailable(&self, id: i64, reason_code: &'static str) {
+        warn!(
+            "{}",
+            event_message_with_fields(
+                "manager.api_key_reveal_unavailable",
+                &[
+                    ("api_key_id", Some(id.to_string())),
+                    ("reason_code", Some(reason_code.to_string())),
+                ],
+            )
+        );
+    }
+}
+
+fn api_key_mutation_task_error(_error: tokio::task::JoinError) -> ApiKeyAdminError {
+    ApiKeyAdminError::Internal(Some(
+        "API key mutation task failed before publishing its state".to_string(),
+    ))
+}
+
+fn api_key_audit_event(
+    action: &'static str,
+    api_key_id: i64,
+    api_key_name: &str,
+    is_enabled: Option<bool>,
+) -> AdminAuditEvent {
+    let event_name = match action {
+        "create" => "manager.api_key_created",
+        "update" => "manager.api_key_updated",
+        "rotate" => "manager.api_key_rotated",
+        "delete" => "manager.api_key_deleted",
+        _ => unreachable!("unsupported api key audit action: {action}"),
+    };
+    let mut fields = vec![
+        AdminAuditField::new("action", action),
+        AdminAuditField::new("api_key_id", api_key_id),
+        AdminAuditField::new("api_key_name", api_key_name),
+    ];
+    fields.extend(AdminAuditField::optional("is_enabled", is_enabled));
+    AdminAuditEvent::with_fields(event_name, fields)
+}
+
+fn api_key_create_audit_event(detail: &ApiKeyDetail) -> AdminAuditEvent {
+    AdminAuditEvent::with_fields(
+        "manager.api_key_created",
+        [
+            AdminAuditField::new("action", "create"),
+            AdminAuditField::new("api_key_id", detail.id),
+            AdminAuditField::new("api_key_name", &detail.name),
+            AdminAuditField::new("is_enabled", detail.is_enabled),
+            AdminAuditField::new("credit_account_id", detail.credit_account.id),
+            AdminAuditField::new(
+                "credit_account_currency",
+                detail.credit_account.currency_code,
+            ),
+            AdminAuditField::new(
+                "opening_available_micros",
+                detail.credit_account.available_amount_micros,
+            ),
+            AdminAuditField::new(
+                "replenishment_plan_present",
+                detail.credit_account.replenishment_plan_revision.is_some(),
+            ),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests;

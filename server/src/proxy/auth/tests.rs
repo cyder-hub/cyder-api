@@ -1,0 +1,487 @@
+use super::{
+    ApiKeyPosition, ProxyErrorCode, api_key_governance_error_to_proxy_error, check_system_api_key,
+    classify_inactive_api_key_row, governance_diagnostic_detail, governance_error,
+    parse_anthropic_api_key_from_headers,
+};
+use crate::domain::request_evidence::{
+    DiagnosticCollectorV3, DiagnosticDetailV3, GovernanceDimensionV1, RequestRecordId,
+};
+use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
+use chrono::Utc;
+use std::{sync::Arc, time::Duration};
+
+use crate::config::SecretEncryptionConfig;
+use crate::database::TestDatabase;
+use crate::database::api_key::CreateApiKeyPayload;
+use crate::domain::api_key::{ApiKey, ApiKeyGovernanceAdmissionError};
+use crate::schema::enum_def::{Action, ExecutionStage};
+use crate::service::admin::AdminServices;
+use crate::service::app_state::create_test_app_state;
+use crate::service::cache::types::CacheApiKey;
+use crate::service::secret_encryption::SecretEncryptionService;
+
+fn governance_cache_api_key() -> CacheApiKey {
+    CacheApiKey {
+        id: 42,
+        api_key_hash: "hash".to_string(),
+        key_prefix: "cyder-prefix".to_string(),
+        key_last4: "1234".to_string(),
+        name: "governed".to_string(),
+        description: None,
+        default_action: Action::Allow,
+        is_enabled: true,
+        expires_at: None,
+        rate_limit_rpm: None,
+        max_concurrent_requests: None,
+        quota_daily_requests: None,
+        quota_daily_tokens: None,
+        quota_monthly_tokens: None,
+        acl_rules: vec![],
+    }
+}
+
+fn persisted_api_key_payload(
+    name: &str,
+    is_enabled: bool,
+    expires_at: Option<i64>,
+) -> CreateApiKeyPayload {
+    CreateApiKeyPayload {
+        name: name.to_string(),
+        description: None,
+        default_action: Some(Action::Allow),
+        is_enabled: Some(is_enabled),
+        expires_at,
+        rate_limit_rpm: None,
+        max_concurrent_requests: None,
+        quota_daily_requests: None,
+        quota_daily_tokens: None,
+        quota_monthly_tokens: None,
+        acl_rules: None,
+        credit_account:
+            crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                crate::domain::credit::AccountCurrency::Cny,
+            ),
+    }
+}
+
+#[test]
+fn governance_reset_facts_map_to_proxy_hints_without_guessing_unknown_times() {
+    let api_key = governance_cache_api_key();
+    let rate_error = api_key_governance_error_to_proxy_error(
+        &api_key,
+        ApiKeyGovernanceAdmissionError::RateLimited {
+            limit: 1,
+            current: 1,
+            retry_after: Duration::from_millis(1),
+        },
+    );
+    assert_eq!(rate_error.code(), ProxyErrorCode::RateLimitError);
+    assert_eq!(
+        rate_error
+            .response_hints()
+            .retry_after()
+            .map(|value| value.get()),
+        Some(1)
+    );
+
+    let concurrency_error = api_key_governance_error_to_proxy_error(
+        &api_key,
+        ApiKeyGovernanceAdmissionError::ConcurrencyLimited {
+            limit: 1,
+            current: 1,
+        },
+    );
+    assert_eq!(
+        concurrency_error.response_hints().retry_after(),
+        None,
+        "concurrency recovery depends on another request completing"
+    );
+
+    let acl_error = governance_error(ProxyErrorCode::PermissionError, "denied by ACL");
+    assert_eq!(
+        acl_error.response_hints().retry_after(),
+        None,
+        "ACL rejection is a configuration fact, not a recovery timer"
+    );
+}
+
+#[test]
+fn governance_diagnostic_mapping_covers_all_dimensions_without_message_parsing() {
+    let retry = Duration::from_millis(1_500);
+    let cases = [
+        (
+            ApiKeyGovernanceAdmissionError::RateLimited {
+                limit: 10,
+                current: 11,
+                retry_after: retry,
+            },
+            GovernanceDimensionV1::Rpm,
+            10,
+            11,
+            Some(1_500),
+        ),
+        (
+            ApiKeyGovernanceAdmissionError::ConcurrencyLimited {
+                limit: 2,
+                current: 2,
+            },
+            GovernanceDimensionV1::Concurrency,
+            2,
+            2,
+            None,
+        ),
+        (
+            ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded {
+                limit: 100,
+                current: 100,
+                retry_after: retry,
+            },
+            GovernanceDimensionV1::DailyRequests,
+            100,
+            100,
+            Some(1_500),
+        ),
+        (
+            ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
+                limit: 200,
+                current: 201,
+                retry_after: retry,
+            },
+            GovernanceDimensionV1::DailyTokens,
+            200,
+            201,
+            Some(1_500),
+        ),
+        (
+            ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
+                limit: 300,
+                current: 301,
+                retry_after: retry,
+            },
+            GovernanceDimensionV1::MonthlyTokens,
+            300,
+            301,
+            Some(1_500),
+        ),
+    ];
+
+    for (error, dimension, limit, observed, retry_after_ms) in cases {
+        let mapped = governance_diagnostic_detail(&error);
+        let mut collector = DiagnosticCollectorV3::new(
+            RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
+                .expect("test request ID should be valid"),
+        );
+        assert!(
+            collector
+                .try_record(ExecutionStage::Governance, 0, mapped.clone())
+                .expect("mapped governance detail should satisfy the sealed contract")
+        );
+        let DiagnosticDetailV3::GovernanceRejected(detail) = mapped else {
+            panic!("admission rejection must map to GovernanceRejected")
+        };
+        assert_eq!(detail.dimension, dimension);
+        assert_eq!(detail.limit, limit);
+        assert_eq!(detail.observed, observed);
+        assert_eq!(detail.retry_after_ms, retry_after_ms);
+    }
+}
+
+#[test]
+fn governance_internal_failure_maps_to_stable_kind_without_raw_message() {
+    const PRIVATE_MESSAGE: &str = "redis://secret@example.invalid/private";
+    let detail = governance_diagnostic_detail(&ApiKeyGovernanceAdmissionError::Internal(
+        PRIVATE_MESSAGE.to_string(),
+    ));
+    let mut collector = DiagnosticCollectorV3::new(
+        RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
+            .expect("test request ID should be valid"),
+    );
+    assert!(
+        collector
+            .try_record(ExecutionStage::Governance, 0, detail.clone())
+            .expect("mapped governance failure should satisfy the sealed contract")
+    );
+
+    assert!(matches!(detail, DiagnosticDetailV3::GovernanceFailed(_)));
+    let serialized = serde_json::to_string(&detail).expect("diagnostic detail should serialize");
+    assert!(!serialized.contains(PRIVATE_MESSAGE));
+    assert!(serialized.contains("RUNTIME_STATE_UNAVAILABLE"));
+}
+
+#[test]
+fn proxy_auth_anthropic_prefers_x_api_key_over_authorization() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-api-key",
+        HeaderValue::from_static("cyder-from-x-api-key"),
+    );
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer cyder-from-authorization"),
+    );
+
+    let (key, position) = parse_anthropic_api_key_from_headers(&headers).unwrap();
+
+    assert_eq!(key, "cyder-from-x-api-key");
+    assert_eq!(position, ApiKeyPosition::XApiKeyHeader);
+}
+
+#[test]
+fn proxy_auth_anthropic_falls_back_to_authorization_header() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer cyder-from-authorization"),
+    );
+
+    let (key, position) = parse_anthropic_api_key_from_headers(&headers).unwrap();
+
+    assert_eq!(key, "cyder-from-authorization");
+    assert_eq!(position, ApiKeyPosition::AuthorizationHeader);
+}
+
+#[test]
+fn proxy_auth_anthropic_rejects_invalid_authorization_scheme() {
+    let mut headers = HeaderMap::new();
+    headers.insert(AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+
+    let err = parse_anthropic_api_key_from_headers(&headers).unwrap_err();
+
+    assert_eq!(err.code(), ProxyErrorCode::AuthenticationError);
+}
+
+#[test]
+fn proxy_auth_anthropic_requires_header_when_none_present() {
+    let headers = HeaderMap::new();
+
+    let err = parse_anthropic_api_key_from_headers(&headers).unwrap_err();
+
+    assert_eq!(err.code(), ProxyErrorCode::AuthenticationError);
+}
+
+#[test]
+fn inactive_api_key_row_classifies_disabled_key() {
+    let row = ApiKey {
+        name: "disabled".to_string(),
+        is_enabled: false,
+        ..ApiKey::default()
+    };
+
+    let err = classify_inactive_api_key_row(&row).expect_err("disabled key should fail");
+
+    assert_eq!(err.code(), ProxyErrorCode::ApiKeyDisabledError);
+}
+
+#[test]
+fn inactive_api_key_row_classifies_expired_key() {
+    let row = ApiKey {
+        name: "expired".to_string(),
+        is_enabled: true,
+        expires_at: Some(Utc::now().timestamp_millis() - 1),
+        ..ApiKey::default()
+    };
+
+    let err = classify_inactive_api_key_row(&row).expect_err("expired key should fail");
+
+    assert_eq!(err.code(), ProxyErrorCode::ApiKeyExpiredError);
+}
+
+#[tokio::test]
+async fn async_auth_cache_and_database_failure_contracts_are_stable() {
+    let database =
+        TestDatabase::new_sqlite_default("proxy-auth-async-database-contract.sqlite").await;
+    (async {
+        let active = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+            &database,
+            &persisted_api_key_payload("active", true, None),
+        )
+        .await
+        .expect("active api key should create");
+        let disabled = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+            &database,
+            &persisted_api_key_payload("disabled", false, None),
+        )
+        .await
+        .expect("disabled api key should create");
+        let expired = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+            &database,
+            &persisted_api_key_payload("expired", true, Some(Utc::now().timestamp_millis() + 100)),
+        )
+        .await
+        .expect("expired api key should create");
+        let deleted = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+            &database,
+            &persisted_api_key_payload("deleted", true, None),
+        )
+        .await
+        .expect("deleted api key should create");
+        crate::database::api_key::ApiKeyRepository::delete(&database, deleted.detail.id)
+            .await
+            .expect("api key should soft delete");
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let app_state = create_test_app_state(database.clone()).await;
+        app_state.catalog().clear_cache().await;
+
+        check_system_api_key(
+            &app_state,
+            &active.reveal.api_key,
+            ApiKeyPosition::AuthorizationHeader,
+        )
+        .await
+        .expect("cold active key should load through DatabaseRuntime");
+
+        let disabled_error = check_system_api_key(
+            &app_state,
+            &disabled.reveal.api_key,
+            ApiKeyPosition::AuthorizationHeader,
+        )
+        .await
+        .err()
+        .expect("disabled key should fail closed");
+        assert_eq!(disabled_error.code(), ProxyErrorCode::ApiKeyDisabledError);
+
+        let expired_error = check_system_api_key(
+            &app_state,
+            &expired.reveal.api_key,
+            ApiKeyPosition::AuthorizationHeader,
+        )
+        .await
+        .err()
+        .expect("expired key should fail closed");
+        assert_eq!(expired_error.code(), ProxyErrorCode::ApiKeyExpiredError);
+
+        let deleted_error = check_system_api_key(
+            &app_state,
+            &deleted.reveal.api_key,
+            ApiKeyPosition::AuthorizationHeader,
+        )
+        .await
+        .err()
+        .expect("deleted key should remain invalid");
+        assert_eq!(deleted_error.code(), ProxyErrorCode::AuthenticationError);
+
+        database
+            .execute_sqlite_batch("ALTER TABLE api_key RENAME TO api_key_unavailable")
+            .await
+            .expect("api key table should become unavailable");
+
+        check_system_api_key(
+            &app_state,
+            &active.reveal.api_key,
+            ApiKeyPosition::AuthorizationHeader,
+        )
+        .await
+        .expect("warm active key must not be gated by database health");
+
+        let unavailable_error = check_system_api_key(
+            &app_state,
+            "cyder-database-unavailable",
+            ApiKeyPosition::AuthorizationHeader,
+        )
+        .await
+        .err()
+        .expect("cold lookup should fail closed while database is unavailable");
+        assert_eq!(unavailable_error.code(), ProxyErrorCode::ServerError);
+
+        database
+            .execute_sqlite_batch("ALTER TABLE api_key_unavailable RENAME TO api_key")
+            .await
+            .expect("api key table should recover");
+
+        let recovered_error = check_system_api_key(
+            &app_state,
+            "cyder-database-unavailable",
+            ApiKeyPosition::AuthorizationHeader,
+        )
+        .await
+        .err()
+        .expect("unknown key should be classified after recovery");
+        assert_eq!(recovered_error.code(), ProxyErrorCode::AuthenticationError);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn proxy_auth_api_key_rotation_immediately_replaces_hash_authentication() {
+    let database = TestDatabase::new_sqlite_default("proxy-api-key-rotation.sqlite").await;
+    (async {
+            let base = create_test_app_state(database.clone()).await;
+            let config: SecretEncryptionConfig = serde_yaml::from_str(
+                "downstream_mode: one_time\nencryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
+            )
+            .expect("one-time config should parse");
+            let encryption = Arc::new(SecretEncryptionService::from_config(&config));
+let admin = Arc::new(AdminServices::new(
+    Arc::clone(&base.catalog()),
+    Arc::clone(&encryption),
+    Arc::clone(&base.fx_rate()),
+    base.cost_analysis_timezone(),
+).await);
+            let mut configured = (*base).clone();
+            *configured.admin_mut_for_test() = admin;
+            *configured.secret_encryption_mut_for_test() = encryption;
+            let app_state = Arc::new(configured);
+
+            let created = app_state
+                .admin()
+                .api_key
+                .create_api_key(CreateApiKeyPayload {
+                    name: "proxy-rotation".to_string(),
+                    description: None,
+                    default_action: Some(Action::Allow),
+                    is_enabled: Some(true),
+                    expires_at: None,
+                    rate_limit_rpm: None,
+                    max_concurrent_requests: None,
+                    quota_daily_requests: None,
+                    quota_daily_tokens: None,
+                    quota_monthly_tokens: None,
+                    acl_rules: None,
+                    credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                        crate::domain::credit::AccountCurrency::Cny,
+                    ),
+                })
+                .await
+                .expect("proxy key should create");
+            let old_secret = created.reveal.api_key;
+            assert!(
+                check_system_api_key(
+                    &app_state,
+                    &old_secret,
+                    ApiKeyPosition::AuthorizationHeader,
+                )
+                .await
+                .is_ok()
+            );
+
+            let rotated = app_state
+                .admin()
+                .api_key
+                .rotate_api_key(created.detail.id)
+                .await
+                .expect("proxy key should rotate");
+            let error = match check_system_api_key(
+                &app_state,
+                &old_secret,
+                ApiKeyPosition::AuthorizationHeader,
+            )
+            .await
+            {
+                Err(error) => error,
+                Ok(_) => panic!("rotated API key must stop authenticating"),
+            };
+            assert_eq!(error.code(), ProxyErrorCode::AuthenticationError);
+            assert!(
+                check_system_api_key(
+                    &app_state,
+                    &rotated.api_key,
+                    ApiKeyPosition::AuthorizationHeader,
+                )
+                .await
+                .is_ok()
+            );
+        })
+        .await;
+}

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, net::SocketAddr, sync::Arc};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     body::{Body, to_bytes},
@@ -8,6 +8,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 use tower::ServiceExt;
 
 use super::{
@@ -20,7 +21,6 @@ use super::{
 };
 use crate::{
     config::ClientIdentityConfig,
-    controller::handle_404,
     database::{api_key::UpdateApiKeyMetadataPayload, request_record::RequestRecordRepository},
     ingress::client_identity::ClientIdentityResolver,
     schema::enum_def::{ActualResponseMode, DownstreamProtocol, RequestRecordStatus},
@@ -32,6 +32,10 @@ use crate::{
         },
     },
 };
+
+async fn handle_404() -> (StatusCode, &'static str) {
+    (StatusCode::NOT_FOUND, "not found")
+}
 
 const FIXED_RPM_BOUNDARY_MS: i64 = 1_785_760_499_999;
 const TEST_ORIGIN: &str = "https://error-contract.example";
@@ -269,6 +273,27 @@ async fn dispatch(app_state: Arc<AppState>, request: Request<Body>) -> axum::res
         .expect("proxy router should respond")
 }
 
+async fn wait_for_request_record(
+    router: &RouterFixture,
+    request_id: &str,
+) -> crate::database::request_record::RequestRecordRow {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        router.app_state.flush_request_records().await;
+        if let Ok(record) =
+            RequestRecordRepository::get_by_request_id(router.app_state.database(), request_id)
+                .await
+        {
+            return record;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "RequestRecord {request_id} should persist before the bounded test deadline"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn send_generation(
     router: &RouterFixture,
     fixture: &DirectExecutionFixture,
@@ -364,7 +389,7 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
                 Some("upstream_rate_limit_error")
             );
             let artifacts = RequestRecordRepository::get_artifacts_by_request_id(
-                &router.app_state.database,
+                &router.app_state.database(),
                 &request_id,
             )
             .await
@@ -373,11 +398,11 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
             let upstream_response = &artifacts[2].initial_manifest;
             assert_eq!(
                 upstream_response.artifact_kind(),
-                crate::service::artifact::ArtifactKindV4::UpstreamResponse
+                crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
             );
             assert_eq!(
                 upstream_response.capture_outcome(),
-                crate::service::artifact::ArtifactCaptureOutcomeV4::Complete
+                crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Complete
             );
             let upstream_response_bytes =
                 serde_json::to_vec(&direct_fixture.error.upstream_response)
@@ -394,11 +419,11 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::service::artifact::ArtifactKindV4::DownstreamResponse
+                crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
             );
             assert_eq!(
                 artifacts[3].initial_manifest.capture_outcome(),
-                crate::service::artifact::ArtifactCaptureOutcomeV4::Complete
+                crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Complete
             );
             upstream.shutdown().await;
         });
@@ -433,7 +458,7 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
 
             router
                 .app_state
-                .secret_encryption
+                .secret_encryption()
                 .reset_decrypt_call_count();
             let capability = send_generation(
                 &router,
@@ -499,7 +524,7 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
             }
 
             assert_eq!(
-                router.app_state.secret_encryption.decrypt_call_count(),
+                router.app_state.secret_encryption().decrypt_call_count(),
                 0,
                 "pre-send rejections must not decrypt provider credentials"
             );
@@ -540,6 +565,7 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
         let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"unexpected": true})).await;
         let gemini_target =
             RouterFixture::new(context.clone(), &gemini_direct, &upstream.base_url).await;
+        let mut utility_records = Vec::with_capacity(3);
         for operation in ["embeddings", "rerank"] {
             let body = match operation {
                 "embeddings" => json!({
@@ -569,7 +595,9 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
                 .utility_rejections
                 .get(operation)
                 .expect("OpenAI utility golden");
-            assert_golden_response(response, &openai_contract, scenario, None).await;
+            let (request_id, _) =
+                assert_golden_response(response, &openai_contract, scenario, None).await;
+            utility_records.push(wait_for_request_record(&gemini_target, &request_id).await);
         }
 
         let openai_target = RouterFixture::new(context, &openai_direct, &upstream.base_url).await;
@@ -590,7 +618,7 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
         );
         let response = dispatch(Arc::clone(&openai_target.app_state), request).await;
         let response = openai_target.remember_canonical_request_id(response).await;
-        assert_golden_response(
+        let (request_id, _) = assert_golden_response(
             response,
             &gemini_contract,
             gemini_contract
@@ -600,6 +628,7 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
             None,
         )
         .await;
+        utility_records.push(wait_for_request_record(&openai_target, &request_id).await);
 
         let ollama_router = create_state_router()
             .nest(
@@ -627,8 +656,6 @@ fn router_and_ingress_rejections_use_protocol_contracts() {
                 .is_none()
         );
 
-        let mut utility_records = gemini_target.request_records().await;
-        utility_records.extend(openai_target.request_records().await);
         assert_eq!(
             utility_records.len(),
             3,
@@ -658,7 +685,7 @@ fn retry_after_uses_exact_producer_facts() {
             let mut router = RouterFixture::new(context, &direct_fixture, &upstream.base_url).await;
             router
                 .app_state
-                .admin
+                .admin()
                 .api_key
                 .update_api_key(
                     router.downstream_api_key_id,
@@ -670,11 +697,12 @@ fn retry_after_uses_exact_producer_facts() {
                 .await
                 .expect("test API key rate limit should update");
             let mut app_state = (*router.app_state).clone();
-            app_state.api_key_governance = Arc::new(ApiKeyGovernanceService::new_with_clock(
-                Arc::clone(&app_state.database),
-                Arc::new(MemoryApiKeyRuntimeStore::default()),
-                Arc::new(FixedApiKeyGovernanceClock::new(FIXED_RPM_BOUNDARY_MS)),
-            ));
+            *app_state.api_key_governance_mut_for_test() =
+                Arc::new(ApiKeyGovernanceService::new_with_clock(
+                    Arc::clone(&app_state.database()),
+                    Arc::new(MemoryApiKeyRuntimeStore::default()),
+                    Arc::new(FixedApiKeyGovernanceClock::new(FIXED_RPM_BOUNDARY_MS)),
+                ));
             router.app_state = Arc::new(app_state);
 
             let requested_model = router.requested_model();
@@ -734,7 +762,7 @@ fn retry_after_uses_exact_producer_facts() {
                 .find(|record| record.status == RequestRecordStatus::Success)
                 .expect("one request should be admitted");
             let admitted_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
-                &router.app_state.database,
+                &router.app_state.database(),
                 &admitted_record.request_id,
             )
             .await
@@ -751,7 +779,7 @@ fn retry_after_uses_exact_producer_facts() {
                 .find(|record| record.error_code.as_deref() == Some("rate_limit_error"))
                 .expect("one request should be rate limited");
             let rejected_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
-                &router.app_state.database,
+                &router.app_state.database(),
                 &rejected_record.request_id,
             )
             .await

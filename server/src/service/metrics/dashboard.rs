@@ -2,13 +2,14 @@ use std::sync::Arc;
 
 use chrono::Utc;
 
-use crate::controller::BaseError;
+use super::MetricsError;
 use crate::database::metrics::MetricUsageAggregate;
 use crate::database::metrics::query_request_window_aggregates;
 use crate::database::stat::{
     DashboardOverviewStats as DbDashboardOverviewStats,
-    DashboardTodayStats as DbDashboardTodayStats, get_dashboard_overview_stats,
-    get_dashboard_today_stats, start_of_today_timestamp_ms,
+    DashboardTodayStats as DbDashboardTodayStats, SystemOverviewStats, TodayRequestRecordStats,
+    get_dashboard_overview_stats, get_dashboard_today_stats, get_system_overview_stats,
+    get_today_request_record_stats, start_of_today_timestamp_ms,
 };
 use crate::service::app_state::AppState;
 use crate::service::metrics::provider_runtime::{ProviderRuntimeItem, ProviderRuntimeSummary};
@@ -64,11 +65,22 @@ impl From<DbDashboardTodayStats> for MetricsDashboardTodayStats {
 }
 
 impl MetricsService {
+    pub async fn system_overview_stats(&self) -> Result<SystemOverviewStats, MetricsError> {
+        Ok(get_system_overview_stats(self.database()).await?)
+    }
+
+    pub async fn today_request_record_stats(
+        &self,
+        timezone: Option<&str>,
+    ) -> Result<TodayRequestRecordStats, MetricsError> {
+        Ok(get_today_request_record_stats(self.database(), timezone).await?)
+    }
+
     pub async fn build_dashboard_resources(
         &self,
         app_state: &Arc<AppState>,
         timezone: Option<&str>,
-    ) -> Result<MetricsDashboardResourcesReadModel, BaseError> {
+    ) -> Result<MetricsDashboardResourcesReadModel, MetricsError> {
         let overview = get_dashboard_overview_stats(self.database()).await?;
         let today = self.dashboard_today_stats(timezone).await?;
         let window = self.default_provider_runtime_window();
@@ -87,7 +99,7 @@ impl MetricsService {
     pub async fn dashboard_today_stats(
         &self,
         timezone: Option<&str>,
-    ) -> Result<MetricsDashboardTodayStats, BaseError> {
+    ) -> Result<MetricsDashboardTodayStats, MetricsError> {
         if !self.config().enabled {
             return self
                 .dashboard_today_request_record_fallback(timezone, "metrics_disabled")
@@ -160,7 +172,7 @@ impl MetricsService {
         &self,
         timezone: Option<&str>,
         reason: &'static str,
-    ) -> Result<MetricsDashboardTodayStats, BaseError> {
+    ) -> Result<MetricsDashboardTodayStats, MetricsError> {
         if !self.config().request_record_query_fallback_enabled {
             return Ok(MetricsDashboardTodayStats::default());
         }
@@ -182,7 +194,7 @@ async fn active_scope_count(
     start_time_ms: i64,
     end_time_ms: i64,
     scope_type: &str,
-) -> Result<i64, BaseError> {
+) -> Result<i64, MetricsError> {
     Ok(
         query_request_window_aggregates(
             database,

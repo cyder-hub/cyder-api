@@ -2,6 +2,10 @@ use super::{
     ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, classify_request_body_error,
     util::top_level_json_field_count,
 };
+use crate::domain::request_evidence::{
+    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
+    FailedArtifactManifestInputV4, RequestRecordId,
+};
 use axum::{
     body::Body,
     extract::Request,
@@ -11,14 +15,7 @@ use bytes::Bytes;
 use chrono::Utc;
 use serde_json::Value;
 
-use crate::service::{
-    artifact::{
-        ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactContentEncodingV4,
-        ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4, ArtifactStore,
-        FailedArtifactManifestInputV4,
-    },
-    request_evidence::RequestRecordId,
-};
+use crate::service::artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore};
 
 pub(super) struct ParsedProxyRequest {
     pub data: Value,
@@ -156,15 +153,12 @@ fn artifact_capture_contract_error() -> ProxyError {
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::request_evidence::*;
     use std::sync::Mutex;
 
     use sha2::{Digest, Sha256};
 
     use super::*;
-    use crate::service::artifact::{
-        ArtifactCaptureOutcomeV4, ArtifactInitialManifestV4, ArtifactObjectKeyV1,
-        CompleteArtifactManifestInputV4,
-    };
 
     const REQUEST_ID: &str = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
 
@@ -210,7 +204,8 @@ mod tests {
                     stored_size_bytes: parts.original_size_bytes + 20,
                     content_sha256: digest(&parts.body),
                     object_sha256: "b".repeat(64),
-                    storage_backend: crate::service::artifact::ArtifactStorageBackendV4::Local,
+                    storage_backend:
+                        crate::domain::request_evidence::ArtifactStorageBackendV4::Local,
                     captured_at: parts.captured_at,
                 })
                 .unwrap();

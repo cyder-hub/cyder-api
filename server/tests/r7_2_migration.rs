@@ -493,7 +493,7 @@ async fn sqlite_r7_2_repository_decodes_and_eager_loads_usage_facts() {
     use cyder_api::{
         config::DatabaseIoConfig,
         database::{runtime::DatabaseRuntime, usage_fact::UsageFactRepository},
-        usage::{
+        domain::usage::{
             UsageDetail, UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter,
             UsageObservation, UsageProducerProfile,
         },

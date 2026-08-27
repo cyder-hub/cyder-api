@@ -3,16 +3,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::domain::api_key::{
+    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
+    ApiKeyRollupBaseline, ApiKeyRuntimeState,
+};
 use crate::service::app_state::AppStoreError;
 use crate::service::cache::types::CacheApiKey;
 use chrono::Utc;
 
-use super::types::{
-    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
-    ApiKeyRollupBaseline, ApiKeyRuntimeState, ApiKeyRuntimeStore,
-};
+use super::types::{ApiKeyRuntimeStore, governance_policy};
 
-pub const DEFAULT_API_KEY_REQUEST_LEASE_TTL: Duration = Duration::from_secs(900);
+pub(super) const DEFAULT_API_KEY_REQUEST_LEASE_TTL: Duration = Duration::from_secs(900);
 const API_KEY_RUNTIME_NAMESPACE_VERSION: u8 = 4;
 
 type MemoryApiKeyRuntimeKey = (u8, i64);
@@ -125,7 +126,7 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
         })?;
         let state = guard.entry(runtime_key(api_key.id)).or_default();
         state.try_begin_request(
-            api_key,
+            &governance_policy(api_key),
             now_ms,
             baseline,
             Utc::now().timestamp_millis(),
@@ -169,11 +170,12 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
 
 #[cfg(test)]
 mod tests {
-    use super::super::types::{
-        ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline, ApiKeyRuntimeState,
-        ApiKeyRuntimeStore, day_bucket_start, minute_bucket_start, month_bucket_start,
-    };
+    use super::super::types::{ApiKeyRuntimeStore, governance_policy};
     use super::MemoryApiKeyRuntimeStore;
+    use crate::domain::api_key::{
+        ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline, ApiKeyRuntimeState, day_bucket_start,
+        minute_bucket_start, month_bucket_start,
+    };
     use crate::schema::enum_def::Action;
     use crate::service::cache::types::CacheApiKey;
     use std::time::Duration;
@@ -466,7 +468,7 @@ mod tests {
         };
 
         let result = state.try_begin_request(
-            &api_key,
+            &governance_policy(&api_key),
             now_ms,
             &baseline,
             now_ms,
@@ -479,7 +481,7 @@ mod tests {
 
         state.current_minute_request_count = 0;
         let result = state.try_begin_request(
-            &api_key,
+            &governance_policy(&api_key),
             now_ms,
             &baseline,
             now_ms,
@@ -492,7 +494,7 @@ mod tests {
 
         state.daily_request_count = 0;
         let result = state.try_begin_request(
-            &api_key,
+            &governance_policy(&api_key),
             now_ms,
             &baseline,
             now_ms,
@@ -505,7 +507,7 @@ mod tests {
 
         state.daily_known_token_lower_bound = 0;
         let result = state.try_begin_request(
-            &api_key,
+            &governance_policy(&api_key),
             now_ms,
             &baseline,
             now_ms,
@@ -519,7 +521,7 @@ mod tests {
         state.monthly_known_token_lower_bound = 0;
         state
             .try_begin_request(
-                &api_key,
+                &governance_policy(&api_key),
                 now_ms,
                 &baseline,
                 now_ms,

@@ -59,7 +59,7 @@ pub enum AdminCatalogInvalidation {
         model_id: i64,
     },
     PromotionTimeline {
-        target: crate::cost::promotion::PromotionTarget,
+        target: crate::domain::cost::promotion::PromotionTarget,
     },
     RateCardTimeline {
         rate_card_id: i64,

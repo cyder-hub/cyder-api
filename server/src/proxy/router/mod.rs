@@ -1,0 +1,68 @@
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use axum::{
+    body::Body,
+    extract::{
+        OriginalUri, Path, Query, Request, State,
+        rejection::{PathRejection, QueryRejection},
+    },
+    http::{HeaderName, HeaderValue, Method, header::CACHE_CONTROL},
+    middleware::{self, Next},
+    response::Response,
+    routing::{MethodRouter, get, post},
+};
+use serde::{Deserialize, Deserializer, de::Error as _};
+use tower_http::cors::{AllowHeaders, Any, CorsLayer};
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use crate::{
+    ingress::client_identity::{ClientIdentityResolver, proxy_client_identity_middleware},
+    schema::enum_def::{DownstreamProtocol, RequestOperation},
+    service::app_state::{AppState, StateRouter, create_state_router},
+};
+
+use super::gemini::handle_gemini_request;
+use super::handlers::{list_models_handler, openai_utility_handler};
+use super::request_context::{ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID};
+use super::unified::unified_proxy_handler;
+use super::{
+    ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ResponseVisibility,
+    RouterRejection,
+};
+
+mod routes;
+mod surface;
+
+use routes::{
+    create_anthropic_router, create_gemini_router, create_openai_router, create_responses_router,
+};
+use surface::ProtocolSurface;
+
+pub fn create_proxy_router(client_identity_resolver: Arc<ClientIdentityResolver>) -> StateRouter {
+    let openai = ProtocolSurface::new(
+        DownstreamProtocol::Openai,
+        Arc::clone(&client_identity_resolver),
+    )
+    .bind(create_openai_router());
+    let responses = ProtocolSurface::new(
+        DownstreamProtocol::Responses,
+        Arc::clone(&client_identity_resolver),
+    )
+    .bind(create_responses_router());
+    let anthropic = ProtocolSurface::new(
+        DownstreamProtocol::Anthropic,
+        Arc::clone(&client_identity_resolver),
+    )
+    .bind(create_anthropic_router());
+    let gemini = ProtocolSurface::new(DownstreamProtocol::Gemini, client_identity_resolver)
+        .bind(create_gemini_router());
+
+    create_state_router()
+        .nest("/openai", openai)
+        .nest("/anthropic", anthropic)
+        .nest("/responses", responses)
+        .nest("/gemini", gemini)
+}
+
+#[cfg(test)]
+mod tests;

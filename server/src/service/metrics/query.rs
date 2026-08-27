@@ -2,19 +2,18 @@ use std::collections::{BTreeMap, HashMap};
 
 use chrono::{Datelike, TimeZone, Utc};
 
-use crate::controller::BaseError;
-use crate::database::api_key::ApiKey;
+use super::MetricsError;
 use crate::database::metrics::{
     MetricHttpStatusCount, MetricRequestRollupMinute, MetricRequestWindowAggregate,
     list_request_rollup_minutes, query_http_status_breakdown, query_request_window_aggregates,
 };
-use crate::database::model::{Model, ModelSummaryItem};
-use crate::database::provider::{Provider, ProviderSummaryItem};
 use crate::database::runtime::DatabaseRuntime;
 use crate::database::stat::{
     DashboardTopModelItem, UsageStatsGroupBy, UsageStatsQueryItem, get_dashboard_top_models,
     get_usage_stats_aggregates, start_of_today_timestamp_ms,
 };
+use crate::domain::model::ModelSummaryItem;
+use crate::domain::provider::ProviderSummaryItem;
 
 use super::service::MetricsService;
 use super::types::MetricsTimeseriesPoint;
@@ -26,15 +25,15 @@ impl MetricsService {
         end_time_ms: i64,
         scope_type_filter: Option<&str>,
         scope_id_filter: Option<&str>,
-    ) -> Result<Vec<MetricRequestWindowAggregate>, BaseError> {
-        query_request_window_aggregates(
+    ) -> Result<Vec<MetricRequestWindowAggregate>, MetricsError> {
+        Ok(query_request_window_aggregates(
             self.database(),
             start_time_ms,
             end_time_ms,
             scope_type_filter,
             scope_id_filter,
         )
-        .await
+        .await?)
     }
 
     pub async fn query_http_status_breakdown(
@@ -43,15 +42,15 @@ impl MetricsService {
         end_time_ms: i64,
         scope_type_filter: &str,
         scope_id_filter: &str,
-    ) -> Result<Vec<MetricHttpStatusCount>, BaseError> {
-        query_http_status_breakdown(
+    ) -> Result<Vec<MetricHttpStatusCount>, MetricsError> {
+        Ok(query_http_status_breakdown(
             self.database(),
             start_time_ms,
             end_time_ms,
             scope_type_filter,
             scope_id_filter,
         )
-        .await
+        .await?)
     }
 
     pub async fn query_timeseries(
@@ -61,7 +60,7 @@ impl MetricsService {
         interval: &str,
         scope_type_filter: Option<&str>,
         scope_id_filter: Option<&str>,
-    ) -> Result<Vec<MetricsTimeseriesPoint>, BaseError> {
+    ) -> Result<Vec<MetricsTimeseriesPoint>, MetricsError> {
         let rows = list_request_rollup_minutes(
             self.database(),
             start_time_ms,
@@ -99,7 +98,7 @@ impl MetricsService {
         &self,
         limit: usize,
         timezone: Option<&str>,
-    ) -> Result<Vec<DashboardTopModelItem>, BaseError> {
+    ) -> Result<Vec<DashboardTopModelItem>, MetricsError> {
         if !self.config().enabled {
             return self
                 .dashboard_top_models_fallback(limit, timezone, "metrics_disabled")
@@ -173,7 +172,7 @@ impl MetricsService {
         model_id_filter: Option<i64>,
         api_key_id_filter: Option<i64>,
         provider_api_key_id_filter: Option<i64>,
-    ) -> Result<Vec<UsageStatsQueryItem>, BaseError> {
+    ) -> Result<Vec<UsageStatsQueryItem>, MetricsError> {
         if !self.config().enabled {
             return self
                 .usage_stats_fallback(
@@ -315,7 +314,7 @@ impl MetricsService {
         limit: usize,
         timezone: Option<&str>,
         reason: &'static str,
-    ) -> Result<Vec<DashboardTopModelItem>, BaseError> {
+    ) -> Result<Vec<DashboardTopModelItem>, MetricsError> {
         if !self.config().request_record_query_fallback_enabled {
             return Ok(Vec::new());
         }
@@ -342,7 +341,7 @@ impl MetricsService {
         api_key_id_filter: Option<i64>,
         provider_api_key_id_filter: Option<i64>,
         reason: &'static str,
-    ) -> Result<Vec<UsageStatsQueryItem>, BaseError> {
+    ) -> Result<Vec<UsageStatsQueryItem>, MetricsError> {
         if !self.config().request_record_query_fallback_enabled {
             return Ok(Vec::new());
         }
@@ -578,15 +577,15 @@ struct UsageMetadata {
 }
 
 impl UsageMetadata {
-    async fn load(database: &DatabaseRuntime) -> Result<Self, BaseError> {
+    async fn load(database: &DatabaseRuntime) -> Result<Self, MetricsError> {
         Ok(Self {
-            providers: Provider::list_summary(database)
+            providers: crate::database::provider::ProviderRepository::list_summary(database)
                 .await?
                 .into_iter()
                 .map(|item| (item.id, item))
                 .collect(),
             models: model_summary_map(database).await?,
-            api_keys: ApiKey::list_summary(database)
+            api_keys: crate::database::api_key::ApiKeyRepository::list_summary(database)
                 .await?
                 .into_iter()
                 .map(|item| (item.id, item))
@@ -610,22 +609,26 @@ struct UsageIdentity {
 
 async fn model_summary_map(
     database: &DatabaseRuntime,
-) -> Result<HashMap<i64, ModelSummaryItem>, BaseError> {
-    Ok(Model::list_summary(database)
-        .await?
-        .into_iter()
-        .map(|item| (item.id, item))
-        .collect())
+) -> Result<HashMap<i64, ModelSummaryItem>, MetricsError> {
+    Ok(
+        crate::database::model::ModelRepository::list_summary(database)
+            .await?
+            .into_iter()
+            .map(|item| (item.id, item))
+            .collect(),
+    )
 }
 
 async fn provider_summary_map(
     database: &DatabaseRuntime,
-) -> Result<HashMap<i64, ProviderSummaryItem>, BaseError> {
-    Ok(Provider::list_summary(database)
-        .await?
-        .into_iter()
-        .map(|item| (item.id, item))
-        .collect())
+) -> Result<HashMap<i64, ProviderSummaryItem>, MetricsError> {
+    Ok(
+        crate::database::provider::ProviderRepository::list_summary(database)
+            .await?
+            .into_iter()
+            .map(|item| (item.id, item))
+            .collect(),
+    )
 }
 
 fn parse_provider_model_scope(scope_id: &str) -> Option<(i64, i64)> {
@@ -633,7 +636,7 @@ fn parse_provider_model_scope(scope_id: &str) -> Option<(i64, i64)> {
     Some((provider.parse().ok()?, model.parse().ok()?))
 }
 
-fn interval_bucket_start(timestamp_ms: i64, interval: &str) -> Result<i64, BaseError> {
+fn interval_bucket_start(timestamp_ms: i64, interval: &str) -> Result<i64, MetricsError> {
     let bucket = match interval {
         "minute" => timestamp_ms.div_euclid(60_000) * 60_000,
         "hour" => timestamp_ms.div_euclid(3_600_000) * 3_600_000,
@@ -643,17 +646,17 @@ fn interval_bucket_start(timestamp_ms: i64, interval: &str) -> Result<i64, BaseE
                 .timestamp_millis_opt(timestamp_ms)
                 .single()
                 .ok_or_else(|| {
-                    BaseError::ParamInvalid(Some("invalid usage stats timestamp".to_string()))
+                    MetricsError::InvalidInput(Some("invalid usage stats timestamp".to_string()))
                 })?;
             Utc.with_ymd_and_hms(dt.year(), dt.month(), 1, 0, 0, 0)
                 .single()
                 .ok_or_else(|| {
-                    BaseError::ParamInvalid(Some("invalid usage stats month bucket".to_string()))
+                    MetricsError::InvalidInput(Some("invalid usage stats month bucket".to_string()))
                 })?
                 .timestamp_millis()
         }
         _ => {
-            return Err(BaseError::ParamInvalid(Some(format!(
+            return Err(MetricsError::InvalidInput(Some(format!(
                 "invalid metrics interval '{interval}'"
             ))));
         }

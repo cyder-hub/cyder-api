@@ -5,7 +5,8 @@ use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 
 use crate::{
     config::NonStreamResponseConfig,
-    database::provider::{ProviderAggregate, ProviderApiKeyRepository},
+    database::provider::ProviderApiKeyRepository,
+    domain::provider::ProviderAggregate,
     schema::enum_def::{UpstreamProfileType, UpstreamProtocol},
     service::{
         app_state::AppState,
@@ -171,7 +172,7 @@ async fn auxiliary_client(
     use_proxy: bool,
 ) -> Result<Arc<reqwest::Client>, ProviderCredentialError> {
     app_state
-        .infra
+        .infra()
         .auxiliary_client(use_proxy)
         .await
         .map_err(|_| ProviderCredentialError::ProxyRequiredButNotConfigured)
@@ -186,7 +187,7 @@ pub(crate) async fn select_provider_credential(
     let client = auxiliary_client(app_state, source.use_proxy).await?;
     let strategy = GroupItemSelectionStrategy::from(provider.provider_api_key_mode.clone());
     let outcome = app_state
-        .provider_key_selector
+        .provider_key_selector()
         .select_provider_key(provider.id, strategy)
         .await;
 
@@ -224,7 +225,7 @@ pub(crate) async fn materialize_selected_provider_credential(
         .encrypted_secret()
         .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
     let secret = app_state
-        .secret_encryption
+        .secret_encryption()
         .decrypt_current(
             SecretDomain::ProviderApiKey(selected.selected_key.id),
             &encrypted,
@@ -235,8 +236,8 @@ pub(crate) async fn materialize_selected_provider_credential(
         &source.profile_type,
         selected.selected_key.id,
         secret,
-        &app_state.infra.proxy_request_config().non_stream_response,
-        app_state.infra.auxiliary_total_timeout(),
+        &app_state.infra().proxy_request_config().non_stream_response,
+        app_state.infra().auxiliary_total_timeout(),
     )
     .await
 }
@@ -251,14 +252,14 @@ pub async fn resolve_saved_provider_credential(
 ) -> Result<ProviderCredential, ProviderCredentialError> {
     let client = auxiliary_client(app_state, source.use_proxy).await?;
     let stored =
-        ProviderApiKeyRepository::get_stored_by_id(&app_state.database, provider.id, key_id)
+        ProviderApiKeyRepository::get_stored_by_id(&app_state.database(), provider.id, key_id)
             .await
             .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
     let encrypted = stored
         .encrypted_secret()
         .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
     let secret = app_state
-        .secret_encryption
+        .secret_encryption()
         .decrypt_current(SecretDomain::ProviderApiKey(key_id), &encrypted)
         .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
     materialize_provider_credential(
@@ -266,8 +267,8 @@ pub async fn resolve_saved_provider_credential(
         &source.profile_type,
         key_id,
         secret,
-        &app_state.infra.proxy_request_config().non_stream_response,
-        app_state.infra.auxiliary_total_timeout(),
+        &app_state.infra().proxy_request_config().non_stream_response,
+        app_state.infra().auxiliary_total_timeout(),
     )
     .await
 }
@@ -286,8 +287,8 @@ pub async fn resolve_draft_provider_credential(
         &source.profile_type,
         key_id,
         secret,
-        &app_state.infra.proxy_request_config().non_stream_response,
-        app_state.infra.auxiliary_total_timeout(),
+        &app_state.infra().proxy_request_config().non_stream_response,
+        app_state.infra().auxiliary_total_timeout(),
     )
     .await
 }

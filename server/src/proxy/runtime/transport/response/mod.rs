@@ -1,0 +1,127 @@
+use crate::domain::request_evidence::{
+    TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
+    TransformReasonCode, TransformSemanticUnit,
+};
+use axum::{
+    body::Bytes,
+    http::{
+        HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE,
+        response::Builder as HttpResponseBuilder,
+    },
+    response::Response,
+};
+use serde_json::Value;
+
+use crate::{
+    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
+    service::upstream_response::normalize_content_type,
+    transform::{
+        TransformDiagnosticCollector, TransformDiagnosticFact, TransformFailure,
+        TransformOutcomeSummary, TransformSafeSummary, diagnostics::transform_failure,
+        transform_result_with_usage,
+    },
+};
+
+pub(super) fn response_content_type(headers: &HeaderMap) -> Option<String> {
+    normalize_content_type(headers).map(|content_type| content_type.value)
+}
+
+pub(super) fn build_response_builder(
+    status_code: StatusCode,
+    response_headers: &HeaderMap,
+) -> HttpResponseBuilder {
+    let mut response_builder = Response::builder().status(status_code);
+    for (name, value) in build_response_headers(response_headers) {
+        if let Some(name) = name {
+            response_builder = response_builder.header(name, value);
+        }
+    }
+    response_builder
+}
+
+pub(super) fn build_response_headers(response_headers: &HeaderMap) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let Some(content_type) = response_content_type(response_headers) {
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_str(&content_type)
+                .expect("normalized content type must be a valid header value"),
+        );
+    }
+    headers
+}
+
+pub(crate) fn process_success_response_body(
+    decompressed_body: &Bytes,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+) -> Result<
+    (
+        Bytes,
+        crate::transform::ResponseApplicationOutcome,
+        TransformOutcomeSummary,
+    ),
+    TransformFailure,
+> {
+    match serde_json::from_slice::<Value>(decompressed_body) {
+        Ok(original_value) => {
+            let output = transform_result_with_usage(
+                original_value,
+                upstream_protocol,
+                downstream_protocol,
+            )?;
+
+            let body_bytes = if matches!(
+                (upstream_protocol, downstream_protocol),
+                (UpstreamProtocol::Openai, DownstreamProtocol::Openai)
+                    | (UpstreamProtocol::Responses, DownstreamProtocol::Responses)
+                    | (UpstreamProtocol::Anthropic, DownstreamProtocol::Anthropic)
+                    | (UpstreamProtocol::Gemini, DownstreamProtocol::Gemini)
+            ) {
+                decompressed_body.clone()
+            } else {
+                Bytes::from(
+                    serde_json::to_vec(&output.value.value)
+                        .expect("serde_json::Value serialization is structurally infallible"),
+                )
+            };
+            Ok((body_bytes, output.value.application_outcome, output.summary))
+        }
+        Err(_)
+            if crate::transform::protocols_share_wire_format(
+                downstream_protocol,
+                upstream_protocol,
+            ) =>
+        {
+            let mut collector = TransformDiagnosticCollector::default();
+            collector.record(TransformDiagnosticFact {
+                sequence: 0,
+                phase: TransformPhase::ResponseObserve,
+                semantic_unit: TransformSemanticUnit::ResponseEnvelope,
+                outcome: TransformOutcomeKind::ObservationDegraded,
+                action: TransformAction::PassThrough,
+                reason_code: TransformReasonCode::ObservationParseFailed,
+                safe_summary: Some(TransformSafeSummary::from_bytes(decompressed_body)),
+            });
+            Ok((
+                decompressed_body.clone(),
+                if upstream_protocol == UpstreamProtocol::Gemini {
+                    crate::transform::ResponseApplicationOutcome::Indeterminate
+                } else {
+                    crate::transform::ResponseApplicationOutcome::Success
+                },
+                collector.into_summary(),
+            ))
+        }
+        Err(_) => Err(transform_failure(
+            TransformFailureOrigin::UpstreamPayload,
+            TransformPhase::ResponseDecode,
+            TransformSemanticUnit::ResponseEnvelope,
+            TransformReasonCode::SourceDecodeFailed,
+            Some(TransformSafeSummary::from_bytes(decompressed_body)),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

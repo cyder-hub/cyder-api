@@ -53,7 +53,7 @@ runs:
           cargo bench --locked -p cyder-api --bench transform_benchmark -- \
             --quick \
             --json-out /tmp/transform-benchmark-summary.json \
-            --thresholds "$GITHUB_WORKSPACE/server/src/service/transform/quality/default-thresholds.json" \
+            --thresholds "$GITHUB_WORKSPACE/server/src/transform/quality/default-thresholds.json" \
             --quality-report-out /tmp/transform-quality-report.json
 
     - name: Upload transform quality report

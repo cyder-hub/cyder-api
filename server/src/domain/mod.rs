@@ -1,0 +1,12 @@
+//! Pure domain contracts shared by application, persistence, and gateway layers.
+
+pub mod api_key;
+pub mod auth;
+pub mod cost;
+pub mod credit;
+pub mod fx;
+pub mod model;
+pub mod provider;
+pub mod request_evidence;
+pub mod request_patch;
+pub mod usage;

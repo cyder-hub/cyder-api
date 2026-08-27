@@ -289,9 +289,11 @@ impl TestDatabase {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     let RuntimeConnection::Sqlite(connection) = connection else {
-                        return Err(crate::controller::BaseError::InternalServerError(Some(
-                            "SQLite test fixture used with a non-SQLite runtime".to_string(),
-                        )));
+                        return Err(
+                            crate::database::error::PersistenceError::InternalServerError(Some(
+                                "SQLite test fixture used with a non-SQLite runtime".to_string(),
+                            )),
+                        );
                     };
                     diesel_async::SimpleAsyncConnection::batch_execute(
                         &mut **connection,
@@ -299,7 +301,7 @@ impl TestDatabase {
                     )
                     .await
                     .map_err(|error| {
-                        crate::controller::BaseError::DatabaseFatal(Some(format!(
+                        crate::database::error::PersistenceError::DatabaseFatal(Some(format!(
                             "SQLite test fixture statement failed: {error}"
                         )))
                     })
@@ -339,7 +341,7 @@ impl TestDatabase {
                             )
                             .await
                             .map(|_| ())
-                            .map_err(crate::controller::BaseError::from)
+                            .map_err(crate::database::error::PersistenceError::from)
                         }
                         RuntimeConnection::Sqlite(connection) => {
                             diesel_async::RunQueryDsl::execute(
@@ -348,7 +350,7 @@ impl TestDatabase {
                             )
                             .await
                             .map(|_| ())
-                            .map_err(crate::controller::BaseError::from)
+                            .map_err(crate::database::error::PersistenceError::from)
                         }
                     }
                 })
@@ -389,7 +391,7 @@ impl TestDatabase {
                                 &statement,
                             )
                             .await
-                            .map_err(crate::controller::BaseError::from)
+                            .map_err(crate::database::error::PersistenceError::from)
                         }
                         RuntimeConnection::Sqlite(connection) => {
                             diesel_async::SimpleAsyncConnection::batch_execute(
@@ -397,7 +399,7 @@ impl TestDatabase {
                                 &statement,
                             )
                             .await
-                            .map_err(crate::controller::BaseError::from)
+                            .map_err(crate::database::error::PersistenceError::from)
                         }
                     }
                 })

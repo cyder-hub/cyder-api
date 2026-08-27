@@ -12,7 +12,7 @@ use crate::{
         cost_analysis::{CostAnalysisRepository, CostAnalysisRepositoryError},
         runtime::DatabaseWorkload,
     },
-    usage::{UsageDetail, UsageMeter},
+    domain::usage::{UsageDetail, UsageMeter},
 };
 
 use super::{

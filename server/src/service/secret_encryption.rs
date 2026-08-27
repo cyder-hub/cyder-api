@@ -17,12 +17,13 @@ use std::sync::{
 };
 
 use crate::config::{DownstreamSecretMode, SecretEncryptionConfig, SecretEncryptionKey};
-use crate::controller::BaseError;
-use crate::database::manager_credential::MANAGER_ID;
+use crate::database::error::PersistenceError;
 use crate::database::startup::{
     DownstreamSecretRotation, ManagerTotpSecretRotation, ProviderSecretRotation,
-    StartupDatabaseConnection, StoredManagerTotpSecret, with_startup_secret_transaction,
+    StartupDatabaseConnection, StartupSecretTransactionError, StoredManagerTotpSecret,
+    with_startup_secret_transaction,
 };
+use crate::domain::auth::MANAGER_ID;
 use crate::service::admin::auth::totp::validate_manager_totp_secret;
 
 pub const SECRET_FORMAT_VERSION: i32 = 1;
@@ -50,6 +51,34 @@ pub struct SecretPreparationSummary {
     pub provider: SecretRotationSummary,
     pub manager_totp: ManagerTotpPreparationSummary,
 }
+
+#[derive(Error)]
+pub enum SecretPreparationError {
+    #[error("Secret preparation failed: current key unavailable")]
+    CurrentKeyUnavailable,
+    #[error("failed to re-encrypt downstream API key secret")]
+    DownstreamEncryption,
+    #[error("downstream API key secret {id} changed during startup rotation")]
+    DownstreamConcurrentChange { id: i64 },
+    #[error(
+        "Provider secret preparation failed for key_id={id}, provider_id={provider_id}, reason={reason}"
+    )]
+    Provider {
+        id: i64,
+        provider_id: i64,
+        reason: &'static str,
+    },
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+}
+
+impl fmt::Debug for SecretPreparationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
+}
+
+type SecretTransactionError = StartupSecretTransactionError<SecretPreparationError>;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ManagerTotpPreparationState {
@@ -597,12 +626,11 @@ fn short_fingerprint_bytes(value: &str) -> Option<[u8; 8]> {
 pub fn prepare_secrets_before_startup(
     config: &SecretEncryptionConfig,
     connection: &mut StartupDatabaseConnection,
-) -> Result<SecretPreparationSummary, BaseError> {
-    let current_key = config.encryption_key().cloned().ok_or_else(|| {
-        BaseError::InternalServerError(Some(
-            "Secret preparation failed: current key unavailable".to_string(),
-        ))
-    })?;
+) -> Result<SecretPreparationSummary, SecretPreparationError> {
+    let current_key = config
+        .encryption_key()
+        .cloned()
+        .ok_or_else(|| SecretPreparationError::CurrentKeyUnavailable)?;
     let previous_key = config.previous_encryption_key();
     let current_fingerprint = key_fingerprint(&current_key);
     let previous_fingerprint = previous_key.as_ref().map(key_fingerprint);
@@ -658,9 +686,9 @@ pub fn prepare_secrets_before_startup(
             let new_encrypted =
                 encrypt_with_key(&current_key, SecretDomain::DownstreamApiKey(id), &plaintext)
                     .map_err(|_| {
-                        BaseError::InternalServerError(Some(
-                            "Failed to re-encrypt downstream api key secret".to_string(),
-                        ))
+                        SecretTransactionError::Operation(
+                            SecretPreparationError::DownstreamEncryption,
+                        )
                     })?;
 
             let updated = transaction.rotate_downstream_secret(DownstreamSecretRotation {
@@ -675,9 +703,9 @@ pub fn prepare_secrets_before_startup(
                 replacement_fingerprint: new_encrypted.key_fingerprint().as_str().to_string(),
             })?;
             if updated != 1 {
-                return Err(BaseError::DatabaseFatal(Some(format!(
-                    "Downstream api key secret {id} changed during startup rotation"
-                ))));
+                return Err(SecretTransactionError::Operation(
+                    SecretPreparationError::DownstreamConcurrentChange { id },
+                ));
             }
             downstream.rotated += 1;
         }
@@ -829,16 +857,26 @@ pub fn prepare_secrets_before_startup(
             manager_totp: manager_totp.summary,
         })
     });
-    if result.is_ok() {
-        config.consume_previous_encryption_key();
+    match result {
+        Ok(summary) => {
+            config.consume_previous_encryption_key();
+            Ok(summary)
+        }
+        Err(StartupSecretTransactionError::Persistence(error)) => Err(error.into()),
+        Err(StartupSecretTransactionError::Operation(error)) => Err(error),
     }
-    result
 }
 
-fn provider_secret_startup_error(id: i64, provider_id: i64, reason: &'static str) -> BaseError {
-    BaseError::InternalServerError(Some(format!(
-        "Provider secret preparation failed for key_id={id}, provider_id={provider_id}, reason={reason}"
-    )))
+fn provider_secret_startup_error(
+    id: i64,
+    provider_id: i64,
+    reason: &'static str,
+) -> SecretTransactionError {
+    SecretTransactionError::Operation(SecretPreparationError::Provider {
+        id,
+        provider_id,
+        reason,
+    })
 }
 
 fn provider_secret_fingerprint_with_key(

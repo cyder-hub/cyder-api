@@ -1,0 +1,905 @@
+use crate::config::{NonStreamResponseConfig, ProxyTimeoutConfig};
+use crate::database::{
+    provider::BootstrapProviderResult, request_patch::RequestPatchVariantAggregate,
+};
+use crate::domain::model::Model;
+use crate::domain::provider::{
+    ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
+};
+use crate::domain::request_patch::RuntimeResolvedRequestPatch;
+use crate::proxy::runtime::{
+    request_patch::runtime_request_patch_trace_from_plan, transport::send_with_deadline,
+};
+use crate::proxy::{ProxyCancellationContext, ProxyError, ProxyErrorCode, apply_request_patches};
+use crate::service::admin::model::{
+    ModelBillingReadiness, ModelDetail, ModelRateCardSummary, ModelSourceConfigSummary,
+};
+use crate::service::admin::provider::{
+    BootstrapProviderCommand, CreateProviderApiKeyInput, PrepareProviderCheckInput,
+    ProviderAdminDetail, ProviderApiKeyReveal, ProviderCheckDraftModel, ProviderModelAdminDetail,
+    ProviderUpdateInput, ProviderUpsertInput, ReplaceProviderApiKeyInput, SourceImpactAction,
+    SourceImpactReport, UpdateProviderApiKeyInput, UpstreamSourceCreateInput,
+    UpstreamSourceUpdateInput,
+};
+use crate::service::app_state::{AppState, StateRouter, create_state_router}; // Added AppState
+use crate::service::request_patch::resolve_request_patch_plan;
+use axum::{
+    Extension,
+    extract::{Json, Path, State, rejection::JsonRejection}, // Added State
+    response::{IntoResponse, Response},
+    routing::{delete, get, post, put},
+};
+use cyder_tools::log::info;
+use reqwest::{
+    StatusCode, Url,
+    header::{CONTENT_TYPE, HeaderMap, HeaderValue},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::Arc; // Added Arc
+
+use crate::utils::{HttpResult, ID_GENERATOR, auth::ManagerAuthContext};
+
+use super::{ManagerApiError, auth::authorize_secret_governance_command};
+use crate::schema::enum_def::{
+    BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
+    UpstreamProtocol,
+};
+use crate::service::cache::types::{CacheModel, CacheProvider};
+use crate::service::provider_credential::{
+    ProviderCredential, ProviderCredentialError, apply_provider_request_auth_header,
+    resolve_draft_provider_credential, resolve_saved_provider_credential,
+    upstream_protocol_for_profile,
+};
+use crate::service::provider_http::{
+    GeminiModelOperation, anthropic_messages_url, base_url_is_default,
+    enforce_anthropic_version_header, gemini_operation_target_url, gemini_source_check_body,
+    join_base_url_and_operation_path, normalize_provider_base_url, normalize_source_base_url,
+    sanitize_gemini_request_headers, validate_gemini_pre_auth_target,
+    validate_gemini_source_check_response,
+};
+use crate::service::secret_encryption::SensitiveSecret;
+use crate::service::upstream_profile::{UpstreamOperation, resolve_source_operation_url};
+use crate::service::upstream_response::{
+    ResponseBodyReadTimeouts, apply_upstream_accept_encoding, normalize_content_type,
+    read_complete_response_body_with_timeouts,
+};
+use crate::transform::{finalize_request_data, validate_final_generation_request};
+
+#[derive(Serialize)]
+struct ProviderModelDetailResponse {
+    #[serde(flatten)]
+    detail: ModelDetail,
+    source_config: ModelSourceConfigSummary,
+    rate_card: Option<ModelRateCardSummary>,
+    billing_readiness: ModelBillingReadiness,
+}
+
+impl From<ProviderModelAdminDetail> for ProviderModelDetailResponse {
+    fn from(detail: ProviderModelAdminDetail) -> Self {
+        Self {
+            detail: detail.detail,
+            source_config: detail.source_config,
+            rate_card: detail.rate_card,
+            billing_readiness: detail.billing_readiness,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SourceCommonResponse {
+    id: i64,
+    provider_id: i64,
+    base_url: String,
+    base_url_is_default: bool,
+    reported_cost_profile: ReportedCostProfile,
+    use_proxy: bool,
+    is_enabled: bool,
+    is_default: bool,
+    deleted_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "profile_type")]
+enum UpstreamSourceResponse {
+    #[serde(rename = "OPENAI")]
+    Openai {
+        #[serde(flatten)]
+        common: SourceCommonResponse,
+        chat_completions_enabled: bool,
+        chat_completions_path_override: Option<String>,
+        embeddings_enabled: bool,
+        embeddings_path_override: Option<String>,
+    },
+    #[serde(rename = "OPENAI_COMPATIBLE")]
+    OpenaiCompatible {
+        #[serde(flatten)]
+        common: SourceCommonResponse,
+        chat_completions_enabled: bool,
+        chat_completions_path_override: Option<String>,
+        embeddings_enabled: bool,
+        embeddings_path_override: Option<String>,
+        rerank_enabled: bool,
+        rerank_path_override: Option<String>,
+    },
+    #[serde(rename = "GEMINI_OPENAI")]
+    GeminiOpenai {
+        #[serde(flatten)]
+        common: SourceCommonResponse,
+        chat_completions_enabled: bool,
+        chat_completions_path_override: Option<String>,
+        embeddings_enabled: bool,
+        embeddings_path_override: Option<String>,
+    },
+    #[serde(rename = "GEMINI")]
+    Gemini {
+        #[serde(flatten)]
+        common: SourceCommonResponse,
+    },
+    #[serde(rename = "VERTEX")]
+    Vertex {
+        #[serde(flatten)]
+        common: SourceCommonResponse,
+    },
+    #[serde(rename = "ANTHROPIC")]
+    Anthropic {
+        #[serde(flatten)]
+        common: SourceCommonResponse,
+    },
+    #[serde(rename = "RESPONSES")]
+    Responses {
+        #[serde(flatten)]
+        common: SourceCommonResponse,
+    },
+}
+
+impl From<UpstreamSource> for UpstreamSourceResponse {
+    fn from(source: UpstreamSource) -> Self {
+        let common = SourceCommonResponse {
+            id: source.id,
+            provider_id: source.provider_id,
+            base_url: source.base_url.clone(),
+            base_url_is_default: base_url_is_default(&source.profile_type, &source.base_url),
+            reported_cost_profile: source.reported_cost_profile,
+            use_proxy: source.use_proxy,
+            is_enabled: source.is_enabled,
+            is_default: source.is_default,
+            deleted_at: source.deleted_at,
+            created_at: source.created_at,
+            updated_at: source.updated_at,
+        };
+        match source.profile_type {
+            UpstreamProfileType::Openai => Self::Openai {
+                common,
+                chat_completions_enabled: source.chat_completions_enabled.unwrap_or(false),
+                chat_completions_path_override: source.chat_completions_path_override,
+                embeddings_enabled: source.embeddings_enabled.unwrap_or(false),
+                embeddings_path_override: source.embeddings_path_override,
+            },
+            UpstreamProfileType::OpenaiCompatible => Self::OpenaiCompatible {
+                common,
+                chat_completions_enabled: source.chat_completions_enabled.unwrap_or(false),
+                chat_completions_path_override: source.chat_completions_path_override,
+                embeddings_enabled: source.embeddings_enabled.unwrap_or(false),
+                embeddings_path_override: source.embeddings_path_override,
+                rerank_enabled: source.rerank_enabled.unwrap_or(false),
+                rerank_path_override: source.rerank_path_override,
+            },
+            UpstreamProfileType::GeminiOpenai => Self::GeminiOpenai {
+                common,
+                chat_completions_enabled: source.chat_completions_enabled.unwrap_or(false),
+                chat_completions_path_override: source.chat_completions_path_override,
+                embeddings_enabled: source.embeddings_enabled.unwrap_or(false),
+                embeddings_path_override: source.embeddings_path_override,
+            },
+            UpstreamProfileType::Gemini => Self::Gemini { common },
+            UpstreamProfileType::Vertex => Self::Vertex { common },
+            UpstreamProfileType::Anthropic => Self::Anthropic { common },
+            UpstreamProfileType::Responses => Self::Responses { common },
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ProviderAggregateResponse {
+    #[serde(flatten)]
+    provider: crate::domain::provider::Provider,
+    upstream_sources: Vec<UpstreamSourceResponse>,
+}
+
+impl From<ProviderAggregate> for ProviderAggregateResponse {
+    fn from(aggregate: ProviderAggregate) -> Self {
+        Self {
+            provider: aggregate.provider,
+            upstream_sources: aggregate
+                .upstream_sources
+                .into_iter()
+                .map(UpstreamSourceResponse::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ProviderDetailResponse {
+    provider: ProviderAggregateResponse,
+    models: Vec<ProviderModelDetailResponse>,
+    provider_keys: Vec<ProviderApiKeySummary>,
+    request_patch_variants: Vec<RequestPatchVariantAggregate>,
+}
+
+impl From<ProviderAdminDetail> for ProviderDetailResponse {
+    fn from(detail: ProviderAdminDetail) -> Self {
+        Self {
+            provider: detail.provider.into(),
+            models: detail.models.into_iter().map(Into::into).collect(),
+            provider_keys: detail.provider_keys,
+            request_patch_variants: detail.request_patch_variants,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceLifecyclePayload {
+    #[serde(default)]
+    reported_cost_profile: ReportedCostProfile,
+    #[serde(default)]
+    use_proxy: bool,
+    #[serde(default = "default_enabled")]
+    is_enabled: bool,
+    #[serde(default)]
+    is_default: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+fn provider_json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ManagerApiError> {
+    payload
+        .map(|Json(payload)| payload)
+        .map_err(|_| ManagerApiError::ParamInvalid(Some("invalid JSON body".to_string())))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenAiSourcePayload {
+    base_url: Option<String>,
+    #[serde(flatten)]
+    lifecycle: SourceLifecyclePayload,
+    chat_completions_enabled: Option<bool>,
+    chat_completions_path_override: Option<String>,
+    embeddings_enabled: Option<bool>,
+    embeddings_path_override: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenAiCompatibleSourcePayload {
+    base_url: String,
+    #[serde(flatten)]
+    lifecycle: SourceLifecyclePayload,
+    chat_completions_enabled: Option<bool>,
+    chat_completions_path_override: Option<String>,
+    embeddings_enabled: Option<bool>,
+    embeddings_path_override: Option<String>,
+    rerank_enabled: Option<bool>,
+    rerank_path_override: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeSourcePayload {
+    base_url: String,
+    #[serde(flatten)]
+    lifecycle: SourceLifecyclePayload,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "profile_type")]
+enum UpstreamSourcePayload {
+    #[serde(rename = "OPENAI")]
+    Openai(OpenAiSourcePayload),
+    #[serde(rename = "OPENAI_COMPATIBLE")]
+    OpenaiCompatible(OpenAiCompatibleSourcePayload),
+    #[serde(rename = "GEMINI_OPENAI")]
+    GeminiOpenai(OpenAiSourcePayload),
+    #[serde(rename = "GEMINI")]
+    Gemini(NativeSourcePayload),
+    #[serde(rename = "VERTEX")]
+    Vertex(NativeSourcePayload),
+    #[serde(rename = "ANTHROPIC")]
+    Anthropic(NativeSourcePayload),
+    #[serde(rename = "RESPONSES")]
+    Responses(NativeSourcePayload),
+}
+
+impl UpstreamSourcePayload {
+    fn into_input(self) -> UpstreamSourceCreateInput {
+        match self {
+            Self::Openai(payload) => openai_source_input(UpstreamProfileType::Openai, payload),
+            Self::GeminiOpenai(payload) => {
+                openai_source_input(UpstreamProfileType::GeminiOpenai, payload)
+            }
+            Self::OpenaiCompatible(payload) => UpstreamSourceCreateInput {
+                profile_type: UpstreamProfileType::OpenaiCompatible,
+                reported_cost_profile: payload.lifecycle.reported_cost_profile,
+                base_url: Some(payload.base_url),
+                use_proxy: payload.lifecycle.use_proxy,
+                chat_completions_enabled: payload.chat_completions_enabled,
+                chat_completions_path_override: payload.chat_completions_path_override,
+                embeddings_enabled: payload.embeddings_enabled,
+                embeddings_path_override: payload.embeddings_path_override,
+                rerank_enabled: payload.rerank_enabled,
+                rerank_path_override: payload.rerank_path_override,
+                is_enabled: payload.lifecycle.is_enabled,
+                is_default: payload.lifecycle.is_default,
+            },
+            Self::Gemini(payload) => native_source_input(UpstreamProfileType::Gemini, payload),
+            Self::Vertex(payload) => native_source_input(UpstreamProfileType::Vertex, payload),
+            Self::Anthropic(payload) => {
+                native_source_input(UpstreamProfileType::Anthropic, payload)
+            }
+            Self::Responses(payload) => {
+                native_source_input(UpstreamProfileType::Responses, payload)
+            }
+        }
+    }
+}
+
+fn openai_source_input(
+    profile_type: UpstreamProfileType,
+    payload: OpenAiSourcePayload,
+) -> UpstreamSourceCreateInput {
+    UpstreamSourceCreateInput {
+        profile_type,
+        reported_cost_profile: payload.lifecycle.reported_cost_profile,
+        base_url: payload.base_url,
+        use_proxy: payload.lifecycle.use_proxy,
+        chat_completions_enabled: payload.chat_completions_enabled,
+        chat_completions_path_override: payload.chat_completions_path_override,
+        embeddings_enabled: payload.embeddings_enabled,
+        embeddings_path_override: payload.embeddings_path_override,
+        rerank_enabled: None,
+        rerank_path_override: None,
+        is_enabled: payload.lifecycle.is_enabled,
+        is_default: payload.lifecycle.is_default,
+    }
+}
+
+fn native_source_input(
+    profile_type: UpstreamProfileType,
+    payload: NativeSourcePayload,
+) -> UpstreamSourceCreateInput {
+    UpstreamSourceCreateInput {
+        profile_type,
+        reported_cost_profile: payload.lifecycle.reported_cost_profile,
+        base_url: Some(payload.base_url),
+        use_proxy: payload.lifecycle.use_proxy,
+        chat_completions_enabled: None,
+        chat_completions_path_override: None,
+        embeddings_enabled: None,
+        embeddings_path_override: None,
+        rerank_enabled: None,
+        rerank_path_override: None,
+        is_enabled: payload.lifecycle.is_enabled,
+        is_default: payload.lifecycle.is_default,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapProviderPayload {
+    initial_source: UpstreamSourcePayload,
+    api_key: String,
+    model_name: String,
+    name: Option<String>,
+    key: Option<String>,
+    real_model_name: Option<String>,
+    model_kind: ModelKind,
+    billing_mode: BillingMode,
+    #[serde(default)]
+    save_and_test: bool,
+    api_key_description: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BootstrapCheckStatus {
+    Success,
+    Failed,
+    CheckSkipped,
+}
+
+#[derive(Serialize)]
+struct BootstrapCheckResult {
+    status: BootstrapCheckStatus,
+    message: String,
+}
+
+impl BootstrapCheckResult {
+    fn success(message: impl Into<String>) -> Self {
+        Self {
+            status: BootstrapCheckStatus::Success,
+            message: message.into(),
+        }
+    }
+
+    fn failed(message: impl Into<String>) -> Self {
+        Self {
+            status: BootstrapCheckStatus::Failed,
+            message: message.into(),
+        }
+    }
+
+    fn skipped(message: impl Into<String>) -> Self {
+        Self {
+            status: BootstrapCheckStatus::CheckSkipped,
+            message: message.into(),
+        }
+    }
+
+    fn audit_success(&self) -> Option<bool> {
+        match self.status {
+            BootstrapCheckStatus::Success => Some(true),
+            BootstrapCheckStatus::Failed => Some(false),
+            BootstrapCheckStatus::CheckSkipped => None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BootstrapProviderResponse {
+    provider: ProviderAggregateResponse,
+    created_key: ProviderApiKeySummary,
+    created_model: Model,
+    provider_name: String,
+    provider_key: String,
+    check_result: Option<BootstrapCheckResult>,
+}
+
+async fn list(
+    State(app_state): State<Arc<AppState>>,
+) -> Result<HttpResult<Vec<ProviderAggregateResponse>>, ManagerApiError> {
+    let result = app_state.admin().provider.list_providers().await?;
+    Ok(HttpResult::new(
+        result
+            .into_iter()
+            .map(ProviderAggregateResponse::from)
+            .collect(),
+    ))
+}
+
+async fn list_summary(
+    State(app_state): State<Arc<AppState>>,
+) -> Result<HttpResult<Vec<ProviderSummaryItem>>, ManagerApiError> {
+    let result = app_state.admin().provider.list_provider_summaries().await?;
+    Ok(HttpResult::new(result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InserPayload {
+    pub name: String,
+    pub key: String,
+    pub is_enabled: Option<bool>,
+    pub initial_source: Option<UpstreamSourcePayload>,
+    pub provider_api_key_mode: Option<ProviderApiKeyMode>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateProviderPayload {
+    pub name: String,
+    pub is_enabled: Option<bool>,
+    pub provider_api_key_mode: Option<ProviderApiKeyMode>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateSourcePayload {
+    profile_type: Option<UpstreamProfileType>,
+    reported_cost_profile: Option<ReportedCostProfile>,
+    #[serde(default, with = "serde_with::rust::double_option")]
+    base_url: Option<Option<String>>,
+    use_proxy: Option<bool>,
+    chat_completions_enabled: Option<bool>,
+    #[serde(default, with = "serde_with::rust::double_option")]
+    chat_completions_path_override: Option<Option<String>>,
+    embeddings_enabled: Option<bool>,
+    #[serde(default, with = "serde_with::rust::double_option")]
+    embeddings_path_override: Option<Option<String>>,
+    rerank_enabled: Option<bool>,
+    #[serde(default, with = "serde_with::rust::double_option")]
+    rerank_path_override: Option<Option<String>>,
+    is_enabled: Option<bool>,
+    is_default: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceImpactPayload {
+    action: SourceImpactAction,
+}
+
+fn source_create_input(payload: UpstreamSourcePayload) -> UpstreamSourceCreateInput {
+    payload.into_input()
+}
+
+async fn insert(
+    State(app_state): State<Arc<AppState>>,
+    payload: Result<Json<InserPayload>, JsonRejection>,
+) -> Result<HttpResult<ProviderAggregateResponse>, ManagerApiError> {
+    let payload = provider_json_payload(payload)?;
+    let created_provider = app_state
+        .admin()
+        .provider
+        .create_provider(ProviderUpsertInput {
+            name: payload.name,
+            key: payload.key,
+            is_enabled: payload.is_enabled,
+            initial_source: payload.initial_source.map(source_create_input),
+            provider_api_key_mode: payload.provider_api_key_mode,
+        })
+        .await?;
+
+    Ok(HttpResult::new(created_provider.into()))
+}
+
+async fn get_provider(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<HttpResult<ProviderAggregateResponse>, ManagerApiError> {
+    let provider = app_state.admin().provider.get_provider(id).await?;
+
+    Ok(HttpResult::new(provider.into()))
+}
+
+async fn update_provider(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(payload): Json<UpdateProviderPayload>,
+) -> Result<HttpResult<ProviderAggregateResponse>, ManagerApiError> {
+    let updated_provider = app_state
+        .admin()
+        .provider
+        .update_provider(
+            id,
+            ProviderUpdateInput {
+                name: payload.name,
+                is_enabled: payload.is_enabled,
+                provider_api_key_mode: payload.provider_api_key_mode,
+            },
+        )
+        .await?;
+
+    Ok(HttpResult::new(updated_provider.into()))
+}
+
+async fn delete_provider(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<HttpResult<()>, ManagerApiError> {
+    app_state.admin().provider.delete_provider(id).await?;
+    Ok(HttpResult::new(()))
+}
+
+async fn create_source(
+    State(app_state): State<Arc<AppState>>,
+    Path(provider_id): Path<i64>,
+    payload: Result<Json<UpstreamSourcePayload>, JsonRejection>,
+) -> Result<HttpResult<UpstreamSourceResponse>, ManagerApiError> {
+    let payload = provider_json_payload(payload)?;
+    let source = app_state
+        .admin()
+        .provider
+        .create_source(provider_id, source_create_input(payload))
+        .await?;
+    Ok(HttpResult::new(source.into()))
+}
+
+async fn update_source(
+    State(app_state): State<Arc<AppState>>,
+    Path((provider_id, source_id)): Path<(i64, i64)>,
+    payload: Result<Json<UpdateSourcePayload>, JsonRejection>,
+) -> Result<HttpResult<UpstreamSourceResponse>, ManagerApiError> {
+    let payload = provider_json_payload(payload)?;
+    if payload.profile_type.is_some() {
+        return Err(ManagerApiError::ParamInvalid(Some(
+            "upstream source profile_type is immutable after creation".to_string(),
+        )));
+    }
+    let source = app_state
+        .admin()
+        .provider
+        .update_source(
+            provider_id,
+            source_id,
+            UpstreamSourceUpdateInput {
+                reported_cost_profile: payload.reported_cost_profile,
+                base_url: payload.base_url,
+                use_proxy: payload.use_proxy,
+                chat_completions_enabled: payload.chat_completions_enabled,
+                chat_completions_path_override: payload.chat_completions_path_override,
+                embeddings_enabled: payload.embeddings_enabled,
+                embeddings_path_override: payload.embeddings_path_override,
+                rerank_enabled: payload.rerank_enabled,
+                rerank_path_override: payload.rerank_path_override,
+                is_enabled: payload.is_enabled,
+                is_default: payload.is_default,
+            },
+        )
+        .await?;
+    Ok(HttpResult::new(source.into()))
+}
+
+async fn delete_source(
+    State(app_state): State<Arc<AppState>>,
+    Path((provider_id, source_id)): Path<(i64, i64)>,
+) -> Result<HttpResult<()>, ManagerApiError> {
+    app_state
+        .admin()
+        .provider
+        .delete_source(provider_id, source_id)
+        .await?;
+    Ok(HttpResult::new(()))
+}
+
+async fn preview_source_impact(
+    State(app_state): State<Arc<AppState>>,
+    Path((provider_id, source_id)): Path<(i64, i64)>,
+    Json(payload): Json<SourceImpactPayload>,
+) -> Result<HttpResult<SourceImpactReport>, ManagerApiError> {
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .provider
+            .preview_source_impact(provider_id, source_id, payload.action)
+            .await?,
+    ))
+}
+
+async fn get_provider_detail(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<HttpResult<ProviderDetailResponse>, ManagerApiError> {
+    let detail = app_state
+        .admin()
+        .provider
+        .get_provider_detail(id, &app_state.admin().model, &app_state.admin().fx_rate)
+        .await?;
+    Ok(HttpResult::new(detail.into()))
+}
+
+mod check;
+
+#[cfg(test)]
+use check::{
+    base_error_message, build_bootstrap_response, build_provider_check_request,
+    generated_provider_name, perform_provider_check, provider_check_patch_error,
+    resolve_bootstrap_identity,
+};
+use check::{bootstrap_provider, check_provider};
+
+// Removed full_commit function as Provider::full_commit is no longer available.
+
+async fn list_provider_details(
+    State(app_state): State<Arc<AppState>>,
+) -> Result<(StatusCode, HttpResult<Vec<ProviderDetailResponse>>), ManagerApiError> {
+    let provider_details = app_state
+        .admin()
+        .provider
+        .list_provider_details(&app_state.admin().model, &app_state.admin().fx_rate)
+        .await?
+        .into_iter()
+        .map(ProviderDetailResponse::from)
+        .collect();
+
+    Ok((StatusCode::OK, HttpResult::new(provider_details)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateProviderApiKeyPayload {
+    api_key: String,
+    description: Option<String>,
+}
+
+async fn add_provider_api_key(
+    State(app_state): State<Arc<AppState>>, // Added AppState
+    Path(provider_id): Path<i64>,
+    Json(payload): Json<CreateProviderApiKeyPayload>,
+) -> Result<HttpResult<ProviderApiKeySummary>, ManagerApiError> {
+    let created_key = app_state
+        .admin()
+        .provider
+        .create_provider_api_key(
+            provider_id,
+            CreateProviderApiKeyInput {
+                api_key: payload.api_key,
+                description: payload.description,
+            },
+        )
+        .await?;
+
+    Ok(HttpResult::new(created_key))
+}
+
+async fn list_provider_api_keys(
+    State(app_state): State<Arc<AppState>>,
+    Path(provider_id): Path<i64>,
+) -> Result<HttpResult<Vec<ProviderApiKeySummary>>, ManagerApiError> {
+    let keys = app_state
+        .admin()
+        .provider
+        .list_provider_api_keys(provider_id)
+        .await?;
+
+    Ok(HttpResult::new(keys))
+}
+
+async fn get_provider_api_key(
+    State(app_state): State<Arc<AppState>>,
+    Path((provider_id, key_id)): Path<(i64, i64)>,
+) -> Result<HttpResult<ProviderApiKeySummary>, ManagerApiError> {
+    let key = app_state
+        .admin()
+        .provider
+        .get_provider_api_key(provider_id, key_id)
+        .await?;
+
+    Ok(HttpResult::new(key))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateProviderApiKeyPayload {
+    description: Option<String>, // To clear description, send null or handle empty string as None
+    is_enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaceProviderApiKeyPayload {
+    api_key: String,
+}
+
+async fn replace_provider_api_key(
+    State(app_state): State<Arc<AppState>>,
+    Path((provider_id, key_id)): Path<(i64, i64)>,
+    Json(payload): Json<ReplaceProviderApiKeyPayload>,
+) -> Result<HttpResult<ProviderApiKeySummary>, ManagerApiError> {
+    let updated = app_state
+        .admin()
+        .provider
+        .replace_provider_api_key(
+            provider_id,
+            key_id,
+            ReplaceProviderApiKeyInput {
+                api_key: payload.api_key,
+            },
+        )
+        .await?;
+    Ok(HttpResult::new(updated))
+}
+
+async fn reveal_provider_api_key(
+    State(app_state): State<Arc<AppState>>,
+    Extension(auth_context): Extension<ManagerAuthContext>,
+    Path((provider_id, key_id)): Path<(i64, i64)>,
+) -> Result<HttpResult<ProviderApiKeyReveal>, Response> {
+    authorize_secret_governance_command(&app_state, &auth_context)?;
+    let revealed = app_state
+        .admin()
+        .provider
+        .reveal_provider_api_key(provider_id, key_id)
+        .await
+        .map_err(|error| ManagerApiError::from(error).into_response())?;
+    Ok(HttpResult::new(revealed))
+}
+
+async fn update_provider_api_key(
+    State(app_state): State<Arc<AppState>>, // Added AppState
+    Path((provider_id, key_id)): Path<(i64, i64)>,
+    Json(payload): Json<UpdateProviderApiKeyPayload>,
+) -> Result<HttpResult<ProviderApiKeySummary>, ManagerApiError> {
+    let updated_key = app_state
+        .admin()
+        .provider
+        .update_provider_api_key(
+            provider_id,
+            key_id,
+            UpdateProviderApiKeyInput {
+                description: payload.description,
+                is_enabled: payload.is_enabled,
+            },
+        )
+        .await?;
+
+    Ok(HttpResult::new(updated_key))
+}
+
+async fn delete_provider_api_key(
+    State(app_state): State<Arc<AppState>>, // Added AppState
+    Path((provider_id, key_id)): Path<(i64, i64)>,
+) -> Result<HttpResult<()>, ManagerApiError> {
+    app_state
+        .admin()
+        .provider
+        .delete_provider_api_key(provider_id, key_id)
+        .await?;
+
+    Ok(HttpResult::new(()))
+}
+
+pub(super) fn create_provider_router() -> StateRouter {
+    create_state_router().nest(
+        "/provider",
+        create_state_router()
+            .route("/", post(insert))
+            .route("/bootstrap", post(bootstrap_provider))
+            // .route("/commit", post(full_commit)) // Removed full_commit route
+            .route("/summary/list", get(list_summary))
+            .route("/list", get(list))
+            .route("/detail/list", get(list_provider_details))
+            .route("/{id}", get(get_provider))
+            .route("/{id}/detail", get(get_provider_detail))
+            .route("/{id}/sources", post(create_source))
+            .route(
+                "/{id}/sources/{source_id}",
+                put(update_source).delete(delete_source),
+            )
+            .route(
+                "/{id}/sources/{source_id}/model-impact",
+                post(preview_source_impact),
+            )
+            .route("/{id}/sources/{source_id}/check", post(check_provider))
+            .route("/{id}", delete(delete_provider))
+            .route("/{id}", put(update_provider))
+            // Provider API Key routes
+            .route(
+                "/{id}/provider_keys",
+                get(list_provider_api_keys).post(add_provider_api_key),
+            )
+            .route(
+                "/{id}/provider_keys/{key_id}",
+                get(get_provider_api_key)
+                    .put(update_provider_api_key)
+                    .delete(delete_provider_api_key),
+            )
+            .route(
+                "/{id}/provider_keys/{key_id}/replace",
+                post(replace_provider_api_key),
+            )
+            .route(
+                "/{id}/provider_keys/{key_id}/reveal",
+                post(reveal_provider_api_key),
+            ),
+    )
+}
+
+#[cfg(test)]
+async fn provider_model_details(
+    app_state: &AppState,
+    provider_id: i64,
+) -> Result<Vec<ProviderModelDetailResponse>, ManagerApiError> {
+    Ok(app_state
+        .admin()
+        .provider
+        .get_provider_detail(
+            provider_id,
+            &app_state.admin().model,
+            &app_state.admin().fx_rate,
+        )
+        .await?
+        .models
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests;

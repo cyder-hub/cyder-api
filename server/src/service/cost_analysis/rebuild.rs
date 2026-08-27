@@ -32,6 +32,7 @@ enum RebuildExecutionError {
     Storage,
     Integrity,
     Unstable,
+    #[cfg(test)]
     Injected,
 }
 
@@ -41,6 +42,7 @@ impl RebuildExecutionError {
             Self::Storage => "REBUILD_STORAGE_FAILED",
             Self::Integrity => "REBUILD_INTEGRITY_FAILED",
             Self::Unstable => "REBUILD_DID_NOT_STABILIZE",
+            #[cfg(test)]
             Self::Injected => "REBUILD_INJECTED_FAILURE",
         }
     }
@@ -416,10 +418,8 @@ mod tests {
             TestDatabase,
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
-        service::{
-            cost_analysis::{CostAnalysisProjectionHealth, CostAnalysisProjectionMode},
-            request_evidence::EvidenceEnvelopeV11,
-        },
+        domain::request_evidence::EvidenceEnvelopeV11,
+        service::cost_analysis::{CostAnalysisProjectionHealth, CostAnalysisProjectionMode},
     };
 
     async fn insert_request(database: &TestDatabase, suffix: u64, received_at: i64) -> i64 {

@@ -1,3 +1,8 @@
+use crate::domain::request_evidence::{
+    ApiKeySnapshot, ModelSnapshot, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
+    RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSelectionReason,
+    SourceSnapshot, TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
+};
 use std::{env, sync::Arc, time::Duration};
 
 use axum::http::HeaderMap;
@@ -11,10 +16,9 @@ use crate::{
         TestDatabase,
         api_key::CreateApiKeyPayload,
         metrics::count_ingested_request_record_markers,
-        provider::{BootstrapProviderInput, Provider},
+        provider::{BootstrapProviderInput, NewUpstreamSource},
         request_record::RequestRecordRepository,
         runtime::{DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
-        upstream_source::NewUpstreamSource,
     },
     proxy::{
         ApiKeyPosition, ProxyRequestContext, ResponseVisibility, admit_api_key_request,
@@ -26,13 +30,7 @@ use crate::{
     },
     service::{
         app_state::create_test_app_state,
-        request_evidence::{
-            ApiKeySnapshot, ModelSnapshot, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
-            RequestRecordId, RequestRecordInput, RequestTiming, RequestTimingInput, SourceSnapshot,
-            TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
-        },
         secret_encryption::{SecretDomain, SensitiveSecret, prepare_secrets_before_startup},
-        source_selector::SourceSelectionReason,
     },
     utils::ID_GENERATOR,
 };
@@ -331,7 +329,7 @@ async fn r3_22_postgres_async_boundary() {
 
     let app_state = create_test_app_state(database.clone()).await;
     let created_api_key = app_state
-        .admin
+        .admin()
         .api_key
         .create_api_key(CreateApiKeyPayload {
             name: "r3.22-postgres-boundary".to_string(),
@@ -347,12 +345,12 @@ async fn r3_22_postgres_async_boundary() {
             acl_rules: None,
             credit_account:
                 crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                    crate::credit::AccountCurrency::Cny,
+                    crate::domain::credit::AccountCurrency::Cny,
                 ),
         })
         .await
         .expect("Manager should create a PostgreSQL-backed API key");
-    app_state.catalog.clear_cache().await;
+    app_state.catalog().clear_cache().await;
     let authenticated = check_system_api_key(
         &app_state,
         &created_api_key.reveal.api_key,
@@ -373,7 +371,7 @@ async fn r3_22_postgres_async_boundary() {
     drop(lease);
 
     let rotated = app_state
-        .admin
+        .admin()
         .api_key
         .rotate_api_key(created_api_key.detail.id)
         .await
@@ -404,7 +402,7 @@ async fn r3_22_postgres_async_boundary() {
     source.id = source_id;
     source.provider_id = provider_id;
     source.base_url = "https://example.test/v1".to_string();
-    let provider = Provider::bootstrap(
+    let provider = crate::database::provider::ProviderRepository::bootstrap(
         &runtime,
         &BootstrapProviderInput {
             provider_id,
@@ -417,14 +415,14 @@ async fn r3_22_postgres_async_boundary() {
             key_prefix: "sk-r".to_string(),
             key_last4: "gres".to_string(),
             encrypted_secret: app_state
-                .secret_encryption
+                .secret_encryption()
                 .encrypt_current(
                     SecretDomain::ProviderApiKey(provider_api_key_id),
                     &provider_secret,
                 )
                 .expect("provider secret should encrypt"),
             secret_hmac: app_state
-                .secret_encryption
+                .secret_encryption()
                 .provider_secret_fingerprint(provider_id, &provider_secret)
                 .expect("provider secret should fingerprint"),
             model_name: "r3-22-model".to_string(),
@@ -435,15 +433,15 @@ async fn r3_22_postgres_async_boundary() {
     )
     .await
     .expect("PostgreSQL provider bootstrap transaction should commit");
-    app_state.catalog.clear_cache().await;
+    app_state.catalog().clear_cache().await;
     let cached_provider = app_state
-        .catalog
+        .catalog()
         .get_provider_by_id(provider_id)
         .await
         .expect("provider cache load should succeed")
         .expect("provider should exist");
     let cached_model = app_state
-        .catalog
+        .catalog()
         .get_model_by_id(provider.created_model.id)
         .await
         .expect("model cache load should succeed")
@@ -521,7 +519,7 @@ async fn r3_22_postgres_async_boundary() {
         .expect("timing should be valid"),
     })
     .expect("PostgreSQL boundary RequestRecord should be valid");
-    assert!(app_state.evidence_writer.submit(request_record));
+    assert!(app_state.evidence_writer().submit(request_record));
     app_state.flush_request_records().await;
     let persisted =
         RequestRecordRepository::get_by_request_id(&runtime, request_context.request_id.as_str())
@@ -536,7 +534,7 @@ async fn r3_22_postgres_async_boundary() {
     );
     assert_eq!(
         app_state
-            .metrics
+            .metrics()
             .count_pending_reconciliation(0, i64::MAX)
             .await
             .expect("PostgreSQL pending Metrics count should query"),

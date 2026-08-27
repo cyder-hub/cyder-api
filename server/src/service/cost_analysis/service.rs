@@ -201,10 +201,8 @@ mod tests {
             cost_analysis::CostAnalysisRepository,
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
-        service::{
-            app_state::AppState, cost_analysis::CostAnalysisProjectionMode,
-            request_evidence::EvidenceEnvelopeV11,
-        },
+        domain::request_evidence::EvidenceEnvelopeV11,
+        service::{app_state::AppState, cost_analysis::CostAnalysisProjectionMode},
     };
 
     #[tokio::test]
@@ -238,6 +236,7 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        assert_eq!(stored.parent.request_record_id, request_record_id);
 
         database.runtime().close_and_drain().await;
         assert_eq!(
@@ -268,12 +267,12 @@ mod tests {
                 .unwrap();
         assert!(
             state
-                .evidence_writer
+                .evidence_writer()
                 .admit_envelope(envelope)
                 .await
                 .accepted()
         );
-        let report = state.evidence_writer.flush().await.unwrap();
+        let report = state.evidence_writer().flush().await.unwrap();
         assert_eq!(report.inserted, 1);
         assert_eq!(report.notification_completed, 1);
         let request = RequestRecordRepository::get_by_request_id(&database, request_id)
@@ -287,8 +286,9 @@ mod tests {
         .await
         .unwrap()
         .expect("post-commit Cost Analysis projection should exist");
+        assert_eq!(stored.parent.request_record_id, request.record_id());
         state.shutdown_persistence().await;
-        assert_eq!(state.evidence_writer.snapshot().notification_pending, 0);
+        assert_eq!(state.evidence_writer().snapshot().notification_pending, 0);
     }
 
     #[tokio::test]

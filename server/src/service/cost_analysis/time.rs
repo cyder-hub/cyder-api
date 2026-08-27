@@ -7,7 +7,12 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::{CostAnalysisError, MAX_ANALYSIS_RANGE_MS, MAX_BUCKETS};
+use crate::domain::cost::analysis::CostAnalysisTimeRange;
+
+#[cfg(test)]
+use crate::domain::cost::analysis::{MAX_ANALYSIS_RANGE_MS, TimeRangeError};
+
+use super::{CostAnalysisError, MAX_BUCKETS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -28,35 +33,6 @@ pub enum CostAnalysisBucketGranularity {
     Month,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CostAnalysisTimeRange {
-    pub start_time: i64,
-    pub end_time: i64,
-}
-
-impl CostAnalysisTimeRange {
-    pub fn try_new(start_time: i64, end_time: i64) -> Result<Self, TimeRangeError> {
-        if start_time < 0 || end_time <= start_time {
-            return Err(TimeRangeError::InvalidBounds);
-        }
-        let span = end_time
-            .checked_sub(start_time)
-            .ok_or(TimeRangeError::InvalidBounds)?;
-        if span > MAX_ANALYSIS_RANGE_MS {
-            return Err(TimeRangeError::RangeTooLarge);
-        }
-        Ok(Self {
-            start_time,
-            end_time,
-        })
-    }
-
-    pub const fn span_ms(self) -> i64 {
-        self.end_time - self.start_time
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostAnalysisBucket {
@@ -67,14 +43,6 @@ pub struct CostAnalysisBucket {
     pub utc_offset_seconds: i32,
     pub partial_start: bool,
     pub partial_end: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
-pub enum TimeRangeError {
-    #[error("analysis time range must be a non-empty non-negative [start_time, end_time) interval")]
-    InvalidBounds,
-    #[error("analysis time range exceeds 1,827 days")]
-    RangeTooLarge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

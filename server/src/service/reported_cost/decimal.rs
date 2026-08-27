@@ -1,4 +1,4 @@
-use crate::cost::rating::ReportedUsdAmount;
+use crate::domain::cost::rating::ReportedUsdAmount;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReportedCostScalarError {
@@ -26,7 +26,7 @@ impl ReportedCostScalarError {
 pub(crate) fn parse_json_number_picos(
     raw: &str,
 ) -> Result<ReportedUsdAmount, ReportedCostScalarError> {
-    if raw.chars().count() > crate::cost::rating::MAX_REPORTED_COST_RAW_SCALAR_CHARS {
+    if raw.chars().count() > crate::domain::cost::rating::MAX_REPORTED_COST_RAW_SCALAR_CHARS {
         return Err(ReportedCostScalarError::TooLong);
     }
     if raw.starts_with('-') {

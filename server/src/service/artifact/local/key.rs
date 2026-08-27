@@ -1,11 +1,9 @@
+use crate::domain::request_evidence::RequestRecordId;
 use std::fmt;
 
 use thiserror::Error;
 
-use crate::service::{
-    artifact::{ArtifactKindV4, ArtifactObjectKeyV1, ArtifactStagingNonceV1},
-    request_evidence::RequestRecordId,
-};
+use crate::service::artifact::{ArtifactKindV4, ArtifactObjectKeyV1, ArtifactStagingNonceV1};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LocalFinalObjectKeyV1 {

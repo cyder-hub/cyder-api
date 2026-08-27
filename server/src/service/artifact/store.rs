@@ -1,3 +1,4 @@
+use crate::domain::request_evidence::{RequestRecordId, RequestRecordValidationError};
 use std::fmt;
 
 use bytes::Bytes;
@@ -8,7 +9,6 @@ use super::{
     ArtifactKindV4, ArtifactPartialReasonV4, ArtifactPlaintextReservation,
     FailedArtifactManifestInputV4,
 };
-use crate::service::request_evidence::{RequestRecordId, RequestRecordValidationError};
 
 pub(crate) struct ArtifactCaptureRequestV4 {
     request_id: RequestRecordId,

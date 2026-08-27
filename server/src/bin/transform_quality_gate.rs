@@ -7,12 +7,11 @@ use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cyder_api::config::persistence::{CYDER_CONFIG_PATH_ENV, CYDER_DATA_DIR_ENV};
-use cyder_api::service::transform::quality::{
+use cyder_api::transform::quality::{
     BenchmarkSummary, BenchmarkThresholds, TransformQualityReport, build_transform_quality_report,
 };
 
-const DEFAULT_THRESHOLDS_PATH: &str =
-    "server/src/service/transform/quality/default-thresholds.json";
+const DEFAULT_THRESHOLDS_PATH: &str = "server/src/transform/quality/default-thresholds.json";
 const BENCHMARK_ENCRYPTION_KEY: &str =
     "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 

@@ -11,4 +11,3 @@ pub use redis_store::RedisApiKeyRuntimeStore;
 pub use service::ApiKeyGovernanceService;
 #[cfg(test)]
 pub(crate) use service::FixedApiKeyGovernanceClock;
-pub use types::{ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease};

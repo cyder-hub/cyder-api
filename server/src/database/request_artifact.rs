@@ -7,17 +7,16 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::schema::enum_def::{ActualResponseMode, RequestOperation};
-use crate::service::{
-    artifact::{
+use crate::{
+    domain::request_evidence::{
         ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4,
         ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactInitialManifestV4, ArtifactKindV4,
         ArtifactManifestValidationError, ArtifactObjectKeyV1, ArtifactObjectStateV4,
         ArtifactPartialReasonV4, ArtifactStorageBackendV4, ArtifactStorageFormatV1,
         CompleteArtifactManifestInputV4, FailedArtifactManifestInputV4,
-        PartialArtifactManifestInputV4,
+        PartialArtifactManifestInputV4, RequestRecordId,
     },
-    request_evidence::RequestRecordId,
+    schema::enum_def::{ActualResponseMode, RequestOperation},
 };
 
 #[derive(Clone, PartialEq, Eq)]

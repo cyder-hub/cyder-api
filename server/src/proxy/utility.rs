@@ -14,6 +14,7 @@ use super::{
     },
 };
 use crate::{
+    domain::model::required_model_kind,
     schema::enum_def::{
         DownstreamProtocol, ModelKind, RequestOperation, UpstreamProfileType, UpstreamProtocol,
     },
@@ -46,14 +47,8 @@ pub(crate) struct UtilityOperation {
 
 impl UtilityOperation {
     pub(crate) fn required_model_kind(&self) -> ModelKind {
-        match self.request_operation {
-            RequestOperation::Embedding => ModelKind::Embedding,
-            RequestOperation::Rerank => ModelKind::Rerank,
-            RequestOperation::CountTokens => ModelKind::Chat,
-            RequestOperation::Generation | RequestOperation::ModelsList => {
-                unreachable!("registered utility operation must use a utility request operation")
-            }
-        }
+        required_model_kind(self.request_operation)
+            .expect("registered utility operation must use a model execution operation")
     }
 
     pub(crate) fn upstream_operation(&self) -> Option<UpstreamOperation> {

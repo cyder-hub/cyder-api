@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
 use crate::{
+    domain::api_key::ApiKeyRequestLease,
     proxy::request_context::RequestId,
-    service::{
-        app_state::AppState,
-        runtime::{ApiKeyGovernanceService, ApiKeyRequestLease},
-    },
+    service::{app_state::AppState, runtime::ApiKeyGovernanceService},
 };
 
 use super::transport::lifecycle::ProxyTerminationCoordinator;
@@ -24,7 +22,7 @@ impl ApiKeyRequestLeaseFinalizer {
         request_id: RequestId,
     ) -> Self {
         Self {
-            governance: Arc::clone(&app_state.api_key_governance),
+            governance: Arc::clone(&app_state.api_key_governance()),
             lease,
             request_id,
             coordinator: None,

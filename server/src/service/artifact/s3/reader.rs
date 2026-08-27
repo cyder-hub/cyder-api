@@ -1,3 +1,4 @@
+use crate::domain::request_evidence::RequestRecordId;
 use std::{
     fmt,
     future::Future,
@@ -18,10 +19,7 @@ use super::{
     ArtifactS3FailureObservation, ArtifactS3Namespace, ArtifactS3ObjectKey, ArtifactS3RuntimeError,
     ArtifactS3ServiceCode,
 };
-use crate::service::{
-    artifact::{ARTIFACT_READ_CHUNK_BYTES, ArtifactKindV4, ArtifactObjectKeyV1},
-    request_evidence::RequestRecordId,
-};
+use crate::service::artifact::{ARTIFACT_READ_CHUNK_BYTES, ArtifactKindV4, ArtifactObjectKeyV1};
 
 const ARTIFACT_S3_READ_CHANNEL_CAPACITY: usize = 4;
 
@@ -236,15 +234,6 @@ pub(crate) enum ArtifactS3ReadPumpOutcome {
     Complete,
     ConsumerCancelled,
     Runtime(ArtifactS3RuntimeError),
-}
-
-impl ArtifactS3ReadPumpOutcome {
-    pub(crate) const fn runtime_error(self) -> Option<ArtifactS3RuntimeError> {
-        match self {
-            Self::Runtime(error) => Some(error),
-            Self::Complete | Self::ConsumerCancelled => None,
-        }
-    }
 }
 
 async fn bounded_get<F>(

@@ -13,7 +13,7 @@ use crate::{
     service::{
         app_state::AppState,
         cache::types::{CacheApiKey, CacheModel, CacheModelsCatalog, CacheProvider},
-        request_patch::evaluate_request_patch_variants,
+        request_patch::resolve_request_patch_plan,
         source_selector::{select_source, upstream_wire_family},
         upstream_profile::{UpstreamOperation, resolve_source_operation_url},
     },
@@ -32,7 +32,7 @@ pub(super) async fn get_accessible_models(
     downstream_protocol: DownstreamProtocol,
 ) -> Result<Vec<AccessibleModel>, ProxyError> {
     let catalog = app_state
-        .catalog
+        .catalog()
         .get_models_catalog()
         .await
         .map_err(|store_err| {
@@ -201,7 +201,7 @@ fn collect_accessible_models(
                 .sort_by(|left, right| right.len().cmp(&left.len()).then_with(|| left.cmp(right)));
             suffixes.dedup();
             for suffix in suffixes {
-                let evaluation = evaluate_request_patch_variants(
+                let evaluation = resolve_request_patch_plan(
                     &catalog.request_patch_variants,
                     selection.source.id,
                     Some(model.id),
@@ -288,13 +288,12 @@ fn is_selected_model_statically_executable(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
     use crate::schema::enum_def::{
         Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
         UpstreamProfileType,
     };
-    use crate::service::cache::types::{
-        CacheRequestPatchRule, CacheRequestPatchVariant, CacheUpstreamSource,
-    };
+    use crate::service::cache::types::CacheUpstreamSource;
 
     fn allow_all_api_key() -> CacheApiKey {
         CacheApiKey {
@@ -317,14 +316,14 @@ mod tests {
     }
 
     fn catalog(source_enabled: bool, with_suffix: bool) -> CacheModelsCatalog {
-        let variants = with_suffix.then(|| CacheRequestPatchVariant {
+        let variants = with_suffix.then(|| CatalogRequestPatchVariant {
             id: 4,
             source_id: 2,
             model_id: None,
             suffix: Some("fast".to_string()),
             enabled: true,
             expose_in_models: true,
-            rules: vec![CacheRequestPatchRule {
+            rules: vec![CatalogRequestPatchRule {
                 id: 5,
                 variant_id: 4,
                 placement: RequestPatchPlacement::Body,
@@ -406,7 +405,7 @@ mod tests {
         let mut masked = catalog(true, true);
         masked
             .request_patch_variants
-            .push(CacheRequestPatchVariant {
+            .push(CatalogRequestPatchVariant {
                 id: 6,
                 source_id: 2,
                 model_id: Some(3),
@@ -514,14 +513,14 @@ mod tests {
         let mut catalog = catalog(true, true);
         catalog
             .request_patch_variants
-            .push(CacheRequestPatchVariant {
+            .push(CatalogRequestPatchVariant {
                 id: 7,
                 source_id: 2,
                 model_id: Some(3),
                 suffix: Some("fast".to_string()),
                 enabled: true,
                 expose_in_models: false,
-                rules: vec![CacheRequestPatchRule {
+                rules: vec![CatalogRequestPatchRule {
                     id: 8,
                     variant_id: 7,
                     placement: RequestPatchPlacement::Query,
@@ -561,14 +560,14 @@ mod tests {
             });
         catalog
             .request_patch_variants
-            .push(CacheRequestPatchVariant {
+            .push(CatalogRequestPatchVariant {
                 id: 9,
                 source_id: 3,
                 model_id: None,
                 suffix: Some("fast".to_string()),
                 enabled: true,
                 expose_in_models: true,
-                rules: vec![CacheRequestPatchRule {
+                rules: vec![CatalogRequestPatchRule {
                     id: 10,
                     variant_id: 9,
                     placement: RequestPatchPlacement::Body,

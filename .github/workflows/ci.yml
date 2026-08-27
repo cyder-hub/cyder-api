@@ -71,7 +71,7 @@ jobs:
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/Cargo.toml|server/benches/transform_benchmark.rs|server/src/bin/transform_quality_gate.rs|server/src/service/transform/*|server/src/schema/enum_def.rs|server/src/cost/*|server/src/utils/mod.rs|server/src/utils/sse.rs|server/src/utils/usage.rs)
+                Cargo.toml|Cargo.lock|server/Cargo.toml|server/benches/transform_benchmark.rs|server/src/bin/transform_quality_gate.rs|server/src/transform/*|server/src/domain/cost/*|server/src/domain/usage/*|server/src/domain/request_evidence/*|server/src/schema/enum_def.rs|server/src/utils/mod.rs|server/src/utils/sse.rs)
                   run_transform=true
                   ;;
               esac

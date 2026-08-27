@@ -1,8 +1,6 @@
-//! Typed request and response payload Artifact contracts.
-//!
-//! Artifact schema v4 exposes four canonical stages and COMPLETE/PARTIAL/FAILED
-//! outcomes while retaining the Local v1 object layout and gzip representation.
-//! Filesystem and persistence adapters live behind this closed domain boundary.
+//! Request Artifact storage, capture, read, and reconciliation adapters.
+
+use crate::domain::request_evidence::*;
 
 pub(crate) const ARTIFACT_ROOT_MARKER_NAME: &str = ".cyder-request-artifact-root-v1";
 pub(crate) const ARTIFACT_ROOT_MARKER_CONTENT: &[u8] = b"cyder-request-artifact-root:v1\n";
@@ -16,7 +14,6 @@ pub(crate) mod reconciler;
 pub(crate) mod s3;
 pub(crate) mod status;
 pub(crate) mod store;
-pub(crate) mod types;
 pub(crate) mod writer;
 
 pub(crate) use backend::*;
@@ -27,5 +24,4 @@ pub(crate) use reconciler::*;
 pub(crate) use s3::*;
 pub(crate) use status::*;
 pub(crate) use store::*;
-pub(crate) use types::*;
 pub(crate) use writer::*;

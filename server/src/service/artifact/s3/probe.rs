@@ -83,6 +83,7 @@ impl ArtifactS3StartupGateStatus {
         self.namespace.observation_degraded()
     }
 
+    #[cfg(test)]
     pub(crate) const fn accepting(self) -> bool {
         self.namespace.accepting()
     }

@@ -1,3 +1,4 @@
+use crate::domain::request_evidence::RequestRecordId;
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
@@ -18,20 +19,16 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::service::{
-    artifact::{
-        ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
-        ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectKeyV1, ArtifactObjectWriteSuccess,
-        ArtifactPartialReasonV4, ArtifactStagingNonceV1, ArtifactStorageBackendV4,
-        CompleteArtifactManifestInputV4, FailedArtifactManifestInputV4,
-        PartialArtifactManifestInputV4,
-        local::{
-            LocalArtifactRoot, LocalArtifactRootPolicy, LocalArtifactScannedEntry,
-            LocalArtifactWriteError,
-        },
-        lower_digest,
+use crate::service::artifact::{
+    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
+    ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectKeyV1, ArtifactObjectWriteSuccess,
+    ArtifactPartialReasonV4, ArtifactStagingNonceV1, ArtifactStorageBackendV4,
+    CompleteArtifactManifestInputV4, FailedArtifactManifestInputV4, PartialArtifactManifestInputV4,
+    local::{
+        LocalArtifactRoot, LocalArtifactRootPolicy, LocalArtifactScannedEntry,
+        LocalArtifactWriteError,
     },
-    request_evidence::RequestRecordId,
+    lower_digest,
 };
 
 const MEMORY_LIMIT: usize = 64 * 1024 * 1024;

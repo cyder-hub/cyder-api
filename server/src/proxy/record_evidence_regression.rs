@@ -1,11 +1,14 @@
-fn hot_path_files() -> [(&'static str, &'static str); 11] {
+fn hot_path_files() -> [(&'static str, &'static str); 15] {
     [
-        ("auth.rs", include_str!("auth.rs")),
+        ("auth/mod.rs", include_str!("auth/mod.rs")),
         ("gemini.rs", include_str!("gemini.rs")),
         ("generation.rs", include_str!("generation.rs")),
-        ("pipeline.rs", include_str!("pipeline.rs")),
+        ("pipeline/mod.rs", include_str!("pipeline/mod.rs")),
         ("request.rs", include_str!("request.rs")),
-        ("runtime/executor.rs", include_str!("runtime/executor.rs")),
+        (
+            "runtime/executor/mod.rs",
+            include_str!("runtime/executor/mod.rs"),
+        ),
         ("runtime/facade.rs", include_str!("runtime/facade.rs")),
         (
             "runtime/transport/mod.rs",
@@ -16,8 +19,24 @@ fn hot_path_files() -> [(&'static str, &'static str); 11] {
             include_str!("runtime/transport/non_stream.rs"),
         ),
         (
-            "runtime/transport/stream.rs",
-            include_str!("runtime/transport/stream.rs"),
+            "runtime/transport/stream/mod.rs",
+            include_str!("runtime/transport/stream/mod.rs"),
+        ),
+        (
+            "runtime/transport/stream/capture.rs",
+            include_str!("runtime/transport/stream/capture.rs"),
+        ),
+        (
+            "runtime/transport/stream/finalize.rs",
+            include_str!("runtime/transport/stream/finalize.rs"),
+        ),
+        (
+            "runtime/transport/stream/protocol.rs",
+            include_str!("runtime/transport/stream/protocol.rs"),
+        ),
+        (
+            "runtime/transport/stream/worker.rs",
+            include_str!("runtime/transport/stream/worker.rs"),
         ),
         ("utility.rs", include_str!("utility.rs")),
     ]
@@ -47,12 +66,13 @@ fn hot_path_modules_do_not_use_structured_builder_api() {
 
 #[test]
 fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence() {
-    let types = include_str!("../service/request_evidence/types.rs");
-    let handle = include_str!("../service/request_evidence/handle.rs");
+    let types = include_str!("../domain/request_evidence/record.rs");
+    let handle = include_str!("../service/request_evidence/handle/mod.rs");
     let finalizer = include_str!("../service/request_evidence/finalizer.rs");
-    let pipeline = include_str!("pipeline.rs");
-    let log_writer = include_str!("runtime/log_writer.rs");
-    let app_state = include_str!("../service/app_state.rs");
+    let pipeline = include_str!("pipeline/mod.rs");
+    let log_writer = include_str!("runtime/log_writer/mod.rs");
+    let bootstrap = include_str!("../service/bootstrap/mod.rs");
+    let shutdown = include_str!("../service/lifecycle/shutdown.rs");
     let transport_body = include_str!("runtime/transport/body.rs");
 
     for required in [
@@ -82,7 +102,7 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
         .map(|position| resolve + position)
         .expect("successful sequence allocation follows Artifact resolution");
     let admission = finalizer
-        .find(".admit_submission(EvidenceSubmission::new(sequence, envelope))")
+        .find(".admit_submission(envelope)")
         .expect("finalized Envelope reaches the reliable writer");
     assert!(resolve < sequence && sequence < admission);
     assert!(handle.contains("compare_exchange("));
@@ -92,22 +112,28 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     assert!(handle.contains("finish_error_async_with_terminal_hook("));
     assert!(handle.contains("finish_cancelled_async_with_terminal_hook("));
     assert!(log_writer.contains("finish_request_evidence_from_context(&evidence_context, || {"));
-    assert!(app_state.contains("RequestRecordPersistedSinkFanout::new(vec!["));
-    assert!(app_state.contains("governance_sink,"));
-    assert!(app_state.contains("metrics_sink,"));
-    assert!(transport_body.contains("app_state.infra.spawn_request_cleanup(async move"));
-    let request_cleanup = app_state.find("phase = \"request_cleanup\"").unwrap();
-    let artifact_drain = app_state
-        .find("phase = \"request_artifact_drain\"")
+    assert!(bootstrap.contains("RequestRecordPersistedSinkFanout::new(vec!["));
+    assert!(bootstrap.contains("governance_sink,"));
+    assert!(bootstrap.contains("metrics_sink,"));
+    assert!(transport_body.contains("app_state.infra().spawn_request_cleanup(async move"));
+    let request_cleanup = shutdown
+        .find("phase_started(ShutdownPhase::RequestCleanup)")
         .unwrap();
-    let finalization = app_state
-        .find("phase = \"request_evidence_finalization\"")
+    let artifact_drain = shutdown
+        .find("phase_started(ShutdownPhase::RequestArtifactDrain)")
         .unwrap();
-    let evidence_drain = app_state.find("phase = \"request_record_drain\"").unwrap();
-    let reconciler = app_state
-        .find("phase = \"request_artifact_reconciler\"")
+    let finalization = shutdown
+        .find("phase_started(ShutdownPhase::RequestEvidenceFinalization)")
         .unwrap();
-    let database = app_state.find("phase = \"database_runtime\"").unwrap();
+    let evidence_drain = shutdown
+        .find("phase_started(ShutdownPhase::RequestRecordDrain)")
+        .unwrap();
+    let reconciler = shutdown
+        .find("phase_started(ShutdownPhase::RequestArtifactReconciler)")
+        .unwrap();
+    let database = shutdown
+        .find("phase_started(ShutdownPhase::DatabaseRuntime)")
+        .unwrap();
     assert!(
         request_cleanup < reconciler
             && reconciler < artifact_drain
@@ -119,7 +145,7 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
 
 #[test]
 fn downstream_payload_capture_is_shared_by_generation_and_utility_but_not_models() {
-    let pipeline = include_str!("pipeline.rs");
+    let pipeline = include_str!("pipeline/mod.rs");
     let request = include_str!("request.rs");
     let generation = include_str!("generation.rs");
     let utility = include_str!("utility.rs");
@@ -133,7 +159,7 @@ fn downstream_payload_capture_is_shared_by_generation_and_utility_but_not_models
         "generation and utility must share the authenticated Body capture boundary"
     );
     assert!(pipeline.contains("ArtifactKindV4::DownstreamRequest, artifact_capture"));
-    assert!(pipeline.contains("context.app_state.artifact_writer.as_ref()"));
+    assert!(pipeline.contains("context.app_state.artifact_writer().as_ref()"));
     assert!(generation.contains("ParsedProxyRequest { data, body: _body }"));
     assert!(utility.contains("ParsedProxyRequest { data, body: _body }"));
     assert!(!models.contains("parse_json_request"));
@@ -155,7 +181,7 @@ fn downstream_payload_capture_is_shared_by_generation_and_utility_but_not_models
 
 #[test]
 fn upstream_payload_capture_uses_the_final_transport_bytes_before_all_post_materialize_work() {
-    let executor = include_str!("runtime/executor.rs");
+    let executor = include_str!("runtime/executor/mod.rs");
     let production = &executor[..executor.find("#[cfg(test)]").unwrap()];
 
     let materialize = production
@@ -222,7 +248,7 @@ fn upstream_payload_capture_uses_the_final_transport_bytes_before_all_post_mater
 
 #[test]
 fn request_record_contract_excludes_payload_headers_cookies_and_raw_error_bodies() {
-    let types = include_str!("../service/request_evidence/types.rs");
+    let types = include_str!("../domain/request_evidence/record.rs");
     for forbidden in [
         "request_body:",
         "response_body:",
@@ -244,10 +270,16 @@ fn request_record_contract_excludes_payload_headers_cookies_and_raw_error_bodies
 #[test]
 fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
     let sources = [
-        include_str!("../service/request_evidence/writer.rs"),
-        include_str!("../service/request_evidence/handle.rs"),
-        include_str!("../service/request_evidence/envelope.rs"),
-        include_str!("../service/request_evidence/status.rs"),
+        include_str!("../service/request_evidence/writer/mod.rs"),
+        include_str!("../service/request_evidence/writer/admission.rs"),
+        include_str!("../service/request_evidence/writer/barrier.rs"),
+        include_str!("../service/request_evidence/writer/dispatcher.rs"),
+        include_str!("../service/request_evidence/writer/persistence.rs"),
+        include_str!("../service/request_evidence/writer/sink.rs"),
+        include_str!("../service/request_evidence/writer/state.rs"),
+        include_str!("../service/request_evidence/handle/mod.rs"),
+        include_str!("../domain/request_evidence/envelope.rs"),
+        include_str!("../domain/request_evidence/status.rs"),
         include_str!("../service/app_state.rs"),
         include_str!("../service/infra.rs"),
     ];
@@ -334,18 +366,17 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
         assert!(migration.contains("on delete cascade"));
     }
 
-    let controller = include_str!("../controller/request_record.rs");
-    let diagnostics_api = controller
-        .split_once("struct RequestDiagnosticTimelineResponse")
-        .expect("request controller should define the diagnostics DTO")
-        .1
-        .split_once("impl TryFrom<(RequestRecordListRow, Option<UsageFact>)>")
-        .expect("diagnostics DTO should end before list mapping")
-        .0;
+    let diagnostics_api = include_str!("../service/admin/request_record/diagnostic.rs");
     let production_sources = [
-        include_str!("../service/request_evidence/diagnostic.rs"),
-        include_str!("../service/request_evidence/envelope.rs"),
-        include_str!("../database/request_diagnostic.rs"),
+        include_str!("../domain/request_evidence/diagnostic/mod.rs"),
+        include_str!("../domain/request_evidence/diagnostic/contract.rs"),
+        include_str!("../domain/request_evidence/diagnostic/detail.rs"),
+        include_str!("../domain/request_evidence/diagnostic/event.rs"),
+        include_str!("../domain/request_evidence/diagnostic/collector.rs"),
+        include_str!("../domain/request_evidence/envelope.rs"),
+        include_str!("../database/request_diagnostic/mod.rs"),
+        include_str!("../database/request_diagnostic/mapping.rs"),
+        include_str!("../database/request_diagnostic/reconstruction.rs"),
         diagnostics_api,
     ];
     let production = production_sources.join("\n");
@@ -354,7 +385,10 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
     assert!(!production.contains("struct EvidenceEnvelopeV1 {"));
     assert!(production.contains("MAX_DIAGNOSTIC_EVENTS_V3: usize = 128"));
     assert!(production.contains("MAX_PATCH_DETAIL_EVENTS_V3: usize = 44"));
-    assert!(controller.contains("/request-records/{request_id}/diagnostics"));
+    assert!(
+        include_str!("../controller/request_record/mod.rs")
+            .contains("/request-records/{request_id}/diagnostics")
+    );
     assert!(!production.contains("serde_json::Value"));
     assert!(!production.contains("HashMap<String"));
 

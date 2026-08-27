@@ -1,18 +1,19 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cost::{
+    domain::cost::{
+        analysis::{CostAnalysisFilter, CostAnalysisTimeRange},
         rate_card::CurrencyCode,
         rating::{RatingContextState, RatingStatus, ReportedCostProfile, ReportedCostState},
     },
-    schema::enum_def::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
-    usage::{
+    domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFinality,
         UsageMeter,
     },
+    schema::enum_def::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
 };
 
-use super::{CostAnalysisBucket, CostAnalysisInterval, CostAnalysisTimeRange};
+use super::{CostAnalysisBucket, CostAnalysisInterval};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -105,23 +106,6 @@ pub enum ReconciliationClassification {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RebuildStartOutcome {
     Started,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CostAnalysisFilter {
-    pub api_key_id: Option<i64>,
-    pub provider_id: Option<i64>,
-    pub model_id: Option<i64>,
-    pub source_id: Option<i64>,
-    pub downstream_protocol: Option<DownstreamProtocol>,
-    pub upstream_protocol: Option<UpstreamProtocol>,
-    pub model_kind: Option<ModelKind>,
-    pub request_status: Option<RequestRecordStatus>,
-    pub usage_completeness: Option<UsageCompleteness>,
-    pub usage_finality: Option<UsageFinality>,
-    pub rating_status: Option<RatingStatus>,
-    pub currency_code: Option<CurrencyCode>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

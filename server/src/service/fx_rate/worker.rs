@@ -168,15 +168,17 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::service::fx_rate::provider::{
+        FxProviderError, FxProviderObservation, FxRateProviderAdapter,
+    };
     use crate::{
-        cost::rate_card::CurrencyCode,
         database::{
             TestDatabase,
-            fx_rate::{FxAutomaticObservationInput, FxManualObservationInput, FxRateRepository},
+            fx_rate::{FxManualObservationInput, FxRateRepository},
         },
-        fx::{
-            FxFactCandidate, FxObservationCandidate, FxProviderError, FxRatePair,
-            FxRateProviderAdapter, FxRatio,
+        domain::{
+            cost::rate_card::CurrencyCode,
+            fx::{FxFactCandidate, FxObservationCandidate, FxRatePair, FxRatio},
         },
         schema::enum_def::{FxRateDerivation, FxRateProvider},
     };
@@ -248,7 +250,7 @@ mod tests {
 
     struct QueueProvider {
         calls: Arc<AtomicUsize>,
-        responses: Mutex<VecDeque<Result<FxAutomaticObservationInput, FxProviderError>>>,
+        responses: Mutex<VecDeque<Result<FxProviderObservation, FxProviderError>>>,
     }
 
     #[async_trait]
@@ -262,7 +264,7 @@ mod tests {
             _client: Arc<Client>,
             _fetched_at: i64,
             _server_local_date: NaiveDate,
-        ) -> Result<FxAutomaticObservationInput, FxProviderError> {
+        ) -> Result<FxProviderObservation, FxProviderError> {
             self.calls.fetch_add(1, Ordering::AcqRel);
             self.responses
                 .lock()
@@ -284,7 +286,7 @@ mod tests {
         FxRatePair::try_new(currency(base), currency(quote)).unwrap()
     }
 
-    fn automatic(at: i64, local_day: u32, marker: char) -> FxAutomaticObservationInput {
+    fn automatic(at: i64, local_day: u32, marker: char) -> FxProviderObservation {
         let facts = vec![
             FxFactCandidate::try_new(
                 pair("USD", "CNY"),
@@ -301,7 +303,7 @@ mod tests {
             )
             .unwrap(),
         ];
-        FxAutomaticObservationInput::try_new(
+        FxProviderObservation::try_new(
             FxObservationCandidate::automatic(
                 FxRateProvider::Ecb,
                 date(24),
@@ -320,7 +322,7 @@ mod tests {
 
     fn service(
         database: &TestDatabase,
-        responses: Vec<Result<FxAutomaticObservationInput, FxProviderError>>,
+        responses: Vec<Result<FxProviderObservation, FxProviderError>>,
     ) -> (Arc<FxRateService>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let service = FxRateService::with_providers(

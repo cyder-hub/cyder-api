@@ -5,33 +5,23 @@ use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
 };
 use tokio::sync::Semaphore;
-use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::database::manager_credential::{
-    MANAGER_ID, MANAGER_SUBJECT, ManagerCredential, ManagerCredentialRepositoryError,
-};
+use crate::database::manager_auth::{ManagerCredential, ManagerCredentialRepositoryError};
 use crate::database::runtime::DatabaseRuntime;
+use crate::domain::auth::{MANAGER_ID, MANAGER_SUBJECT};
 use crate::service::admin::auth::totp::validate_manager_totp_secret;
 use crate::service::secret_encryption::{EncryptedSecret, SecretDomain, SecretEncryptionService};
 
-pub const PASSWORD_MIN_CODE_POINTS: usize = 15;
-pub const PASSWORD_MAX_CODE_POINTS: usize = 128;
-pub const ARGON2_MEMORY_KIB: u32 = 65_536;
-pub const ARGON2_ITERATIONS: u32 = 3;
-pub const ARGON2_LANES: u32 = 4;
-pub const ARGON2_OUTPUT_LEN: usize = 32;
-pub const ARGON2_SALT_LEN: usize = 16;
+pub(crate) const ARGON2_MEMORY_KIB: u32 = 65_536;
+pub(crate) const ARGON2_ITERATIONS: u32 = 3;
+pub(crate) const ARGON2_LANES: u32 = 4;
+pub(crate) const ARGON2_OUTPUT_LEN: usize = 32;
+pub(crate) const ARGON2_SALT_LEN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasswordPolicyError {
-    TooShort,
-    TooLong,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasswordOperationError {
+pub(crate) enum PasswordOperationError {
     Busy,
     IncorrectPassword,
     InvalidVerifier,
@@ -39,7 +29,7 @@ pub enum PasswordOperationError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CredentialUnavailableReason {
+pub(crate) enum CredentialUnavailableReason {
     Storage,
     InvalidIdentity,
     InvalidVerifier,
@@ -47,7 +37,7 @@ pub enum CredentialUnavailableReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ManagerTotpUnavailableReason {
+pub(crate) enum ManagerTotpUnavailableReason {
     IncompleteStoredSecret,
     InvalidStoredSecret,
     DecryptFailed,
@@ -55,28 +45,28 @@ pub enum ManagerTotpUnavailableReason {
 }
 
 #[derive(Clone)]
-pub struct ReadyManagerTotp {
+pub(crate) struct ReadyManagerTotp {
     encrypted_secret: EncryptedSecret,
     last_accepted_step: i64,
     enabled_at: i64,
 }
 
 impl ReadyManagerTotp {
-    pub fn encrypted_secret(&self) -> &EncryptedSecret {
+    pub(crate) fn encrypted_secret(&self) -> &EncryptedSecret {
         &self.encrypted_secret
     }
 
-    pub fn last_accepted_step(&self) -> i64 {
+    pub(crate) fn last_accepted_step(&self) -> i64 {
         self.last_accepted_step
     }
 
-    pub fn enabled_at(&self) -> i64 {
+    pub(crate) fn enabled_at(&self) -> i64 {
         self.enabled_at
     }
 }
 
 #[derive(Clone)]
-pub enum ManagerTotpState {
+pub(crate) enum ManagerTotpState {
     Disabled,
     Enabled(ReadyManagerTotp),
     Unavailable {
@@ -85,7 +75,7 @@ pub enum ManagerTotpState {
     },
 }
 
-pub struct ReadyManagerCredential {
+pub(crate) struct ReadyManagerCredential {
     password_verifier: Zeroizing<String>,
     credential_epoch: Uuid,
     totp: ManagerTotpState,
@@ -102,35 +92,35 @@ impl Clone for ReadyManagerCredential {
 }
 
 impl ReadyManagerCredential {
-    pub fn password_verifier(&self) -> Zeroizing<String> {
+    pub(crate) fn password_verifier(&self) -> Zeroizing<String> {
         Zeroizing::new(self.password_verifier.to_string())
     }
 
-    pub fn credential_epoch(&self) -> Uuid {
+    pub(crate) fn credential_epoch(&self) -> Uuid {
         self.credential_epoch
     }
 
-    pub fn totp(&self) -> &ManagerTotpState {
+    pub(crate) fn totp(&self) -> &ManagerTotpState {
         &self.totp
     }
 }
 
 #[derive(Clone)]
-pub enum ManagerCredentialSnapshot {
+pub(crate) enum ManagerCredentialSnapshot {
     Uninitialized,
     Ready(ReadyManagerCredential),
     Unavailable(CredentialUnavailableReason),
 }
 
 impl ManagerCredentialSnapshot {
-    pub async fn load(
+    pub(crate) async fn load(
         database: &DatabaseRuntime,
         secret_encryption: &SecretEncryptionService,
     ) -> Self {
         Self::from_repository_result(ManagerCredential::load(database).await, secret_encryption)
     }
 
-    pub fn from_credential(
+    pub(crate) fn from_credential(
         credential: ManagerCredential,
         secret_encryption: &SecretEncryptionService,
     ) -> Self {
@@ -224,7 +214,7 @@ impl ManagerCredentialSnapshot {
     }
 }
 
-pub struct PasswordEngine {
+pub(crate) struct PasswordEngine {
     semaphore: Arc<Semaphore>,
 }
 
@@ -235,13 +225,13 @@ impl Default for PasswordEngine {
 }
 
 impl PasswordEngine {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             semaphore: Arc::new(Semaphore::new(1)),
         }
     }
 
-    pub async fn hash(
+    pub(crate) async fn hash(
         &self,
         password: Zeroizing<String>,
     ) -> Result<Zeroizing<String>, PasswordOperationError> {
@@ -265,7 +255,7 @@ impl PasswordEngine {
         .map_err(|_| PasswordOperationError::Runtime)?
     }
 
-    pub async fn verify(
+    pub(crate) async fn verify(
         &self,
         password: Zeroizing<String>,
         verifier: Zeroizing<String>,
@@ -295,19 +285,7 @@ impl PasswordEngine {
     }
 }
 
-pub fn normalize_password(input: &str) -> Result<Zeroizing<String>, PasswordPolicyError> {
-    let normalized = Zeroizing::new(input.nfc().collect::<String>());
-    let code_points = normalized.chars().count();
-    if code_points < PASSWORD_MIN_CODE_POINTS {
-        return Err(PasswordPolicyError::TooShort);
-    }
-    if code_points > PASSWORD_MAX_CODE_POINTS {
-        return Err(PasswordPolicyError::TooLong);
-    }
-    Ok(normalized)
-}
-
-pub fn validate_verifier(verifier: &str) -> Result<(), PasswordOperationError> {
+pub(crate) fn validate_verifier(verifier: &str) -> Result<(), PasswordOperationError> {
     let parsed =
         PasswordHash::new(verifier).map_err(|_| PasswordOperationError::InvalidVerifier)?;
     if parsed.algorithm.as_str() != "argon2id"
@@ -347,33 +325,7 @@ fn configured_argon2() -> Argon2<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn repeated(character: char, count: usize) -> String {
-        std::iter::repeat_n(character, count).collect()
-    }
-
-    #[test]
-    fn manager_password_policy_uses_nfc_unicode_code_points_without_trimming() {
-        assert_eq!(
-            normalize_password(&repeated('a', 14)),
-            Err(PasswordPolicyError::TooShort)
-        );
-        assert!(normalize_password(&repeated('界', 15)).is_ok());
-        assert!(normalize_password(&repeated('界', 128)).is_ok());
-        assert_eq!(
-            normalize_password(&repeated('界', 129)),
-            Err(PasswordPolicyError::TooLong)
-        );
-
-        let decomposed = format!("{}e\u{301}", repeated('a', 14));
-        let composed = format!("{}é", repeated('a', 14));
-        assert_eq!(
-            normalize_password(&decomposed).expect("decomposed value should normalize"),
-            normalize_password(&composed).expect("composed value should normalize")
-        );
-        assert!(normalize_password("               ").is_ok());
-        assert!(normalize_password("  password with spaces  ").is_ok());
-    }
+    use crate::domain::auth::normalize_password;
 
     #[tokio::test]
     async fn manager_password_engine_hashes_verifies_and_rejects_wrong_password() {

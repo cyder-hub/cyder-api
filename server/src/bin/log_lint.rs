@@ -896,20 +896,20 @@ mod tests {
             "warn",
             r#"!("artifact degraded", request_id = %request_id, reason = reason.as_str());"#
         );
-        let artifact_path = PathBuf::from("server/src/service/artifact/writer.rs");
+        let artifact_path = PathBuf::from("server/src/service/artifact/writer/mod.rs");
         let artifact_violations = scan_log_invocations(&artifact_path, contents);
         assert!(artifact_violations.iter().any(|violation| {
             violation.reason
                 == "Artifact operational logs must not contain request-scoped identifiers"
         }));
 
-        let proxy_path = PathBuf::from("server/src/proxy/runtime/log_writer.rs");
+        let proxy_path = PathBuf::from("server/src/proxy/runtime/log_writer/mod.rs");
         assert!(scan_log_invocations(&proxy_path, contents).is_empty());
     }
 
     #[test]
     fn scan_log_invocations_rejects_s3_locators_credentials_and_full_sdk_errors() {
-        let path = PathBuf::from("server/src/service/artifact/s3/client.rs");
+        let path = PathBuf::from("server/src/service/artifact/s3/client/mod.rs");
         for contents in [
             concat!("warn", r#"!("failed", endpoint = endpoint);"#),
             concat!("warn", r#"!("failed", endpoint_url = endpoint);"#),

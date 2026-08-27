@@ -5,20 +5,20 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    cost::{
-        rate_card::CurrencyCode,
-        rating::{RatingStatus, ReportedCostProfile, ReportedCostState},
-    },
     database::{
         cost_analysis::{
             CostAnalysisGapProjectionRow, CostAnalysisLiveEntities, CostAnalysisProjectionCursor,
-            CostAnalysisProjectionOrder, CostAnalysisProjectionSnapshotEvent,
-            CostAnalysisRepository, CostAnalysisRepositoryError, CostAnalysisRequestProjectionRow,
+            CostAnalysisProjectionSnapshotEvent, CostAnalysisRepository,
+            CostAnalysisRepositoryError, CostAnalysisRequestProjectionRow,
             StoredCostAnalysisProjection,
         },
         runtime::DatabaseWorkload,
     },
-    usage::{
+    domain::cost::{
+        rate_card::CurrencyCode,
+        rating::{RatingStatus, ReportedCostProfile, ReportedCostState},
+    },
+    domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFinality,
         UsageMeter,
     },
@@ -113,7 +113,6 @@ impl CostAnalysisService {
             scope.range,
             &scope.filters,
             cursor,
-            CostAnalysisProjectionOrder::Descending,
             usize::from(limit),
             DatabaseWorkload::Foreground,
         )
@@ -859,6 +858,7 @@ fn request_comparison(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::cost::analysis::CostAnalysisFilter;
     use crate::{
         config::CostAnalysisConfig,
         database::{
@@ -867,14 +867,14 @@ mod tests {
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
             runtime::DatabaseWorkload,
         },
-        service::request_evidence::EvidenceEnvelopeV11,
+        domain::request_evidence::EvidenceEnvelopeV11,
     };
 
     fn scope(timezone: &str, provider_id: Option<i64>) -> NormalizedCostAnalysisScope {
         NormalizedCostAnalysisScope {
             range: super::super::CostAnalysisTimeRange::try_new(1, 10).unwrap(),
             effective_timezone: timezone.into(),
-            filters: super::super::CostAnalysisFilter {
+            filters: CostAnalysisFilter {
                 provider_id,
                 ..Default::default()
             },
@@ -1017,7 +1017,7 @@ mod tests {
         let request_scope = || CostAnalysisScopeRequest {
             range,
             timezone: Some("America/New_York".into()),
-            filters: super::super::CostAnalysisFilter::default(),
+            filters: CostAnalysisFilter::default(),
         };
         let utc = CostAnalysisTimezone::parse("UTC").unwrap();
         let facets = service

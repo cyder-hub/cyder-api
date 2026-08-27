@@ -3,10 +3,12 @@ use crate::{
         metrics::{MetricHttpStatusRollupMinute, MetricRequestRollupMinute},
         request_record::RequestRecordRow,
     },
+    domain::usage::{
+        UsageCompleteness, UsageDetail, UsageFact, UsageFinality, UsageMeter, UsageValue,
+    },
     schema::enum_def::{
         RequestOperation, RequestRecordStatus, RequestStreamMode, UpstreamProfileType,
     },
-    usage::{UsageCompleteness, UsageDetail, UsageFact, UsageFinality, UsageMeter, UsageValue},
 };
 
 use super::types::{MetricsScope, MetricsScopeType};

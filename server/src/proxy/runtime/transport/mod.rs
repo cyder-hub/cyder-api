@@ -9,6 +9,9 @@ pub(crate) mod timing;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+use crate::domain::request_evidence::{
+    BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticDetailV3,
+};
 use std::{sync::Arc, time::Duration};
 
 use axum::{
@@ -32,7 +35,8 @@ use self::{
 };
 use crate::proxy::utility::UtilityResponseKind;
 use crate::{
-    cost::picos_to_json_safe_micros,
+    domain::cost::picos_to_json_safe_micros,
+    domain::usage::UsageProducerProfile,
     proxy::{
         CreditBalanceResponseDetail, ExecutionStage, ProxyError, ProxyErrorCode,
         ResponseVisibility, ResponseVisibilityTracker, TimeoutPhase,
@@ -47,13 +51,9 @@ use crate::{
             BillingContextResolution, BillingDispatchTarget, BillingPreflightFailure,
             BillingPreflightFailureKind, resolve_dispatch_billing_context,
         },
-        request_evidence::{
-            BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticDetailV3,
-            RequestEvidenceHandle,
-        },
+        request_evidence::RequestEvidenceHandle,
         upstream_response::normalize_content_type,
     },
-    usage::UsageProducerProfile,
 };
 
 const RATING_CONTEXT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
@@ -309,7 +309,7 @@ pub(in crate::proxy) async fn send_materialized_request(
         .await
         .attach_transport_timing(cancellation.timing());
 
-    let client_bundle = app_state.infra.client_bundle().await;
+    let client_bundle = app_state.infra().client_bundle().await;
     let proxy_timeouts = client_bundle.proxy_request.timeouts.clone();
     let upstream_error_body_limit_bytes =
         client_bundle.proxy_request.upstream_error_body_limit_bytes;
@@ -407,7 +407,7 @@ pub(in crate::proxy) async fn send_materialized_request(
             send_deadline,
             || async {
                 let dispatch = billing_resolution
-                    .at_dispatch_boundary(&app_state.database)
+                    .at_dispatch_boundary(&app_state.database())
                     .await
                     .map_err(DispatchStartError::BillingRefresh)?;
                 let request_sent_at = dispatch.pricing_at;
@@ -650,7 +650,7 @@ pub(in crate::proxy) async fn send_materialized_request(
         handle_non_streaming_response(
             &cancellation,
             evidence_context,
-            app_state.artifact_writer.as_ref(),
+            app_state.artifact_writer().as_ref(),
             model_str,
             response,
             &url,
@@ -670,6 +670,7 @@ pub(in crate::proxy) async fn send_materialized_request(
 
 #[cfg(test)]
 mod tests {
+    use crate::domain::request_evidence::BillingDiagnosticReasonV1;
     use std::{future::pending, time::Duration};
 
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE};
@@ -680,14 +681,13 @@ mod tests {
         billing_preflight_proxy_error, is_sse_response, resolve_billing_context_before_dispatch,
     };
     use crate::{
-        credit::AccountCurrency,
+        domain::credit::AccountCurrency,
         proxy::{ProxyErrorCode, TimeoutPhase, cancellation::ProxyCancellationContext},
         schema::enum_def::CreditAccountStatus,
         service::{
             billing_context::{
                 BillingContextResolution, BillingPreflightFailure, BillingPreflightFailureKind,
             },
-            request_evidence::BillingDiagnosticReasonV1,
             runtime::credit::{CreditRuntimeFacts, CreditRuntimeRevision, CreditRuntimeSnapshot},
         },
     };

@@ -1,12 +1,14 @@
 use super::*;
 
-use crate::database::api_key::{ApiKey, ApiKeyIssuance, CreateApiKeyPayload};
-use crate::database::manager_credential::{MANAGER_ID, ManagerCredential, NewManagerCredential};
+use crate::database::api_key::{ApiKeyIssuance, CreateApiKeyPayload};
+use crate::database::manager_auth::{ManagerCredential, NewManagerCredential};
+use crate::database::provider::NewUpstreamSource;
 use crate::database::provider::{
-    NewProvider, NewProviderApiKey, Provider, ProviderApiKeyRepository, StoredProviderApiKey,
+    NewProvider, NewProviderApiKey, ProviderApiKeyRepository, StoredProviderApiKey,
 };
-use crate::database::upstream_source::NewUpstreamSource;
 use crate::database::{TestDatabase, runtime::DatabaseRuntime};
+use crate::domain::auth::MANAGER_ID;
+use crate::domain::provider::Provider;
 use crate::schema::enum_def::{Action, ProviderApiKeyMode, UpstreamProfileType};
 use crate::utils::ID_GENERATOR;
 use std::env;
@@ -39,7 +41,7 @@ fn service_for_key(key: &str) -> SecretEncryptionService {
 fn prepare_with_context(
     context: &TestDatabase,
     config: &SecretEncryptionConfig,
-) -> Result<SecretPreparationSummary, BaseError> {
+) -> Result<SecretPreparationSummary, SecretPreparationError> {
     let mut startup = context.startup_connection();
     prepare_secrets_before_startup(config, &mut startup)
 }
@@ -47,7 +49,7 @@ fn prepare_with_context(
 async fn create_test_api_key(database: &DatabaseRuntime, name: &str) -> i64 {
     let secret = format!("cyder-startup-fixture-{}", ID_GENERATOR.generate_id());
     let issuance = ApiKeyIssuance::new(ID_GENERATOR.generate_id(), &secret, None);
-    ApiKey::create_issued(
+    crate::database::api_key::ApiKeyRepository::create_issued(
         database,
         &CreateApiKeyPayload {
             name: name.to_string(),
@@ -63,7 +65,7 @@ async fn create_test_api_key(database: &DatabaseRuntime, name: &str) -> i64 {
             acl_rules: None,
             credit_account:
                 crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                    crate::credit::AccountCurrency::Cny,
+                    crate::domain::credit::AccountCurrency::Cny,
                 ),
         },
         &issuance,
@@ -80,13 +82,13 @@ async fn store_encrypted_secret(database: &DatabaseRuntime, id: i64, encrypted: 
         &format!("cyder-startup-rotated-{id}"),
         Some(encrypted.clone()),
     );
-    ApiKey::rotate_issued(database, id, &issuance)
+    crate::database::api_key::ApiKeyRepository::rotate_issued(database, id, &issuance)
         .await
         .expect("test encrypted secret should persist");
 }
 
 async fn load_encrypted_secret(database: &DatabaseRuntime, id: i64) -> EncryptedSecret {
-    let row = ApiKey::get_stored_secret(database, id)
+    let row = crate::database::api_key::ApiKeyRepository::get_stored_secret(database, id)
         .await
         .expect("stored secret should load");
     EncryptedSecret::from_parts(
@@ -128,7 +130,7 @@ async fn store_manager_totp_secret(
 ) {
     ManagerCredential::set_totp_secret_for_test(
         database,
-        crate::database::manager_credential::ManagerTotpSecret {
+        crate::database::manager_auth::ManagerTotpSecret {
             secret_ciphertext: encrypted.ciphertext().to_vec(),
             secret_nonce: encrypted.nonce().to_vec(),
             secret_format_version: encrypted.format_version(),
@@ -162,7 +164,7 @@ async fn load_manager_totp_secret(database: &DatabaseRuntime) -> EncryptedSecret
 }
 
 async fn create_test_provider(database: &DatabaseRuntime, id: i64) -> Provider {
-    Provider::create_optional(
+    crate::database::provider::ProviderRepository::create_optional(
         database,
         &NewProvider {
             id,

@@ -3,12 +3,9 @@ pub mod backend;
 pub mod credit;
 pub mod provider_key_selection;
 
+pub use api_key_governance::ApiKeyGovernanceService;
 #[cfg(test)]
 pub(crate) use api_key_governance::FixedApiKeyGovernanceClock;
-pub use api_key_governance::{
-    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceService, ApiKeyGovernanceSnapshot,
-    ApiKeyRequestLease,
-};
 pub use backend::{
     RuntimeStateBackendBundle, RuntimeStateBackendError, RuntimeStateBackendHealth,
     RuntimeStateBackendOperatorStatus, RuntimeStateBackendStatus,

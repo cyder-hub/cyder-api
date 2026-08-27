@@ -7,7 +7,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::{
-    credit::AccountCurrency,
     database::{
         TestDatabase,
         api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable},
@@ -15,6 +14,7 @@ use crate::{
             CreditAccountRepository, CreditAccountSnapshot, CreditProjectionSnapshot,
         },
     },
+    domain::credit::AccountCurrency,
     schema::enum_def::{Action, CreditAccountStatus},
     service::app_state::create_test_app_state,
     service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
@@ -723,7 +723,7 @@ async fn real_database_seeds_a_cache_miss_and_reconciliation_reads_authoritative
     let database = TestDatabase::new_sqlite_default("r76-credit-runtime-db-seed.sqlite").await;
     let app_state = create_test_app_state(database).await;
     let created = app_state
-        .admin
+        .admin()
         .api_key
         .create_api_key(CreateApiKeyPayload {
             name: "runtime-db-seed".to_string(),
@@ -746,7 +746,7 @@ async fn real_database_seeds_a_cache_miss_and_reconciliation_reads_authoritative
         .await
         .unwrap();
     let isolated = CreditRuntimeService::new(
-        Arc::clone(&app_state.database),
+        Arc::clone(&app_state.database()),
         Arc::new(MemoryCreditRuntimeStore::default()),
     );
     assert!(
@@ -772,7 +772,7 @@ async fn real_database_reconciliation_rebuilds_projection_before_runtime_publish
         TestDatabase::new_sqlite_default("r76-credit-runtime-projection-rebuild.sqlite").await;
     let app_state = create_test_app_state(database.clone()).await;
     let created = app_state
-        .admin
+        .admin()
         .api_key
         .create_api_key(CreateApiKeyPayload {
             name: "runtime-projection-rebuild".to_string(),
@@ -853,7 +853,7 @@ async fn real_redis_connection_outage_uses_database_seeded_memory_fallback() {
     let database = TestDatabase::new_sqlite_default("r76-credit-runtime-redis-outage.sqlite").await;
     let app_state = create_test_app_state(database).await;
     let created = app_state
-        .admin
+        .admin()
         .api_key
         .create_api_key(CreateApiKeyPayload {
             name: "runtime-redis-outage".to_string(),
@@ -880,7 +880,7 @@ async fn real_redis_connection_outage_uses_database_seeded_memory_fallback() {
         .connection_timeout(Duration::from_millis(20))
         .build_unchecked(manager);
     let service = CreditRuntimeService::new(
-        Arc::clone(&app_state.database),
+        Arc::clone(&app_state.database()),
         Arc::new(RedisCreditRuntimeStore::new(
             unavailable_pool,
             "cyder:test:outage:",

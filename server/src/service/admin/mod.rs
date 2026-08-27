@@ -17,6 +17,7 @@ use self::promotion::PromotionAdminService;
 use self::provider::ProviderAdminService;
 use self::rate_card::RateCardAdminService;
 use self::request_patch::RequestPatchAdminService;
+use self::request_record::RequestRecordReadService;
 
 pub mod api_key;
 pub mod audit;
@@ -30,6 +31,7 @@ pub mod promotion;
 pub mod provider;
 pub mod rate_card;
 pub mod request_patch;
+pub mod request_record;
 
 async fn await_cancellation_safe<T, F>(future: F) -> Result<T, tokio::task::JoinError>
 where
@@ -52,6 +54,7 @@ pub struct AdminServices {
     pub api_key: Arc<ApiKeyAdminService>,
     pub model: Arc<ModelAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
+    pub request_record: Arc<RequestRecordReadService>,
     pub rate_card: Arc<RateCardAdminService>,
     pub secret_encryption: Arc<SecretEncryptionService>,
 }
@@ -88,7 +91,10 @@ impl AdminServices {
         let mutation_runner = Arc::new(AdminMutationRunner::new(catalog));
 
         Self {
-            auth: Arc::new(ManagerAuthService::new(database, Arc::clone(&secret_encryption)).await),
+            auth: Arc::new(
+                ManagerAuthService::new(Arc::clone(&database), Arc::clone(&secret_encryption))
+                    .await,
+            ),
             provider: Arc::new(ProviderAdminService::new(
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
@@ -113,6 +119,7 @@ impl AdminServices {
             )),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
+            request_record: Arc::new(RequestRecordReadService::new(database)),
             rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
             secret_encryption,
         }

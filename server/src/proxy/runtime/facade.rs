@@ -7,13 +7,13 @@ use super::{
     executor::{RequestExecutionInput, RequestExecutionKind, execute_request},
     route_resolver::ExecutionPlan,
 };
-use crate::{
-    proxy::{
+use {
+    crate::proxy::{
         ProxyError, cancellation::ProxyCancellationContext, request_context::ProxyRequestContext,
         utility::UtilityOperation,
     },
-    schema::enum_def::DownstreamProtocol,
-    service::{app_state::AppState, cache::types::CacheApiKey},
+    crate::service::{app_state::AppState, cache::types::CacheApiKey},
+    cyder_domain::enums::DownstreamProtocol,
 };
 
 pub(in crate::proxy) struct GenerationOrchestrationInput {

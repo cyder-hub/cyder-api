@@ -255,7 +255,7 @@ fn compatible_rerank_errors_and_success_body_limits_are_bounded_single_calls() {
                 log.upstream_http_status,
                 Some(i32::from(upstream_status.as_u16()))
             );
-            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
                 log.internal_record_id(),
             )
@@ -273,7 +273,7 @@ fn compatible_rerank_errors_and_success_body_limits_are_bounded_single_calls() {
             );
             assert_eq!(
                 fact.completeness(),
-                crate::domain::usage::UsageCompleteness::Partial,
+                cyder_domain::usage::UsageCompleteness::Partial,
                 "{case_name}"
             );
             router.wait_for_api_key_lease_release().await;

@@ -1,11 +1,11 @@
 use super::*;
-use crate::{
-    database::{
+use {
+    crate::service::app_state::create_test_app_state,
+    cyder_database::{
         TestDatabase,
         api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable},
     },
-    schema::enum_def::Action,
-    service::app_state::create_test_app_state,
+    cyder_domain::enums::Action,
 };
 
 fn key_payload(name: &str, plan: Option<CreditReplenishmentPlanPayload>) -> CreateApiKeyPayload {

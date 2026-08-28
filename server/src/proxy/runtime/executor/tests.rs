@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
     ArtifactInitialManifestV4, ArtifactKindV4, FailedArtifactManifestInputV4,
     ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, RequestRecordId,

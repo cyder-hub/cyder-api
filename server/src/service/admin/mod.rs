@@ -131,9 +131,9 @@ mod tests {
     use std::sync::Arc;
 
     use crate::config::{DatabaseIoConfig, SecretEncryptionConfig};
-    use crate::database::test_support::TestDatabase;
     use crate::service::catalog::CatalogService;
     use crate::service::secret_encryption::SecretEncryptionService;
+    use cyder_database::test_support::TestDatabase;
 
     use super::AdminServices;
 

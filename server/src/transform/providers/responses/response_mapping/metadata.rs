@@ -312,7 +312,7 @@ pub(in crate::transform::providers::responses) fn inject_refusals_into_output(
         0,
         ItemField::Message(Message {
             _type: "message".to_string(),
-            id: format!("msg_{}", crate::utils::ID_GENERATOR.generate_id()),
+            id: format!("msg_{}", crate::service::id_generator::generate_id()),
             status: MessageStatus::Completed,
             role: MessageRole::Assistant,
             content: refusals
@@ -350,7 +350,7 @@ pub(in crate::transform::providers::responses) fn inject_files_into_output(
     output.extend(files.iter().map(|file| {
         ItemField::Message(Message {
             _type: "message".to_string(),
-            id: format!("msg_{}", crate::utils::ID_GENERATOR.generate_id()),
+            id: format!("msg_{}", crate::service::id_generator::generate_id()),
             status: MessageStatus::Completed,
             role: MessageRole::Assistant,
             content: vec![ItemContentPart::InputFile {

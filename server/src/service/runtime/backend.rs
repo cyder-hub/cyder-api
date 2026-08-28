@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::{CacheBackendType, FinalConfig, RuntimeStateBackendType};
-use crate::database::runtime::DatabaseRuntime;
 use crate::service::redis::{RedisPool, get_pool};
+use cyder_database::runtime::DatabaseRuntime;
 
 use super::api_key_governance::{
     ApiKeyGovernanceService, MemoryApiKeyRuntimeStore, RedisApiKeyRuntimeStore,
@@ -347,9 +347,9 @@ fn cache_backend_name(backend: CacheBackendType) -> &'static str {
 mod tests {
     use super::*;
     use crate::config::{DatabaseIoConfig, RedisConfig};
-    use crate::database::test_support::TestDatabase;
     use bb8::Pool;
     use bb8_redis::RedisConnectionManager;
+    use cyder_database::test_support::TestDatabase;
     use std::time::Duration;
 
     fn unavailable_redis_pool() -> RedisPool {

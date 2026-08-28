@@ -27,11 +27,11 @@ use super::{
         publish_prepared_small, put_result_may_be_uncertain, verify_expected_existing,
     },
 };
-use crate::domain::request_evidence::RequestRecordId;
 use crate::service::artifact::{
     ArtifactCodecCompletion, ArtifactCodecError, ArtifactCodecWriter, ArtifactKindV4,
     ArtifactObjectWriteSuccess, ArtifactStorageBackendV4,
 };
+use cyder_domain::request_evidence::RequestRecordId;
 
 const ARTIFACT_S3_MAX_MULTIPART_PARTS: i32 = 10_000;
 
@@ -240,7 +240,7 @@ pub(crate) struct ArtifactS3StreamWriter {
     namespace: ArtifactS3Namespace,
     request_id: RequestRecordId,
     artifact_kind: ArtifactKindV4,
-    logical_key: crate::domain::request_evidence::ArtifactObjectKeyV1,
+    logical_key: cyder_domain::request_evidence::ArtifactObjectKeyV1,
     physical_key: ArtifactS3ObjectKey,
     codec: Option<ArtifactCodecWriter<ArtifactS3PartBuffer>>,
     capacity_exhausted: Arc<AtomicBool>,
@@ -256,7 +256,7 @@ impl ArtifactS3StreamWriter {
         artifact_kind: ArtifactKindV4,
         memory_account: Arc<dyn ArtifactS3MemoryAccount>,
     ) -> Self {
-        let logical_key = crate::domain::request_evidence::ArtifactObjectKeyV1::for_request(
+        let logical_key = cyder_domain::request_evidence::ArtifactObjectKeyV1::for_request(
             &request_id,
             artifact_kind,
         );
@@ -647,7 +647,7 @@ impl ArtifactS3StreamWriteError {
 }
 
 fn success_from_completion(
-    logical_key: crate::domain::request_evidence::ArtifactObjectKeyV1,
+    logical_key: cyder_domain::request_evidence::ArtifactObjectKeyV1,
     completion: ArtifactCodecCompletion,
     reused_existing: bool,
 ) -> ArtifactObjectWriteSuccess {

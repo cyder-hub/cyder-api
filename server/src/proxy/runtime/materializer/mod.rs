@@ -1,9 +1,9 @@
-use crate::domain::request_evidence::{
-    TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
-};
 use axum::{
     body::Bytes,
     http::{HeaderMap, HeaderValue},
+};
+use cyder_domain::request_evidence::{
+    TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
 };
 use reqwest::{
     Url,
@@ -11,10 +11,8 @@ use reqwest::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{
-    domain::request_patch::RuntimeResolvedRequestPatch,
-    domain::usage::UsageProducerProfile,
-    proxy::{
+use {
+    crate::proxy::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, classify_transform_failure,
         protocol_transform_error,
         request_context::{ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID},
@@ -28,8 +26,7 @@ use crate::{
             validate_gemini_count_tokens_request, validate_rerank_request,
         },
     },
-    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
-    service::{
+    crate::service::{
         cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
         provider_credential::{ProviderCredential, apply_provider_request_auth_header},
         provider_http::{
@@ -40,11 +37,14 @@ use crate::{
         },
         upstream_response::apply_upstream_accept_encoding,
     },
-    transform::{
+    crate::transform::{
         TransformFailure, TransformSuccess, finalize_request_data, merge_transform_summaries,
         transform_failure, transform_request_data,
         validate_final_generation_request_for_downstream,
     },
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
+    cyder_domain::request_patch::RuntimeResolvedRequestPatch,
+    cyder_domain::usage::UsageProducerProfile,
 };
 
 #[cfg(test)]
@@ -410,7 +410,7 @@ pub(in crate::proxy) async fn materialize_generation_request(
     let input_image_count = materialized_input_image_count(upstream_protocol, &final_body_value)?;
     let usage_profile = UsageProducerProfile::for_request(
         upstream_protocol,
-        crate::schema::enum_def::RequestOperation::Generation,
+        cyder_domain::enums::RequestOperation::Generation,
     )
     .map_err(|error| usage_profile_error(error.to_string()))?;
     let final_body = Bytes::from(serde_json::to_vec(&final_body_value).map_err(|err| {

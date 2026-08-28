@@ -3,7 +3,7 @@ use std::{fmt, sync::Arc};
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::{super::ArtifactFailureCodeV4, state::ArtifactWriterShared};
-use crate::domain::request_evidence::RequestRecordId;
+use cyder_domain::request_evidence::RequestRecordId;
 
 #[derive(Clone)]
 pub(crate) struct ArtifactOwnershipGuard(Arc<ArtifactOwnershipLease>);

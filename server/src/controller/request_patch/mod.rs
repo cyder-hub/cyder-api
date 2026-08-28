@@ -7,18 +7,18 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    domain::request_patch::{
-        RequestPatchEvaluation, RequestPatchRuleInput, RequestPatchVariantInput,
-    },
-    service::{
+use {
+    crate::service::{
         admin::request_patch::{
             RequestPatchAdminVariantAggregate, RequestPatchAdminVariantPreview,
         },
         app_state::{AppState, StateRouter, create_state_router},
         request_patch::{cache_variant_from_preview_input, resolve_request_patch_plan},
     },
-    utils::HttpResult,
+    crate::utils::HttpResult,
+    cyder_domain::request_patch::{
+        RequestPatchEvaluation, RequestPatchRuleInput, RequestPatchVariantInput,
+    },
 };
 
 use super::ManagerApiError;

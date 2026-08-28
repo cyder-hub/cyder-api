@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use crate::{config::MetricsConfig, database::runtime::DatabaseRuntime};
+use crate::config::MetricsConfig;
+use cyder_database::runtime::DatabaseRuntime;
 
 #[derive(Debug, Clone)]
 pub struct MetricsService {

@@ -1,10 +1,10 @@
 use serde_json::{Map, Value};
 
-use crate::domain::usage::{
+use crate::transform::unified::UnifiedUsage;
+use cyder_domain::usage::{
     UsageDetail, UsageDomainError, UsageEvidenceSource, UsageField, UsageIssueReason, UsageMeter,
     UsageObservation, UsageProducerProfile,
 };
-use crate::transform::unified::UnifiedUsage;
 
 use super::payload::{GeminiUsageMetadata, Modality, ModalityTokenCount};
 
@@ -647,7 +647,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::usage::UsageValue;
+    use cyder_domain::usage::UsageValue;
 
     fn strict_observation(usage: Value) -> UsageObservation {
         observe_gemini_usage(&json!({"usageMetadata": usage}), true)

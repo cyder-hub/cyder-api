@@ -2,15 +2,16 @@ use std::{net::SocketAddr, sync::Arc};
 
 use cyder_api::config::CONFIG;
 use cyder_api::controller::{create_manager_router, create_system_router, handle_404};
-use cyder_api::database::runtime::DatabaseRuntime;
-use cyder_api::database::startup::StartupDatabaseConnection;
 use cyder_api::ingress::client_identity::ClientIdentityResolver;
 use cyder_api::logging::{self, THIRD_PARTY_DEBUG_ENV};
 use cyder_api::proxy::create_proxy_router;
 use cyder_api::service::app_state::{create_app_state, create_state_router};
+use cyder_api::service::id_generator::install_process_id_generator;
 use cyder_api::service::secret_encryption::{
     ManagerTotpPreparationState, prepare_secrets_before_startup,
 };
+use cyder_database::runtime::DatabaseRuntime;
+use cyder_database::startup::StartupDatabaseConnection;
 
 async fn shutdown_signal() {
     let ctrl_c = async {
@@ -42,7 +43,7 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() {
-    logging::init(&CONFIG.log_level);
+    crate::logging::init(&CONFIG.log_level);
     let addr = format!("{}:{}", &CONFIG.host, CONFIG.port);
     if matches!(
         CONFIG.log_level.to_ascii_lowercase().as_str(),
@@ -114,11 +115,15 @@ async fn main() {
         }
     }
     drop(startup_database);
+    let id_generator = Arc::new(cyder_domain::id::IdGenerator::new(CONFIG.id.worker_id));
+    install_process_id_generator(Arc::clone(&id_generator))
+        .unwrap_or_else(|_| panic!("process ID generator was installed more than once"));
     let database = Arc::new(
         DatabaseRuntime::connect(
             &CONFIG.db_url,
             CONFIG.db_pool_size,
             CONFIG.database_io.clone(),
+            Arc::clone(&id_generator),
         )
         .await
         .unwrap_or_else(|error| panic!("failed to initialize database runtime: {error}")),
@@ -127,7 +132,7 @@ async fn main() {
         .readiness_probe()
         .await
         .unwrap_or_else(|error| panic!("initial database readiness probe failed: {error}"));
-    let app_state = create_app_state(database).await;
+    let app_state = create_app_state(database, id_generator).await;
     let client_identity_resolver =
         std::sync::Arc::new(ClientIdentityResolver::new(&CONFIG.client_identity));
     let listener = tokio::net::TcpListener::bind(&addr)

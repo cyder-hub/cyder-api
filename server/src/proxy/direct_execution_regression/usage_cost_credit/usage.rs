@@ -119,14 +119,14 @@ fn r3_19_gemini_success_without_usage_records_one_invocation() {
             assert_eq!(upstream.requests().await.len(), 1);
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.upstream_outcome, UpstreamOutcome::Succeeded);
-            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
                 log.internal_record_id(),
             )
             .await
             .expect("successful missing-usage Fact should load")
             .expect("a successful real dispatch must retain a Fact");
-            assert_eq!(fact.finality(), crate::domain::usage::UsageFinality::Final);
+            assert_eq!(fact.finality(), cyder_domain::usage::UsageFinality::Final);
             for meter in [
                 UsageMeter::TokenUncachedInput,
                 UsageMeter::TokenCacheRead,
@@ -456,7 +456,7 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                 assert_eq!(log.source_profile_type, Some(profile_type), "{case_name}");
                 assert_eq!(log.upstream_http_status, Some(200), "{case_name}");
                 let fact =
-                    crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                         &router.app_state.database(),
                         log.internal_record_id(),
                     )
@@ -465,12 +465,12 @@ fn r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage(
                     .expect("a dispatched CountTokens call must retain one UsageFact");
                 assert_eq!(
                     fact.billability(),
-                    crate::domain::usage::UsageBillability::NotBillable,
+                    cyder_domain::usage::UsageBillability::NotBillable,
                     "{case_name}"
                 );
                 assert_eq!(
                     fact.completeness(),
-                    crate::domain::usage::UsageCompleteness::Complete,
+                    cyder_domain::usage::UsageCompleteness::Complete,
                     "{case_name}"
                 );
                 assert_eq!(fact.finality(), UsageFinality::Final, "{case_name}");
@@ -688,7 +688,7 @@ fn responses_non_stream_completed_usage_and_missing_usage_drive_success_usage() 
             assert_eq!(upstream.requests().await.len(), 1, "{case_name}");
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             let usage_fact =
-                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                     &router.app_state.database(),
                     log.internal_record_id(),
                 )
@@ -697,7 +697,7 @@ fn responses_non_stream_completed_usage_and_missing_usage_drive_success_usage() 
                 .expect("a complete Responses body must retain one UsageFact");
             assert_eq!(
                 usage_fact.finality(),
-                crate::domain::usage::UsageFinality::Final
+                cyder_domain::usage::UsageFinality::Final
             );
             assert_eq!(
                 usage_fact.meters().get(UsageMeter::TokenOutput),
@@ -744,7 +744,7 @@ fn responses_non_stream_failed_usage_is_final_for_all_downstreams() {
             let log = router.wait_for_record(RequestRecordStatus::Error).await;
             assert_eq!(log.upstream_outcome, UpstreamOutcome::Failed, "{case_name}");
             let usage_fact =
-                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                     &router.app_state.database(),
                     log.internal_record_id(),
                 )
@@ -753,7 +753,7 @@ fn responses_non_stream_failed_usage_is_final_for_all_downstreams() {
                 .expect("complete application failure must retain final Usage");
             assert_eq!(
                 usage_fact.finality(),
-                crate::domain::usage::UsageFinality::Final
+                cyder_domain::usage::UsageFinality::Final
             );
             assert_eq!(
                 usage_fact.meters().get(UsageMeter::TokenUncachedInput),
@@ -947,7 +947,7 @@ fn embeddings_without_usage_records_success_without_estimating_tokens() {
             RequestRecordRepository::get_by_request_id(&router.app_state.database(), &request_id)
                 .await
                 .expect("successful embedding should persist RequestRecord");
-        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             record.internal_record_id(),
         )
@@ -957,7 +957,7 @@ fn embeddings_without_usage_records_success_without_estimating_tokens() {
         assert_eq!(fact.finality(), UsageFinality::Final);
         assert_eq!(
             fact.completeness(),
-            crate::domain::usage::UsageCompleteness::Partial
+            cyder_domain::usage::UsageCompleteness::Partial
         );
         assert_eq!(
             fact.meters().get(UsageMeter::TokenUncachedInput),
@@ -1091,7 +1091,7 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
             log.source_profile_type,
             Some(UpstreamProfileType::OpenaiCompatible)
         );
-        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             log.internal_record_id(),
         )
@@ -1101,7 +1101,7 @@ fn compatible_rerank_is_a_single_call_transparent_transport_without_private_usag
         assert_eq!(fact.finality(), UsageFinality::Final);
         assert_eq!(
             fact.completeness(),
-            crate::domain::usage::UsageCompleteness::Complete
+            cyder_domain::usage::UsageCompleteness::Complete
         );
         assert_eq!(
             fact.meters().get(UsageMeter::TokenUncachedInput),
@@ -1155,7 +1155,7 @@ fn openai_final_usage_survives_abnormal_eof_for_all_public_downstreams() {
                 UpstreamOutcome::Indeterminate,
                 "{case_name}"
             );
-            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
                 log.internal_record_id(),
             )

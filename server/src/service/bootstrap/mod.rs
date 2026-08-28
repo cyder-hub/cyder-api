@@ -5,8 +5,6 @@ use thiserror::Error;
 #[cfg(not(test))]
 use crate::config::CONFIG_PATHS;
 use crate::config::{CONFIG, FinalConfig, RequestArtifactBackendConfig};
-use crate::database::request_record::RequestRecordRepository;
-use crate::database::runtime::DatabaseRuntime;
 use crate::service::admin::AdminServices;
 use crate::service::app_state::{
     AppState, PersistenceContext, RequestSettings, RuntimeContext, ServiceContext,
@@ -36,13 +34,15 @@ use crate::service::runtime::{
     ProviderKeySelector, RuntimeStateBackendBundle, RuntimeStateBackendError,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
+use cyder_database::request_record::RequestRecordRepository;
+use cyder_database::runtime::DatabaseRuntime;
 
-#[cfg(test)]
-use crate::database::test_support::TestDatabase;
 #[cfg(test)]
 use crate::service::app_state::TestContext;
 #[cfg(test)]
 use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
+#[cfg(test)]
+use cyder_database::test_support::TestDatabase;
 
 #[derive(Debug, Error)]
 pub(crate) enum AppStateInitializationError {
@@ -70,6 +70,7 @@ pub(crate) enum AppStateInitializationError {
 
 pub(crate) struct AppStateBuilder {
     database: Arc<DatabaseRuntime>,
+    id_generator: Arc<cyder_domain::id::IdGenerator>,
     config: FinalConfig,
     force_memory_cache: bool,
     worker_policy: WorkerPolicy,
@@ -82,12 +83,17 @@ pub(crate) struct AppStateBuilder {
 }
 
 impl AppStateBuilder {
-    pub(crate) fn new(database: Arc<DatabaseRuntime>) -> Self {
+    pub(crate) fn new(
+        database: Arc<DatabaseRuntime>,
+        id_generator: Arc<cyder_domain::id::IdGenerator>,
+    ) -> Self {
+        assert!(Arc::ptr_eq(database.id_generator(), &id_generator));
         let config = CONFIG.clone();
         #[cfg(test)]
         let (config, artifact_temp_dir) = isolated_artifact_config(config);
         Self {
             database,
+            id_generator,
             config,
             force_memory_cache: false,
             #[cfg(not(test))]
@@ -110,6 +116,7 @@ impl AppStateBuilder {
     pub(crate) async fn build(self) -> Result<AppState, AppStateInitializationError> {
         let Self {
             database,
+            id_generator,
             config,
             force_memory_cache,
             worker_policy,
@@ -307,6 +314,7 @@ impl AppStateBuilder {
 
         let persistence = PersistenceContext {
             database,
+            id_generator,
             evidence_writer,
             evidence_finalizer,
             artifact_writer,
@@ -369,7 +377,8 @@ pub(crate) struct TestAppStateBuilder {
 impl TestAppStateBuilder {
     pub(crate) fn new(test_database: TestDatabase) -> Self {
         let database = test_database.runtime();
-        let mut inner = AppStateBuilder::new(database);
+        let id_generator = Arc::clone(database.id_generator());
+        let mut inner = AppStateBuilder::new(database, id_generator);
         inner.force_memory_cache = true;
         inner.config.manager_auth.browser_origin = Some("http://127.0.0.1:29528".to_string());
         inner.test_database = Some(test_database);
@@ -377,8 +386,9 @@ impl TestAppStateBuilder {
     }
 
     pub(crate) fn from_runtime(database: Arc<DatabaseRuntime>) -> Self {
+        let id_generator = Arc::clone(database.id_generator());
         Self {
-            inner: AppStateBuilder::new(database),
+            inner: AppStateBuilder::new(database, id_generator),
         }
     }
 

@@ -5,13 +5,13 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::*;
-use crate::{
-    database::{TestDatabase, fx_rate::FxRateSnapshot},
-    domain::{
+use {
+    cyder_database::{TestDatabase, fx_rate::FxRateSnapshot},
+    cyder_domain::enums::FxRateDerivation,
+    cyder_domain::{
         cost::rate_card::CurrencyCode,
         fx::{FxFactCandidate, FxObservationCandidate, FxRatePair, FxRatio},
     },
-    schema::enum_def::FxRateDerivation,
 };
 
 struct StubProvider {

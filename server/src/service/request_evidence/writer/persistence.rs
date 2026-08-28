@@ -92,7 +92,7 @@ pub(super) async fn process_submission(
                     credit_account,
                     #[cfg(test)]
                     final_error_stage: (envelope.request_record().outcome.status
-                        != crate::schema::enum_def::RequestRecordStatus::Success)
+                        != cyder_domain::enums::RequestRecordStatus::Success)
                         .then_some(envelope.request_record().outcome.stage),
                     #[cfg(test)]
                     response_visibility: envelope.request_record().outcome.visibility,

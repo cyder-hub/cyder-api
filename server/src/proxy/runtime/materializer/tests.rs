@@ -1,11 +1,11 @@
 use super::*;
-use crate::schema::enum_def::UpstreamProfileType;
+use cyder_domain::enums::UpstreamProfileType;
 
 fn gemini_source(base_url: &str, profile_type: UpstreamProfileType) -> CacheUpstreamSource {
     CacheUpstreamSource {
         id: 1,
         profile_type,
-        reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+        reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
         base_url: base_url.to_string(),
         use_proxy: false,
         chat_completions_enabled: Some(false),

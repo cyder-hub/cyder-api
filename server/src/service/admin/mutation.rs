@@ -4,10 +4,10 @@ use std::sync::Mutex;
 #[cfg(test)]
 use tokio::sync::Notify;
 
-use crate::database::runtime::DatabaseRuntime;
 use crate::logging::event_message_with_fields;
 use crate::service::app_state::AppStoreError;
 use crate::service::catalog::CatalogService;
+use cyder_database::runtime::DatabaseRuntime;
 use cyder_tools::log::warn;
 
 use super::audit::{AdminAuditEvent, AdminAuditLogger};
@@ -59,7 +59,7 @@ pub enum AdminCatalogInvalidation {
         model_id: i64,
     },
     PromotionTimeline {
-        target: crate::domain::cost::promotion::PromotionTarget,
+        target: cyder_domain::cost::promotion::PromotionTarget,
     },
     RateCardTimeline {
         rate_card_id: i64,

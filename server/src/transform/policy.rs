@@ -1,8 +1,8 @@
 use super::TransformProtocol;
 use super::capability::{ProtocolCapabilityMatrix, TransformValueKind};
-use crate::domain::request_evidence::{TransformAction, TransformOutcomeKind, TransformReasonCode};
+use cyder_domain::request_evidence::{TransformAction, TransformOutcomeKind, TransformReasonCode};
 
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 impl TransformProtocol {
     fn is_openai(self) -> bool {

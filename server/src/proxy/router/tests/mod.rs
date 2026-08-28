@@ -13,15 +13,15 @@ use tower::ServiceExt;
 use uuid::Version;
 
 use crate::config::ClientIdentityConfig;
-use crate::database::TestDatabase;
-use crate::database::api_key::CreateApiKeyPayload;
-use crate::database::request_record::{
-    RequestRecordListFilters, RequestRecordListQuery, RequestRecordRepository,
-};
 use crate::ingress::client_identity::ClientIdentityResolver;
-use crate::schema::enum_def::{Action, DownstreamProtocol, RequestOperation, RequestRecordStatus};
 use crate::service::admin::auth::LoginError;
 use crate::service::app_state::{create_state_router, create_test_app_state};
+use cyder_database::TestDatabase;
+use cyder_database::api_key::CreateApiKeyPayload;
+use cyder_database::request_record::{
+    RequestRecordListFilters, RequestRecordListQuery, RequestRecordRepository,
+};
+use cyder_domain::enums::{Action, DownstreamProtocol, RequestOperation, RequestRecordStatus};
 
 use super::{X_CLIENT_REQUEST_ID, X_REQUEST_ID, create_proxy_router};
 
@@ -43,8 +43,8 @@ fn payload() -> CreateApiKeyPayload {
         quota_monthly_tokens: None,
         acl_rules: None,
         credit_account:
-            crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                crate::domain::credit::AccountCurrency::Cny,
+            cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                cyder_domain::credit::AccountCurrency::Cny,
             ),
     }
 }

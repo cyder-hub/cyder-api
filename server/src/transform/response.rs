@@ -11,8 +11,8 @@ use super::{
     TransformReasonCode, TransformResult, TransformSafeSummary, TransformSemanticUnit,
     TransformSuccess,
 };
-use crate::domain::usage::UsageIssueReason;
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::usage::UsageIssueReason;
 
 #[derive(Debug, Clone)]
 pub struct ResponseTransformValue {

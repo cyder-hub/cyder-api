@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ApiKeySnapshot, ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4, ArtifactInitialManifestV4,
     ArtifactKindV4, ArtifactPartialReasonV4, ArtifactStorageBackendV4,
     CompleteArtifactManifestInputV4, EvidenceGapReason, RequestRecordId, TransformOutcomeKind,
@@ -46,49 +46,14 @@ use super::{
     create_proxy_router,
     request_context::{X_CLIENT_REQUEST_ID, X_REQUEST_ID},
 };
-use crate::domain::cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange};
-use crate::{
-    config::{
+use cyder_domain::cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange};
+use {
+    crate::config::{
         ClientIdentityConfig, DatabaseIoConfig, EvidenceWriterConfig, OutboundHttpConfig,
         ProxyRequestConfig, ProxyTimeoutConfig,
     },
-    database::{
-        TestDatabase,
-        api_key::CreateApiKeyPayload,
-        cost_analysis::CostAnalysisRepository,
-        cost_fact::CostFactRepository,
-        credit_account::CreditAccountRepository,
-        model::UpdateModelData,
-        model_source_binding::ModelSourceBindingRepository,
-        provider::{
-            NewUpstreamSource, ProviderApiKeyRepository, UpdateProviderApiKeyMetadata,
-            UpdateUpstreamSourceData,
-        },
-        reported_cost_evidence::ReportedCostEvidenceRepository,
-        request_patch::RequestPatchVariantRepository,
-        request_record::{RequestRecordRepository, RequestRecordRow},
-        runtime::DatabaseWorkload,
-        test_support::TestPostgresAdvisoryLock,
-    },
-    domain::cost::{
-        rate_card::{BindingExpectation, CurrencyCode},
-        rating::{RatingStatus, ReportedCostState},
-    },
-    domain::credit::{CreditAdjustmentOperation, ManagerAmountMicros},
-    domain::model::{ModelSourceBindingInput, ModelSourceConfig},
-    domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
-    domain::usage::{
-        UsageBillability, UsageDetail, UsageEvidenceSource, UsageFinality, UsageMeter,
-        UsageProducerProfile, UsageValue,
-    },
-    ingress::client_identity::ClientIdentityResolver,
-    schema::enum_def::{
-        Action, ActualResponseMode, DownstreamProtocol, ModelKind, ProviderApiKeyMode,
-        ReportedCostProfile, RequestOperation, RequestPatchOperation, RequestPatchPlacement,
-        RequestRecordStatus, RequestStreamMode, UpstreamOutcome, UpstreamProfileType,
-        UpstreamProtocol,
-    },
-    service::{
+    crate::ingress::client_identity::ClientIdentityResolver,
+    crate::service::{
         admin::{
             fx_rate::RecordManualFxRateCommand,
             model::QuickCreateRateCardAndBindCommand,
@@ -109,10 +74,42 @@ use crate::{
         upstream_profile::upstream_runtime_profile,
         vertex::{cache_vertex_token_for_test, vertex_token_is_cached_for_test},
     },
-    transform::StreamTransformer,
-    utils::{
-        ID_GENERATOR,
-        sse::{SseEvent, SseFrame, SseParser},
+    crate::transform::StreamTransformer,
+    crate::utils::sse::{SseEvent, SseFrame, SseParser},
+    cyder_database::{
+        TestDatabase,
+        api_key::CreateApiKeyPayload,
+        cost_analysis::CostAnalysisRepository,
+        cost_fact::CostFactRepository,
+        credit_account::CreditAccountRepository,
+        model::UpdateModelData,
+        model_source_binding::ModelSourceBindingRepository,
+        provider::{
+            NewUpstreamSource, ProviderApiKeyRepository, UpdateProviderApiKeyMetadata,
+            UpdateUpstreamSourceData,
+        },
+        reported_cost_evidence::ReportedCostEvidenceRepository,
+        request_patch::RequestPatchVariantRepository,
+        request_record::{RequestRecordRepository, RequestRecordRow},
+        runtime::DatabaseWorkload,
+        test_support::TestPostgresAdvisoryLock,
+    },
+    cyder_domain::cost::{
+        rate_card::{BindingExpectation, CurrencyCode},
+        rating::{RatingStatus, ReportedCostState},
+    },
+    cyder_domain::credit::{CreditAdjustmentOperation, ManagerAmountMicros},
+    cyder_domain::enums::{
+        Action, ActualResponseMode, DownstreamProtocol, ModelKind, ProviderApiKeyMode,
+        ReportedCostProfile, RequestOperation, RequestPatchOperation, RequestPatchPlacement,
+        RequestRecordStatus, RequestStreamMode, UpstreamOutcome, UpstreamProfileType,
+        UpstreamProtocol,
+    },
+    cyder_domain::model::{ModelSourceBindingInput, ModelSourceConfig},
+    cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
+    cyder_domain::usage::{
+        UsageBillability, UsageDetail, UsageEvidenceSource, UsageFinality, UsageMeter,
+        UsageProducerProfile, UsageValue,
     },
 };
 
@@ -984,7 +981,7 @@ where
     runtime.block_on(async move {
         let context = TestDatabase::new_sqlite_default(&format!(
             "direct-execution-{name}-{}.sqlite",
-            ID_GENERATOR.generate_id()
+            crate::service::id_generator::generate_id()
         ))
         .await;
         let test = Box::pin(test(context.clone()));

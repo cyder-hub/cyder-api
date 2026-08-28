@@ -18,7 +18,7 @@ use super::{
     ArtifactS3RuntimeError, ArtifactStore, ArtifactStreamCapture, ArtifactStreamCaptureRequestV4,
     ArtifactStreamSession,
 };
-use crate::{config::RequestArtifactConfig, domain::request_evidence::RequestRecordId};
+use {crate::config::RequestArtifactConfig, cyder_domain::request_evidence::RequestRecordId};
 
 mod admission;
 mod dispatcher;

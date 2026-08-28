@@ -135,7 +135,7 @@ fn request_record_freezes_provider_key_identity_before_secret_decryption_failure
         assert_eq!(artifacts.len(), 3);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+            cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
         );
         upstream.shutdown().await;
     });
@@ -250,22 +250,22 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                 for (artifact, kind, expected_body) in [
                     (
                         &artifacts[0],
-                        crate::domain::request_evidence::ArtifactKindV4::DownstreamRequest,
+                        cyder_domain::request_evidence::ArtifactKindV4::DownstreamRequest,
                         downstream_bytes.as_slice(),
                     ),
                     (
                         &artifacts[1],
-                        crate::domain::request_evidence::ArtifactKindV4::UpstreamRequest,
+                        cyder_domain::request_evidence::ArtifactKindV4::UpstreamRequest,
                         captured_requests[0].body.as_ref(),
                     ),
                     (
                         &artifacts[2],
-                        crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse,
+                        cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse,
                         upstream_response_bytes.as_slice(),
                     ),
                     (
                         &artifacts[3],
-                        crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse,
+                        cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse,
                         downstream_response_bytes.as_ref(),
                     ),
                 ] {
@@ -276,7 +276,7 @@ fn request_record_generation_protocol_matrix_persists_one_typed_target_per_cell(
                     );
                     assert_eq!(
                         artifact.initial_manifest.capture_outcome(),
-                        crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Complete,
+                        cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Complete,
                         "{cell_name}"
                     );
                     assert_eq!(
@@ -543,11 +543,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(artifacts.len(), 4);
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+                    cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+                    cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
                 );
                 assert_artifact_runtime_released(&router.app_state, &request_id).await;
             }
@@ -634,11 +634,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
                 assert_eq!(artifacts.len(), 4);
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+                    cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+                    cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
                 );
                 assert_artifact_runtime_released(&router.app_state, &request_id).await;
             }
@@ -707,11 +707,11 @@ fn request_record_utility_routes_persist_explicit_operation_metadata_for_every_a
             assert_eq!(artifacts.len(), 4);
             assert_eq!(
                 artifacts[2].initial_manifest.artifact_kind(),
-                crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
             );
             assert_artifact_runtime_released(&router.app_state, &request_id).await;
         }
@@ -837,7 +837,7 @@ fn request_record_models_list_routes_persist_one_targetless_success_for_every_al
             assert!(record.upstream_request_url.is_none(), "{path}");
             assert!(record.upstream_http_status.is_none(), "{path}");
             assert!(
-                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                     &router.app_state.database(),
                     record.internal_record_id(),
                 )

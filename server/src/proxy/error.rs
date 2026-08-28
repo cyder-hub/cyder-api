@@ -1,5 +1,5 @@
-use crate::domain::request_evidence::TransformFailureOrigin;
 use axum::http::HeaderValue;
+use cyder_domain::request_evidence::TransformFailureOrigin;
 use reqwest::{Error as ReqwestError, StatusCode};
 use std::fmt;
 
@@ -14,7 +14,7 @@ pub(crate) mod visibility;
 #[allow(unused_imports)] // C1 exports consumed by the retry producer and HTTP adapter tasks.
 pub(crate) use fact::{
     CreditBalanceResponseDetail, ErrorResponseHints, ExecutionStage, ProxyError, ProxyErrorCode,
-    ProxyLogLevel, RetryAfterSeconds, TimeoutPhase,
+    ProxyErrorCodeExt, ProxyLogLevel, RetryAfterSeconds, TimeoutPhase,
 };
 pub(crate) use response::{ProtocolErrorResponseAdapter, RouterRejection, proxy_error_category};
 pub(crate) use upstream::UpstreamErrorPayload;
@@ -269,20 +269,21 @@ fn is_body_too_large_message(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ProxyLogLevel,
-        ResponseVisibility, classify_request_body_error, classify_reqwest_error,
-        classify_transform_failure, classify_upstream_status, protocol_transform_error,
-    };
-    use crate::domain::request_evidence::{
-        TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
-    };
-    use crate::{
-        proxy::request_context::RequestId, schema::enum_def::DownstreamProtocol,
-        transform::diagnostics::transform_failure,
+        ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode,
+        ProxyErrorCodeExt, ProxyLogLevel, ResponseVisibility, classify_request_body_error,
+        classify_reqwest_error, classify_transform_failure, classify_upstream_status,
+        protocol_transform_error,
     };
     use axum::{body::to_bytes, http::HeaderValue};
+    use cyder_domain::request_evidence::{
+        TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
+    };
     use reqwest::StatusCode;
     use tokio::net::TcpListener;
+    use {
+        crate::proxy::request_context::RequestId, crate::transform::diagnostics::transform_failure,
+        cyder_domain::enums::DownstreamProtocol,
+    };
 
     #[test]
     fn classify_request_body_error_maps_length_limit_to_request_payload_code() {

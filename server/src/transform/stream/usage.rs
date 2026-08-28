@@ -1,11 +1,11 @@
 use serde_json::Value;
 
-use crate::domain::usage::{
-    UsageDomainError, UsageField, UsageFieldSet, UsageIssueReason, UsageObservation, UsageValue,
-};
-use crate::schema::enum_def::UpstreamProtocol;
 use crate::transform::providers::anthropic::AnthropicUsageReducer;
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::UpstreamProtocol;
+use cyder_domain::usage::{
+    UsageDomainError, UsageField, UsageFieldSet, UsageIssueReason, UsageObservation, UsageValue,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::transform) enum UsageMergeStrategy {
@@ -248,7 +248,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::usage::{UsageDetail, UsageEvidenceSource, UsageMeter};
+    use cyder_domain::usage::{UsageDetail, UsageEvidenceSource, UsageMeter};
 
     fn event(data: Value) -> SseEvent {
         SseEvent {

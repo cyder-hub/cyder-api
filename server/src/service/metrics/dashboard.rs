@@ -3,16 +3,16 @@ use std::sync::Arc;
 use chrono::Utc;
 
 use super::MetricsError;
-use crate::database::metrics::MetricUsageAggregate;
-use crate::database::metrics::query_request_window_aggregates;
-use crate::database::stat::{
+use crate::service::app_state::AppState;
+use crate::service::metrics::provider_runtime::{ProviderRuntimeItem, ProviderRuntimeSummary};
+use cyder_database::metrics::MetricUsageAggregate;
+use cyder_database::metrics::query_request_window_aggregates;
+use cyder_database::stat::{
     DashboardOverviewStats as DbDashboardOverviewStats,
     DashboardTodayStats as DbDashboardTodayStats, SystemOverviewStats, TodayRequestRecordStats,
     get_dashboard_overview_stats, get_dashboard_today_stats, get_system_overview_stats,
     get_today_request_record_stats, start_of_today_timestamp_ms,
 };
-use crate::service::app_state::AppState;
-use crate::service::metrics::provider_runtime::{ProviderRuntimeItem, ProviderRuntimeSummary};
 
 use super::service::MetricsService;
 
@@ -190,7 +190,7 @@ impl MetricsService {
 }
 
 async fn active_scope_count(
-    database: &crate::database::runtime::DatabaseRuntime,
+    database: &cyder_database::runtime::DatabaseRuntime,
     start_time_ms: i64,
     end_time_ms: i64,
     scope_type: &str,

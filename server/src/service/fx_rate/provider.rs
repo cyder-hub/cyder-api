@@ -5,9 +5,9 @@ use chrono::NaiveDate;
 use reqwest::Client;
 use thiserror::Error;
 
-use crate::{
-    domain::fx::FxObservationCandidate,
-    schema::enum_def::{FxObservationKind, FxRateProvider},
+use {
+    cyder_domain::enums::{FxObservationKind, FxRateProvider},
+    cyder_domain::fx::FxObservationCandidate,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,12 +175,12 @@ impl FxProviderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        domain::{
+    use {
+        cyder_domain::enums::FxRateDerivation,
+        cyder_domain::{
             cost::rate_card::CurrencyCode,
             fx::{FxFactCandidate, FxRatePair, FxRatio},
         },
-        schema::enum_def::FxRateDerivation,
     };
 
     struct Stub(FxRateProvider);

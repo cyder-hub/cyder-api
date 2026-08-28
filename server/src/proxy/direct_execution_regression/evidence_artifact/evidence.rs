@@ -88,97 +88,97 @@ fn r3_19_gemini_advanced_evidence_registry_has_16_unique_cells_and_4_full_12_los
             "openai",
             "tools",
             "controlled_loss",
-            "proxy::direct_execution_regression::openai_to_gemini_tools_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::openai_to_gemini_tools_cell_has_typed_controlled_loss",
         ),
         (
             "responses",
             "tools",
             "controlled_loss",
-            "proxy::direct_execution_regression::responses_to_gemini_tools_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::responses_to_gemini_tools_cell_has_typed_controlled_loss",
         ),
         (
             "anthropic",
             "tools",
             "controlled_loss",
-            "proxy::direct_execution_regression::anthropic_to_gemini_tools_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::anthropic_to_gemini_tools_cell_has_typed_controlled_loss",
         ),
         (
             "gemini",
             "tools",
             "full",
-            "proxy::direct_execution_regression::gemini_to_gemini_tools_cell_is_full",
+            "crate::proxy::direct_execution_regression::gemini_to_gemini_tools_cell_is_full",
         ),
         (
             "openai",
             "reasoning",
             "controlled_loss",
-            "proxy::direct_execution_regression::openai_to_gemini_reasoning_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::openai_to_gemini_reasoning_cell_has_typed_controlled_loss",
         ),
         (
             "responses",
             "reasoning",
             "controlled_loss",
-            "proxy::direct_execution_regression::responses_to_gemini_reasoning_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::responses_to_gemini_reasoning_cell_has_typed_controlled_loss",
         ),
         (
             "anthropic",
             "reasoning",
             "controlled_loss",
-            "proxy::direct_execution_regression::anthropic_to_gemini_reasoning_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::anthropic_to_gemini_reasoning_cell_has_typed_controlled_loss",
         ),
         (
             "gemini",
             "reasoning",
             "full",
-            "proxy::direct_execution_regression::gemini_to_gemini_reasoning_cell_is_full",
+            "crate::proxy::direct_execution_regression::gemini_to_gemini_reasoning_cell_is_full",
         ),
         (
             "openai",
             "multimodal",
             "controlled_loss",
-            "proxy::direct_execution_regression::openai_to_gemini_multimodal_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::openai_to_gemini_multimodal_cell_has_typed_controlled_loss",
         ),
         (
             "responses",
             "multimodal",
             "controlled_loss",
-            "proxy::direct_execution_regression::responses_to_gemini_multimodal_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::responses_to_gemini_multimodal_cell_has_typed_controlled_loss",
         ),
         (
             "anthropic",
             "multimodal",
             "controlled_loss",
-            "proxy::direct_execution_regression::anthropic_to_gemini_multimodal_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::anthropic_to_gemini_multimodal_cell_has_typed_controlled_loss",
         ),
         (
             "gemini",
             "multimodal",
             "full",
-            "proxy::direct_execution_regression::gemini_to_gemini_multimodal_cell_is_full",
+            "crate::proxy::direct_execution_regression::gemini_to_gemini_multimodal_cell_is_full",
         ),
         (
             "openai",
             "structured_output",
             "controlled_loss",
-            "proxy::direct_execution_regression::openai_to_gemini_structured_output_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::openai_to_gemini_structured_output_cell_has_typed_controlled_loss",
         ),
         (
             "responses",
             "structured_output",
             "controlled_loss",
-            "proxy::direct_execution_regression::responses_to_gemini_structured_output_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::responses_to_gemini_structured_output_cell_has_typed_controlled_loss",
         ),
         (
             "anthropic",
             "structured_output",
             "controlled_loss",
-            "proxy::direct_execution_regression::anthropic_to_gemini_structured_output_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::anthropic_to_gemini_structured_output_cell_has_typed_controlled_loss",
         ),
         (
             "gemini",
             "structured_output",
             "full",
-            "proxy::direct_execution_regression::gemini_to_gemini_structured_output_cell_is_full",
+            "crate::proxy::direct_execution_regression::gemini_to_gemini_structured_output_cell_is_full",
         ),
     ];
 
@@ -189,7 +189,7 @@ fn r3_19_gemini_advanced_evidence_registry_has_16_unique_cells_and_4_full_12_los
     for (downstream, capability, status, reference) in EVIDENCE {
         assert!(cells.insert((downstream, capability)));
         assert!(references.insert(reference));
-        assert!(reference.starts_with("proxy::direct_execution_regression::"));
+        assert!(reference.starts_with("crate::proxy::direct_execution_regression::"));
         match status {
             "full" => {
                 assert_eq!(downstream, "gemini");
@@ -220,26 +220,26 @@ fn r3_19_gemini_target_evidence_registry_covers_exactly_24_base_dimensions() {
     const EVIDENCE: [(&str, &str); 4] = [
         (
             "openai",
-            "proxy::direct_execution_regression::openai_to_gemini_base_cell_is_verified",
+            "crate::proxy::direct_execution_regression::openai_to_gemini_base_cell_is_verified",
         ),
         (
             "responses",
-            "proxy::direct_execution_regression::responses_to_gemini_base_cell_is_verified",
+            "crate::proxy::direct_execution_regression::responses_to_gemini_base_cell_is_verified",
         ),
         (
             "anthropic",
-            "proxy::direct_execution_regression::anthropic_to_gemini_base_cell_is_verified",
+            "crate::proxy::direct_execution_regression::anthropic_to_gemini_base_cell_is_verified",
         ),
         (
             "gemini",
-            "proxy::direct_execution_regression::gemini_to_gemini_base_cell_is_verified",
+            "crate::proxy::direct_execution_regression::gemini_to_gemini_base_cell_is_verified",
         ),
     ];
 
     let mut cells = BTreeSet::new();
     let mut references = BTreeSet::new();
     for (downstream, reference) in EVIDENCE {
-        assert!(reference.starts_with("proxy::direct_execution_regression::"));
+        assert!(reference.starts_with("crate::proxy::direct_execution_regression::"));
         assert!(references.insert(reference));
         for dimension in DIMENSIONS {
             assert!(cells.insert((downstream, dimension)));
@@ -254,23 +254,23 @@ fn r3_19_gemini_vertex_profile_evidence_registry_covers_all_four_operations() {
     const EVIDENCE: [(&str, &str); 5] = [
         (
             "generate_and_stream",
-            "proxy::direct_execution_regression::r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contracts",
+            "crate::proxy::direct_execution_regression::r3_19_gemini_and_vertex_profiles_execute_equivalent_generate_and_stream_contracts",
         ),
         (
             "count_tokens",
-            "proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage",
+            "crate::proxy::direct_execution_regression::r3_19_count_tokens_two_legal_shapes_use_gemini_and_vertex_once_without_usage",
         ),
         (
             "source_check",
-            "controller::provider::tests::gemini_and_vertex_source_check_send_shared_minimal_contract_once",
+            "crate::controller::provider::tests::gemini_and_vertex_source_check_send_shared_minimal_contract_once",
         ),
         (
             "precredential_safety",
-            "proxy::direct_execution_regression::r3_19_gemini_and_vertex_unsafe_collection_query_is_precredential_zero_call",
+            "crate::proxy::direct_execution_regression::r3_19_gemini_and_vertex_unsafe_collection_query_is_precredential_zero_call",
         ),
         (
             "vertex_extensions",
-            "proxy::direct_execution_regression::r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer",
+            "crate::proxy::direct_execution_regression::r3_19_vertex_extended_safety_finish_and_usage_use_the_shared_gemini_observer",
         ),
     ];
     let registry = EVIDENCE.into_iter().collect::<BTreeMap<_, _>>();
@@ -288,7 +288,7 @@ fn r3_19_gemini_vertex_profile_evidence_registry_covers_all_four_operations() {
     assert!(
         registry
             .values()
-            .all(|reference| reference.contains("::") && !reference.contains("transform::"))
+            .all(|reference| reference.contains("::") && !reference.contains("crate::transform::"))
     );
 }
 
@@ -306,39 +306,39 @@ fn anthropic_target_evidence_registry_covers_24_base_dimensions_and_16_advanced_
     const BASE_EVIDENCE: [(&str, &str); 9] = [
         (
             "r3-18-openai-base",
-            "proxy::direct_execution_regression::openai_to_anthropic_base_cell_success_is_verified",
+            "crate::proxy::direct_execution_regression::openai_to_anthropic_base_cell_success_is_verified",
         ),
         (
             "r3-18-responses-base",
-            "proxy::direct_execution_regression::responses_to_anthropic_base_cell_success_is_verified",
+            "crate::proxy::direct_execution_regression::responses_to_anthropic_base_cell_success_is_verified",
         ),
         (
             "r3-18-anthropic-base",
-            "proxy::direct_execution_regression::anthropic_to_anthropic_base_cell_success_is_verified",
+            "crate::proxy::direct_execution_regression::anthropic_to_anthropic_base_cell_success_is_verified",
         ),
         (
             "r3-18-gemini-base",
-            "proxy::direct_execution_regression::gemini_to_anthropic_base_cell_success_is_verified",
+            "crate::proxy::direct_execution_regression::gemini_to_anthropic_base_cell_success_is_verified",
         ),
         (
             "r3-18-openai-upstream-error",
-            "proxy::direct_execution_regression::openai_to_anthropic_base_request_is_verified",
+            "crate::proxy::direct_execution_regression::openai_to_anthropic_base_request_is_verified",
         ),
         (
             "r3-18-responses-upstream-error",
-            "proxy::direct_execution_regression::responses_to_anthropic_base_request_is_verified",
+            "crate::proxy::direct_execution_regression::responses_to_anthropic_base_request_is_verified",
         ),
         (
             "r3-18-anthropic-upstream-error",
-            "proxy::direct_execution_regression::anthropic_to_anthropic_base_request_is_verified",
+            "crate::proxy::direct_execution_regression::anthropic_to_anthropic_base_request_is_verified",
         ),
         (
             "r3-18-gemini-upstream-error",
-            "proxy::direct_execution_regression::gemini_to_anthropic_base_request_is_verified",
+            "crate::proxy::direct_execution_regression::gemini_to_anthropic_base_request_is_verified",
         ),
         (
             "r3-18-cancellation",
-            "proxy::direct_execution_regression::anthropic_target_precommit_client_cancellation_returns_499_and_releases_once",
+            "crate::proxy::direct_execution_regression::anthropic_target_precommit_client_cancellation_returns_499_and_releases_once",
         ),
     ];
     const ADVANCED_EVIDENCE: [(&str, &str, &str, &str, &str); 16] = [
@@ -347,112 +347,112 @@ fn anthropic_target_evidence_registry_covers_24_base_dimensions_and_16_advanced_
             "tools",
             "full",
             "r3-18-openai-tools-cell",
-            "proxy::direct_execution_regression::openai_to_anthropic_tools_cell_is_full",
+            "crate::proxy::direct_execution_regression::openai_to_anthropic_tools_cell_is_full",
         ),
         (
             "responses",
             "tools",
             "full",
             "r3-18-responses-tools-cell",
-            "proxy::direct_execution_regression::responses_to_anthropic_tools_cell_is_full",
+            "crate::proxy::direct_execution_regression::responses_to_anthropic_tools_cell_is_full",
         ),
         (
             "anthropic",
             "tools",
             "full",
             "r3-18-anthropic-tools-cell",
-            "proxy::direct_execution_regression::anthropic_to_anthropic_tools_cell_is_full",
+            "crate::proxy::direct_execution_regression::anthropic_to_anthropic_tools_cell_is_full",
         ),
         (
             "gemini",
             "tools",
             "controlled_loss",
             "r3-18-gemini-tools-cell",
-            "proxy::direct_execution_regression::gemini_to_anthropic_tools_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::gemini_to_anthropic_tools_cell_has_typed_controlled_loss",
         ),
         (
             "openai",
             "reasoning",
             "controlled_loss",
             "r3-18-openai-reasoning-cell",
-            "proxy::direct_execution_regression::openai_to_anthropic_reasoning_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::openai_to_anthropic_reasoning_cell_has_typed_controlled_loss",
         ),
         (
             "responses",
             "reasoning",
             "controlled_loss",
             "r3-18-responses-reasoning-cell",
-            "proxy::direct_execution_regression::responses_to_anthropic_reasoning_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::responses_to_anthropic_reasoning_cell_has_typed_controlled_loss",
         ),
         (
             "anthropic",
             "reasoning",
             "full",
             "r3-18-anthropic-reasoning-cell",
-            "proxy::direct_execution_regression::anthropic_to_anthropic_reasoning_cell_is_full",
+            "crate::proxy::direct_execution_regression::anthropic_to_anthropic_reasoning_cell_is_full",
         ),
         (
             "gemini",
             "reasoning",
             "controlled_loss",
             "r3-18-gemini-reasoning-cell",
-            "proxy::direct_execution_regression::gemini_to_anthropic_reasoning_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::gemini_to_anthropic_reasoning_cell_has_typed_controlled_loss",
         ),
         (
             "openai",
             "multimodal",
             "controlled_loss",
             "r3-18-openai-multimodal-cell",
-            "proxy::direct_execution_regression::openai_to_anthropic_multimodal_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::openai_to_anthropic_multimodal_cell_has_typed_controlled_loss",
         ),
         (
             "responses",
             "multimodal",
             "controlled_loss",
             "r3-18-responses-multimodal-cell",
-            "proxy::direct_execution_regression::responses_to_anthropic_multimodal_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::responses_to_anthropic_multimodal_cell_has_typed_controlled_loss",
         ),
         (
             "anthropic",
             "multimodal",
             "full",
             "r3-18-anthropic-multimodal-cell",
-            "proxy::direct_execution_regression::anthropic_to_anthropic_multimodal_cell_is_full",
+            "crate::proxy::direct_execution_regression::anthropic_to_anthropic_multimodal_cell_is_full",
         ),
         (
             "gemini",
             "multimodal",
             "controlled_loss",
             "r3-18-gemini-multimodal-cell",
-            "proxy::direct_execution_regression::gemini_to_anthropic_multimodal_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::gemini_to_anthropic_multimodal_cell_has_typed_controlled_loss",
         ),
         (
             "openai",
             "structured_output",
             "controlled_loss",
             "r3-18-openai-structured-cell",
-            "proxy::direct_execution_regression::openai_to_anthropic_structured_output_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::openai_to_anthropic_structured_output_cell_has_typed_controlled_loss",
         ),
         (
             "responses",
             "structured_output",
             "controlled_loss",
             "r3-18-responses-structured-cell",
-            "proxy::direct_execution_regression::responses_to_anthropic_structured_output_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::responses_to_anthropic_structured_output_cell_has_typed_controlled_loss",
         ),
         (
             "anthropic",
             "structured_output",
             "full",
             "r3-18-anthropic-structured-cell",
-            "proxy::direct_execution_regression::anthropic_to_anthropic_structured_output_cell_is_full",
+            "crate::proxy::direct_execution_regression::anthropic_to_anthropic_structured_output_cell_is_full",
         ),
         (
             "gemini",
             "structured_output",
             "controlled_loss",
             "r3-18-gemini-structured-cell",
-            "proxy::direct_execution_regression::gemini_to_anthropic_structured_output_cell_has_typed_controlled_loss",
+            "crate::proxy::direct_execution_regression::gemini_to_anthropic_structured_output_cell_has_typed_controlled_loss",
         ),
     ];
 
@@ -461,7 +461,7 @@ fn anthropic_target_evidence_registry_covers_24_base_dimensions_and_16_advanced_
     assert!(
         base_catalog
             .values()
-            .all(|reference| reference.starts_with("proxy::direct_execution_regression::"))
+            .all(|reference| reference.starts_with("crate::proxy::direct_execution_regression::"))
     );
 
     let mut base_cells = BTreeSet::new();
@@ -497,7 +497,7 @@ fn anthropic_target_evidence_registry_covers_24_base_dimensions_and_16_advanced_
         assert!(advanced_cells.insert((downstream, capability)));
         assert!(advanced_ids.insert(evidence_id));
         assert!(advanced_references.insert(reference));
-        assert!(reference.starts_with("proxy::direct_execution_regression::"));
+        assert!(reference.starts_with("crate::proxy::direct_execution_regression::"));
         match status {
             "full" => full += 1,
             "controlled_loss" => controlled_loss += 1,

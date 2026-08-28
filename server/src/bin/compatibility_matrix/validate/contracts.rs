@@ -727,10 +727,10 @@ const REQUIRED_R72_EVIDENCE: [(&str, &str); 19] = [
     ),
     (
         "r7-2-sqlite-migration",
-        "server/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows",
+        "crates/database/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows",
     ),
     (
         "r7-2-postgres-migration",
-        "server/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows",
+        "crates/database/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows",
     ),
 ];

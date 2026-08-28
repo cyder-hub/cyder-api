@@ -1,7 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use std::time::Duration;
 
-use crate::utils::ID_MAX_WORKER_ID;
+pub use cyder_database::DatabaseIoConfig;
+use cyder_domain::id::ID_MAX_WORKER_ID;
 
 // --- START DEPLOYMENT CONFIG ---
 
@@ -184,99 +185,4 @@ fn default_runtime_state_ttl_seconds() -> u64 {
 
 fn default_redis_url() -> String {
     "redis://127.0.0.1:6379/".to_string()
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DatabaseIoConfig {
-    #[serde(default = "default_database_max_waiters")]
-    pub max_waiters: u32,
-    #[serde(default = "default_database_queue_wait_timeout_seconds")]
-    pub queue_wait_timeout_seconds: u64,
-    #[serde(default = "default_database_operation_deadline_seconds")]
-    pub operation_deadline_seconds: u64,
-    #[serde(default = "default_sqlite_busy_timeout_seconds")]
-    pub sqlite_busy_timeout_seconds: u64,
-}
-
-impl Default for DatabaseIoConfig {
-    fn default() -> Self {
-        Self {
-            max_waiters: default_database_max_waiters(),
-            queue_wait_timeout_seconds: default_database_queue_wait_timeout_seconds(),
-            operation_deadline_seconds: default_database_operation_deadline_seconds(),
-            sqlite_busy_timeout_seconds: default_sqlite_busy_timeout_seconds(),
-        }
-    }
-}
-
-impl DatabaseIoConfig {
-    pub const MAX_WAITERS: u32 = 4_096;
-    pub const MIN_QUEUE_WAIT_TIMEOUT_SECONDS: u64 = 1;
-    pub const MAX_QUEUE_WAIT_TIMEOUT_SECONDS: u64 = 60;
-    pub const MIN_OPERATION_DEADLINE_SECONDS: u64 = 1;
-    pub const MAX_OPERATION_DEADLINE_SECONDS: u64 = 300;
-    pub const MIN_SQLITE_BUSY_TIMEOUT_SECONDS: u64 = 1;
-    pub const MAX_SQLITE_BUSY_TIMEOUT_SECONDS: u64 = 60;
-
-    pub fn validate(&self) -> Result<(), String> {
-        if self.max_waiters > Self::MAX_WAITERS {
-            return Err(format!(
-                "database_io.max_waiters must be in 0..={}",
-                Self::MAX_WAITERS
-            ));
-        }
-        if !(Self::MIN_QUEUE_WAIT_TIMEOUT_SECONDS..=Self::MAX_QUEUE_WAIT_TIMEOUT_SECONDS)
-            .contains(&self.queue_wait_timeout_seconds)
-        {
-            return Err(format!(
-                "database_io.queue_wait_timeout_seconds must be in {}..={}",
-                Self::MIN_QUEUE_WAIT_TIMEOUT_SECONDS,
-                Self::MAX_QUEUE_WAIT_TIMEOUT_SECONDS
-            ));
-        }
-        if !(Self::MIN_OPERATION_DEADLINE_SECONDS..=Self::MAX_OPERATION_DEADLINE_SECONDS)
-            .contains(&self.operation_deadline_seconds)
-        {
-            return Err(format!(
-                "database_io.operation_deadline_seconds must be in {}..={}",
-                Self::MIN_OPERATION_DEADLINE_SECONDS,
-                Self::MAX_OPERATION_DEADLINE_SECONDS
-            ));
-        }
-        if !(Self::MIN_SQLITE_BUSY_TIMEOUT_SECONDS..=Self::MAX_SQLITE_BUSY_TIMEOUT_SECONDS)
-            .contains(&self.sqlite_busy_timeout_seconds)
-        {
-            return Err(format!(
-                "database_io.sqlite_busy_timeout_seconds must be in {}..={}",
-                Self::MIN_SQLITE_BUSY_TIMEOUT_SECONDS,
-                Self::MAX_SQLITE_BUSY_TIMEOUT_SECONDS
-            ));
-        }
-        if self.sqlite_busy_timeout_seconds > self.operation_deadline_seconds {
-            return Err(
-                "database_io.sqlite_busy_timeout_seconds must be <= database_io.operation_deadline_seconds"
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    pub fn sqlite_busy_timeout(&self) -> Duration {
-        Duration::from_secs(self.sqlite_busy_timeout_seconds)
-    }
-}
-
-const fn default_database_max_waiters() -> u32 {
-    64
-}
-
-const fn default_database_queue_wait_timeout_seconds() -> u64 {
-    1
-}
-
-const fn default_database_operation_deadline_seconds() -> u64 {
-    30
-}
-
-const fn default_sqlite_busy_timeout_seconds() -> u64 {
-    5
 }

@@ -1,11 +1,11 @@
 use std::fmt;
 
-use crate::{
-    schema::enum_def::{UpstreamProfileType, UpstreamProtocol},
-    service::{
+use {
+    crate::service::{
         cache::types::CacheUpstreamSource,
         provider_http::{ProviderHttpUrlError, join_base_url_and_operation_path},
     },
+    cyder_domain::enums::{UpstreamProfileType, UpstreamProtocol},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,7 +230,7 @@ mod tests {
         CacheUpstreamSource {
             id: 1,
             profile_type,
-            reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+            reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
             base_url: "https://relay.example/prefix/".to_string(),
             use_proxy: false,
             chat_completions_enabled: Some(true),

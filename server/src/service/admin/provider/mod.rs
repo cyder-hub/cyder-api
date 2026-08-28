@@ -4,21 +4,6 @@ use std::sync::Arc;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::database::error::PersistenceError;
-use crate::database::model_source_binding::ModelSourceBindingRepository;
-use crate::database::provider::{
-    BootstrapProviderInput, BootstrapProviderResult, NewProvider, NewProviderApiKey,
-    ProviderApiKeyRepository, UpdateProviderApiKeyMetadata, UpdateProviderData,
-};
-use crate::database::provider::{NewUpstreamSource, UpdateUpstreamSourceData};
-use crate::database::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepository};
-use crate::domain::model::Model;
-use crate::domain::provider::{
-    ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
-};
-use crate::schema::enum_def::{
-    BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
-};
 use crate::service::admin::fx_rate::FxRateAdminService;
 use crate::service::admin::model::{
     ModelAdminError, ModelAdminService, ModelBillingReadiness, ModelDetail, ModelRateCardSummary,
@@ -27,10 +12,26 @@ use crate::service::admin::model::{
 };
 use crate::service::cache::types::{CacheModel, CacheProvider};
 use crate::service::provider_http::{normalize_operation_path, normalize_source_base_url};
-use crate::service::secret_encryption::{SecretDomain, SecretEncryptionService, SensitiveSecret};
+use crate::service::secret_encryption::{
+    EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
+};
 use crate::service::source_selector::{select_source, select_source_with_sources};
 use crate::service::vertex::invalidate_vertex_token;
-use crate::utils::ID_GENERATOR;
+use cyder_database::error::PersistenceError;
+use cyder_database::model_source_binding::ModelSourceBindingRepository;
+use cyder_database::provider::{
+    BootstrapProviderInput, BootstrapProviderResult, NewProvider, NewProviderApiKey,
+    ProviderApiKeyRepository, UpdateProviderApiKeyMetadata, UpdateProviderData,
+};
+use cyder_database::provider::{NewUpstreamSource, UpdateUpstreamSourceData};
+use cyder_database::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepository};
+use cyder_domain::enums::{
+    BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
+};
+use cyder_domain::model::Model;
+use cyder_domain::provider::{
+    ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
+};
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
 use super::mutation::{
@@ -120,7 +121,7 @@ pub enum SourceImpactAction {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceImpactProtocolSummary {
-    pub downstream_protocol: crate::schema::enum_def::DownstreamProtocol,
+    pub downstream_protocol: cyder_domain::enums::DownstreamProtocol,
     pub selection_changed_count: usize,
     pub would_become_unselectable_count: usize,
 }
@@ -326,7 +327,7 @@ fn new_upstream_source(
     }
 
     Ok(NewUpstreamSource {
-        id: ID_GENERATOR.generate_id(),
+        id: crate::service::id_generator::generate_id(),
         provider_id,
         profile_type: input.profile_type,
         reported_cost_profile: input.reported_cost_profile,
@@ -476,7 +477,7 @@ impl ProviderAdminService {
         input: ProviderUpsertInput,
     ) -> Result<ProviderAggregate, ProviderAdminError> {
         let current_time = Utc::now().timestamp_millis();
-        let provider_id = ID_GENERATOR.generate_id();
+        let provider_id = crate::service::id_generator::generate_id();
         let new_provider_data = NewProvider {
             id: provider_id,
             provider_key: input.key,
@@ -493,7 +494,7 @@ impl ProviderAdminService {
             .map(|source| new_upstream_source(provider_id, source, current_time))
             .transpose()?;
         let database = self.mutation_runner.database();
-        let created_provider = crate::database::provider::ProviderRepository::create_optional(
+        let created_provider = cyder_database::provider::ProviderRepository::create_optional(
             &database,
             &new_provider_data,
             new_source_data.as_ref(),
@@ -525,7 +526,7 @@ impl ProviderAdminService {
         };
         let database = self.mutation_runner.database();
         let updated_provider =
-            crate::database::provider::ProviderRepository::update(&database, id, &update_data)
+            cyder_database::provider::ProviderRepository::update(&database, id, &update_data)
                 .await?;
 
         self.run_post_commit_effects(vec![
@@ -549,7 +550,7 @@ impl ProviderAdminService {
         let new_source = new_upstream_source(provider_id, input, now)?;
         let database = self.mutation_runner.database();
         let source =
-            crate::database::provider::UpstreamSourceRepository::create(&database, &new_source)
+            cyder_database::provider::UpstreamSourceRepository::create(&database, &new_source)
                 .await?;
         self.run_runtime_refresh_post_commit(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
@@ -570,7 +571,7 @@ impl ProviderAdminService {
     ) -> Result<UpstreamSource, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let before =
-            crate::database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
+            cyder_database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
                 &database,
                 source_id,
                 provider_id,
@@ -581,7 +582,7 @@ impl ProviderAdminService {
                 .await?;
         }
         let update = normalize_source_update(&before, input)?;
-        let source = crate::database::provider::UpstreamSourceRepository::update(
+        let source = cyder_database::provider::UpstreamSourceRepository::update(
             &database,
             source_id,
             provider_id,
@@ -605,7 +606,7 @@ impl ProviderAdminService {
         source_id: i64,
     ) -> Result<(), ProviderAdminError> {
         let database = self.mutation_runner.database();
-        let source = crate::database::provider::UpstreamSourceRepository::delete(
+        let source = cyder_database::provider::UpstreamSourceRepository::delete(
             &database,
             source_id,
             provider_id,
@@ -630,8 +631,7 @@ impl ProviderAdminService {
     ) -> Result<SourceImpactReport, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, provider_id)
-                .await?;
+            cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         if !provider
             .upstream_sources
             .iter()
@@ -643,7 +643,7 @@ impl ProviderAdminService {
         }
 
         let models =
-            crate::database::model::ModelRepository::list_by_provider_id(&database, provider_id)
+            cyder_database::model::ModelRepository::list_by_provider_id(&database, provider_id)
                 .await?;
         let source_variants =
             RequestPatchVariantRepository::list_by_source_ids(&database, &[source_id]).await?;
@@ -708,7 +708,7 @@ impl ProviderAdminService {
             }
         }
 
-        let protocols = crate::schema::enum_def::DownstreamProtocol::ALL
+        let protocols = cyder_domain::enums::DownstreamProtocol::ALL
             .into_iter()
             .map(|downstream_protocol| {
                 let mut selection_changed_count = 0;
@@ -770,10 +770,9 @@ impl ProviderAdminService {
     ) -> Result<ProviderApiKeySummary, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let _provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, provider_id)
-                .await?;
+            cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         let current_time = Utc::now().timestamp_millis();
-        let key_id = ID_GENERATOR.generate_id();
+        let key_id = crate::service::id_generator::generate_id();
         let secret = validate_provider_secret(input.api_key)?;
         let (key_prefix, key_last4) = secret_mask_parts(secret.expose());
         let encrypted_secret = self
@@ -790,8 +789,8 @@ impl ProviderAdminService {
             description: input.description,
             key_prefix,
             key_last4,
-            encrypted_secret,
-            secret_hmac,
+            encrypted_secret: encrypted_secret.to_stored_envelope(),
+            secret_hmac: secret_hmac.as_str().to_string(),
             is_enabled: true,
             created_at: current_time,
             updated_at: current_time,
@@ -872,12 +871,13 @@ impl ProviderAdminService {
     ) -> Result<SensitiveSecret, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let _provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, provider_id)
-                .await?;
+            cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         let stored =
             ProviderApiKeyRepository::get_stored_by_id(&database, provider_id, key_id).await?;
-        let encrypted = stored
-            .encrypted_secret()
+        let stored = stored
+            .stored_secret()
+            .map_err(|_| ProviderAdminError::CredentialUnavailable)?;
+        let encrypted = EncryptedSecret::from_stored_envelope(stored.secret().clone())
             .map_err(|_| ProviderAdminError::CredentialUnavailable)?;
         self.secret_encryption
             .decrypt_current(SecretDomain::ProviderApiKey(key_id), &encrypted)
@@ -890,8 +890,7 @@ impl ProviderAdminService {
     ) -> Result<Vec<ProviderApiKeySummary>, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let _provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, provider_id)
-                .await?;
+            cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         Ok(ProviderApiKeyRepository::list_summaries_by_provider_id(&database, provider_id).await?)
     }
 
@@ -912,8 +911,7 @@ impl ProviderAdminService {
     ) -> Result<ProviderApiKeySummary, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let _provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, provider_id)
-                .await?;
+            cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         let _existing = self
             .validate_provider_key_membership(provider_id, key_id)
             .await?;
@@ -933,8 +931,8 @@ impl ProviderAdminService {
             key_id,
             key_prefix,
             key_last4,
-            &encrypted,
-            &hmac,
+            &encrypted.to_stored_envelope(),
+            hmac.as_str(),
         )
         .await?;
         invalidate_vertex_token(key_id);
@@ -970,7 +968,7 @@ impl ProviderAdminService {
     pub async fn delete_provider(&self, id: i64) -> Result<(), ProviderAdminError> {
         let database = self.mutation_runner.database();
         let provider_to_delete =
-            crate::database::provider::ProviderRepository::get_by_id(&database, id).await?;
+            cyder_database::provider::ProviderRepository::get_by_id(&database, id).await?;
         let provider_key_ids =
             ProviderApiKeyRepository::list_summaries_by_provider_id(&database, id)
                 .await?
@@ -978,7 +976,7 @@ impl ProviderAdminService {
                 .map(|key| key.id)
                 .collect::<Vec<_>>();
         let delete_result =
-            crate::database::provider::ProviderRepository::delete_with_dependents(&database, id)
+            cyder_database::provider::ProviderRepository::delete_with_dependents(&database, id)
                 .await?;
 
         if delete_result.updated == 0 {
@@ -1036,7 +1034,7 @@ impl ProviderAdminService {
             input.source,
             Utc::now().timestamp_millis(),
         )?;
-        let key_id = ID_GENERATOR.generate_id();
+        let key_id = crate::service::id_generator::generate_id();
         let secret = validate_provider_secret(input.api_key)?;
         let (key_prefix, key_last4) = secret_mask_parts(secret.expose());
         let encrypted_secret = self
@@ -1048,7 +1046,7 @@ impl ProviderAdminService {
             .provider_secret_fingerprint(input.provider_id, &secret)
             .map_err(|_| ProviderAdminError::CredentialUnavailable)?;
         let database = self.mutation_runner.database();
-        let created = crate::database::provider::ProviderRepository::bootstrap(
+        let created = cyder_database::provider::ProviderRepository::bootstrap(
             &database,
             &BootstrapProviderInput {
                 provider_id: input.provider_id,
@@ -1060,8 +1058,8 @@ impl ProviderAdminService {
                 api_key_description: input.api_key_description,
                 key_prefix,
                 key_last4,
-                encrypted_secret,
-                secret_hmac,
+                encrypted_secret: encrypted_secret.to_stored_envelope(),
+                secret_hmac: secret_hmac.as_str().to_string(),
                 model_name: input.model_name,
                 real_model_name: input.real_model_name,
                 model_kind: input.model_kind,
@@ -1102,8 +1100,7 @@ impl ProviderAdminService {
     ) -> Result<ProviderApiKeySummary, ProviderAdminError> {
         let database = self.mutation_runner.database();
         let _provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, provider_id)
-                .await?;
+            cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         Ok(ProviderApiKeyRepository::get_summary_by_id(&database, provider_id, key_id).await?)
     }
 

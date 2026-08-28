@@ -4,17 +4,15 @@ use super::*;
 async fn proxy_public_cors_covers_four_protocols_errors_404_and_preflight() {
     let database = TestDatabase::new_sqlite_default("proxy-public-cors.sqlite").await;
     (async {
-        let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &payload(),
-        )
-        .await
-        .expect("proxy key should create");
+        let created =
+            cyder_database::api_key::ApiKeyRepository::create_test_aggregate(&database, &payload())
+                .await
+                .expect("proxy key should create");
         let api_key = created.reveal.api_key;
         let mut disabled_payload = payload();
         disabled_payload.name = "proxy-public-cors-disabled".to_string();
         disabled_payload.is_enabled = Some(false);
-        let disabled = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+        let disabled = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
             &database,
             &disabled_payload,
         )

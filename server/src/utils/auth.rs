@@ -20,9 +20,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::config::CONFIG;
-use crate::domain::auth::{MANAGER_ID, MANAGER_SUBJECT};
 use crate::service::admin::auth::AccessCredentialError;
 use crate::service::app_state::AppState;
+use cyder_domain::auth::{MANAGER_ID, MANAGER_SUBJECT};
 
 type HmacSha256 = Hmac<Sha256>;
 

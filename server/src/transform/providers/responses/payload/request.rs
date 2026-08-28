@@ -54,15 +54,15 @@ pub enum MessageStatus {
 }
 
 pub(super) fn default_message_id() -> String {
-    format!("msg_{}", crate::utils::ID_GENERATOR.generate_id())
+    format!("msg_{}", crate::service::id_generator::generate_id())
 }
 
 pub(super) fn default_function_call_id() -> String {
-    format!("fc_{}", crate::utils::ID_GENERATOR.generate_id())
+    format!("fc_{}", crate::service::id_generator::generate_id())
 }
 
 pub(super) fn default_function_call_output_id() -> String {
-    format!("fco_{}", crate::utils::ID_GENERATOR.generate_id())
+    format!("fco_{}", crate::service::id_generator::generate_id())
 }
 
 pub(super) fn default_completed_status() -> MessageStatus {

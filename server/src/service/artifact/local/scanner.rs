@@ -10,7 +10,7 @@ use super::{
     LocalArtifactRoot, LocalFinalObjectKeyV1, LocalStagingKeyV1, RootEntry, validate_directory,
     validate_same_filesystem,
 };
-use crate::domain::request_evidence::RequestRecordId;
+use cyder_domain::request_evidence::RequestRecordId;
 
 const MANAGED_FILE_MODE: u32 = 0o600;
 

@@ -14,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::{ArtifactS3MultipartUploadId, ArtifactS3Namespace, ArtifactS3ObjectKey};
 use super::*;
-use crate::domain::request_evidence::RequestRecordId;
 use crate::service::artifact::{
     ArtifactCaptureRequestV4, ArtifactCodecCompletion, ArtifactContentEncodingV4,
     ArtifactContentTypeV4, ArtifactKindV4, ArtifactManifestMetadata, ArtifactObjectOperation,
@@ -22,6 +21,7 @@ use crate::service::artifact::{
     ArtifactS3KeyPrefix, ArtifactS3RuntimeError, ArtifactS3ServiceCode, ArtifactStorageBackendV4,
     lower_digest,
 };
+use cyder_domain::request_evidence::RequestRecordId;
 
 struct FakeState {
     put: Option<Result<(), ArtifactS3RuntimeError>>,

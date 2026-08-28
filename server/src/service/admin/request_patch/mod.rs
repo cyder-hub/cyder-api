@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use crate::database::error::PersistenceError;
-use crate::database::request_patch::{
+use cyder_database::error::PersistenceError;
+use cyder_database::request_patch::{
     RequestPatchVariantAggregate as PersistedRequestPatchVariantAggregate,
     RequestPatchVariantRepository,
 };
-use crate::domain::request_patch::RequestPatchVariantInput;
+use cyder_domain::request_patch::RequestPatchVariantInput;
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
 use super::mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutationRunner};
@@ -92,7 +92,7 @@ impl RequestPatchAdminService {
     ) -> Result<(), RequestPatchAdminError> {
         let database = self.mutation_runner.database();
         Ok(
-            crate::database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
+            cyder_database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
                 &database,
                 source_id,
                 provider_id,

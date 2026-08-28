@@ -1,9 +1,12 @@
-use crate::{
-    controller::ManagerApiError,
-    domain::cost::rate_card::BindingExpectation,
-    domain::model::{Model, ModelSourceConfig, ModelSummaryItem},
-    schema::enum_def::{BillingMode, ModelKind},
-    service::{
+use axum::{
+    extract::{Json, Path, State, rejection::JsonRejection}, // Added State
+    routing::{delete, get, post, put},
+};
+use serde::Deserialize;
+use std::sync::Arc;
+use {
+    crate::controller::ManagerApiError,
+    crate::service::{
         admin::model::{
             CreateModelInput, ModelBillingReadiness, ModelDetail, ModelRateCardBindingSummary,
             ModelRateCardMutationResult, ModelRateCardSummary, ModelRateCardWarning,
@@ -15,14 +18,11 @@ use crate::{
         admin::rate_card::RateCardSummary,
         app_state::{AppState, StateRouter, create_state_router},
     },
-    utils::HttpResult, // Import HttpResult
-};
-use axum::{
-    extract::{Json, Path, State, rejection::JsonRejection}, // Added State
-    routing::{delete, get, post, put},
-};
-use serde::Deserialize;
-use std::sync::Arc; // Added Arc
+    crate::utils::HttpResult, // Import HttpResult
+    cyder_domain::cost::rate_card::BindingExpectation,
+    cyder_domain::enums::{BillingMode, ModelKind},
+    cyder_domain::model::{Model, ModelSourceConfig, ModelSummaryItem},
+}; // Added Arc
 
 use super::rate_card::{RateCardHttpError, json_payload, parse_positive_i64};
 

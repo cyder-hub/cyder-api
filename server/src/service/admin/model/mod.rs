@@ -5,32 +5,31 @@ use std::{
 
 use serde::Serialize;
 
-use crate::database::error::PersistenceError;
-use crate::database::model::UpdateModelData;
-use crate::database::model_source_binding::ModelSourceBindingRepository;
-use crate::database::rate_card::RateCardRepository;
-use crate::database::rate_card::lifecycle::{
-    ModelRateCardBindingWriteReceipt, PublishDraftAndBindInput,
-    QuickCreatePublishedRateCardAndBindInput, RateCardLifecycleError, RateCardLifecycleRepository,
-    SetModelRateCardBindingInput, UnbindModelRateCardInput,
-};
-use crate::database::request_patch::RequestPatchVariantRepository;
-use crate::database::runtime::DatabaseRuntime;
-use crate::domain::cost::rate_card::{
-    BindingExpectation, CurrencyCode, PriceBandCandidate, PriceItemCandidate,
-    RateCardConfigCandidate, RateCardMissingTarget, Revision, validate_card_metadata,
-};
-use crate::domain::model::{Model, ModelSourceConfig, ModelSummaryItem};
-use crate::domain::provider::Provider;
-use crate::domain::usage::UsageMeter;
-use crate::schema::enum_def::{
-    BillingMode, DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol,
-};
 use crate::service::cache::types::{CacheModel, CacheModelSourceBinding, CacheProvider};
 use crate::service::source_selector::{
     SourceSelectionTraceEntry, select_source, upstream_wire_family,
 };
-use crate::utils::ID_GENERATOR;
+use cyder_database::error::PersistenceError;
+use cyder_database::model::UpdateModelData;
+use cyder_database::model_source_binding::ModelSourceBindingRepository;
+use cyder_database::rate_card::RateCardRepository;
+use cyder_database::rate_card::lifecycle::{
+    ModelRateCardBindingWriteReceipt, PublishDraftAndBindInput,
+    QuickCreatePublishedRateCardAndBindInput, RateCardLifecycleError, RateCardLifecycleRepository,
+    SetModelRateCardBindingInput, UnbindModelRateCardInput,
+};
+use cyder_database::request_patch::RequestPatchVariantRepository;
+use cyder_database::runtime::DatabaseRuntime;
+use cyder_domain::cost::rate_card::{
+    BindingExpectation, CurrencyCode, PriceBandCandidate, PriceItemCandidate,
+    RateCardConfigCandidate, RateCardMissingTarget, Revision, validate_card_metadata,
+};
+use cyder_domain::enums::{
+    BillingMode, DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol,
+};
+use cyder_domain::model::{Model, ModelSourceConfig, ModelSummaryItem};
+use cyder_domain::provider::Provider;
+use cyder_domain::usage::UsageMeter;
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
 use super::mutation::{
@@ -52,7 +51,7 @@ pub enum ModelAdminError {
 #[derive(Debug, Serialize)]
 pub struct ModelDetail {
     pub model: Model,
-    pub request_patch_variants: Vec<crate::database::request_patch::RequestPatchVariantAggregate>,
+    pub request_patch_variants: Vec<cyder_database::request_patch::RequestPatchVariantAggregate>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,20 +101,20 @@ impl ModelAdminService {
 
     pub async fn list_models(&self) -> Result<Vec<Model>, ModelAdminError> {
         Ok(
-            crate::database::model::ModelRepository::list_all(&self.mutation_runner.database())
+            cyder_database::model::ModelRepository::list_all(&self.mutation_runner.database())
                 .await?,
         )
     }
 
     pub async fn list_model_summaries(&self) -> Result<Vec<ModelSummaryItem>, ModelAdminError> {
         Ok(
-            crate::database::model::ModelRepository::list_summary(&self.mutation_runner.database())
+            cyder_database::model::ModelRepository::list_summary(&self.mutation_runner.database())
                 .await?,
         )
     }
 
     pub async fn get_model_detail(&self, model_id: i64) -> Result<ModelDetail, ModelAdminError> {
-        let detail = crate::database::model::ModelRepository::get_detail_by_id(
+        let detail = cyder_database::model::ModelRepository::get_detail_by_id(
             &self.mutation_runner.database(),
             model_id,
         )
@@ -130,13 +129,11 @@ impl ModelAdminService {
         &self,
         provider_id: i64,
     ) -> Result<Vec<Model>, ModelAdminError> {
-        Ok(
-            crate::database::model::ModelRepository::list_by_provider_id(
-                &self.mutation_runner.database(),
-                provider_id,
-            )
-            .await?,
+        Ok(cyder_database::model::ModelRepository::list_by_provider_id(
+            &self.mutation_runner.database(),
+            provider_id,
         )
+        .await?)
     }
 
     pub async fn load_source_config_summaries(
@@ -153,9 +150,9 @@ impl ModelAdminService {
     ) -> Result<Model, ModelAdminError> {
         let database = self.mutation_runner.database();
         let provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, input.provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&database, input.provider_id)
                 .await?;
-        let created = crate::database::model::ModelRepository::create_with_source_config(
+        let created = cyder_database::model::ModelRepository::create_with_source_config(
             &database,
             input.provider_id,
             &input.model_name,
@@ -253,7 +250,7 @@ impl ModelAdminService {
         model_id: i64,
     ) -> Result<ModelSourceConfigSummary, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = crate::database::model::ModelRepository::get_by_id(&database, model_id).await?;
+        let model = cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
         let summary = load_model_source_config_summaries(
             &database,
             &[ModelSourceSnapshotOwner {
@@ -277,9 +274,9 @@ impl ModelAdminService {
         model_id: i64,
     ) -> Result<ModelSourceExplain, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = crate::database::model::ModelRepository::get_by_id(&database, model_id).await?;
+        let model = cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
         let provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
                 .await?;
         let cache_provider = CacheProvider::from(provider);
         let cache_model = load_cache_model_snapshots(&database, std::slice::from_ref(&model))
@@ -300,9 +297,9 @@ impl ModelAdminService {
         source_config: ModelSourceConfig,
     ) -> Result<ModelSourceConfig, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = crate::database::model::ModelRepository::get_by_id(&database, model_id).await?;
+        let model = cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
         let provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
                 .await?;
         let reactivated_source_ids = if source_config.source_selection_mode == "EXPLICIT" {
             source_config
@@ -311,7 +308,7 @@ impl ModelAdminService {
                 .map(|binding| binding.source_id)
                 .collect::<Vec<_>>()
         } else if source_config.source_selection_mode == "INHERIT_ALL" {
-            crate::database::provider::UpstreamSourceRepository::list_active_by_provider_id(
+            cyder_database::provider::UpstreamSourceRepository::list_active_by_provider_id(
                 &database,
                 provider.id,
             )
@@ -358,13 +355,13 @@ impl ModelAdminService {
         input: UpdateModelInput,
     ) -> Result<Model, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let existing = crate::database::model::ModelRepository::get_by_id(&database, id).await?;
-        let provider = crate::database::provider::ProviderRepository::get_by_id(
+        let existing = cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
+        let provider = cyder_database::provider::ProviderRepository::get_by_id(
             &database,
             existing.provider_id,
         )
         .await?;
-        let updated = crate::database::model::ModelRepository::update(
+        let updated = cyder_database::model::ModelRepository::update(
             &database,
             id,
             &UpdateModelData {
@@ -478,8 +475,8 @@ impl ModelAdminService {
             QuickCreatePublishedRateCardAndBindInput {
                 model_id: command.model_id,
                 expected_binding: command.expected_binding,
-                rate_card_id: ID_GENERATOR.generate_id(),
-                version_id: ID_GENERATOR.generate_id(),
+                rate_card_id: crate::service::id_generator::generate_id(),
+                version_id: crate::service::id_generator::generate_id(),
                 metadata,
                 currency,
                 config: RateCardConfigCandidate {
@@ -523,11 +520,11 @@ impl ModelAdminService {
         model_id: i64,
     ) -> Result<(Model, Provider), RateCardAdminError> {
         let database = self.mutation_runner.database();
-        let model = crate::database::model::ModelRepository::get_by_id(&database, model_id)
+        let model = cyder_database::model::ModelRepository::get_by_id(&database, model_id)
             .await
             .map_err(|error| map_binding_model_load_error(model_id, error))?;
         let provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
                 .await
                 .map_err(|error| RateCardAdminError::Database {
                     operation: "load Model provider for Rate Card binding",
@@ -575,12 +572,12 @@ impl ModelAdminService {
 
     pub async fn delete_model(&self, id: i64) -> Result<(), ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = crate::database::model::ModelRepository::get_by_id(&database, id).await?;
+        let model = cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
         let provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
                 .await?;
         let delete_result =
-            crate::database::model::ModelRepository::delete_with_dependents(&database, id).await?;
+            cyder_database::model::ModelRepository::delete_with_dependents(&database, id).await?;
 
         if delete_result.updated == 0 {
             return Ok(());

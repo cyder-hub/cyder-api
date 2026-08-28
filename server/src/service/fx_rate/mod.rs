@@ -11,15 +11,15 @@ use self::{
     provider::{FxProviderError, FxProviderObservation, FxRateProviderRegistry},
     providers::ecb::EcbRateProvider,
 };
-use crate::{
-    database::{
+use {
+    cyder_database::{
         fx_rate::{
             AppendFxObservationResult, FxAutomaticObservationInput, FxManualObservationInput,
             FxRateRepository, FxRateRepositoryError, PersistedFxRateSourceState,
         },
         runtime::DatabaseRuntime,
     },
-    schema::enum_def::FxRateProvider,
+    cyder_domain::enums::FxRateProvider,
 };
 
 #[cfg(test)]

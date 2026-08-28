@@ -1,9 +1,9 @@
-use crate::{
-    domain::request_evidence::{
+use {
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
+    cyder_domain::request_evidence::{
         TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
         TransformReasonCode, TransformSemanticUnit,
     },
-    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
 };
 
 pub(crate) mod adapter;

@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 use super::payload::*;
 use super::response::anthropic_usage_from_unified;
 
-use crate::schema::enum_def::DownstreamProtocol;
 use crate::transform::capability::TransformValueKind;
 use crate::transform::stream::StreamTransformContext;
 use crate::transform::stream::session::try_append_tool_arguments;
@@ -13,6 +12,7 @@ use crate::transform::{
     TransformSemanticUnit, record_stream_diagnostic, unified::*,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::DownstreamProtocol;
 
 fn build_anthropic_stream_diagnostic(
     context: &mut StreamTransformContext<'_>,

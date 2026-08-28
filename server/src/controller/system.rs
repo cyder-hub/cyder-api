@@ -98,9 +98,9 @@ mod tests {
     use tokio::sync::Semaphore;
 
     use crate::config::CONFIG;
-    use crate::database::TestDatabase;
-    use crate::database::runtime::DatabaseWorkload;
     use crate::service::app_state::create_test_app_state;
+    use cyder_database::TestDatabase;
+    use cyder_database::runtime::DatabaseWorkload;
 
     use super::{health_handler, readiness_status, ready_handler};
 
@@ -166,7 +166,7 @@ mod tests {
             let release = Arc::clone(&release);
             holders.push(tokio::spawn(async move {
                 database
-                    .run(DatabaseWorkload::Foreground, move |_connection| {
+                    .run_test_operation(DatabaseWorkload::Foreground, move || {
                         Box::pin(async move {
                             started.add_permits(1);
                             release

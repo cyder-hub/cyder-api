@@ -1,27 +1,27 @@
-use crate::domain::request_evidence::*;
+use cyder_domain::request_evidence::*;
 
 use std::time::Duration;
 
 use super::*;
-use crate::{
-    config::{DatabaseIoConfig, EvidenceWriterConfig},
-    database::{
+use tokio::sync::{Barrier, Notify};
+use {
+    crate::config::{DatabaseIoConfig, EvidenceWriterConfig},
+    crate::transform::{TransformDiagnosticCollector, TransformDiagnosticFact, transform_failure},
+    cyder_database::{
         TestDatabase, error::PersistenceError, request_record::RequestRecordRepository,
         runtime::DatabaseWorkload,
     },
-    domain::{
+    cyder_domain::enums::{
+        ModelKind, ProxyErrorCode, RequestRecordStatus, UpstreamProfileType, UpstreamProtocol,
+    },
+    cyder_domain::{
         request_evidence::{
             AclDecisionDetailV1, AclEffectV1, DiagnosticDetailV3, DiagnosticEventKindV3,
             normalize_url,
         },
         usage::{UsageBillability, UsageCompleteness},
     },
-    schema::enum_def::{
-        ModelKind, ProxyErrorCode, RequestRecordStatus, UpstreamProfileType, UpstreamProtocol,
-    },
-    transform::{TransformDiagnosticCollector, TransformDiagnosticFact, transform_failure},
 };
-use tokio::sync::{Barrier, Notify};
 
 #[test]
 fn regressed_cumulative_snapshot_field_cannot_be_rehydrated() {
@@ -136,7 +136,7 @@ fn freeze_test_dispatch_cost(
                 None,
                 None,
                 None,
-                crate::domain::cost::rating::RatingContextState::MissingBinding,
+                cyder_domain::cost::rating::RatingContextState::MissingBinding,
             )
             .expect("dispatch RatingContext fixture"),
         )
@@ -239,7 +239,7 @@ async fn rating_context_is_frozen_once_and_not_billable_freezes_no_snapshot() {
         None,
         None,
         None,
-        crate::domain::cost::rating::RatingContextState::MissingBinding,
+        cyder_domain::cost::rating::RatingContextState::MissingBinding,
     )
     .unwrap();
     let second = RatingContextSnapshot::try_new(
@@ -250,7 +250,7 @@ async fn rating_context_is_frozen_once_and_not_billable_freezes_no_snapshot() {
         None,
         None,
         None,
-        crate::domain::cost::rating::RatingContextState::MissingBinding,
+        cyder_domain::cost::rating::RatingContextState::MissingBinding,
     )
     .unwrap();
     assert!(handle.freeze_rating_context(Some(first.clone())));
@@ -301,7 +301,7 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
                 None,
                 None,
                 None,
-                crate::domain::cost::rating::RatingContextState::ResolutionFailed,
+                cyder_domain::cost::rating::RatingContextState::ResolutionFailed,
             )
             .expect("resolution-failed RatingContext should remain a valid frozen snapshot"),
         ))
@@ -332,17 +332,17 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
         .await
         .expect("rating-failed RequestRecord should persist");
     let cost_fact =
-        crate::database::cost_fact::CostFactRepository::load(&database, row.internal_record_id())
+        cyder_database::cost_fact::CostFactRepository::load(&database, row.internal_record_id())
             .await
             .expect("rating-failed CostFact should query")
             .expect("rating-failed CostFact should exist");
     assert_eq!(
         cost_fact.fact.status(),
-        crate::domain::cost::rating::RatingStatus::RatingFailed
+        cyder_domain::cost::rating::RatingStatus::RatingFailed
     );
     assert_eq!(
         cost_fact.fact.issues()[0].code,
-        crate::domain::cost::rating::RatingIssueCode::ContextResolutionFailed
+        cyder_domain::cost::rating::RatingIssueCode::ContextResolutionFailed
     );
     let runtime = writer.snapshot();
     assert_eq!(runtime.inserted, 1);
@@ -385,7 +385,7 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
     assert_eq!(row.status, RequestRecordStatus::Success);
     assert_eq!(row.upstream_outcome, UpstreamOutcome::NotDispatched);
     assert!(
-        crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &database.runtime(),
             row.internal_record_id(),
         )
@@ -493,7 +493,7 @@ async fn dispatch_boundary_creates_one_profiled_fact_and_preserves_explicit_outc
             .await
             .expect("metered RequestRecord should persist");
         assert_eq!(row.upstream_outcome, UpstreamOutcome::Succeeded);
-        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &database.runtime(),
             row.internal_record_id(),
         )
@@ -558,7 +558,7 @@ async fn selected_target_rejected_before_dispatch_has_no_usage_fact() {
         .expect("pre-dispatch RequestRecord should persist");
     assert_eq!(row.upstream_outcome, UpstreamOutcome::NotDispatched);
     assert!(
-        crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &database.runtime(),
             row.internal_record_id(),
         )
@@ -618,7 +618,7 @@ async fn dispatched_application_failure_preserves_failed_outcome_and_partial_fac
         .await
         .expect("failed dispatch RequestRecord should persist");
     assert_eq!(row.upstream_outcome, UpstreamOutcome::Failed);
-    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+    let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
         &database.runtime(),
         row.internal_record_id(),
     )
@@ -1583,7 +1583,7 @@ async fn terminal_paths_share_bounded_admission_without_waiting_for_database() {
         let release = Arc::clone(&release);
         tokio::spawn(async move {
             runtime
-                .run(DatabaseWorkload::Foreground, move |_connection| {
+                .run_test_operation(DatabaseWorkload::Foreground, move || {
                     Box::pin(async move {
                         started.notify_one();
                         release.notified().await;

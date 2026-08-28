@@ -1,6 +1,6 @@
 //! Request Artifact storage, capture, read, and reconciliation adapters.
 
-use crate::domain::request_evidence::*;
+use cyder_domain::request_evidence::*;
 
 pub(crate) const ARTIFACT_ROOT_MARKER_NAME: &str = ".cyder-request-artifact-root-v1";
 pub(crate) const ARTIFACT_ROOT_MARKER_CONTENT: &[u8] = b"cyder-request-artifact-root:v1\n";

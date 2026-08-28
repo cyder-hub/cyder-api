@@ -1,9 +1,9 @@
-use crate::domain::request_patch::{
+use cyder_domain::enums::RequestPatchOperation;
+use cyder_domain::request_patch::{
     CatalogRequestPatchRule, CatalogRequestPatchVariant, RequestPatchEvaluation,
     RequestPatchValidationError, RequestPatchVariantInput, evaluate_request_patch_variants,
     normalize_suffix, normalize_target, validate_reserved_target,
 };
-use crate::schema::enum_def::RequestPatchOperation;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestPatchCacheError {

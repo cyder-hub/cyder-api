@@ -44,7 +44,7 @@ pub(in crate::transform::providers::responses) fn push_message_item(
 
     items.push(ItemField::Message(Message {
         _type: "message".to_string(),
-        id: format!("msg_{}", crate::utils::ID_GENERATOR.generate_id()),
+        id: format!("msg_{}", crate::service::id_generator::generate_id()),
         status: MessageStatus::Completed,
         role: unified_role_to_message(role),
         content: std::mem::take(buffer),
@@ -69,7 +69,7 @@ pub(in crate::transform::providers::responses) fn unified_message_to_responses_i
                 push_message_item(&mut items, message.role.clone(), &mut message_buffer);
                 items.push(ItemField::Reasoning(ReasoningBody {
                     _type: "reasoning".to_string(),
-                    id: format!("rs_{}", crate::utils::ID_GENERATOR.generate_id()),
+                    id: format!("rs_{}", crate::service::id_generator::generate_id()),
                     content: None,
                     summary: vec![ItemContentPart::SummaryText { text }],
                     encrypted_content: None,
@@ -131,7 +131,7 @@ pub(in crate::transform::providers::responses) fn unified_message_to_responses_i
                 push_message_item(&mut items, message.role.clone(), &mut message_buffer);
                 items.push(ItemField::FunctionCall(FunctionCall {
                     _type: "function_call".to_string(),
-                    id: format!("fc_{}", crate::utils::ID_GENERATOR.generate_id()),
+                    id: format!("fc_{}", crate::service::id_generator::generate_id()),
                     call_id: call.id,
                     name: call.name,
                     arguments: stringify_function_arguments(call.arguments),
@@ -142,7 +142,7 @@ pub(in crate::transform::providers::responses) fn unified_message_to_responses_i
                 push_message_item(&mut items, message.role.clone(), &mut message_buffer);
                 items.push(ItemField::FunctionCallOutput(FunctionCallOutput {
                     _type: "function_call_output".to_string(),
-                    id: format!("fco_{}", crate::utils::ID_GENERATOR.generate_id()),
+                    id: format!("fco_{}", crate::service::id_generator::generate_id()),
                     call_id: result.tool_call_id,
                     output: unified_tool_result_to_function_output_payload(result.output),
                     status: MessageStatus::Completed,
@@ -385,7 +385,7 @@ pub(in crate::transform::providers::responses) fn flush_message_buffer(
 
     output.push(ItemField::Message(Message {
         _type: "message".to_string(),
-        id: format!("msg_{}", crate::utils::ID_GENERATOR.generate_id()),
+        id: format!("msg_{}", crate::service::id_generator::generate_id()),
         status: MessageStatus::Completed,
         role: unified_role_to_message(role),
         content: std::mem::take(buffer),
@@ -496,7 +496,7 @@ pub(in crate::transform::providers::responses) fn unified_choice_to_responses_it
                     );
                     output.push(ItemField::Reasoning(ReasoningBody {
                         _type: "reasoning".to_string(),
-                        id: format!("rs_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("rs_{}", crate::service::id_generator::generate_id()),
                         content: Some(
                             item.content
                                 .into_iter()
@@ -515,7 +515,7 @@ pub(in crate::transform::providers::responses) fn unified_choice_to_responses_it
                     );
                     output.push(ItemField::FunctionCall(FunctionCall {
                         _type: "function_call".to_string(),
-                        id: format!("fc_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("fc_{}", crate::service::id_generator::generate_id()),
                         call_id: call.id,
                         name: call.name,
                         arguments: stringify_function_arguments(call.arguments),
@@ -530,7 +530,7 @@ pub(in crate::transform::providers::responses) fn unified_choice_to_responses_it
                     );
                     output.push(ItemField::FunctionCallOutput(FunctionCallOutput {
                         _type: "function_call_output".to_string(),
-                        id: format!("fco_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("fco_{}", crate::service::id_generator::generate_id()),
                         call_id: result.tool_call_id,
                         output: unified_tool_result_to_function_output_payload(result.output),
                         status: MessageStatus::Completed,
@@ -544,7 +544,7 @@ pub(in crate::transform::providers::responses) fn unified_choice_to_responses_it
                     );
                     output.push(ItemField::Message(Message {
                         _type: "message".to_string(),
-                        id: format!("msg_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("msg_{}", crate::service::id_generator::generate_id()),
                         status: MessageStatus::Completed,
                         role: MessageRole::Assistant,
                         content: vec![ItemContentPart::InputFile {
@@ -625,7 +625,7 @@ pub(in crate::transform::providers::responses) fn unified_choice_to_responses_it
                     );
                     output.push(ItemField::Reasoning(ReasoningBody {
                         _type: "reasoning".to_string(),
-                        id: format!("rs_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("rs_{}", crate::service::id_generator::generate_id()),
                         content: None,
                         summary: vec![ItemContentPart::SummaryText { text }],
                         encrypted_content: None,
@@ -639,7 +639,7 @@ pub(in crate::transform::providers::responses) fn unified_choice_to_responses_it
                     );
                     output.push(ItemField::FunctionCall(FunctionCall {
                         _type: "function_call".to_string(),
-                        id: format!("fc_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("fc_{}", crate::service::id_generator::generate_id()),
                         call_id: call.id,
                         name: call.name,
                         arguments: stringify_function_arguments(call.arguments),
@@ -654,7 +654,7 @@ pub(in crate::transform::providers::responses) fn unified_choice_to_responses_it
                     );
                     output.push(ItemField::FunctionCallOutput(FunctionCallOutput {
                         _type: "function_call_output".to_string(),
-                        id: format!("fco_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("fco_{}", crate::service::id_generator::generate_id()),
                         call_id: result.tool_call_id,
                         output: unified_tool_result_to_function_output_payload(result.output),
                         status: MessageStatus::Completed,

@@ -6,18 +6,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use crate::{
-    database::{
+use {
+    crate::service::app_state::create_test_app_state,
+    crate::service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
+    cyder_database::{
         TestDatabase,
         api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable},
         credit_account::{
             CreditAccountRepository, CreditAccountSnapshot, CreditProjectionSnapshot,
         },
     },
-    domain::credit::AccountCurrency,
-    schema::enum_def::{Action, CreditAccountStatus},
-    service::app_state::create_test_app_state,
-    service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
+    cyder_domain::credit::AccountCurrency,
+    cyder_domain::enums::{Action, CreditAccountStatus},
 };
 
 use super::{
@@ -559,7 +559,7 @@ async fn persisted_credit_snapshot_replaces_projection_without_releasing_in_flig
             completed_at: 2_000,
             credit_account: Some(committed.clone()),
             final_error_stage: None,
-            response_visibility: crate::schema::enum_def::ResponseVisibility::HeadersCommitted,
+            response_visibility: cyder_domain::enums::ResponseVisibility::HeadersCommitted,
         })
         .await
         .unwrap();
@@ -630,7 +630,7 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
                 completed_at: 2_000,
                 credit_account: Some(committed.clone()),
                 final_error_stage: None,
-                response_visibility: crate::schema::enum_def::ResponseVisibility::HeadersCommitted,
+                response_visibility: cyder_domain::enums::ResponseVisibility::HeadersCommitted,
             })
             .await
             .is_err(),

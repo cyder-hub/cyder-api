@@ -2,13 +2,13 @@ use chrono::Utc;
 
 use super::payload::*;
 
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::transform::capability::TransformValueKind;
 use crate::transform::stream::StreamTransformContext;
 use crate::transform::{
     TransformProtocol, apply_transform_policy, record_stream_diagnostic, unified::*,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 fn build_openai_stream_diagnostic(
     stream_context: &mut StreamTransformContext<'_>,

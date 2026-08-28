@@ -239,7 +239,7 @@ fn responses_target_invalid_base_url_fails_before_credentials_and_network() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,

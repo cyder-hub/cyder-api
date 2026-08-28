@@ -7,12 +7,12 @@ use futures::FutureExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use crate::domain::cost::rating::{
+use crate::service::{artifact::ArtifactCaptureHandle, runtime::credit::CreditRuntimeLease};
+use cyder_domain::cost::rating::{
     CostFactDraft, RatingContextSnapshot, RatingIssueCode, RatingStatus, ReportedCostEvidence,
 };
-use crate::domain::request_evidence::BillingContextSnapshot;
-use crate::domain::usage::UsageFact;
-use crate::service::{artifact::ArtifactCaptureHandle, runtime::credit::CreditRuntimeLease};
+use cyder_domain::request_evidence::BillingContextSnapshot;
+use cyder_domain::usage::UsageFact;
 
 use super::{
     DiagnosticEventV3, EvidenceAdmissionResult, EvidenceEnvelopeV11,

@@ -7,12 +7,12 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use tempfile::{NamedTempFile, TempPath};
 
-use crate::{
-    database::{
+use {
+    cyder_database::{
         cost_analysis::{CostAnalysisRepository, CostAnalysisRepositoryError},
         runtime::DatabaseWorkload,
     },
-    domain::usage::{UsageDetail, UsageMeter},
+    cyder_domain::usage::{UsageDetail, UsageMeter},
 };
 
 use super::{

@@ -10,25 +10,24 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::database::error::PersistenceError;
-use crate::database::manager_auth::{ManagerAuthInstance, NewManagerAuthInstance};
-use crate::database::manager_auth::{
-    ManagerCredential, ManagerCredentialRepositoryError, ManagerTotpSecret, NewManagerCredential,
-    RotatedManagerCredential,
-};
-use crate::database::manager_auth::{ManagerTotpRecoveryCode, NewManagerTotpRecoveryCode};
-use crate::database::runtime::DatabaseRuntime;
-use crate::domain::auth::{
-    BootstrapStatus, ExpectedManagerTotpState, MANAGER_ID, MANAGER_SUBJECT, ManagerReauthEvidence,
-    ManagerSecretGovernanceReauth, ManagerTotpPublicState, ManagerTotpSetupAction,
-    PasswordPolicyError, normalize_password,
-};
 use crate::service::secret_encryption::{SecretDomain, SecretEncryptionService, SensitiveSecret};
-use crate::utils::ID_GENERATOR;
 use crate::utils::auth::{
     ManagerAuthContext, REFRESH_TOKEN_ISSUE_SEC, decode_access_token, decode_refresh_token,
     generate_token_jti, get_current_timestamp, issue_access_token, issue_mediator_token,
     issue_refresh_token, manager_jwt_key_id,
+};
+use cyder_database::error::PersistenceError;
+use cyder_database::manager_auth::{ManagerAuthInstance, NewManagerAuthInstance};
+use cyder_database::manager_auth::{
+    ManagerCredential, ManagerCredentialRepositoryError, ManagerTotpSecret, NewManagerCredential,
+    RotatedManagerCredential,
+};
+use cyder_database::manager_auth::{ManagerTotpRecoveryCode, NewManagerTotpRecoveryCode};
+use cyder_database::runtime::DatabaseRuntime;
+use cyder_domain::auth::{
+    BootstrapStatus, ExpectedManagerTotpState, MANAGER_ID, MANAGER_SUBJECT, ManagerReauthEvidence,
+    ManagerSecretGovernanceReauth, ManagerTotpPublicState, ManagerTotpSetupAction,
+    PasswordPolicyError, normalize_password,
 };
 
 mod internals;
@@ -663,12 +662,12 @@ fn new_session(
     absolute_expires_at: i64,
 ) -> NewManagerAuthInstance {
     NewManagerAuthInstance {
-        id: ID_GENERATOR.generate_id(),
+        id: crate::service::id_generator::generate_id(),
         manager_id: MANAGER_ID,
         manager_subject: MANAGER_SUBJECT.to_string(),
         current_refresh_jti: refresh_jti.to_string(),
-        refresh_generation: crate::database::manager_auth::INITIAL_REFRESH_GENERATION,
-        session_version: crate::database::manager_auth::INITIAL_SESSION_VERSION,
+        refresh_generation: cyder_database::manager_auth::INITIAL_REFRESH_GENERATION,
+        session_version: cyder_database::manager_auth::INITIAL_SESSION_VERSION,
         signing_key_id: manager_jwt_key_id().to_string(),
         credential_epoch: credential_epoch.to_string(),
         created_at: now,

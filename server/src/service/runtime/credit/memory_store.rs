@@ -153,7 +153,7 @@ impl CreditRuntimeStore for MemoryCreditRuntimeStore {
         if state.mutation.is_some() {
             return Ok(CreditRuntimeAdmissionOutcome::MutationBlocked(snapshot));
         }
-        if state.facts.status == crate::schema::enum_def::CreditAccountStatus::Closed {
+        if state.facts.status == cyder_domain::enums::CreditAccountStatus::Closed {
             return Ok(CreditRuntimeAdmissionOutcome::Closed(snapshot));
         }
         if state.facts.available_amount_picos <= 0 {

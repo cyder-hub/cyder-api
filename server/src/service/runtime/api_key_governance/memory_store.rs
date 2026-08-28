@@ -3,13 +3,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::domain::api_key::{
-    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
-    ApiKeyRollupBaseline, ApiKeyRuntimeState,
-};
 use crate::service::app_state::AppStoreError;
 use crate::service::cache::types::CacheApiKey;
 use chrono::Utc;
+use cyder_domain::api_key::{
+    ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot, ApiKeyRequestLease,
+    ApiKeyRollupBaseline, ApiKeyRuntimeState,
+};
 
 use super::types::{ApiKeyRuntimeStore, governance_policy};
 
@@ -172,12 +172,12 @@ impl ApiKeyRuntimeStore for MemoryApiKeyRuntimeStore {
 mod tests {
     use super::super::types::{ApiKeyRuntimeStore, governance_policy};
     use super::MemoryApiKeyRuntimeStore;
-    use crate::domain::api_key::{
+    use crate::service::cache::types::CacheApiKey;
+    use cyder_domain::api_key::{
         ApiKeyGovernanceAdmissionError, ApiKeyRollupBaseline, ApiKeyRuntimeState, day_bucket_start,
         minute_bucket_start, month_bucket_start,
     };
-    use crate::schema::enum_def::Action;
-    use crate::service::cache::types::CacheApiKey;
+    use cyder_domain::enums::Action;
     use std::time::Duration;
 
     fn cache_api_key() -> CacheApiKey {
@@ -203,15 +203,14 @@ mod tests {
     #[tokio::test]
     async fn memory_store_ignores_previous_api_key_namespace_state() {
         let store = MemoryApiKeyRuntimeStore::default();
-        store.inner.lock().expect("memory runtime lock").insert(
-            (1, 42),
-            ApiKeyRuntimeState {
-                current_minute_bucket: Some(1_744_000_000_000),
-                current_minute_request_count: 99,
-                daily_request_count: 99,
-                ..ApiKeyRuntimeState::default()
-            },
-        );
+        let mut previous_state = ApiKeyRuntimeState::default();
+        previous_state.set_current_minute_for_test(1_744_000_000_000, 99);
+        previous_state.set_daily_request_count_for_test(99);
+        store
+            .inner
+            .lock()
+            .expect("memory runtime lock")
+            .insert((1, 42), previous_state);
 
         let initial = store.snapshot(42).await.expect("new namespace snapshot");
         assert_eq!(initial.current_minute_request_count, 0);
@@ -451,16 +450,17 @@ mod tests {
         let day_bucket = day_bucket_start(now_ms);
         let month_bucket = month_bucket_start(now_ms);
 
-        let mut state = ApiKeyRuntimeState {
-            current_minute_bucket: Some(minute_bucket),
-            current_minute_request_count: 2,
-            day_bucket: Some(day_bucket),
+        let mut state = ApiKeyRuntimeState::default();
+        state.set_current_minute_for_test(minute_bucket, 2);
+        state.apply_rollup_baseline(&ApiKeyRollupBaseline {
+            day_bucket,
             daily_request_count: 3,
             daily_known_token_lower_bound: 100,
-            month_bucket: Some(month_bucket),
+            daily_token_usage_gap_count: 0,
+            month_bucket,
             monthly_known_token_lower_bound: 200,
-            ..ApiKeyRuntimeState::default()
-        };
+            monthly_token_usage_gap_count: 0,
+        });
         let baseline = ApiKeyRollupBaseline {
             day_bucket,
             month_bucket,
@@ -479,7 +479,7 @@ mod tests {
             Err(ApiKeyGovernanceAdmissionError::RateLimited { .. })
         ));
 
-        state.current_minute_request_count = 0;
+        state.set_current_minute_for_test(minute_bucket, 0);
         let result = state.try_begin_request(
             &governance_policy(&api_key),
             now_ms,
@@ -492,7 +492,7 @@ mod tests {
             Err(ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded { .. })
         ));
 
-        state.daily_request_count = 0;
+        state.set_daily_request_count_for_test(0);
         let result = state.try_begin_request(
             &governance_policy(&api_key),
             now_ms,
@@ -505,7 +505,7 @@ mod tests {
             Err(ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded { .. })
         ));
 
-        state.daily_known_token_lower_bound = 0;
+        state.set_daily_known_token_lower_bound_for_test(0);
         let result = state.try_begin_request(
             &governance_policy(&api_key),
             now_ms,
@@ -518,7 +518,7 @@ mod tests {
             Err(ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded { .. })
         ));
 
-        state.monthly_known_token_lower_bound = 0;
+        state.set_monthly_known_token_lower_bound_for_test(0);
         state
             .try_begin_request(
                 &governance_policy(&api_key),
@@ -543,10 +543,11 @@ mod tests {
             monthly_token_usage_gap_count: 1,
         });
 
-        assert_eq!(state.daily_known_token_lower_bound, 33);
-        assert_eq!(state.daily_token_usage_gap_count, 1);
-        assert_eq!(state.monthly_known_token_lower_bound, 33);
-        assert_eq!(state.monthly_token_usage_gap_count, 1);
+        let snapshot = state.snapshot(1);
+        assert_eq!(snapshot.daily_known_token_lower_bound, 33);
+        assert_eq!(snapshot.daily_token_usage_gap_count, 1);
+        assert_eq!(snapshot.monthly_known_token_lower_bound, 33);
+        assert_eq!(snapshot.monthly_token_usage_gap_count, 1);
     }
 
     #[test]

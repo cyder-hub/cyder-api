@@ -1,6 +1,6 @@
 //! S3 reconciliation cursor and transport boundary.
 
-use crate::domain::request_evidence::RequestRecordId;
+use cyder_domain::request_evidence::RequestRecordId;
 use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;

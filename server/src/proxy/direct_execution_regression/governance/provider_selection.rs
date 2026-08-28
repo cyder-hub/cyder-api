@@ -551,7 +551,7 @@ fn acl_rejection_precedes_model_kind_and_invalid_provider_base_url_preflight() {
             ModelKind::Embedding,
         )
         .await;
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,
@@ -646,7 +646,7 @@ fn capability_rejection_records_acl_but_does_not_run_source_selection() {
             ModelKind::Embedding,
         )
         .await;
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,

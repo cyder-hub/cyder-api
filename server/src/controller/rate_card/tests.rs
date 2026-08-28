@@ -8,19 +8,19 @@ use axum::{
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::{
-    config::ClientIdentityConfig,
-    controller::create_manager_router,
-    database::{
+use {
+    crate::config::ClientIdentityConfig,
+    crate::controller::create_manager_router,
+    crate::ingress::client_identity::ClientIdentityResolver,
+    crate::service::app_state::{AppState, create_test_app_state},
+    cyder_database::{
         TestDatabase,
         rate_card::{
             CreateEmptyRateCardInput, RateCardRepository, lifecycle::RateCardLifecycleRepository,
         },
     },
-    domain::cost::rate_card::{CurrencyCode, validate_card_metadata},
-    ingress::client_identity::ClientIdentityResolver,
-    schema::enum_def::ModelKind,
-    service::app_state::{AppState, create_test_app_state},
+    cyder_domain::cost::rate_card::{CurrencyCode, validate_card_metadata},
+    cyder_domain::enums::ModelKind,
 };
 
 use super::{create_rate_card_router, parse_list_query};
@@ -633,7 +633,7 @@ async fn rate_card_controller_preview_inline_issues_and_error_codes_are_stable()
     let app_state = create_test_app_state(database.clone()).await;
     let card_count_before = RateCardRepository::list(
         &app_state.database(),
-        crate::domain::cost::rate_card::RateCardListFilter {
+        cyder_domain::cost::rate_card::RateCardListFilter {
             limit: 100,
             ..Default::default()
         },
@@ -759,7 +759,7 @@ async fn rate_card_controller_preview_inline_issues_and_error_codes_are_stable()
     assert_eq!(trigger["data"]["lines"][0]["trigger_matched"], false);
     let card_count_after = RateCardRepository::list(
         &app_state.database(),
-        crate::domain::cost::rate_card::RateCardListFilter {
+        cyder_domain::cost::rate_card::RateCardListFilter {
             limit: 100,
             ..Default::default()
         },

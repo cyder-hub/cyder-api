@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::ArtifactFailureCodeV4;
+use cyder_domain::request_evidence::ArtifactFailureCodeV4;
 use std::io::{self, Write};
 
 use bytes::{Bytes, BytesMut};

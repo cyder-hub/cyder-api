@@ -6,9 +6,9 @@ use super::request::{
     render_anthropic_image_reference_text, render_anthropic_inline_file_data_text,
 };
 
-use crate::schema::enum_def::DownstreamProtocol;
 use crate::transform::capability::TransformValueKind;
 use crate::transform::{TransformProtocol, apply_transform_policy, unified::*};
+use cyder_domain::enums::DownstreamProtocol;
 
 fn checked_anthropic_unified_usage(
     input_tokens: u32,

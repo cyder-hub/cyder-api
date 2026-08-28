@@ -2,14 +2,6 @@ use super::{
     CreditBalanceResponseDetail, ProtocolErrorResponseAdapter, RouterRejection,
     proxy_error_category,
 };
-use crate::{
-    proxy::{
-        ResponseVisibility,
-        error::{ExecutionStage, ProxyError, ProxyErrorCode, TimeoutPhase, UpstreamErrorPayload},
-        request_context::{RequestId, X_REQUEST_ID},
-    },
-    schema::enum_def::DownstreamProtocol,
-};
 use axum::{
     body::to_bytes,
     http::{
@@ -19,6 +11,17 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::time::Duration;
+use {
+    crate::proxy::{
+        ResponseVisibility,
+        error::{
+            ExecutionStage, ProxyError, ProxyErrorCode, ProxyErrorCodeExt, TimeoutPhase,
+            UpstreamErrorPayload,
+        },
+        request_context::{RequestId, X_REQUEST_ID},
+    },
+    cyder_domain::enums::DownstreamProtocol,
+};
 
 async fn response_body(response: axum::response::Response) -> serde_json::Value {
     let body = to_bytes(response.into_body(), usize::MAX)

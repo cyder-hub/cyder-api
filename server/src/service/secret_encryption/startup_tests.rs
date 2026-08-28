@@ -1,16 +1,15 @@
 use super::*;
 
-use crate::database::api_key::{ApiKeyIssuance, CreateApiKeyPayload};
-use crate::database::manager_auth::{ManagerCredential, NewManagerCredential};
-use crate::database::provider::NewUpstreamSource;
-use crate::database::provider::{
+use cyder_database::api_key::{ApiKeyIssuance, CreateApiKeyPayload};
+use cyder_database::manager_auth::{ManagerCredential, NewManagerCredential};
+use cyder_database::provider::NewUpstreamSource;
+use cyder_database::provider::{
     NewProvider, NewProviderApiKey, ProviderApiKeyRepository, StoredProviderApiKey,
 };
-use crate::database::{TestDatabase, runtime::DatabaseRuntime};
-use crate::domain::auth::MANAGER_ID;
-use crate::domain::provider::Provider;
-use crate::schema::enum_def::{Action, ProviderApiKeyMode, UpstreamProfileType};
-use crate::utils::ID_GENERATOR;
+use cyder_database::{TestDatabase, runtime::DatabaseRuntime};
+use cyder_domain::auth::MANAGER_ID;
+use cyder_domain::enums::{Action, ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::provider::Provider;
 use std::env;
 
 const KEY_A: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -46,10 +45,35 @@ fn prepare_with_context(
     prepare_secrets_before_startup(config, &mut startup)
 }
 
+fn downstream_cas_update_count(
+    context: &TestDatabase,
+    id: i64,
+    expected: StoredSecretEnvelope,
+    replacement: StoredSecretEnvelope,
+) -> usize {
+    let mut startup = context.startup_connection();
+    match with_startup_secret_transaction::<usize, ()>(&mut startup, |store| {
+        Ok(store.rotate_downstream_secret(DownstreamSecretRotation {
+            id,
+            expected,
+            replacement,
+        })?)
+    }) {
+        Ok(updated) => updated,
+        Err(StartupSecretTransactionError::Persistence(error)) => {
+            panic!("CAS fixture should execute: {error:?}")
+        }
+        Err(StartupSecretTransactionError::Operation(())) => unreachable!(),
+    }
+}
+
 async fn create_test_api_key(database: &DatabaseRuntime, name: &str) -> i64 {
-    let secret = format!("cyder-startup-fixture-{}", ID_GENERATOR.generate_id());
-    let issuance = ApiKeyIssuance::new(ID_GENERATOR.generate_id(), &secret, None);
-    crate::database::api_key::ApiKeyRepository::create_issued(
+    let secret = format!(
+        "cyder-startup-fixture-{}",
+        crate::service::id_generator::generate_id()
+    );
+    let issuance = ApiKeyIssuance::new(crate::service::id_generator::generate_id(), &secret, None);
+    cyder_database::api_key::ApiKeyRepository::create_issued(
         database,
         &CreateApiKeyPayload {
             name: name.to_string(),
@@ -64,8 +88,8 @@ async fn create_test_api_key(database: &DatabaseRuntime, name: &str) -> i64 {
             quota_monthly_tokens: None,
             acl_rules: None,
             credit_account:
-                crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                    crate::domain::credit::AccountCurrency::Cny,
+                cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    cyder_domain::credit::AccountCurrency::Cny,
                 ),
         },
         &issuance,
@@ -80,24 +104,19 @@ async fn store_encrypted_secret(database: &DatabaseRuntime, id: i64, encrypted: 
     let issuance = ApiKeyIssuance::new(
         id,
         &format!("cyder-startup-rotated-{id}"),
-        Some(encrypted.clone()),
+        Some(encrypted.to_stored_envelope()),
     );
-    crate::database::api_key::ApiKeyRepository::rotate_issued(database, id, &issuance)
+    cyder_database::api_key::ApiKeyRepository::rotate_issued(database, id, &issuance)
         .await
         .expect("test encrypted secret should persist");
 }
 
 async fn load_encrypted_secret(database: &DatabaseRuntime, id: i64) -> EncryptedSecret {
-    let row = crate::database::api_key::ApiKeyRepository::get_stored_secret(database, id)
+    let row = cyder_database::api_key::ApiKeyRepository::get_stored_secret(database, id)
         .await
         .expect("stored secret should load");
-    EncryptedSecret::from_parts(
-        row.ciphertext,
-        row.nonce,
-        row.format_version,
-        row.key_fingerprint,
-    )
-    .expect("stored secret should be structurally valid")
+    EncryptedSecret::from_stored_envelope(row.envelope)
+        .expect("stored secret should be structurally valid")
 }
 
 fn encrypt_for(id: i64, service: &SecretEncryptionService, value: &str) -> EncryptedSecret {
@@ -130,7 +149,7 @@ async fn store_manager_totp_secret(
 ) {
     ManagerCredential::set_totp_secret_for_test(
         database,
-        crate::database::manager_auth::ManagerTotpSecret {
+        cyder_database::manager_auth::ManagerTotpSecret {
             secret_ciphertext: encrypted.ciphertext().to_vec(),
             secret_nonce: encrypted.nonce().to_vec(),
             secret_format_version: encrypted.format_version(),
@@ -164,7 +183,7 @@ async fn load_manager_totp_secret(database: &DatabaseRuntime) -> EncryptedSecret
 }
 
 async fn create_test_provider(database: &DatabaseRuntime, id: i64) -> Provider {
-    crate::database::provider::ProviderRepository::create_optional(
+    cyder_database::provider::ProviderRepository::create_optional(
         database,
         &NewProvider {
             id,
@@ -218,10 +237,13 @@ async fn create_test_provider_secret(
                 .collect(),
             encrypted_secret: service
                 .encrypt_current(SecretDomain::ProviderApiKey(id), &plaintext)
-                .expect("provider secret should encrypt"),
+                .expect("provider secret should encrypt")
+                .to_stored_envelope(),
             secret_hmac: service
                 .provider_secret_fingerprint(provider_id, &plaintext)
-                .expect("provider secret should fingerprint"),
+                .expect("provider secret should fingerprint")
+                .as_str()
+                .to_string(),
             is_enabled: true,
             created_at: id,
             updated_at: id,
@@ -329,6 +351,28 @@ async fn startup_rotation_runs_in_one_time_mode() {
         )
         .expect("historical secret should use current key");
     assert_eq!(plaintext.expose(), "preserved-for-future");
+}
+
+#[tokio::test]
+async fn sqlite_startup_store_reports_cas_conflict_without_overwrite() {
+    let context = TestDatabase::new_sqlite_default("secret-startup-cas-conflict.sqlite").await;
+    let database = context.runtime();
+    let service = service_for_key(KEY_A);
+    let id = create_test_api_key(&database, "cas-conflict").await;
+    let actual = encrypt_for(id, &service, "actual-secret");
+    store_encrypted_secret(&database, id, &actual).await;
+
+    let (mut ciphertext, nonce, format_version, fingerprint) =
+        actual.to_stored_envelope().into_parts();
+    ciphertext[0] ^= 1;
+    let stale_expected = StoredSecretEnvelope::new(ciphertext, nonce, format_version, fingerprint);
+    let replacement = encrypt_for(id, &service, "replacement-secret").to_stored_envelope();
+
+    assert_eq!(
+        downstream_cas_update_count(&context, id, stale_expected, replacement),
+        0
+    );
+    assert_eq!(load_encrypted_secret(&database, id).await, actual);
 }
 
 #[tokio::test]
@@ -530,9 +574,14 @@ async fn startup_preparation_authenticates_current_and_rotates_previous_provider
     let plaintext = current_service
         .decrypt_current(
             SecretDomain::ProviderApiKey(1_102),
-            &rotated
-                .encrypted_secret()
-                .expect("rotated provider tuple should be valid"),
+            &EncryptedSecret::from_stored_envelope(
+                rotated
+                    .stored_secret()
+                    .expect("rotated provider tuple should be complete")
+                    .secret()
+                    .clone(),
+            )
+            .expect("rotated provider tuple should be valid"),
         )
         .expect("rotated provider secret should use current key");
     assert_eq!(plaintext.expose(), "previous-provider-secret");
@@ -762,6 +811,9 @@ fn main_prepares_state_and_rotates_secrets_before_binding_or_serving() {
     let startup_drop = main_source
         .find("drop(startup_database)")
         .expect("main must destroy the startup connection before app state");
+    let id_generator = main_source
+        .find("let id_generator = Arc::new(cyder_domain::id::IdGenerator::new")
+        .expect("main must construct the shared ID generator once");
     let runtime = main_source
         .find("DatabaseRuntime::connect(")
         .expect("main must establish the production database runtime explicitly");
@@ -769,8 +821,8 @@ fn main_prepares_state_and_rotates_secrets_before_binding_or_serving() {
         .find(".readiness_probe()")
         .expect("main must verify the initial runtime connection");
     let app_state = main_source
-        .find("create_app_state(database).await")
-        .expect("main must inject the verified runtime into app state");
+        .find("create_app_state(database, id_generator).await")
+        .expect("main must inject the verified runtime and shared ID generator into app state");
     let bind = main_source
         .find("TcpListener::bind")
         .expect("main must bind a listener");
@@ -780,7 +832,8 @@ fn main_prepares_state_and_rotates_secrets_before_binding_or_serving() {
 
     assert!(startup_connection < rotation);
     assert!(rotation < startup_drop);
-    assert!(startup_drop < runtime);
+    assert!(startup_drop < id_generator);
+    assert!(id_generator < runtime);
     assert!(runtime < readiness);
     assert!(readiness < app_state);
     assert!(app_state < bind);
@@ -837,6 +890,28 @@ async fn postgres_startup_rotation_reencrypts_previous_and_preserves_unknown() {
     let unknown = encrypt_for(unknown_id, &unknown_service, "postgres-unknown");
     store_encrypted_secret(&database, previous_id, &previous).await;
     store_encrypted_secret(&database, unknown_id, &unknown).await;
+    let (mut stale_ciphertext, nonce, format_version, fingerprint) =
+        previous.to_stored_envelope().into_parts();
+    stale_ciphertext[0] ^= 1;
+    assert_eq!(
+        downstream_cas_update_count(
+            &context,
+            previous_id,
+            StoredSecretEnvelope::new(stale_ciphertext, nonce, format_version, fingerprint,),
+            current_service
+                .encrypt_current(
+                    SecretDomain::DownstreamApiKey(previous_id),
+                    &SensitiveSecret::new("postgres-cas-replacement".to_string()),
+                )
+                .expect("postgres CAS replacement should encrypt")
+                .to_stored_envelope(),
+        ),
+        0
+    );
+    assert_eq!(
+        load_encrypted_secret(&database, previous_id).await,
+        previous
+    );
     let provider = create_test_provider(&database, 4_001).await;
     create_test_provider_secret(
         &database,
@@ -868,10 +943,15 @@ async fn postgres_startup_rotation_reencrypts_previous_and_preserves_unknown() {
     let provider_plaintext = current_service
         .decrypt_current(
             SecretDomain::ProviderApiKey(4_101),
-            &load_provider_secret(&database, provider.id, 4_101)
-                .await
-                .encrypted_secret()
-                .expect("postgres provider tuple should load"),
+            &EncryptedSecret::from_stored_envelope(
+                load_provider_secret(&database, provider.id, 4_101)
+                    .await
+                    .stored_secret()
+                    .expect("postgres provider tuple should be complete")
+                    .secret()
+                    .clone(),
+            )
+            .expect("postgres provider tuple should load"),
         )
         .expect("postgres provider secret should rotate");
     assert_eq!(provider_plaintext.expose(), "postgres-provider-secret");

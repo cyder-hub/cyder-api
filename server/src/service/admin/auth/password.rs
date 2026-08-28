@@ -8,11 +8,11 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::database::manager_auth::{ManagerCredential, ManagerCredentialRepositoryError};
-use crate::database::runtime::DatabaseRuntime;
-use crate::domain::auth::{MANAGER_ID, MANAGER_SUBJECT};
 use crate::service::admin::auth::totp::validate_manager_totp_secret;
 use crate::service::secret_encryption::{EncryptedSecret, SecretDomain, SecretEncryptionService};
+use cyder_database::manager_auth::{ManagerCredential, ManagerCredentialRepositoryError};
+use cyder_database::runtime::DatabaseRuntime;
+use cyder_domain::auth::{MANAGER_ID, MANAGER_SUBJECT};
 
 pub(crate) const ARGON2_MEMORY_KIB: u32 = 65_536;
 pub(crate) const ARGON2_ITERATIONS: u32 = 3;
@@ -325,7 +325,7 @@ fn configured_argon2() -> Argon2<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::auth::normalize_password;
+    use cyder_domain::auth::normalize_password;
 
     #[tokio::test]
     async fn manager_password_engine_hashes_verifies_and_rejects_wrong_password() {

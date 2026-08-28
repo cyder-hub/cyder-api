@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::domain::auth::{BootstrapStatus, ManagerSecretGovernanceReauth, ManagerTotpPublicState};
 use crate::ingress::client_identity::ClientIdentity;
 use crate::service::admin::auth::{
     AccessTokenError, AuthTokenPair, BootstrapError, BootstrapStatusError, LoginPasswordError,
@@ -34,6 +33,7 @@ use crate::utils::{
         validate_access_headers,
     },
 };
+use cyder_domain::auth::{BootstrapStatus, ManagerSecretGovernanceReauth, ManagerTotpPublicState};
 
 mod error;
 

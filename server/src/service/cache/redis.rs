@@ -12,7 +12,7 @@ use crate::service::redis::RedisPool;
 
 use super::{CacheBackend, metrics::CacheMetrics, types::CacheEntry};
 
-use bincode::{Decode, Encode, config};
+use bincode::{Decode, Encode};
 
 #[derive(Debug, Error)]
 pub enum RedisCacheError {
@@ -36,7 +36,7 @@ impl<T: Clone + Serialize + DeserializeOwned + bincode::Encode> ToRedisArgs for 
     where
         W: ?Sized + redis::RedisWrite,
     {
-        let encoded = bincode::encode_to_vec(&self.0, config::standard()).unwrap();
+        let encoded = bincode::encode_to_vec(&self.0, bincode::config::standard()).unwrap();
         out.write_arg(&encoded)
     }
 }
@@ -49,7 +49,7 @@ impl<T: Clone + Serialize + DeserializeOwned + bincode::Decode<()>> FromRedisVal
     fn from_redis_value(v: Value) -> Result<Self, ParsingError> {
         let bytes: Vec<u8> = redis::from_redis_value(v)?;
         let (decoded, _) =
-            bincode::decode_from_slice::<CacheEntry<T>, _>(&bytes, config::standard())
+            bincode::decode_from_slice::<CacheEntry<T>, _>(&bytes, bincode::config::standard())
                 .map_err(|e| ParsingError::from(format!("bincode deserialize failed: {}", e)))?;
         Ok(CacheValue(Arc::new(decoded)))
     }

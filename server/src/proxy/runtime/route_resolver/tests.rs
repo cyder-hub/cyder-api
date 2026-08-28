@@ -1,6 +1,6 @@
 use super::*;
-use crate::domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
-use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 
 #[test]
 fn acl_diagnostic_mapping_covers_rule_default_allow_deny_and_both_scopes() {
@@ -82,7 +82,7 @@ fn catalog() -> CacheModelsCatalog {
             upstream_sources: vec![CacheUpstreamSource {
                 id: 2,
                 profile_type: UpstreamProfileType::Openai,
-                reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+                reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://example.test".to_string(),
                 use_proxy: false,
                 chat_completions_enabled: Some(true),
@@ -100,8 +100,8 @@ fn catalog() -> CacheModelsCatalog {
             provider_id: 1,
             model_name: "gpt-4o".to_string(),
             real_model_name: None,
-            model_kind: crate::schema::enum_def::ModelKind::Chat,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            model_kind: cyder_domain::enums::ModelKind::Chat,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             source_selection_mode: "INHERIT_ALL".to_string(),
             source_bindings: vec![],
             rate_card_binding: None,
@@ -127,9 +127,9 @@ fn suffix_variant(
         rules: vec![CatalogRequestPatchRule {
             id: id + 100,
             variant_id: id,
-            placement: crate::schema::enum_def::RequestPatchPlacement::Body,
+            placement: cyder_domain::enums::RequestPatchPlacement::Body,
             target: "/options/temperature".to_string(),
-            operation: crate::schema::enum_def::RequestPatchOperation::Set,
+            operation: cyder_domain::enums::RequestPatchOperation::Set,
             value_json: Some("0.2".to_string()),
             description: None,
             created_at: id,
@@ -146,8 +146,8 @@ fn exact_model_name_wins_before_suffix_fallback() {
         provider_id: 1,
         model_name: "gpt-4o-fast".to_string(),
         real_model_name: None,
-        model_kind: crate::schema::enum_def::ModelKind::Chat,
-        billing_mode: crate::schema::enum_def::BillingMode::Metered,
+        model_kind: cyder_domain::enums::ModelKind::Chat,
+        billing_mode: cyder_domain::enums::BillingMode::Metered,
         source_selection_mode: "INHERIT_ALL".to_string(),
         source_bindings: vec![],
         rate_card_binding: None,

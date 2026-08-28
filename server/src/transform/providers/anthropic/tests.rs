@@ -1,10 +1,10 @@
 use super::*;
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::transform::{
     AnthropicSessionState, StreamTransformer, TransformAction, TransformOutcomeKind,
     TransformPhase, TransformReasonCode, TransformSemanticUnit, unified::*,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 use serde_json::{Value, json};
 
 #[test]
@@ -1193,7 +1193,7 @@ fn test_transform_unified_chunk_to_anthropic_events_keeps_diagnostic_internal_fo
     assert_eq!(state.session.diagnostics_len(), 1);
     assert_eq!(
         state.session.latest_diagnostic().unwrap().semantic_unit,
-        crate::domain::request_evidence::TransformSemanticUnit::ImageDelta
+        cyder_domain::request_evidence::TransformSemanticUnit::ImageDelta
     );
 }
 

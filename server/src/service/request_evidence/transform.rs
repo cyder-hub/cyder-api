@@ -1,7 +1,7 @@
-use crate::domain::request_evidence::{
+use crate::transform::{TransformFailure, TransformOutcomeSummary};
+use cyder_domain::request_evidence::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind,
 };
-use crate::transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
     DiagnosticDetailV3, DiagnosticValidationError, TransformIssueDetailV3,
@@ -165,13 +165,13 @@ fn invalid(field: &'static str, reason: &'static str) -> DiagnosticValidationErr
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::request_evidence::{
+    use cyder_domain::request_evidence::{
         TransformPhase, TransformReasonCode, TransformSemanticUnit,
     };
-    use crate::{
-        schema::enum_def::ExecutionStage,
-        service::request_evidence::{DiagnosticCollectorV3, RequestRecordId},
-        transform::{TransformDiagnosticCollector, TransformDiagnosticFact},
+    use {
+        crate::service::request_evidence::{DiagnosticCollectorV3, RequestRecordId},
+        crate::transform::{TransformDiagnosticCollector, TransformDiagnosticFact},
+        cyder_domain::enums::ExecutionStage,
     };
 
     use super::*;

@@ -13,9 +13,9 @@ use super::{
         route_resolver::ExecutionPlan,
     },
 };
-use crate::{
-    schema::enum_def::DownstreamProtocol,
-    service::{app_state::AppState, cache::types::CacheApiKey},
+use {
+    crate::service::{app_state::AppState, cache::types::CacheApiKey},
+    cyder_domain::enums::DownstreamProtocol,
 };
 
 pub(super) struct GenerationExecutionInput {

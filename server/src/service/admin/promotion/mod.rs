@@ -4,20 +4,19 @@ use chrono::Utc;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{
-    database::promotion::{
-        CreatePromotionInput, PersistedPromotion, PromotionLifecycleInput, PromotionListFilter,
-        PromotionRepository, PromotionRepositoryError, UpdatePromotionInput,
-    },
-    domain::cost::promotion::{
-        PromotionMetadata, PromotionMultiplier, PromotionPhase, PromotionScope, PromotionSnapshot,
-        PromotionTarget, PromotionValidationError,
-    },
-    service::{
+use {
+    crate::service::{
         app_state::AppStoreError, cache::types::CacheModelsCatalog,
         catalog::CatalogPromotionWinnerScope,
     },
-    utils::ID_GENERATOR,
+    cyder_database::promotion::{
+        CreatePromotionInput, PersistedPromotion, PromotionLifecycleInput, PromotionListFilter,
+        PromotionRepository, PromotionRepositoryError, UpdatePromotionInput,
+    },
+    cyder_domain::cost::promotion::{
+        PromotionMetadata, PromotionMultiplier, PromotionPhase, PromotionScope, PromotionSnapshot,
+        PromotionTarget, PromotionValidationError,
+    },
 };
 
 use super::{
@@ -245,7 +244,7 @@ impl PromotionAdminService {
         command: CreatePromotionCommand,
     ) -> Result<PromotionDetail, PromotionAdminError> {
         let metadata = PromotionMetadata::try_new(command.name, command.description)?;
-        let promotion_id = ID_GENERATOR.generate_id();
+        let promotion_id = crate::service::id_generator::generate_id();
         let receipt = PromotionRepository::create(
             &self.mutation_runner.database(),
             CreatePromotionInput {

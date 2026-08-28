@@ -1,8 +1,8 @@
 use chrono::Utc;
 
-use crate::{
-    config::CostAnalysisConfig,
-    database::{
+use {
+    crate::config::CostAnalysisConfig,
+    cyder_database::{
         cost_analysis::{
             CostAnalysisProjectionStateRow, CostAnalysisRepository, CostAnalysisSourceSnapshot,
             ProjectedCostAnalysisRequest, ProjectionWriteOutcome, StoredCostAnalysisProjection,
@@ -255,7 +255,7 @@ impl CostAnalysisService {
     async fn update_reconciliation_state(
         &self,
         previous: CostAnalysisProjectionStateRow,
-        scan: &crate::database::cost_analysis::CostAnalysisReconciliationScan,
+        scan: &cyder_database::cost_analysis::CostAnalysisReconciliationScan,
         counts: &ReconciliationCounts,
         unresolved_failed: u64,
         now: i64,
@@ -432,13 +432,13 @@ pub(super) fn status_from_state(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        database::cost_analysis::LatestCostFactSource,
-        database::{
+    use {
+        cyder_database::cost_analysis::LatestCostFactSource,
+        cyder_database::{
             TestDatabase,
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
-        domain::request_evidence::EvidenceEnvelopeV11,
+        cyder_domain::request_evidence::EvidenceEnvelopeV11,
     };
 
     async fn insert_request(database: &TestDatabase, suffix: u64, received_at: i64) -> i64 {

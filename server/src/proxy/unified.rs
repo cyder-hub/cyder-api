@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use axum::{body::Body, extract::Request, response::Response};
 
 use super::{ProxyError, pipeline::OperationAdapter};
-use crate::{schema::enum_def::DownstreamProtocol, service::app_state::AppState};
+use {crate::service::app_state::AppState, cyder_domain::enums::DownstreamProtocol};
 
 /// Unified proxy handler for the four public downstream generation protocols.
 pub(super) async fn unified_proxy_handler(

@@ -1,6 +1,6 @@
 use chrono::Utc;
 
-use crate::database::metrics::{
+use cyder_database::metrics::{
     count_uningested_request_records_in_range, delete_metrics_data_in_range,
     list_request_record_ids_in_range_after, list_uningested_request_record_ids,
 };

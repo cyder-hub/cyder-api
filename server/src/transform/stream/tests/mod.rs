@@ -1,9 +1,5 @@
 use super::usage::WireUsageStreamReducer;
 use super::*;
-use crate::domain::usage::{
-    UsageDetail, UsageEvidenceSource, UsageIssueReason, UsageMeter, UsageValue,
-};
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::transform::providers::{anthropic, openai, responses};
 use crate::transform::unified::*;
 use crate::transform::{
@@ -11,6 +7,10 @@ use crate::transform::{
     TransformReasonCode, TransformSemanticUnit,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::usage::{
+    UsageDetail, UsageEvidenceSource, UsageIssueReason, UsageMeter, UsageValue,
+};
 use serde_json::{Value, json};
 
 const STREAM_DIAGNOSTIC_WINDOW: usize = 32;
@@ -25,7 +25,7 @@ fn sse(data: impl Into<String>) -> SseEvent {
 fn take_usage(
     transformer: &mut StreamTransformer,
     usage_required: bool,
-) -> crate::domain::usage::UsageObservation {
+) -> cyder_domain::usage::UsageObservation {
     transformer
         .observe_usage_fact(usage_required)
         .expect("strict stream Usage observation must be valid")

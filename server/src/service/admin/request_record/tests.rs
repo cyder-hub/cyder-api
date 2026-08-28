@@ -1,5 +1,5 @@
 use super::*;
-use crate::database::{TestDatabase, request_record::success_record_fixture};
+use cyder_database::{TestDatabase, request_record::success_record_fixture};
 
 #[tokio::test]
 async fn read_service_owns_record_queries_and_classifies_missing_artifact_context() {

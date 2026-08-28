@@ -1,16 +1,18 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     DiagnosticDetailV3, DiagnosticEventKindV3, DiagnosticScopeV3, MAX_DIAGNOSTIC_EVENTS_V3,
     TransformSegmentV3,
 };
 use serde::{Serialize, Serializer};
 
-use crate::{
-    database::request_diagnostic::{
+use {
+    crate::transform::protocols_share_wire_format,
+    cyder_database::request_diagnostic::{
         ReconstructedRequestDiagnosticEvent, RequestDiagnosticRecordContext,
         RequestDiagnosticTimeline,
     },
-    schema::enum_def::{ActualResponseMode, DownstreamProtocol, ExecutionStage, UpstreamProtocol},
-    transform::protocols_share_wire_format,
+    cyder_domain::enums::{
+        ActualResponseMode, DownstreamProtocol, ExecutionStage, UpstreamProtocol,
+    },
 };
 
 use super::RequestRecordReadError;
@@ -269,7 +271,7 @@ struct EmptyDiagnosticDetailResponse {}
 
 #[derive(Serialize)]
 struct UsageObservationDegradedDetailResponse {
-    reason: crate::domain::usage::UsageIssueReason,
+    reason: cyder_domain::usage::UsageIssueReason,
     affected_fields: Vec<&'static str>,
 }
 
@@ -285,19 +287,19 @@ struct PatchEvaluatedDetailResponse<'a> {
     applied_count: u32,
     overridden_count: u32,
     conflict_count: u32,
-    failure: Option<crate::domain::request_evidence::PatchEvaluationFailureKindV1>,
+    failure: Option<cyder_domain::request_evidence::PatchEvaluationFailureKindV1>,
 }
 
 #[derive(Serialize)]
 struct PatchRuleAppliedDetailResponse<'a> {
     variant_id: i64,
     rule_id: i64,
-    origin: crate::domain::request_evidence::PatchVariantOriginV1,
-    placement: crate::schema::enum_def::RequestPatchPlacement,
+    origin: cyder_domain::request_evidence::PatchVariantOriginV1,
+    placement: cyder_domain::enums::RequestPatchPlacement,
     target: &'a str,
     target_truncated: bool,
     target_original_bytes: usize,
-    action: crate::schema::enum_def::RequestPatchOperation,
+    action: cyder_domain::enums::RequestPatchOperation,
     application_order: u32,
 }
 
@@ -305,12 +307,12 @@ struct PatchRuleAppliedDetailResponse<'a> {
 struct PatchRuleOverriddenDetailResponse<'a> {
     variant_id: i64,
     rule_id: i64,
-    origin: crate::domain::request_evidence::PatchVariantOriginV1,
-    placement: crate::schema::enum_def::RequestPatchPlacement,
+    origin: cyder_domain::request_evidence::PatchVariantOriginV1,
+    placement: cyder_domain::enums::RequestPatchPlacement,
     target: &'a str,
     target_truncated: bool,
     target_original_bytes: usize,
-    action: crate::schema::enum_def::RequestPatchOperation,
+    action: cyder_domain::enums::RequestPatchOperation,
     effective_rule_id: i64,
 }
 
@@ -318,18 +320,18 @@ struct PatchRuleOverriddenDetailResponse<'a> {
 struct PatchConflictDetailResponse<'a> {
     lower_variant_id: i64,
     lower_rule_id: i64,
-    lower_origin: crate::domain::request_evidence::PatchVariantOriginV1,
+    lower_origin: cyder_domain::request_evidence::PatchVariantOriginV1,
     higher_variant_id: i64,
     higher_rule_id: i64,
-    higher_origin: crate::domain::request_evidence::PatchVariantOriginV1,
-    placement: crate::schema::enum_def::RequestPatchPlacement,
+    higher_origin: cyder_domain::request_evidence::PatchVariantOriginV1,
+    placement: cyder_domain::enums::RequestPatchPlacement,
     lower_target: &'a str,
     lower_target_truncated: bool,
     lower_target_original_bytes: usize,
     higher_target: &'a str,
     higher_target_truncated: bool,
     higher_target_original_bytes: usize,
-    target_relation: crate::domain::request_evidence::PatchTargetRelationV1,
+    target_relation: cyder_domain::request_evidence::PatchTargetRelationV1,
 }
 
 impl Serialize for RequestDiagnosticDetailResponse {

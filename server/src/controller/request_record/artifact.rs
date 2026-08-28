@@ -473,7 +473,7 @@ pub(super) async fn get_request_evidence_runtime(
         || snapshot.worker_panics > 0
         || matches!(
             snapshot.lifecycle,
-            crate::domain::request_evidence::EvidenceWriterLifecycle::Failed
+            cyder_domain::request_evidence::EvidenceWriterLifecycle::Failed
         );
     Ok(HttpResult::new(RequestEvidenceRuntimeResponse {
         evidence_schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,

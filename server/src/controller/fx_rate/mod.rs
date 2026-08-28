@@ -10,10 +10,8 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::{
-    domain::cost::rate_card::CurrencyCode,
-    schema::enum_def::FxRateProvider,
-    service::{
+use {
+    crate::service::{
         admin::fx_rate::{
             ConfigureAutomaticFxSourceCommand, FxRateAdminError, FxRateFactCursor,
             FxRateFactPageView, FxRateFactView, FxRateStatus, FxRefreshResult,
@@ -21,7 +19,9 @@ use crate::{
         },
         app_state::{AppState, StateRouter, create_state_router},
     },
-    utils::HttpResult,
+    crate::utils::HttpResult,
+    cyder_domain::cost::rate_card::CurrencyCode,
+    cyder_domain::enums::FxRateProvider,
 };
 
 const DEFAULT_FACT_LIMIT: i64 = 50;

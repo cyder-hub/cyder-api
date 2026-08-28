@@ -87,7 +87,7 @@ fn try_deserialize_shorthand_message(value: &Value) -> Option<Message> {
 
     Some(Message {
         _type: "message".to_string(),
-        id: format!("msg_{}", crate::utils::ID_GENERATOR.generate_id()),
+        id: format!("msg_{}", crate::service::id_generator::generate_id()),
         status: MessageStatus::Completed,
         role: shorthand.role,
         content,

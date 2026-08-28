@@ -19,18 +19,20 @@ use super::{
     },
     request_context::X_REQUEST_ID,
 };
-use crate::{
-    config::ClientIdentityConfig,
-    database::{api_key::UpdateApiKeyMetadataPayload, request_record::RequestRecordRepository},
-    ingress::client_identity::ClientIdentityResolver,
-    schema::enum_def::{ActualResponseMode, DownstreamProtocol, RequestRecordStatus},
-    service::{
+use {
+    crate::config::ClientIdentityConfig,
+    crate::ingress::client_identity::ClientIdentityResolver,
+    crate::service::{
         app_state::{AppState, create_state_router},
         runtime::{
             ApiKeyGovernanceService, FixedApiKeyGovernanceClock,
             api_key_governance::MemoryApiKeyRuntimeStore,
         },
     },
+    cyder_database::{
+        api_key::UpdateApiKeyMetadataPayload, request_record::RequestRecordRepository,
+    },
+    cyder_domain::enums::{ActualResponseMode, DownstreamProtocol, RequestRecordStatus},
 };
 
 async fn handle_404() -> (StatusCode, &'static str) {
@@ -276,7 +278,7 @@ async fn dispatch(app_state: Arc<AppState>, request: Request<Body>) -> axum::res
 async fn wait_for_request_record(
     router: &RouterFixture,
     request_id: &str,
-) -> crate::database::request_record::RequestRecordRow {
+) -> cyder_database::request_record::RequestRecordRow {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         router.app_state.flush_request_records().await;
@@ -398,11 +400,11 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
             let upstream_response = &artifacts[2].initial_manifest;
             assert_eq!(
                 upstream_response.artifact_kind(),
-                crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
             );
             assert_eq!(
                 upstream_response.capture_outcome(),
-                crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Complete
+                cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Complete
             );
             let upstream_response_bytes =
                 serde_json::to_vec(&direct_fixture.error.upstream_response)
@@ -419,11 +421,11 @@ fn four_downstream_error_contracts_match_golden_fixtures() {
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
             );
             assert_eq!(
                 artifacts[3].initial_manifest.capture_outcome(),
-                crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Complete
+                cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Complete
             );
             upstream.shutdown().await;
         });

@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::schema::enum_def::DownstreamProtocol;
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::DownstreamProtocol;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FatalStreamErrorFact<'a> {

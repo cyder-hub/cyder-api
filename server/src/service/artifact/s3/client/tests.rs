@@ -622,7 +622,7 @@ async fn finite_put_wire_has_only_the_allowed_business_headers_and_exact_gzip_bo
     worker.await.unwrap();
     assert_eq!(
         success.storage_backend,
-        crate::domain::request_evidence::ArtifactStorageBackendV4::S3
+        cyder_domain::request_evidence::ArtifactStorageBackendV4::S3
     );
     assert!(!success.reused_existing);
 
@@ -730,7 +730,7 @@ async fn multipart_wire_is_sequential_and_complete_is_create_only() {
     let mut options = options(endpoint);
     options.namespace = namespace("owned");
     let client = ArtifactS3Client::new(options);
-    let logical_key = crate::domain::request_evidence::ArtifactObjectKeyV1::for_request(
+    let logical_key = cyder_domain::request_evidence::ArtifactObjectKeyV1::for_request(
         &RequestRecordId::parse("5f1cc9e5-12f7-45eb-a020-71a0b742fef5").unwrap(),
         ArtifactKindV4::UpstreamResponse,
     );
@@ -802,14 +802,14 @@ async fn multipart_wire_is_sequential_and_complete_is_create_only() {
 async fn paginated_valid_marker_preserves_unknown_objects_as_observation_degradation() {
     let prefix = "owned";
     let namespace = namespace(prefix);
-    let request_id = crate::domain::request_evidence::RequestRecordId::parse(
+    let request_id = cyder_domain::request_evidence::RequestRecordId::parse(
         "5f1cc9e5-12f7-45eb-a020-71a0b742fef5",
     )
     .unwrap();
     let final_key = namespace.final_key(
-        &crate::domain::request_evidence::ArtifactObjectKeyV1::for_request(
+        &cyder_domain::request_evidence::ArtifactObjectKeyV1::for_request(
             &request_id,
-            crate::domain::request_evidence::ArtifactKindV4::DownstreamRequest,
+            cyder_domain::request_evidence::ArtifactKindV4::DownstreamRequest,
         ),
     );
     let marker_key = namespace.marker_key();

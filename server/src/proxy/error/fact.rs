@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use std::{fmt, num::NonZeroU64, time::Duration};
 
-pub(crate) use crate::schema::enum_def::{ExecutionStage, ProxyErrorCode, TimeoutPhase};
+pub(crate) use cyder_domain::enums::{ExecutionStage, ProxyErrorCode, TimeoutPhase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CreditBalanceResponseDetail {
@@ -75,9 +75,21 @@ pub(crate) enum ProxyLogLevel {
     Error,
 }
 
-impl ProxyErrorCode {
+pub(crate) trait ProxyErrorCodeExt: Sized {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 28] = [
+    const ALL: [Self; 28];
+
+    fn status_code(self) -> StatusCode;
+    fn default_public_message(self) -> &'static str;
+    fn operator_log_level(self) -> ProxyLogLevel;
+    fn allows_gateway_detail(self) -> bool;
+    fn requires_upstream_payload(self) -> bool;
+    fn accepts_upstream_payload(self) -> bool;
+}
+
+impl ProxyErrorCodeExt for ProxyErrorCode {
+    #[cfg(test)]
+    const ALL: [Self; 28] = [
         Self::AuthenticationError,
         Self::ApiKeyDisabledError,
         Self::ApiKeyExpiredError,
@@ -108,40 +120,7 @@ impl ProxyErrorCode {
         Self::UpstreamResponseError,
     ];
 
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::AuthenticationError => "authentication_error",
-            Self::ApiKeyDisabledError => "api_key_disabled_error",
-            Self::ApiKeyExpiredError => "api_key_expired_error",
-            Self::InvalidRequestError => "invalid_request_error",
-            Self::PermissionError => "permission_error",
-            Self::RequestBodyTooLargeError => "request_body_too_large_error",
-            Self::UnsupportedCapabilityError => "unsupported_capability_error",
-            Self::RequestPatchConflictError => "request_patch_conflict_error",
-            Self::RateLimitError => "rate_limit_error",
-            Self::ConcurrencyLimitError => "concurrency_limit_error",
-            Self::QuotaExhaustedError => "quota_exhausted_error",
-            Self::CreditBalanceExhausted => "credit_balance_exhausted",
-            Self::BillingServiceUnavailable => "service_unavailable",
-            Self::ClientCancelledError => "client_cancelled_error",
-            Self::ServerError => "server_error",
-            Self::ProtocolTransformError => "protocol_transform_error",
-            Self::ProviderConfigurationError => "provider_configuration_error",
-            Self::DownstreamSendError => "downstream_send_error",
-            Self::UpstreamInvalidRequestError => "upstream_invalid_request_error",
-            Self::UpstreamAuthenticationError => "upstream_authentication_error",
-            Self::UpstreamRateLimitError => "upstream_rate_limit_error",
-            Self::UpstreamPayloadTooLargeError => "upstream_payload_too_large_error",
-            Self::UpstreamTimeoutError => "upstream_timeout_error",
-            Self::UpstreamServiceError => "upstream_service_error",
-            Self::UpstreamUnexpectedStatusError => "upstream_unexpected_status_error",
-            Self::UpstreamConnectError => "upstream_connect_error",
-            Self::UpstreamRequestError => "upstream_request_error",
-            Self::UpstreamResponseError => "upstream_response_error",
-        }
-    }
-
-    pub(crate) fn status_code(self) -> StatusCode {
+    fn status_code(self) -> StatusCode {
         match self {
             Self::AuthenticationError => StatusCode::UNAUTHORIZED,
             Self::ApiKeyDisabledError | Self::ApiKeyExpiredError | Self::PermissionError => {
@@ -177,7 +156,7 @@ impl ProxyErrorCode {
         }
     }
 
-    pub(crate) const fn default_public_message(self) -> &'static str {
+    fn default_public_message(self) -> &'static str {
         match self {
             Self::AuthenticationError => "Authentication failed.",
             Self::ApiKeyDisabledError => "The API key is disabled.",
@@ -224,7 +203,7 @@ impl ProxyErrorCode {
         }
     }
 
-    pub(crate) const fn operator_log_level(self) -> ProxyLogLevel {
+    fn operator_log_level(self) -> ProxyLogLevel {
         match self {
             Self::AuthenticationError
             | Self::ApiKeyDisabledError
@@ -257,7 +236,7 @@ impl ProxyErrorCode {
         }
     }
 
-    pub(crate) const fn allows_gateway_detail(self) -> bool {
+    fn allows_gateway_detail(self) -> bool {
         matches!(
             self,
             Self::AuthenticationError
@@ -274,7 +253,7 @@ impl ProxyErrorCode {
         )
     }
 
-    pub(crate) const fn requires_upstream_payload(self) -> bool {
+    fn requires_upstream_payload(self) -> bool {
         matches!(
             self,
             Self::UpstreamInvalidRequestError
@@ -286,7 +265,7 @@ impl ProxyErrorCode {
         )
     }
 
-    pub(crate) const fn accepts_upstream_payload(self) -> bool {
+    fn accepts_upstream_payload(self) -> bool {
         self.requires_upstream_payload() || matches!(self, Self::UpstreamTimeoutError)
     }
 }
@@ -427,7 +406,7 @@ impl ProxyError {
         self.code.status_code()
     }
 
-    pub(crate) const fn operator_log_level(&self) -> ProxyLogLevel {
+    pub(crate) fn operator_log_level(&self) -> ProxyLogLevel {
         self.code.operator_log_level()
     }
 
@@ -486,8 +465,8 @@ impl std::error::Error for ProxyError {}
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientErrorPayload, ExecutionStage, ProxyError, ProxyErrorCode, ProxyLogLevel,
-        RetryAfterSeconds, TimeoutPhase,
+        ClientErrorPayload, ExecutionStage, ProxyError, ProxyErrorCode, ProxyErrorCodeExt,
+        ProxyLogLevel, RetryAfterSeconds, TimeoutPhase,
     };
     use crate::proxy::error::visibility::ResponseVisibility;
     use axum::http::StatusCode;

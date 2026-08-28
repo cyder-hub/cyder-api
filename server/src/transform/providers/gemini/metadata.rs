@@ -1,13 +1,12 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::schema::enum_def::DownstreamProtocol;
 use crate::transform::stream::StreamTransformContext;
 use crate::transform::unified::*;
 use crate::transform::{
     TransformProtocol, TransformReasonCode, TransformValueKind, record_stream_diagnostic,
 };
-use crate::utils::ID_GENERATOR;
+use cyder_domain::enums::DownstreamProtocol;
 
 use super::payload::*;
 
@@ -193,7 +192,10 @@ pub(crate) fn build_gemini_synthetic_tool_call_id(
 }
 
 pub(crate) fn build_gemini_synthetic_response_id(kind: &str) -> String {
-    format!("gemini-{kind}-{}", ID_GENERATOR.generate_id())
+    format!(
+        "gemini-{kind}-{}",
+        crate::service::id_generator::generate_id()
+    )
 }
 
 pub(crate) fn build_gemini_fallback_tool_name(tool_call_id: &str) -> String {

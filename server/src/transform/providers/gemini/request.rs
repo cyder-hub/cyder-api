@@ -1,6 +1,6 @@
-use crate::schema::enum_def::UpstreamProtocol;
 use crate::transform::unified::*;
 use crate::transform::{TransformProtocol, TransformValueKind, apply_transform_policy};
+use cyder_domain::enums::UpstreamProtocol;
 use serde_json::Value;
 
 use super::metadata::*;

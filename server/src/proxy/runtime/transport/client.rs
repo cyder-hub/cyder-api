@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::ArtifactFailureCodeV4;
+use cyder_domain::request_evidence::ArtifactFailureCodeV4;
 use std::{convert::Infallible, time::Duration};
 
 use chrono::Utc;
@@ -398,7 +398,7 @@ pub(super) async fn capture_error_response_with_deadline(
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::request_evidence::ArtifactFailureCodeV4;
+    use cyder_domain::request_evidence::ArtifactFailureCodeV4;
     use std::{
         sync::{
             Arc,

@@ -5,8 +5,11 @@ use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{
-    database::{
+use {
+    crate::service::runtime::credit::{
+        CreditRuntimeMutationError, CreditRuntimeService, CreditRuntimeStoreError,
+    },
+    cyder_database::{
         api_key::ApiKeyCreditAccountSummary,
         credit_account::{
             CreditAccountRepository, CreditAccountRepositoryError, CreditAccountSnapshot,
@@ -19,17 +22,14 @@ use crate::{
         },
         request_record::RequestRecordRepository,
     },
-    domain::cost::{MoneyOutputError, picos_to_json_safe_micros},
-    domain::credit::{
+    cyder_domain::cost::{MoneyOutputError, picos_to_json_safe_micros},
+    cyder_domain::credit::{
         AccountCurrency, CreditAdjustmentOperation, CreditAmountError,
         CreditReplenishmentPlanPayload, ManagerAmountMicros,
     },
-    schema::enum_def::{
+    cyder_domain::enums::{
         CreditAccountStatus, CreditReplenishmentInterval, CreditReplenishmentMode,
         CreditTransactionKind,
-    },
-    service::runtime::credit::{
-        CreditRuntimeMutationError, CreditRuntimeService, CreditRuntimeStoreError,
     },
 };
 
@@ -103,10 +103,7 @@ impl CreditAccountAdminError {
                 | CreditAccountRepositoryError::Persistence(_) => {
                     CreditAccountAdminFailure::Internal
                 }
-                #[cfg(test)]
-                CreditAccountRepositoryError::InjectedFailure => {
-                    CreditAccountAdminFailure::Internal
-                }
+                _ => CreditAccountAdminFailure::Internal,
             },
             Self::Replenishment(error) => match error {
                 CreditReplenishmentRepositoryError::Validation(_)
@@ -131,10 +128,7 @@ impl CreditAccountAdminError {
                 | CreditReplenishmentRepositoryError::Persistence(_) => {
                     CreditAccountAdminFailure::Internal
                 }
-                #[cfg(test)]
-                CreditReplenishmentRepositoryError::InjectedFailure => {
-                    CreditAccountAdminFailure::Internal
-                }
+                _ => CreditAccountAdminFailure::Internal,
             },
         }
     }

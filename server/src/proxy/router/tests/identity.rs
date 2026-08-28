@@ -163,12 +163,10 @@ async fn request_identity_layer_does_not_leak_to_non_proxy_routes() {
 async fn all_four_proxy_protocols_override_cache_control_on_success_and_auth_error() {
     let database = TestDatabase::new_sqlite_default("proxy-api-no-store.sqlite").await;
     (async {
-        let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &payload(),
-        )
-        .await
-        .expect("proxy key should create");
+        let created =
+            cyder_database::api_key::ApiKeyRepository::create_test_aggregate(&database, &payload())
+                .await
+                .expect("proxy key should create");
         let api_key = created.reveal.api_key;
         let app_state = create_test_app_state(database.clone()).await;
         let cases = [
@@ -203,12 +201,10 @@ async fn all_four_proxy_protocols_override_cache_control_on_success_and_auth_err
 async fn manager_auth_storage_failure_does_not_degrade_proxy_api_key_paths() {
     let database = TestDatabase::new_sqlite_default("proxy-manager-auth-isolation.sqlite").await;
     (async {
-        let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &payload(),
-        )
-        .await
-        .expect("proxy key should create");
+        let created =
+            cyder_database::api_key::ApiKeyRepository::create_test_aggregate(&database, &payload())
+                .await
+                .expect("proxy key should create");
         let api_key = created.reveal.api_key;
 
         database

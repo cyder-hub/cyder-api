@@ -4,7 +4,7 @@ use serde::{
 };
 use serde_json::{Map, Value};
 
-use crate::domain::usage::{
+use cyder_domain::usage::{
     UsageDomainError, UsageEvidenceSource, UsageField, UsageIssueReason, UsageMeter,
     UsageObservation, UsageProducerProfile,
 };
@@ -493,7 +493,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::usage::UsageValue;
+    use cyder_domain::usage::UsageValue;
 
     #[test]
     fn non_stream_preserves_four_mutually_exclusive_components_and_zero() {

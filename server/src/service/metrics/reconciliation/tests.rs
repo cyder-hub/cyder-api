@@ -1,16 +1,16 @@
 use crate::config::MetricsConfig;
-use crate::database::{TestDatabase, request_record::RequestRecordRepository};
-use crate::domain::request_evidence::{
-    ApiKeySnapshot, ErrorFacts, ModelSnapshot, ProviderSnapshot, RequestRecord, RequestRecordId,
-    RequestRecordInput, RequestTiming, RequestTimingInput, SourceSelectionReason, SourceSnapshot,
-    TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
-};
-use crate::schema::enum_def::{
+use crate::service::metrics::{MetricsError, MetricsService, types::MetricsReconciliationParams};
+use cyder_database::{TestDatabase, request_record::RequestRecordRepository};
+use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, ModelKind, ProxyErrorCode,
     RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility,
     UpstreamProfileType, UpstreamProtocol,
 };
-use crate::service::metrics::{MetricsError, MetricsService, types::MetricsReconciliationParams};
+use cyder_domain::request_evidence::{
+    ApiKeySnapshot, ErrorFacts, ModelSnapshot, ProviderSnapshot, RequestRecord, RequestRecordId,
+    RequestRecordInput, RequestTiming, RequestTimingInput, SourceSelectionReason, SourceSnapshot,
+    TargetSnapshot, TerminalOutcome, UpstreamSnapshot, normalize_url,
+};
 
 fn request_record(
     request_id: &str,
@@ -85,9 +85,9 @@ fn request_record(
             }),
         }),
         upstream_outcome: if status == RequestRecordStatus::Success {
-            crate::schema::enum_def::UpstreamOutcome::Succeeded
+            cyder_domain::enums::UpstreamOutcome::Succeeded
         } else {
-            crate::schema::enum_def::UpstreamOutcome::Failed
+            cyder_domain::enums::UpstreamOutcome::Failed
         },
         actual_response_mode: if status == RequestRecordStatus::Success {
             ActualResponseMode::Streaming
@@ -136,7 +136,7 @@ fn models_list_record(request_id: &str, received_at: i64) -> RequestRecord {
         resolved_patch_suffix: None,
         target: None,
         upstream: None,
-        upstream_outcome: crate::schema::enum_def::UpstreamOutcome::NotDispatched,
+        upstream_outcome: cyder_domain::enums::UpstreamOutcome::NotDispatched,
         actual_response_mode: ActualResponseMode::NonStreaming,
         downstream_http_status: Some(200),
         outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
@@ -196,7 +196,7 @@ fn pre_send_error_record(request_id: &str, received_at: i64) -> RequestRecord {
             }),
         }),
         upstream: None,
-        upstream_outcome: crate::schema::enum_def::UpstreamOutcome::NotDispatched,
+        upstream_outcome: cyder_domain::enums::UpstreamOutcome::NotDispatched,
         actual_response_mode: ActualResponseMode::NonStreaming,
         downstream_http_status: Some(400),
         outcome: TerminalOutcome::error(

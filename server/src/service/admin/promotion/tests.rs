@@ -1,12 +1,12 @@
 use super::*;
-use crate::{
-    database::test_support::TestDatabase,
-    schema::enum_def::{ModelKind, ProviderApiKeyMode},
-    service::{
+use {
+    crate::service::{
         admin::mutation::AdminMutationRunner,
         cache::types::{CacheModel, CacheModelsCatalog, CacheProvider},
         catalog::CatalogService,
     },
+    cyder_database::test_support::TestDatabase,
+    cyder_domain::enums::{ModelKind, ProviderApiKeyMode},
 };
 
 fn promotion_detail(id: i64, target: PromotionTarget) -> PromotionDetail {
@@ -50,7 +50,7 @@ fn promotion_list_projects_duplicate_and_expired_targets_from_one_catalog_snapsh
             model_name: "model-name".to_string(),
             real_model_name: None,
             model_kind: ModelKind::Chat,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             source_selection_mode: "INHERIT_ALL".to_string(),
             source_bindings: vec![],
             rate_card_binding: None,

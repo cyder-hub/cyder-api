@@ -3,14 +3,14 @@ use bincode::{Decode, Encode};
 // These structures contain only the fields needed for cache operations,
 // reducing memory footprint and improving cache performance.
 
-use crate::database::request_patch::RequestPatchVariantAggregate;
-use crate::domain::api_key::{ApiKey, ApiKeyAclRule};
-use crate::domain::model::ModelSourceBinding;
-use crate::domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
-use crate::schema::enum_def::{
+use cyder_database::request_patch::RequestPatchVariantAggregate;
+use cyder_domain::api_key::{ApiKey, ApiKeyAclRule};
+use cyder_domain::enums::{
     Action, BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RuleScope,
     UpstreamProfileType,
 };
+use cyder_domain::model::ModelSourceBinding;
+use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 use serde::{Deserialize, Serialize, de};
 use serde_with::serde_as;
 use std::sync::Arc;
@@ -103,12 +103,12 @@ pub struct CachePromotionTimelineEntry {
 impl CachePromotionTimelineEntry {
     pub fn try_into_snapshot(
         self,
-        target: crate::domain::cost::promotion::PromotionTarget,
-    ) -> Result<crate::domain::cost::promotion::PromotionSnapshot, String> {
+        target: cyder_domain::cost::promotion::PromotionTarget,
+    ) -> Result<cyder_domain::cost::promotion::PromotionSnapshot, String> {
         let multiplier =
-            crate::domain::cost::promotion::PromotionMultiplier::from_ppm(self.multiplier_ppm)
+            cyder_domain::cost::promotion::PromotionMultiplier::from_ppm(self.multiplier_ppm)
                 .map_err(|error| error.to_string())?;
-        crate::domain::cost::promotion::PromotionSnapshot::try_new(
+        cyder_domain::cost::promotion::PromotionSnapshot::try_new(
             self.promotion_id,
             self.revision,
             target,
@@ -130,11 +130,11 @@ pub struct CachePromotionTimeline {
 }
 
 impl CachePromotionTimeline {
-    pub fn target(&self) -> Result<crate::domain::cost::promotion::PromotionTarget, String> {
+    pub fn target(&self) -> Result<cyder_domain::cost::promotion::PromotionTarget, String> {
         match self.scope.as_str() {
-            "PROVIDER" => crate::domain::cost::promotion::PromotionTarget::provider(self.target_id)
+            "PROVIDER" => cyder_domain::cost::promotion::PromotionTarget::provider(self.target_id)
                 .map_err(|error| error.to_string()),
-            "MODEL" => crate::domain::cost::promotion::PromotionTarget::model(self.target_id)
+            "MODEL" => cyder_domain::cost::promotion::PromotionTarget::model(self.target_id)
                 .map_err(|error| error.to_string()),
             _ => Err("cached Promotion timeline has an unknown scope".to_string()),
         }
@@ -175,20 +175,20 @@ impl CacheRateCardTimeline {
         pricing_at: i64,
     ) -> Result<
         CachePublishedVersionRef,
-        crate::domain::cost::rate_card::PublishedVersionResolutionError,
+        cyder_domain::cost::rate_card::PublishedVersionResolutionError,
     > {
         let entries = self
             .versions
             .iter()
             .map(
-                |version| crate::domain::cost::rate_card::PublishedTimelineEntry {
+                |version| cyder_domain::cost::rate_card::PublishedTimelineEntry {
                     rate_card_id: self.rate_card_id,
                     version_id: version.version_id,
                     effective_from: version.effective_from,
                 },
             )
             .collect::<Vec<_>>();
-        let selected = crate::domain::cost::rate_card::resolve_published_version(
+        let selected = cyder_domain::cost::rate_card::resolve_published_version(
             self.rate_card_id,
             &entries,
             pricing_at,
@@ -239,9 +239,7 @@ pub struct CachePublishedVersionSnapshot {
 }
 
 impl CachePublishedVersionSnapshot {
-    pub fn from_domain(
-        snapshot: &crate::domain::cost::rate_card::PublishedVersionSnapshot,
-    ) -> Self {
+    pub fn from_domain(snapshot: &cyder_domain::cost::rate_card::PublishedVersionSnapshot) -> Self {
         let config = snapshot.config().config();
         Self {
             rate_card_id: snapshot.rate_card_id(),
@@ -273,10 +271,10 @@ impl CachePublishedVersionSnapshot {
 
     pub fn try_into_domain(
         self,
-    ) -> Result<crate::domain::cost::rate_card::PublishedVersionSnapshot, String> {
-        let currency = crate::domain::cost::rate_card::CurrencyCode::parse(&self.currency_code)
+    ) -> Result<cyder_domain::cost::rate_card::PublishedVersionSnapshot, String> {
+        let currency = cyder_domain::cost::rate_card::CurrencyCode::parse(&self.currency_code)
             .map_err(|error| error.to_string())?;
-        let config = crate::domain::cost::rate_card::RateCardConfigCandidate {
+        let config = cyder_domain::cost::rate_card::RateCardConfigCandidate {
             effective_from: Some(self.effective_from),
             base: Some(domain_band(self.base)?),
             tiers: self
@@ -287,22 +285,20 @@ impl CachePublishedVersionSnapshot {
             tou_windows: self
                 .tou_windows
                 .into_iter()
-                .map(
-                    |window| crate::domain::cost::rate_card::TouWindowCandidate {
-                        weekday: window.weekday,
-                        start_minute: window.start_minute,
-                        end_minute: window.end_minute,
-                        multiplier_ppm: window.multiplier_ppm,
-                    },
-                )
+                .map(|window| cyder_domain::cost::rate_card::TouWindowCandidate {
+                    weekday: window.weekday,
+                    start_minute: window.start_minute,
+                    end_minute: window.end_minute,
+                    multiplier_ppm: window.multiplier_ppm,
+                })
                 .collect(),
         };
-        let config = crate::domain::cost::rate_card::ValidatedPublishedConfig::try_new(
+        let config = cyder_domain::cost::rate_card::ValidatedPublishedConfig::try_new(
             self.model_kind,
             config,
         )
         .map_err(|error| error.to_string())?;
-        crate::domain::cost::rate_card::PublishedVersionSnapshot::try_new(
+        cyder_domain::cost::rate_card::PublishedVersionSnapshot::try_new(
             self.rate_card_id,
             self.version_id,
             self.version_number,
@@ -316,7 +312,7 @@ impl CachePublishedVersionSnapshot {
     }
 }
 
-fn cache_band(band: &crate::domain::cost::rate_card::PriceBandCandidate) -> CacheRateCardPriceBand {
+fn cache_band(band: &cyder_domain::cost::rate_card::PriceBandCandidate) -> CacheRateCardPriceBand {
     CacheRateCardPriceBand {
         min_total_input_tokens: band.min_total_input_tokens,
         items: band
@@ -327,10 +323,10 @@ fn cache_band(band: &crate::domain::cost::rate_card::PriceBandCandidate) -> Cach
                 amount_picos: item.amount_picos,
                 pricing_quantity: item.pricing_quantity,
                 charge_trigger: item.charge_trigger.map(|trigger| match trigger {
-                    crate::domain::cost::rate_card::ChargeTrigger::UpstreamSuccess => {
+                    cyder_domain::cost::rate_card::ChargeTrigger::UpstreamSuccess => {
                         "UPSTREAM_SUCCESS".to_string()
                     }
-                    crate::domain::cost::rate_card::ChargeTrigger::UpstreamDispatched => {
+                    cyder_domain::cost::rate_card::ChargeTrigger::UpstreamDispatched => {
                         "UPSTREAM_DISPATCHED".to_string()
                     }
                 }),
@@ -341,28 +337,28 @@ fn cache_band(band: &crate::domain::cost::rate_card::PriceBandCandidate) -> Cach
 
 fn domain_band(
     band: CacheRateCardPriceBand,
-) -> Result<crate::domain::cost::rate_card::PriceBandCandidate, String> {
+) -> Result<cyder_domain::cost::rate_card::PriceBandCandidate, String> {
     use std::str::FromStr;
 
-    Ok(crate::domain::cost::rate_card::PriceBandCandidate {
+    Ok(cyder_domain::cost::rate_card::PriceBandCandidate {
         min_total_input_tokens: band.min_total_input_tokens,
         items: band
             .items
             .into_iter()
             .map(|item| {
-                let meter = crate::domain::usage::UsageMeter::from_str(&item.meter)
+                let meter = cyder_domain::usage::UsageMeter::from_str(&item.meter)
                     .map_err(|error| error.to_string())?;
                 let charge_trigger = match item.charge_trigger.as_deref() {
                     None => None,
                     Some("UPSTREAM_SUCCESS") => {
-                        Some(crate::domain::cost::rate_card::ChargeTrigger::UpstreamSuccess)
+                        Some(cyder_domain::cost::rate_card::ChargeTrigger::UpstreamSuccess)
                     }
                     Some("UPSTREAM_DISPATCHED") => {
-                        Some(crate::domain::cost::rate_card::ChargeTrigger::UpstreamDispatched)
+                        Some(cyder_domain::cost::rate_card::ChargeTrigger::UpstreamDispatched)
                     }
                     Some(value) => return Err(format!("invalid charge trigger {value}")),
                 };
-                Ok(crate::domain::cost::rate_card::PriceItemCandidate {
+                Ok(cyder_domain::cost::rate_card::PriceItemCandidate {
                     meter,
                     amount_picos: item.amount_picos,
                     pricing_quantity: item.pricing_quantity,
@@ -402,8 +398,8 @@ pub struct CacheUpstreamSource {
     pub is_default: bool,
 }
 
-impl From<crate::domain::provider::UpstreamSource> for CacheUpstreamSource {
-    fn from(source: crate::domain::provider::UpstreamSource) -> Self {
+impl From<cyder_domain::provider::UpstreamSource> for CacheUpstreamSource {
+    fn from(source: cyder_domain::provider::UpstreamSource) -> Self {
         Self {
             id: source.id,
             profile_type: source.profile_type,
@@ -482,31 +478,31 @@ pub struct CacheApiKeyAclRule {
     pub description: Option<String>,
 }
 
-impl From<RequestPatchVariantAggregate> for CatalogRequestPatchVariant {
-    fn from(aggregate: RequestPatchVariantAggregate) -> Self {
-        Self {
-            id: aggregate.variant.id,
-            source_id: aggregate.variant.source_id,
-            model_id: aggregate.variant.model_id,
-            suffix: aggregate.variant.suffix,
-            enabled: aggregate.variant.enabled,
-            expose_in_models: aggregate.variant.expose_in_models,
-            rules: aggregate
-                .rules
-                .into_iter()
-                .map(|rule| CatalogRequestPatchRule {
-                    id: rule.id,
-                    variant_id: rule.variant_id,
-                    placement: rule.placement,
-                    target: rule.target,
-                    operation: rule.operation,
-                    value_json: rule.value_json,
-                    description: rule.description,
-                    created_at: rule.created_at,
-                    updated_at: rule.updated_at,
-                })
-                .collect(),
-        }
+pub(crate) fn catalog_request_patch_variant(
+    aggregate: RequestPatchVariantAggregate,
+) -> CatalogRequestPatchVariant {
+    CatalogRequestPatchVariant {
+        id: aggregate.variant.id,
+        source_id: aggregate.variant.source_id,
+        model_id: aggregate.variant.model_id,
+        suffix: aggregate.variant.suffix,
+        enabled: aggregate.variant.enabled,
+        expose_in_models: aggregate.variant.expose_in_models,
+        rules: aggregate
+            .rules
+            .into_iter()
+            .map(|rule| CatalogRequestPatchRule {
+                id: rule.id,
+                variant_id: rule.variant_id,
+                placement: rule.placement,
+                target: rule.target,
+                operation: rule.operation,
+                value_json: rule.value_json,
+                description: rule.description,
+                created_at: rule.created_at,
+                updated_at: rule.updated_at,
+            })
+            .collect(),
     }
 }
 
@@ -540,16 +536,16 @@ impl CacheApiKey {
 
 impl CacheModel {
     pub fn from_db_with_bindings(
-        db: crate::domain::model::Model,
+        db: cyder_domain::model::Model,
         source_bindings: Vec<ModelSourceBinding>,
     ) -> Self {
         Self::from_db_with_bindings_and_rate_card(db, source_bindings, None)
     }
 
     pub fn from_db_with_bindings_and_rate_card(
-        db: crate::domain::model::Model,
+        db: cyder_domain::model::Model,
         source_bindings: Vec<ModelSourceBinding>,
-        rate_card_binding: Option<crate::database::rate_card::PersistedModelRateCardBinding>,
+        rate_card_binding: Option<cyder_database::rate_card::PersistedModelRateCardBinding>,
     ) -> Self {
         Self {
             id: db.id,
@@ -631,8 +627,8 @@ mod tests {
             provider_id: 2,
             model_name: "model".to_string(),
             real_model_name: Some("real-model".to_string()),
-            model_kind: crate::schema::enum_def::ModelKind::Chat,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            model_kind: cyder_domain::enums::ModelKind::Chat,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             source_selection_mode: "EXPLICIT".to_string(),
             source_bindings: vec![CacheModelSourceBinding {
                 source_id: 3,
@@ -659,7 +655,7 @@ mod tests {
         let timeline = CacheRateCardTimeline {
             rate_card_id: 10,
             state: "ARCHIVED".to_string(),
-            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            model_kind: cyder_domain::enums::ModelKind::Chat,
             currency_code: "USD".to_string(),
             versions: vec![
                 CachePublishedVersionRef {
@@ -693,7 +689,7 @@ mod tests {
             version_id: 102,
             version_number: 2,
             revision: 2,
-            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            model_kind: cyder_domain::enums::ModelKind::Chat,
             currency_code: "USD".to_string(),
             effective_from: 200,
             base: CacheRateCardPriceBand {
@@ -737,23 +733,25 @@ mod tests {
     }
 }
 
-impl From<crate::database::provider::ProviderApiKeySelection> for CacheProviderKey {
-    fn from(db: crate::database::provider::ProviderApiKeySelection) -> Self {
+impl From<cyder_database::provider::ProviderApiKeySelection> for CacheProviderKey {
+    fn from(db: cyder_database::provider::ProviderApiKeySelection) -> Self {
+        let (secret_ciphertext, secret_nonce, secret_format_version, secret_key_fingerprint) =
+            db.secret.into_parts();
         Self {
             id: db.id,
             provider_id: db.provider_id,
             key_prefix: db.key_prefix,
             key_last4: db.key_last4,
-            secret_ciphertext: db.secret_ciphertext,
-            secret_nonce: db.secret_nonce,
-            secret_format_version: db.secret_format_version,
-            secret_key_fingerprint: db.secret_key_fingerprint,
+            secret_ciphertext,
+            secret_nonce,
+            secret_format_version,
+            secret_key_fingerprint,
         }
     }
 }
 
-impl From<crate::domain::provider::ProviderAggregate> for CacheProvider {
-    fn from(db: crate::domain::provider::ProviderAggregate) -> Self {
+impl From<cyder_domain::provider::ProviderAggregate> for CacheProvider {
+    fn from(db: cyder_domain::provider::ProviderAggregate) -> Self {
         Self {
             id: db.id,
             provider_key: db.provider_key.clone(),
@@ -780,22 +778,6 @@ impl From<ApiKeyAclRule> for CacheApiKeyAclRule {
             model_id: db.model_id,
             is_enabled: db.is_enabled,
             description: db.description,
-        }
-    }
-}
-
-impl From<crate::database::request_patch::RequestPatchRule> for CatalogRequestPatchRule {
-    fn from(db: crate::database::request_patch::RequestPatchRule) -> Self {
-        Self {
-            id: db.id,
-            variant_id: db.variant_id,
-            placement: db.placement,
-            target: db.target,
-            operation: db.operation,
-            value_json: db.value_json,
-            description: db.description,
-            created_at: db.created_at,
-            updated_at: db.updated_at,
         }
     }
 }

@@ -7,10 +7,10 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::cost::analysis::CostAnalysisTimeRange;
+use cyder_domain::cost::analysis::CostAnalysisTimeRange;
 
 #[cfg(test)]
-use crate::domain::cost::analysis::{MAX_ANALYSIS_RANGE_MS, TimeRangeError};
+use cyder_domain::cost::analysis::{MAX_ANALYSIS_RANGE_MS, TimeRangeError};
 
 use super::{CostAnalysisError, MAX_BUCKETS};
 

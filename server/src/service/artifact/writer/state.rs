@@ -17,7 +17,7 @@ use super::{
     },
     admission::{ArtifactDiskReservation, ArtifactPlaintextReservation},
 };
-use crate::{config::RequestArtifactConfig, domain::request_evidence::RequestRecordId};
+use {crate::config::RequestArtifactConfig, cyder_domain::request_evidence::RequestRecordId};
 
 pub(super) struct ArtifactWriterShared {
     pub(super) item_capacity: Arc<Semaphore>,

@@ -1,21 +1,21 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::database::TestDatabase;
-use crate::database::provider::{NewProvider, NewUpstreamSource};
-use crate::database::rate_card::{CreateEmptyRateCardInput, RateCardRepository};
-use crate::database::request_patch::RequestPatchVariantRepository;
-use crate::domain::cost::rate_card::{
+use crate::service::cache::repository::FailingCacheRepository;
+use crate::service::catalog::CatalogService;
+use cyder_database::TestDatabase;
+use cyder_database::provider::{NewProvider, NewUpstreamSource};
+use cyder_database::rate_card::{CreateEmptyRateCardInput, RateCardRepository};
+use cyder_database::request_patch::RequestPatchVariantRepository;
+use cyder_domain::cost::rate_card::{
     CardState, CurrencyCode, RateCardConfigCandidate, RateCardListFilter, VersionState,
     validate_card_metadata,
 };
-use crate::domain::model::{ModelSourceBindingInput, ModelSourceConfig};
-use crate::domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
-use crate::schema::enum_def::{
+use cyder_domain::enums::{
     ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
 };
-use crate::service::cache::repository::FailingCacheRepository;
-use crate::service::catalog::CatalogService;
+use cyder_domain::model::{ModelSourceBindingInput, ModelSourceConfig};
+use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 
 use super::super::rate_card::{RateCardAdminService, ReplaceRateCardDraftCommand};
 
@@ -124,20 +124,20 @@ async fn seed_admin_model_rate_card_binding(
     draft_id: i64,
 ) -> Model {
     let runtime = database.runtime();
-    crate::database::provider::ProviderRepository::create(
+    cyder_database::provider::ProviderRepository::create(
         &runtime,
         &provider_input(),
         &source_input(),
     )
     .await
     .unwrap();
-    let model = crate::database::model::ModelRepository::create(
+    let model = cyder_database::model::ModelRepository::create(
         &runtime,
         8101,
         "rate-card-bound-model",
         None,
-        crate::schema::enum_def::ModelKind::Chat,
-        crate::schema::enum_def::BillingMode::Metered,
+        cyder_domain::enums::ModelKind::Chat,
+        cyder_domain::enums::BillingMode::Metered,
         true,
     )
     .await
@@ -148,7 +148,7 @@ async fn seed_admin_model_rate_card_binding(
             rate_card_id: card_id,
             draft_version_id: draft_id,
             metadata: validate_card_metadata("Admin model cleanup", None).unwrap(),
-            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            model_kind: cyder_domain::enums::ModelKind::Chat,
             currency: CurrencyCode::parse("USD").unwrap(),
             created_at: 1,
         },
@@ -172,7 +172,7 @@ async fn admin_model_source_config_is_atomic_and_core_update_preserves_it() {
     let db = TestDatabase::new_sqlite_default("admin-model-source-config.sqlite").await;
     let database = db.runtime();
     (async {
-        crate::database::provider::ProviderRepository::create(
+        cyder_database::provider::ProviderRepository::create(
             &database,
             &provider_input(),
             &source_input(),
@@ -189,8 +189,8 @@ async fn admin_model_source_config_is_atomic_and_core_update_preserves_it() {
                     provider_id: 8101,
                     model_name: "admin-model".to_string(),
                     real_model_name: None,
-                    model_kind: crate::schema::enum_def::ModelKind::Chat,
-                    billing_mode: crate::schema::enum_def::BillingMode::Metered,
+                    model_kind: cyder_domain::enums::ModelKind::Chat,
+                    billing_mode: cyder_domain::enums::BillingMode::Metered,
                     is_enabled: true,
                 },
                 Some(explicit_config()),
@@ -220,7 +220,7 @@ async fn admin_model_source_config_is_atomic_and_core_update_preserves_it() {
                 UpdateModelInput {
                     model_name: "admin-model-renamed".to_string(),
                     real_model_name: None,
-                    billing_mode: crate::schema::enum_def::BillingMode::Metered,
+                    billing_mode: cyder_domain::enums::BillingMode::Metered,
                     is_enabled: true,
                 },
             )
@@ -287,14 +287,14 @@ async fn inherit_all_rejects_dormant_model_variant_without_effective_suffix_rule
     let db = TestDatabase::new_sqlite_default("admin-model-inherit-all-request-patch.sqlite").await;
     let database = db.runtime();
     (async {
-        crate::database::provider::ProviderRepository::create(
+        cyder_database::provider::ProviderRepository::create(
             &database,
             &provider_input(),
             &source_input(),
         )
         .await
         .expect("provider should seed");
-        let second_source = crate::database::provider::UpstreamSourceRepository::create(
+        let second_source = cyder_database::provider::UpstreamSourceRepository::create(
             &database,
             &NewUpstreamSource {
                 id: 8103,
@@ -320,8 +320,8 @@ async fn inherit_all_rejects_dormant_model_variant_without_effective_suffix_rule
                     provider_id: 8101,
                     model_name: "inherit-all-model".to_string(),
                     real_model_name: None,
-                    model_kind: crate::schema::enum_def::ModelKind::Chat,
-                    billing_mode: crate::schema::enum_def::BillingMode::Metered,
+                    model_kind: cyder_domain::enums::ModelKind::Chat,
+                    billing_mode: cyder_domain::enums::BillingMode::Metered,
                     is_enabled: true,
                 },
                 Some(ModelSourceConfig::inherit_all()),
@@ -480,7 +480,7 @@ async fn rate_card_binding_cleanup_model_commit_survives_cache_failure() {
         .await
         .expect("a post-commit cache failure must not roll back model deletion");
     assert!(
-        crate::database::model::ModelRepository::get_by_id(&database, model.id)
+        cyder_database::model::ModelRepository::get_by_id(&database, model.id)
             .await
             .is_err()
     );
@@ -496,7 +496,7 @@ async fn rate_card_binding_cleanup_model_commit_survives_cache_failure() {
 async fn admin_model_rate_card_commands_project_warnings_and_refresh_cache() {
     let db = TestDatabase::new_sqlite_default("admin-model-rate-card-commands.sqlite").await;
     let database = db.runtime();
-    crate::database::provider::ProviderRepository::create(
+    cyder_database::provider::ProviderRepository::create(
         &database,
         &provider_input(),
         &source_input(),
@@ -512,7 +512,7 @@ async fn admin_model_rate_card_commands_project_warnings_and_refresh_cache() {
             model_name: "priced-chat".to_string(),
             real_model_name: None,
             model_kind: ModelKind::Chat,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             is_enabled: true,
         })
         .await
@@ -644,7 +644,7 @@ async fn admin_model_rate_card_commands_project_warnings_and_refresh_cache() {
 async fn admin_model_rate_card_atomic_workflows_commit_or_roll_back_together() {
     let db = TestDatabase::new_sqlite_default("admin-model-rate-card-atomic.sqlite").await;
     let database = db.runtime();
-    crate::database::provider::ProviderRepository::create(
+    cyder_database::provider::ProviderRepository::create(
         &database,
         &provider_input(),
         &source_input(),
@@ -661,7 +661,7 @@ async fn admin_model_rate_card_atomic_workflows_commit_or_roll_back_together() {
             model_name: "atomic-chat".to_string(),
             real_model_name: None,
             model_kind: ModelKind::Chat,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             is_enabled: true,
         })
         .await
@@ -929,15 +929,13 @@ fn admin_model_rate_card_effects_are_exact_and_same_card_noop_only_audits() {
             binding_revision: Some(1),
             binding_changed: true,
             no_effective_version_warning: false,
-            card_receipt: Some(
-                crate::database::rate_card::lifecycle::RateCardWriteReceipt {
-                    rate_card_id: 20,
-                    card_revision: 1,
-                    version_id: Some(30),
-                    version_revision: Some(2),
-                    effective_from: Some(40),
-                },
-            ),
+            card_receipt: Some(cyder_database::rate_card::lifecycle::RateCardWriteReceipt {
+                rate_card_id: 20,
+                card_revision: 1,
+                version_id: Some(30),
+                version_revision: Some(2),
+                effective_from: Some(40),
+            }),
         },
     );
     assert_eq!(changed.len(), 5);

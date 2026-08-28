@@ -1,5 +1,5 @@
-use crate::schema::enum_def::{Action, RuleScope};
 use crate::service::cache::types::CacheApiKeyAclRule;
+use cyder_domain::enums::{Action, RuleScope};
 
 pub struct AclEvaluator;
 
@@ -133,8 +133,8 @@ pub static ACL_EVALUATOR: AclEvaluator = AclEvaluator;
 #[cfg(test)]
 mod tests {
     use super::{AclDecisionOrigin, AclEvaluator};
-    use crate::schema::enum_def::{Action, RuleScope};
     use crate::service::cache::types::CacheApiKeyAclRule;
+    use cyder_domain::enums::{Action, RuleScope};
 
     fn rule(
         id: i64,

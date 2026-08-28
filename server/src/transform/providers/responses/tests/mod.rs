@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::transform::providers::openai;
 use crate::transform::{StreamTransformer, unified::*};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 use super::*;
 

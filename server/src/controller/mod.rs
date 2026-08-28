@@ -153,10 +153,10 @@ mod tests {
     use crate::service::app_state::create_test_app_state;
     use crate::{
         config::ClientIdentityConfig,
-        database::TestDatabase,
         ingress::client_identity::ClientIdentityResolver,
         ingress::web_security::{MANAGER_CONTENT_SECURITY_POLICY, MANAGER_PERMISSIONS_POLICY},
     };
+    use cyder_database::TestDatabase;
 
     use super::{
         create_manager_router, create_manager_router_with_public_dir, create_system_router,
@@ -941,9 +941,9 @@ mod tests {
                 .await
                 .expect("manager bootstrap should succeed");
             let request_id = "7f1cc9e5-12f7-45eb-a020-71a0b742fef7";
-            crate::database::request_record::RequestRecordRepository::insert(
+            cyder_database::request_record::RequestRecordRepository::insert(
                 &app_state.database(),
-                &crate::database::request_record::success_record_fixture(
+                &cyder_database::request_record::success_record_fixture(
                     request_id,
                     1_700_000_000_700,
                 ),

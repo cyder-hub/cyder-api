@@ -179,7 +179,7 @@ fn embeddings_cancellation_closes_the_upstream_and_logs_one_terminal_request() {
         assert!(matches!(log.upstream_http_status, None | Some(200)));
         assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
         assert_eq!(log.downstream_http_status, Some(499));
-        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             log.internal_record_id(),
         )
@@ -189,7 +189,7 @@ fn embeddings_cancellation_closes_the_upstream_and_logs_one_terminal_request() {
         assert_eq!(fact.finality(), UsageFinality::NonFinal);
         assert_eq!(
             fact.completeness(),
-            crate::domain::usage::UsageCompleteness::Partial
+            cyder_domain::usage::UsageCompleteness::Partial
         );
         assert_artifact_runtime_released(&router.app_state, &log.request_id).await;
         router.wait_for_api_key_lease_release().await;
@@ -278,7 +278,7 @@ fn compatible_rerank_cancellation_closes_the_upstream_and_releases_resources() {
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Cancelled).await;
         assert_eq!(log.error_code.as_deref(), Some("client_cancelled_error"));
-        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             log.internal_record_id(),
         )
@@ -288,7 +288,7 @@ fn compatible_rerank_cancellation_closes_the_upstream_and_releases_resources() {
         assert_eq!(fact.finality(), UsageFinality::NonFinal);
         assert_eq!(
             fact.completeness(),
-            crate::domain::usage::UsageCompleteness::Partial
+            cyder_domain::usage::UsageCompleteness::Partial
         );
         router.wait_for_api_key_lease_release().await;
         assert_eq!(router.request_records().await.len(), 1);
@@ -387,7 +387,7 @@ fn terminal_observed_before_client_disconnect_keeps_fact_final_for_each_wire() {
             let log = router.wait_for_record(expected_status).await;
             assert_eq!(log.request_id, request_id, "{case_name}");
             assert_eq!(log.upstream_outcome, expected_outcome, "{case_name}");
-            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
                 log.internal_record_id(),
             )

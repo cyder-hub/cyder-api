@@ -67,7 +67,7 @@ fn all_public_downstreams_insert_openai_stream_usage_on_the_final_target() {
                 .wait_for_record_for_source(source_id, RequestRecordStatus::Success)
                 .await;
             let usage_fact =
-                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                     &router.app_state.database(),
                     log.internal_record_id(),
                 )
@@ -144,7 +144,7 @@ fn openai_final_usage_survives_client_cancellation_for_all_public_downstreams() 
                 UpstreamOutcome::Indeterminate,
                 "{case_name}"
             );
-            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
                 log.internal_record_id(),
             )

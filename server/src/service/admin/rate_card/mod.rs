@@ -7,8 +7,8 @@ use chrono::Utc;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{
-    database::{
+use {
+    cyder_database::{
         error::PersistenceError,
         rate_card::lifecycle::{
             CopyRateCardInput, RateCardLifecycleError, RateCardLifecycleRepository,
@@ -19,16 +19,15 @@ use crate::{
             RateCardRepository,
         },
     },
-    domain::cost::rate_card::{
+    cyder_domain::cost::rate_card::{
         CardState, CurrencyCode, PricingInput, PricingInputError, PricingPreviewResult,
         PricingUsage, PublishedTimelineEntry, PublishedVersionSnapshot, RateCardConfigCandidate,
         RateCardListFilter, RateCardRevisionTarget, RateCardValidationIssues, RequestOutcome,
         Revision, ValidatedPublishedConfig, VersionPhase, VersionState, derive_version_phase,
         price, resolve_published_version, validate_card_metadata,
     },
-    domain::usage::UsageMeter,
-    schema::enum_def::ModelKind,
-    utils::ID_GENERATOR,
+    cyder_domain::enums::ModelKind,
+    cyder_domain::usage::UsageMeter,
 };
 
 use super::{
@@ -116,16 +115,16 @@ impl RateCardAdminError {
                 }
                 RateCardLifecycleError::NotFound(target) => {
                     let (kind, message) = match target {
-                        crate::domain::cost::rate_card::RateCardMissingTarget::Card(id) => (
+                        cyder_domain::cost::rate_card::RateCardMissingTarget::Card(id) => (
                             RateCardAdminMissingKind::Card,
                             format!("Rate Card {id} was not found"),
                         ),
-                        crate::domain::cost::rate_card::RateCardMissingTarget::Version(id)
-                        | crate::domain::cost::rate_card::RateCardMissingTarget::Draft(id) => (
+                        cyder_domain::cost::rate_card::RateCardMissingTarget::Version(id)
+                        | cyder_domain::cost::rate_card::RateCardMissingTarget::Draft(id) => (
                             RateCardAdminMissingKind::Version,
                             format!("Rate Card Version {id} was not found"),
                         ),
-                        crate::domain::cost::rate_card::RateCardMissingTarget::Model(id) => (
+                        cyder_domain::cost::rate_card::RateCardMissingTarget::Model(id) => (
                             RateCardAdminMissingKind::Model,
                             format!("Model {id} was not found"),
                         ),
@@ -361,8 +360,8 @@ impl RateCardAdminService {
         let metadata = validate_card_metadata(command.name, command.description)?;
         let currency = CurrencyCode::parse(&command.currency_code)
             .map_err(|_| RateCardAdminError::InvalidCurrency)?;
-        let rate_card_id = ID_GENERATOR.generate_id();
-        let draft_version_id = ID_GENERATOR.generate_id();
+        let rate_card_id = crate::service::id_generator::generate_id();
+        let draft_version_id = crate::service::id_generator::generate_id();
         let now = Utc::now().timestamp_millis().max(0);
         let receipt = RateCardLifecycleRepository::create_empty(
             &self.database(),
@@ -490,7 +489,7 @@ impl RateCardAdminService {
             &self.database(),
             command.rate_card_id,
             command.source_version_id,
-            ID_GENERATOR.generate_id(),
+            crate::service::id_generator::generate_id(),
             revision(command.expected_card_revision)?,
         )
         .await?;
@@ -577,7 +576,7 @@ impl RateCardAdminService {
         command: CopyRateCardVersionCommand,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         let metadata = validate_card_metadata(command.name, command.description)?;
-        let target_rate_card_id = ID_GENERATOR.generate_id();
+        let target_rate_card_id = crate::service::id_generator::generate_id();
         let receipt = RateCardLifecycleRepository::copy_version_to_new_card(
             &self.database(),
             CopyRateCardInput {
@@ -587,7 +586,7 @@ impl RateCardAdminService {
                     .map(revision)
                     .transpose()?,
                 target_rate_card_id,
-                target_draft_version_id: ID_GENERATOR.generate_id(),
+                target_draft_version_id: crate::service::id_generator::generate_id(),
                 metadata,
             },
         )
@@ -731,7 +730,7 @@ impl RateCardAdminService {
             usage,
             command.pricing_at,
             command.request_outcome,
-            crate::domain::cost::rate_card::MULTIPLIER_SCALE,
+            cyder_domain::cost::rate_card::MULTIPLIER_SCALE,
         )?;
         Ok(RateCardPreview {
             version_state: preview_snapshot.version_state,
@@ -804,7 +803,7 @@ impl RateCardAdminService {
         })
     }
 
-    fn database(&self) -> Arc<crate::database::runtime::DatabaseRuntime> {
+    fn database(&self) -> Arc<cyder_database::runtime::DatabaseRuntime> {
         self.mutation_runner.database()
     }
 

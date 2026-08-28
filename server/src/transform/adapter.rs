@@ -22,8 +22,8 @@ use super::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
     TransformReasonCode, TransformResult, TransformSafeSummary, TransformSemanticUnit,
 };
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
 
 pub(in crate::transform) type RequestDecodeFn = fn(Value) -> TransformResult<UnifiedRequest>;
 pub(in crate::transform) type RequestEncodeFn = fn(UnifiedRequest) -> TransformResult<Value>;

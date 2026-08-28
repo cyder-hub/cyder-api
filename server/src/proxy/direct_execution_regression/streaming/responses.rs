@@ -122,7 +122,7 @@ fn responses_stream_completed_and_incomplete_close_upstream_once_for_all_downstr
 
                 let log = router.wait_for_record(RequestRecordStatus::Success).await;
                 let usage_fact =
-                    crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                         &router.app_state.database(),
                         log.internal_record_id(),
                     )
@@ -141,7 +141,7 @@ fn responses_stream_completed_and_incomplete_close_upstream_once_for_all_downstr
                 );
                 assert_eq!(
                     usage_fact.finality(),
-                    crate::domain::usage::UsageFinality::Final
+                    cyder_domain::usage::UsageFinality::Final
                 );
                 assert_complete_stream_response_artifacts(
                     &router.app_state,
@@ -276,7 +276,7 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstream
                     "{case_name}"
                 );
                 let usage_fact =
-                    crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                    cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                         &router.app_state.database(),
                         log.internal_record_id(),
                     )
@@ -300,7 +300,7 @@ fn responses_stream_failed_and_error_events_emit_one_terminal_for_all_downstream
                 );
                 assert_eq!(
                     usage_fact.finality(),
-                    crate::domain::usage::UsageFinality::Final
+                    cyder_domain::usage::UsageFinality::Final
                 );
                 assert_complete_stream_response_artifacts(
                     &router.app_state,
@@ -374,7 +374,7 @@ fn responses_stream_eof_without_terminal_fails_closed_for_all_downstreams() {
                 "{case_name}"
             );
             let usage_fact =
-                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                     &router.app_state.database(),
                     log.internal_record_id(),
                 )
@@ -383,7 +383,7 @@ fn responses_stream_eof_without_terminal_fails_closed_for_all_downstreams() {
                 .expect("an interrupted dispatched stream must retain observed Usage");
             assert_eq!(
                 usage_fact.finality(),
-                crate::domain::usage::UsageFinality::NonFinal
+                cyder_domain::usage::UsageFinality::NonFinal
             );
             assert_eq!(
                 usage_fact.meters().get(UsageMeter::TokenOutput),
@@ -461,7 +461,7 @@ fn responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams
                 "{case_name}"
             );
             let usage_fact =
-                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                     &router.app_state.database(),
                     log.internal_record_id(),
                 )
@@ -470,7 +470,7 @@ fn responses_stream_client_cancellation_closes_upstream_once_for_all_downstreams
                 .expect("a cancelled dispatched stream must retain observed Usage");
             assert_eq!(
                 usage_fact.finality(),
-                crate::domain::usage::UsageFinality::NonFinal
+                cyder_domain::usage::UsageFinality::NonFinal
             );
             assert_eq!(
                 usage_fact.meters().get(UsageMeter::TokenOutput),

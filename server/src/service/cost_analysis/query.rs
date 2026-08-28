@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{
-    domain::cost::{
+use {
+    cyder_domain::cost::{
         MoneyOutputError,
         rate_card::CurrencyCode,
         rating::{RatingStatus, ReportedCostState},
     },
-    domain::usage::{UsageBillability, UsageDetail, UsageMeter},
-    schema::enum_def::ReportedCostProfile,
+    cyder_domain::enums::ReportedCostProfile,
+    cyder_domain::usage::{UsageBillability, UsageDetail, UsageMeter},
 };
 
 use super::{
@@ -751,9 +751,9 @@ fn money_error(_: MoneyOutputError) -> CostAnalysisError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        domain::cost::analysis::CostAnalysisFilter,
-        service::cost_analysis::CostAnalysisCurrencyScope,
+    use {
+        crate::service::cost_analysis::CostAnalysisCurrencyScope,
+        cyder_domain::cost::analysis::CostAnalysisFilter,
     };
 
     fn currency(value: &str) -> CurrencyCode {

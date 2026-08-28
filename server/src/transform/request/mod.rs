@@ -16,7 +16,7 @@ use super::{
     TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformResult,
     TransformSafeSummary, TransformSemanticUnit,
 };
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FinalRequestValidationError {

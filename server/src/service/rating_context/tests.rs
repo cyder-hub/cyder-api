@@ -1,10 +1,10 @@
 use super::*;
-use crate::{
-    database::{
+use {
+    cyder_database::{
         TestDatabase,
         provider::{NewProvider, NewUpstreamSource},
     },
-    schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType},
+    cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType},
 };
 
 async fn seeded_catalog(
@@ -14,7 +14,7 @@ async fn seeded_catalog(
     let runtime = database.runtime();
     let provider_id = 61_001;
     let source_id = 61_002;
-    let provider = crate::database::provider::ProviderRepository::create(
+    let provider = cyder_database::provider::ProviderRepository::create(
         &runtime,
         &NewProvider {
             id: provider_id,
@@ -40,13 +40,13 @@ async fn seeded_catalog(
     )
     .await
     .unwrap();
-    let model = crate::database::model::ModelRepository::create(
+    let model = cyder_database::model::ModelRepository::create(
         &runtime,
         provider.id,
         "rating-context-model",
         None,
         ModelKind::Chat,
-        crate::schema::enum_def::BillingMode::Metered,
+        cyder_domain::enums::BillingMode::Metered,
         true,
     )
     .await

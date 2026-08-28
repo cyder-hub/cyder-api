@@ -743,7 +743,7 @@ async fn manager_router_access_guard_reports_unavailable_corrupt_credential() {
             MANAGER_ID,
             1,
             &generate_token_jti(),
-            crate::database::manager_auth::INITIAL_SESSION_VERSION,
+            cyder_database::manager_auth::INITIAL_SESSION_VERSION,
             &uuid::Uuid::new_v4(),
             now,
         );

@@ -10,11 +10,8 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    domain::cost::promotion::{
-        PromotionMultiplier, PromotionPhase, PromotionScope, PromotionSnapshot, PromotionTarget,
-    },
-    service::{
+use {
+    crate::service::{
         admin::promotion::{
             CreatePromotionCommand, EffectivePromotionSelection, ListPromotionsCommand,
             PromotionAdminConflictKind, PromotionAdminError, PromotionAdminFailure,
@@ -24,7 +21,10 @@ use crate::{
         app_state::{AppState, StateRouter, create_state_router},
         catalog::CatalogPromotionWinnerScope,
     },
-    utils::HttpResult,
+    crate::utils::HttpResult,
+    cyder_domain::cost::promotion::{
+        PromotionMultiplier, PromotionPhase, PromotionScope, PromotionSnapshot, PromotionTarget,
+    },
 };
 
 #[derive(Debug)]

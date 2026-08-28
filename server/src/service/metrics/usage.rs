@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::database::{
+use cyder_database::{
     metrics::MetricUsageAggregate,
     stat::{UsageStatsGroupBy as DbUsageStatsGroupBy, UsageStatsQueryItem},
 };

@@ -1,5 +1,5 @@
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 use super::replay::{
     build_replay_regression_report, replay_report_emitted_all_frames, replay_summary_passed,

@@ -6,7 +6,6 @@ use super::payload::*;
 use crate::transform::{
     AnthropicActiveBlockKind, AnthropicActiveBlockState, AnthropicSessionState, unified::*,
 };
-use crate::utils::ID_GENERATOR;
 
 fn parse_anthropic_tool_arguments(arguments: &str) -> Value {
     if arguments.trim().is_empty() {
@@ -127,7 +126,7 @@ impl From<AnthropicEvent> for UnifiedChunkResponse {
         let (id, model) = match &event {
             AnthropicEvent::MessageStart { message } => (message.id.clone(), message.model.clone()),
             _ => (
-                format!("chatcmpl-{}", ID_GENERATOR.generate_id()),
+                format!("chatcmpl-{}", crate::service::id_generator::generate_id()),
                 "anthropic-transformed-model".to_string(),
             ),
         };

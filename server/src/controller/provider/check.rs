@@ -640,7 +640,7 @@ pub(super) async fn bootstrap_provider(
     )?;
 
     let provider_input = BootstrapProviderCommand {
-        provider_id: ID_GENERATOR.generate_id(),
+        provider_id: crate::service::id_generator::generate_id(),
         provider_key: provider_key.clone(),
         name: provider_name.clone(),
         source: initial_source,

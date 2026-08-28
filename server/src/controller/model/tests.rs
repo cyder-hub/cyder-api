@@ -7,14 +7,6 @@ use axum::{
 use serde_json::{Value, json};
 use tower::util::ServiceExt;
 
-use crate::database::TestDatabase;
-use crate::database::provider::{NewProvider, NewUpstreamSource, UpdateProviderData};
-use crate::domain::cost::rate_card::{
-    CurrencyCode, PriceBandCandidate, PriceItemCandidate, RateCardConfigCandidate,
-};
-use crate::domain::provider::{Provider, UpstreamSource};
-use crate::domain::usage::UsageMeter;
-use crate::schema::enum_def::{ModelKind, ProviderApiKeyMode, UpstreamProfileType};
 use crate::service::admin::fx_rate::RecordManualFxRateCommand;
 use crate::service::admin::model::MODEL_RATE_CARD_SUMMARY_QUERY_COUNT;
 use crate::service::admin::rate_card::{
@@ -22,15 +14,23 @@ use crate::service::admin::rate_card::{
     RateCardDetail, RateCardDraftLifecycleCommand, ReplaceRateCardDraftCommand,
 };
 use crate::service::app_state::{AppState, create_test_app_state};
+use cyder_database::TestDatabase;
+use cyder_database::provider::{NewProvider, NewUpstreamSource, UpdateProviderData};
+use cyder_domain::cost::rate_card::{
+    CurrencyCode, PriceBandCandidate, PriceItemCandidate, RateCardConfigCandidate,
+};
+use cyder_domain::enums::{ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::provider::{Provider, UpstreamSource};
+use cyder_domain::usage::UsageMeter;
 
 use super::create_model_controller_router;
 
 async fn seed_provider(
-    database: &crate::database::runtime::DatabaseRuntime,
+    database: &cyder_database::runtime::DatabaseRuntime,
     provider_id: i64,
     source_id: i64,
 ) -> Provider {
-    crate::database::provider::ProviderRepository::create(
+    cyder_database::provider::ProviderRepository::create(
         database,
         &NewProvider {
             id: provider_id,
@@ -45,7 +45,7 @@ async fn seed_provider(
             id: source_id,
             provider_id,
             profile_type: UpstreamProfileType::Openai,
-            reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+            reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
             base_url: "https://model-api.example.com/v1".to_string(),
             use_proxy: false,
             chat_completions_enabled: Some(true),
@@ -66,7 +66,7 @@ async fn seed_provider(
 }
 
 async fn seed_source(
-    database: &crate::database::runtime::DatabaseRuntime,
+    database: &cyder_database::runtime::DatabaseRuntime,
     provider_id: i64,
     source_id: i64,
     profile_type: UpstreamProfileType,
@@ -78,13 +78,13 @@ async fn seed_source(
         UpstreamProfileType::OpenaiCompatible => (Some(true), Some(false), Some(false)),
         _ => (None, None, None),
     };
-    crate::database::provider::UpstreamSourceRepository::create(
+    cyder_database::provider::UpstreamSourceRepository::create(
         database,
         &NewUpstreamSource {
             id: source_id,
             provider_id,
             profile_type,
-            reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+            reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
             base_url: format!("https://model-api-{source_id}.example.com/v1"),
             use_proxy: false,
             chat_completions_enabled,
@@ -473,7 +473,7 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
         .await;
         assert_eq!(restore_config.status(), StatusCode::OK);
 
-        crate::database::provider::ProviderRepository::update(
+        cyder_database::provider::ProviderRepository::update(
             &test_db_context,
             provider.id,
             &UpdateProviderData {
@@ -485,10 +485,10 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
         )
         .await
         .expect("provider should be disabled");
-        crate::database::model::ModelRepository::update(
+        cyder_database::model::ModelRepository::update(
             &test_db_context,
             model_id,
-            &crate::database::model::UpdateModelData {
+            &cyder_database::model::UpdateModelData {
                 model_name: None,
                 real_model_name: Some(None),
                 billing_mode: None,
@@ -554,7 +554,7 @@ async fn source_config_rejects_cross_provider_binding_without_creating_model() {
         .await;
         assert_ne!(response.status(), StatusCode::OK);
         assert!(
-            crate::database::model::ModelRepository::get_by_name_and_provider_id(
+            cyder_database::model::ModelRepository::get_by_name_and_provider_id(
                 &test_db_context,
                 "cross-provider-model",
                 first_provider.id
@@ -576,13 +576,13 @@ async fn model_rate_card_projection_covers_unbound_current_future_archived_and_n
     let mut models = Vec::new();
     for name in ["unbound", "current", "future", "archived", "next"] {
         models.push(
-            crate::database::model::ModelRepository::create(
+            cyder_database::model::ModelRepository::create(
                 &app_state.database(),
                 provider.id,
                 name,
                 None,
                 ModelKind::Chat,
-                crate::schema::enum_def::BillingMode::Metered,
+                cyder_domain::enums::BillingMode::Metered,
                 true,
             )
             .await
@@ -761,13 +761,13 @@ async fn model_rate_card_summary_batch_query_shape_is_constant_for_one_hundred_m
     let mut model_ids = Vec::new();
     for index in 0..100 {
         model_ids.push(
-            crate::database::model::ModelRepository::create(
+            cyder_database::model::ModelRepository::create(
                 &app_state.database(),
                 provider.id,
                 &format!("batch-{index:03}"),
                 None,
                 ModelKind::Chat,
-                crate::schema::enum_def::BillingMode::Metered,
+                cyder_domain::enums::BillingMode::Metered,
                 true,
             )
             .await
@@ -813,13 +813,13 @@ async fn model_rate_card_command_routes_preserve_typed_errors_and_compact_respon
         TestDatabase::new_sqlite_default("controller-model-rate-card-commands.sqlite").await;
     let provider = seed_provider(&database, 25_301, 25_302).await;
     let app_state = create_test_app_state(database.clone()).await;
-    let model = crate::database::model::ModelRepository::create(
+    let model = cyder_database::model::ModelRepository::create(
         &app_state.database(),
         provider.id,
         "command-chat",
         None,
         ModelKind::Chat,
-        crate::schema::enum_def::BillingMode::Metered,
+        cyder_domain::enums::BillingMode::Metered,
         true,
     )
     .await

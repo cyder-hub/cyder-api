@@ -113,7 +113,7 @@ test: test-backend test-front
 
 # Run backend tests.
 test-backend:
-	cargo test -p cyder-api
+	cargo test --locked --workspace
 
 # Run frontend tests.
 test-front:

@@ -7,26 +7,30 @@ and runtime health. The backend is not a tenant, workspace, or end-user portal.
 
 ## Dependency direction
 
-Dependencies point inward toward stable contracts:
+Cargo and source dependencies point inward toward stable contracts:
 
 ```text
-controller → service → database → domain → schema/enum_def
-     │          │
-     │          └→ domain
-     ├→ database DTO/error/read-model boundaries
-     └→ provider-check proxy + transform primitives
-proxy → service + domain + transform
-transform → domain + schema/enum_def
-config + ingress + logging + utils support the owning layers above
-main composes database runtime, AppState, routers, and graceful shutdown
+cyder-api ───────────────→ cyder-domain
+    │
+    └→ cyder-database ───→ cyder-domain
+
+Inside cyder-api:
+controller → service → cyder-database + cyder-domain
+proxy      → service + cyder-database + cyder-domain + transform
+transform  → cyder-domain
+config + ingress + logging + utils support the owning application layers
+main composes DatabaseRuntime, AppState, routers, and graceful shutdown
 ```
 
-- `domain` owns business types, validation, state transitions, and immutable
-  evidence contracts. It must not depend on database, service, controller,
-  proxy, or transform code.
-- `database` maps domain contracts to SQLite/PostgreSQL and owns transaction,
-  query, migration, and database-runtime behavior. It must not contain service
-  orchestration or depend on controller, proxy, or transform code.
+- `cyder-domain` owns business types, validation, state transitions, shared ID
+  generation, and immutable evidence contracts. It has no default features and
+  must not depend on Diesel, database schema, Tokio, application configuration,
+  service, controller, proxy, or transform code.
+- `cyder-database` maps domain contracts to SQLite/PostgreSQL and owns Diesel
+  adapters/schema, transactions, repositories, migrations, database runtime,
+  and startup DB access. Its optional `test-support` feature is never enabled
+  by production dependencies. It must not contain service orchestration or
+  depend on application configuration, controller, proxy, or transform code.
 - `service` coordinates domain and persistence work and owns application
   services, runtime state, background workers, evidence, and artifacts. It must
   not depend on controller or proxy code.
@@ -45,17 +49,21 @@ main composes database runtime, AppState, routers, and graceful shutdown
   ordering belong in `service/bootstrap` and `service/lifecycle`, not in leaf
   handlers.
 
-These are source-layer rules inside one Rust crate, not separate Cargo-crate
-boundaries. `schema/enum_def` is the current shared wire/database enum boundary;
-generated Diesel table modules remain under `schema`.
+Business enums live only in `cyder-domain`; private local adapters in
+`cyder-database` implement Diesel mappings without adding Diesel derives to the
+domain types. Application-owned configuration loading, secret encryption and
+startup rotation orchestration remain in `cyder-api`; the database crate
+receives narrow configuration, secret-transform and ID-generation contracts.
 
 ## Owner map
 
 | Path | Owner and responsibility |
 | --- | --- |
+| `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
+| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
+| `crates/database/migrations` | Four embedded SQLite/PostgreSQL clean/upgrade migration histories owned by `cyder-database` |
+| `crates/database/tests` | Focused R7.2—R7.6 clean/populated migration integration contracts; PostgreSQL cases use dedicated test databases |
 | `server/src/config` | Startup-only configuration loading, defaults, environment allowlist, and validation |
-| `server/src/domain` | API key, auth, provider/model, request patch, Usage, cost/rating, FX, credit, and Request Evidence contracts |
-| `server/src/database` | SQLite/PostgreSQL repositories, atomic evidence persistence, runtime admission, and startup DB access |
 | `server/src/service/admin` | Manager use cases; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Periodic-worker registry and ordered graceful shutdown |
@@ -72,8 +80,6 @@ generated Diesel table modules remain under `schema`.
 | `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, and terminal visibility |
 | `server/src/proxy/runtime/log_writer` | Terminal RequestRecord/evidence projection into the evidence service |
 | `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, and the real-wire Provider Source Check adapter |
-| `server/src/schema` | Diesel-generated SQLite/PostgreSQL tables plus shared persisted enums |
-| `server/migrations` | Historical SQLite/PostgreSQL transitions; migration history is not the current application owner map |
 
 ## Runtime entry points
 
@@ -114,10 +120,11 @@ DTOs into these contracts.
 
 ## Approved structural exceptions
 
-- `server/src/schema/postgres.rs` and `server/src/schema/sqlite.rs` are generated
+- `crates/database/src/schema/postgres.rs` and
+  `crates/database/src/schema/sqlite.rs` are generated
   Diesel schema assets; review their generator/input changes instead of applying
   ordinary hand-written file-size rules.
-- `server/src/database/migration_smoke_tests.rs` is the frozen historical
+- `crates/database/src/migration_smoke_tests.rs` is the frozen historical
   migration corpus. New behavior tests belong with the owning repository or in
   focused integration tests; do not expand this file by default.
 - `db_object!` expands dual-backend model modules. Its generated module
@@ -148,9 +155,11 @@ compatibility surface.
 Run repository checks through the documented native Cargo commands:
 
 ```bash
-cargo fmt --check
-cargo check --locked -p cyder-api --all-targets
-cargo test --locked -p cyder-api
+cargo fmt --all -- --check
+cargo check --locked --workspace --all-targets
+cargo test --locked --workspace
+cargo test --locked -p cyder-domain
+cargo test --locked -p cyder-database
 cargo run --locked -p cyder-api --bin log_lint
 cargo run --locked -p cyder-api --bin persistence_boundary_lint
 cargo run --locked -p cyder-api --bin transform_quality_gate -- --quick

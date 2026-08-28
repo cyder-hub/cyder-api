@@ -2,23 +2,23 @@ use std::sync::Arc;
 
 use super::*;
 use crate::config::SecretEncryptionConfig;
-use crate::database::TestDatabase;
-use crate::database::provider::NewProvider;
-use crate::database::provider::NewUpstreamSource;
-use crate::database::rate_card::{
-    CreateEmptyRateCardInput, RateCardRepository, lifecycle::RateCardLifecycleRepository,
-};
-use crate::database::request_patch::RequestPatchVariantRepository;
-use crate::domain::cost::rate_card::{CurrencyCode, validate_card_metadata};
-use crate::domain::model::Model;
-use crate::domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
-use crate::schema::enum_def::{
-    ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
-};
 use crate::service::admin::mutation::AdminMutationRunner;
 use crate::service::cache::repository::FailingCacheRepository;
 use crate::service::catalog::CatalogService;
 use crate::service::secret_encryption::SecretEncryptionService;
+use cyder_database::TestDatabase;
+use cyder_database::provider::NewProvider;
+use cyder_database::provider::NewUpstreamSource;
+use cyder_database::rate_card::{
+    CreateEmptyRateCardInput, RateCardRepository, lifecycle::RateCardLifecycleRepository,
+};
+use cyder_database::request_patch::RequestPatchVariantRepository;
+use cyder_domain::cost::rate_card::{CurrencyCode, validate_card_metadata};
+use cyder_domain::enums::{
+    ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
+};
+use cyder_domain::model::Model;
+use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 use serde_json::json;
 
 async fn seed_provider_rate_card_cleanup_fixture(
@@ -30,7 +30,7 @@ async fn seed_provider_rate_card_cleanup_fixture(
     provider_key: &str,
 ) -> Vec<Model> {
     let runtime = database.runtime();
-    crate::database::provider::ProviderRepository::create(
+    cyder_database::provider::ProviderRepository::create(
         &runtime,
         &NewProvider {
             id: provider_id,
@@ -71,13 +71,13 @@ async fn seed_provider_rate_card_cleanup_fixture(
     .unwrap();
     let mut models = Vec::new();
     for suffix in ["a", "b"] {
-        let model = crate::database::model::ModelRepository::create(
+        let model = cyder_database::model::ModelRepository::create(
             &runtime,
             provider_id,
             &format!("{provider_key}-{suffix}"),
             None,
             ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
@@ -170,7 +170,7 @@ async fn source_reactivation_validates_variants_and_refreshes_catalog() {
     let database = TestDatabase::new_sqlite_default("admin-source-reactivation.sqlite").await;
     let runtime = database.runtime();
     (async {
-        crate::database::provider::ProviderRepository::create(
+        cyder_database::provider::ProviderRepository::create(
             &runtime,
             &NewProvider {
                 id: 9201,
@@ -270,7 +270,7 @@ async fn reported_cost_profile_flows_through_admin_and_exact_catalog_invalidatio
         TestDatabase::new_sqlite_default("admin-source-reported-cost-profile-cache.sqlite").await;
     let runtime = database.runtime();
     (async {
-        crate::database::provider::ProviderRepository::create_optional(
+        cyder_database::provider::ProviderRepository::create_optional(
             &runtime,
             &NewProvider {
                 id: 9251,
@@ -512,7 +512,7 @@ async fn rate_card_binding_cleanup_provider_commit_is_reported_after_cache_failu
         Err(ProviderAdminError::RuntimeRefreshFailed)
     ));
     assert!(
-        crate::database::provider::ProviderRepository::get_by_id(&runtime, 95_001)
+        cyder_database::provider::ProviderRepository::get_by_id(&runtime, 95_001)
             .await
             .is_err()
     );
@@ -537,8 +537,8 @@ fn deleting_a_source_removes_its_bindings_from_the_simulated_snapshots() {
             provider_id: 2,
             model_name: "model".to_string(),
             real_model_name: None,
-            model_kind: crate::schema::enum_def::ModelKind::Chat,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            model_kind: cyder_domain::enums::ModelKind::Chat,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             source_selection_mode: "EXPLICIT".to_string(),
             source_bindings: vec![
                 crate::service::source_selector::source_binding(10, true),

@@ -10,15 +10,15 @@ use chrono::TimeZone;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::{
-    database::{
+use {
+    cyder_database::{
         TestDatabase,
         api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable},
         credit_account::CreditAccountRepository,
         credit_replenishment::CreditReplenishmentRepository,
     },
-    domain::credit::{AccountCurrency, CreditReplenishmentPlanPayload},
-    schema::enum_def::{Action, CreditReplenishmentInterval, CreditReplenishmentMode},
+    cyder_domain::credit::{AccountCurrency, CreditReplenishmentPlanPayload},
+    cyder_domain::enums::{Action, CreditReplenishmentInterval, CreditReplenishmentMode},
 };
 
 fn key_payload(name: &str) -> CreateApiKeyPayload {
@@ -53,7 +53,7 @@ fn fixed_plan() -> CreditReplenishmentPlanPayload {
 }
 
 async fn create_plan(database: &TestDatabase, name: &str, created_at: i64) -> (i64, i64, i64) {
-    let key = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+    let key = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(name),
     )
@@ -155,7 +155,7 @@ async fn tick_limits_each_plan_to_thirty_two_receipts_and_closed_account_stops()
     let second = service.tick(due_at).await.unwrap();
     assert_eq!(second.cycle_count, CREDIT_REPLENISHMENT_CATCH_UP_LIMIT);
     assert_eq!(
-        crate::database::api_key::ApiKeyRepository::delete(database.runtime().as_ref(), api_key_id)
+        cyder_database::api_key::ApiKeyRepository::delete(database.runtime().as_ref(), api_key_id)
             .await
             .unwrap(),
         1

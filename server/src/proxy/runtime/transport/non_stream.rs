@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
     FailedArtifactManifestInputV4, RequestRecordId, TransformAction, TransformOutcomeKind,
     TransformPhase, TransformReasonCode, TransformSegmentV3, TransformSemanticUnit,
@@ -13,10 +13,10 @@ use super::{
     client::{capture_error_response_with_deadline, read_complete_response_with_cancellation},
     response::{build_response_headers, process_success_response_body, response_content_type},
 };
-use crate::{
-    config::{NonStreamResponseConfig, ProxyTimeoutConfig},
-    domain::usage::{UsageEvidenceSource, UsageMeter},
-    proxy::{
+use tokio::sync::Mutex as TokioMutex;
+use {
+    crate::config::{NonStreamResponseConfig, ProxyTimeoutConfig},
+    crate::proxy::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
         cancellation::ProxyCancellationContext,
         classify_transform_failure, classify_upstream_status_captured,
@@ -34,8 +34,7 @@ use crate::{
         util::json_top_level_field_count_from_bytes,
         utility::{UtilityResponseKind, observe_gemini_count_tokens_response},
     },
-    schema::enum_def::ReportedCostProfile,
-    service::{
+    crate::service::{
         artifact::{
             ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactPlaintextReservation,
             ArtifactStore,
@@ -46,7 +45,7 @@ use crate::{
             UpstreamResponseArtifactBody, normalize_content_type, parse_content_encoding,
         },
     },
-    transform::{
+    crate::transform::{
         ResponseApplicationOutcome, TransformDiagnosticCollector, TransformDiagnosticFact,
         TransformFailure, TransformOutcomeSummary, TransformSafeSummary,
         protocols_share_wire_format,
@@ -59,8 +58,9 @@ use crate::{
         providers::responses::observe_responses_usage_bytes,
         response::materialized_response_output_image_count,
     },
+    cyder_domain::enums::ReportedCostProfile,
+    cyder_domain::usage::{UsageEvidenceSource, UsageMeter},
 };
-use tokio::sync::Mutex as TokioMutex;
 
 fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> ArtifactContentTypeV4 {
     let normalized = normalize_content_type(headers);
@@ -147,19 +147,19 @@ fn observe_wire_usage(
 ) {
     let observation = match response_mode {
         ProxyResponseMode::Generation {
-            upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Openai,
+            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Openai,
             ..
         } => observe_openai_response_usage_bytes(body, usage_required),
         ProxyResponseMode::Generation {
-            upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Responses,
+            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Responses,
             ..
         } => observe_responses_usage_bytes(body, usage_required),
         ProxyResponseMode::Generation {
-            upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Anthropic,
+            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Anthropic,
             ..
         } => observe_anthropic_response_usage_bytes(body, usage_required),
         ProxyResponseMode::Generation {
-            upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Gemini,
+            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Gemini,
             ..
         } => observe_gemini_usage_bytes(body, usage_required),
         ProxyResponseMode::Utility {
@@ -239,7 +239,7 @@ fn observe_explicit_wire_outcome(
     body: &[u8],
 ) {
     let ProxyResponseMode::Generation {
-        upstream_protocol: crate::schema::enum_def::UpstreamProtocol::Responses,
+        upstream_protocol: cyder_domain::enums::UpstreamProtocol::Responses,
         ..
     } = response_mode
     else {
@@ -257,16 +257,14 @@ fn observe_explicit_wire_outcome(
                 .and_then(serde_json::Value::as_str)
         });
     let outcome = match status {
-        Some("completed" | "incomplete") => {
-            Some(crate::schema::enum_def::UpstreamOutcome::Succeeded)
-        }
-        Some("failed" | "cancelled") => Some(crate::schema::enum_def::UpstreamOutcome::Failed),
+        Some("completed" | "incomplete") => Some(cyder_domain::enums::UpstreamOutcome::Succeeded),
+        Some("failed" | "cancelled") => Some(cyder_domain::enums::UpstreamOutcome::Failed),
         _ if matches!(
             body.get("type").and_then(serde_json::Value::as_str),
             Some("error" | "response.error")
         ) =>
         {
-            Some(crate::schema::enum_def::UpstreamOutcome::Failed)
+            Some(cyder_domain::enums::UpstreamOutcome::Failed)
         }
         _ => None,
     };
@@ -546,12 +544,12 @@ pub(super) async fn handle_non_streaming_response(
             ResponseApplicationOutcome::Success => {
                 context
                     .evidence
-                    .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded);
+                    .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Succeeded);
             }
             ResponseApplicationOutcome::Failed => {
                 context
                     .evidence
-                    .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Failed);
+                    .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Failed);
             }
             ResponseApplicationOutcome::Indeterminate => {}
         }
@@ -698,12 +696,12 @@ pub(super) async fn handle_non_streaming_response(
         if complete_body_observed {
             context
                 .evidence
-                .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Failed);
+                .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Failed);
         } else {
             context
                 .evidence
                 .record_upstream_outcome_preserving_usage_finality(
-                    crate::schema::enum_def::UpstreamOutcome::Failed,
+                    cyder_domain::enums::UpstreamOutcome::Failed,
                 );
         }
         crate::error_event!(

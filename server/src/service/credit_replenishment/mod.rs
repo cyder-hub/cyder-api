@@ -10,14 +10,14 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::database::{
+use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
+use cyder_database::{
     credit_replenishment::{
         CreditReplenishmentRepository, CreditReplenishmentRepositoryError,
         ExecuteCreditReplenishmentCycleOutcome, VersionServerTimezoneOutcome,
     },
     runtime::DatabaseRuntime,
 };
-use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
 
 pub const CREDIT_REPLENISHMENT_TICK_INTERVAL: Duration = Duration::from_secs(60);
 pub const CREDIT_REPLENISHMENT_DUE_PLAN_LIMIT: usize = 100;
@@ -150,7 +150,7 @@ impl CreditReplenishmentService {
         &self,
         now_ms: i64,
     ) -> Result<
-        Vec<crate::database::credit_replenishment::DueCreditReplenishmentPlan>,
+        Vec<cyder_database::credit_replenishment::DueCreditReplenishmentPlan>,
         CreditReplenishmentRepositoryError,
     > {
         let cursor = *self

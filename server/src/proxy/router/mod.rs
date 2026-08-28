@@ -15,10 +15,10 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 use tower_http::cors::{AllowHeaders, Any, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::{
-    ingress::client_identity::{ClientIdentityResolver, proxy_client_identity_middleware},
-    schema::enum_def::{DownstreamProtocol, RequestOperation},
-    service::app_state::{AppState, StateRouter, create_state_router},
+use {
+    crate::ingress::client_identity::{ClientIdentityResolver, proxy_client_identity_middleware},
+    crate::service::app_state::{AppState, StateRouter, create_state_router},
+    cyder_domain::enums::{DownstreamProtocol, RequestOperation},
 };
 
 use super::gemini::handle_gemini_request;

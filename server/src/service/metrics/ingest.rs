@@ -1,14 +1,12 @@
 use chrono::Utc;
 
-use crate::{
-    database::{
-        metrics::{count_ingested_request_record_markers, ingest_metric_rollups},
-        request_record::{RequestRecordRepository, RequestRecordRow},
-        usage_fact::UsageFactRepository,
-    },
-    service::request_evidence::{
-        RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
-    },
+use crate::service::request_evidence::{
+    RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
+};
+use cyder_database::{
+    metrics::{count_ingested_request_record_markers, ingest_metric_rollups},
+    request_record::{RequestRecordRepository, RequestRecordRow},
+    usage_fact::UsageFactRepository,
 };
 
 use super::{
@@ -42,7 +40,7 @@ impl MetricsService {
         }
 
         let now_ms = Utc::now().timestamp_millis();
-        let marker = crate::database::metrics::MetricIngestedRequestRecord {
+        let marker = cyder_database::metrics::MetricIngestedRequestRecord {
             request_record_id: request_record.internal_record_id(),
             received_at: request_record.received_at,
             completed_at: request_record.completed_at,

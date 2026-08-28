@@ -1,7 +1,6 @@
 use chrono::Utc;
 use serde_json::{Value, json};
 
-use crate::schema::enum_def::DownstreamProtocol;
 use crate::transform::stream::StreamTransformContext;
 use crate::transform::stream::session::try_append_tool_arguments;
 use crate::transform::unified::*;
@@ -11,6 +10,7 @@ use crate::transform::{
     apply_transform_policy,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::DownstreamProtocol;
 
 use super::metadata::*;
 use super::payload::*;

@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use super::{TransformReasonCode, TransformSemanticUnit};
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 #[derive(Clone, Copy)]
 struct RegisteredRequestConflictRule {

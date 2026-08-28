@@ -1,5 +1,5 @@
 use super::*;
-use crate::schema::enum_def::{RequestPatchOperation, RequestPatchPlacement};
+use cyder_domain::enums::{RequestPatchOperation, RequestPatchPlacement};
 
 #[test]
 fn preview_cache_conversion_rejects_responses_stateless_targets() {
@@ -15,7 +15,7 @@ fn preview_cache_conversion_rejects_responses_stateless_targets() {
             suffix: Some("stateless".to_string()),
             enabled: true,
             expose_in_models: true,
-            rules: vec![crate::domain::request_patch::RequestPatchRuleInput {
+            rules: vec![cyder_domain::request_patch::RequestPatchRuleInput {
                 placement: RequestPatchPlacement::Body,
                 target: target.to_string(),
                 operation: RequestPatchOperation::Remove,

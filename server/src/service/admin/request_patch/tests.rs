@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
 use super::RequestPatchAdminService;
-use crate::database::TestDatabase;
-use crate::database::provider::NewProvider;
-use crate::database::provider::NewUpstreamSource;
-use crate::database::request_patch::RequestPatchVariantRepository;
-use crate::domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
-use crate::schema::enum_def::{
-    ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
-};
 use crate::service::admin::mutation::AdminMutationRunner;
 use crate::service::catalog::CatalogService;
+use cyder_database::TestDatabase;
+use cyder_database::provider::NewProvider;
+use cyder_database::provider::NewUpstreamSource;
+use cyder_database::request_patch::RequestPatchVariantRepository;
+use cyder_domain::enums::{
+    ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
+};
+use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 
 fn variant_input(source_id: i64, target: &str) -> RequestPatchVariantInput {
     RequestPatchVariantInput {
@@ -34,7 +34,7 @@ async fn aggregate_mutations_invalidate_catalog_and_audit_without_rule_values() 
     let database = TestDatabase::new_sqlite_default("admin-request-patch-aggregate.sqlite").await;
     let runtime = database.runtime();
     (async {
-        crate::database::provider::ProviderRepository::create(
+        cyder_database::provider::ProviderRepository::create(
             &runtime,
             &NewProvider {
                 id: 9101,

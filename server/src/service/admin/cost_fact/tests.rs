@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::credit::AccountCurrency;
+use cyder_domain::credit::AccountCurrency;
 
 #[test]
 fn decimal_ratio_is_exactly_formatted_without_float() {

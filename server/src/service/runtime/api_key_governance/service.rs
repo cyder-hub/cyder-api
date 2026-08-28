@@ -2,18 +2,18 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::Utc;
 
-use crate::database::api_key_rollup::ApiKeyRollupRepository;
-use crate::database::error::PersistenceError;
-use crate::database::runtime::DatabaseRuntime;
-use crate::domain::api_key::{
-    ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
-    ApiKeyRequestLease, ApiKeyRollupBaseline, classify_api_key_authentication, day_bucket_start,
-    hash_api_key, month_bucket_start,
-};
 use crate::service::app_state::AppStoreError;
 use crate::service::cache::types::CacheApiKey;
 use crate::service::request_evidence::{
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
+};
+use cyder_database::api_key_rollup::ApiKeyRollupRepository;
+use cyder_database::error::PersistenceError;
+use cyder_database::runtime::DatabaseRuntime;
+use cyder_domain::api_key::{
+    ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyGovernanceSnapshot,
+    ApiKeyRequestLease, ApiKeyRollupBaseline, classify_api_key_authentication, day_bucket_start,
+    hash_api_key, month_bucket_start,
 };
 
 use super::memory_store::MemoryApiKeyRuntimeStore;
@@ -203,7 +203,7 @@ impl ApiKeyGovernanceService {
         secret: &str,
     ) -> Result<ApiKeyAuthenticationState, AppStoreError> {
         let secret_hash = hash_api_key(secret);
-        match crate::database::api_key::ApiKeyRepository::get_by_hash(&self.database, &secret_hash)
+        match cyder_database::api_key::ApiKeyRepository::get_by_hash(&self.database, &secret_hash)
             .await
         {
             Ok(api_key) => Ok(classify_api_key_authentication(
@@ -355,15 +355,15 @@ impl RequestRecordPersistedSink for ApiKeyGovernanceService {
 mod tests {
     use super::super::memory_store::MemoryApiKeyRuntimeStore;
     use super::{ApiKeyGovernanceService, FixedApiKeyGovernanceClock};
-    use crate::database::TestDatabase;
-    use crate::database::api_key::CreateApiKeyPayload;
-    use crate::database::api_key_rollup::{NewApiKeyRollupDaily, NewApiKeyRollupMonthly};
-    use crate::domain::api_key::{
-        ApiKeyGovernanceAdmissionError, day_bucket_start, month_bucket_start,
-    };
-    use crate::schema::enum_def::Action;
     use crate::service::app_state::AppStoreError;
     use crate::service::cache::types::CacheApiKey;
+    use cyder_database::TestDatabase;
+    use cyder_database::api_key::CreateApiKeyPayload;
+    use cyder_database::api_key_rollup::{NewApiKeyRollupDaily, NewApiKeyRollupMonthly};
+    use cyder_domain::api_key::{
+        ApiKeyGovernanceAdmissionError, day_bucket_start, month_bucket_start,
+    };
+    use cyder_domain::enums::Action;
     use std::{sync::Arc, time::Duration};
 
     fn cache_api_key(id: i64) -> CacheApiKey {
@@ -458,7 +458,7 @@ mod tests {
             TestDatabase::new_sqlite_default("api-key-governance-service-baseline.sqlite").await;
 
         (async {
-            let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+            let created = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
                 &test_db_context,
                 &CreateApiKeyPayload {
                     name: "runtime-baseline".to_string(),
@@ -472,8 +472,8 @@ mod tests {
                     quota_daily_tokens: None,
                     quota_monthly_tokens: None,
                     acl_rules: None,
-                    credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                        crate::domain::credit::AccountCurrency::Cny,
+                    credit_account: cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                        cyder_domain::credit::AccountCurrency::Cny,
                     ),
                 },
             )
@@ -484,7 +484,7 @@ mod tests {
             let day_bucket = day_bucket_start(now_ms);
             let month_bucket = month_bucket_start(now_ms);
 
-            crate::database::api_key_rollup::ApiKeyRollupRepository::upsert_daily(
+            cyder_database::api_key_rollup::ApiKeyRollupRepository::upsert_daily(
                 &test_db_context,
                 &NewApiKeyRollupDaily {
                     api_key_id: api_key.id,
@@ -499,7 +499,7 @@ mod tests {
             )
             .await
             .expect("daily rollup should insert");
-            crate::database::api_key_rollup::ApiKeyRollupRepository::upsert_monthly(
+            cyder_database::api_key_rollup::ApiKeyRollupRepository::upsert_monthly(
                 &test_db_context,
                 &NewApiKeyRollupMonthly {
                     api_key_id: api_key.id,

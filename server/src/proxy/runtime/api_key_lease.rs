@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use crate::{
-    domain::api_key::ApiKeyRequestLease,
-    proxy::request_context::RequestId,
-    service::{app_state::AppState, runtime::ApiKeyGovernanceService},
+use {
+    crate::proxy::request_context::RequestId,
+    crate::service::{app_state::AppState, runtime::ApiKeyGovernanceService},
+    cyder_domain::api_key::ApiKeyRequestLease,
 };
 
 use super::transport::lifecycle::ProxyTerminationCoordinator;

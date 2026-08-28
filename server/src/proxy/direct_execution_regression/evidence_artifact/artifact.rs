@@ -615,7 +615,7 @@ fn four_public_protocols_capture_finite_gateway_decode_errors_once() {
             assert_eq!(artifacts.len(), 4, "{name}");
             assert_eq!(
                 artifacts[2].initial_manifest.artifact_kind(),
-                crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
             );
             assert_eq!(
                 artifacts[2].initial_manifest.failure_code(),
@@ -623,7 +623,7 @@ fn four_public_protocols_capture_finite_gateway_decode_errors_once() {
             );
             assert_eq!(
                 artifacts[3].initial_manifest.artifact_kind(),
-                crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
             );
             assert_eq!(upstream.requests().await.len(), 1, "{name}");
             assert_eq!(sink.contexts.lock().await.len(), 1, "{name}");
@@ -680,15 +680,15 @@ fn artifact_writer_unavailable_records_four_failures_without_changing_transport(
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+            cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+            cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
         );
         assert!(artifacts.iter().all(|artifact| {
             artifact.initial_manifest.capture_outcome()
-                == crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
+                == cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
                 && artifact.initial_manifest.failure_code()
                     == Some(ArtifactFailureCodeV4::WriterUnavailable)
         }));

@@ -1,5 +1,5 @@
 use super::unified::{UnifiedContentPart, UnifiedContentPartDelta};
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TransformValueKind {

@@ -4,17 +4,17 @@ use super::{
     RedisProviderKeyCursorStore,
 };
 use crate::config::SecretEncryptionConfig;
-use crate::database::TestDatabase;
-use crate::database::provider::NewUpstreamSource;
-use crate::database::provider::{NewProvider, NewProviderApiKey, ProviderApiKeyRepository};
-use crate::domain::provider::{Provider, ProviderApiKeySummary};
-use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
 use crate::service::catalog::CatalogService;
 use crate::service::redis::RedisPool;
 use crate::service::secret_encryption::{SecretDomain, SecretEncryptionService, SensitiveSecret};
 use async_trait::async_trait;
 use bb8::Pool;
 use bb8_redis::RedisConnectionManager;
+use cyder_database::TestDatabase;
+use cyder_database::provider::NewUpstreamSource;
+use cyder_database::provider::{NewProvider, NewProviderApiKey, ProviderApiKeyRepository};
+use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::provider::{Provider, ProviderApiKeySummary};
 use std::env;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,8 +22,8 @@ use uuid::Uuid;
 
 const TEST_REDIS_STATE_TTL: Duration = Duration::from_secs(60);
 
-async fn seed_provider(database: &crate::database::runtime::DatabaseRuntime, id: i64) -> Provider {
-    crate::database::provider::ProviderRepository::create(
+async fn seed_provider(database: &cyder_database::runtime::DatabaseRuntime, id: i64) -> Provider {
+    cyder_database::provider::ProviderRepository::create(
         database,
         &NewProvider {
             id,
@@ -53,7 +53,7 @@ async fn seed_provider(database: &crate::database::runtime::DatabaseRuntime, id:
 }
 
 async fn seed_provider_api_key(
-    database: &crate::database::runtime::DatabaseRuntime,
+    database: &cyder_database::runtime::DatabaseRuntime,
     id: i64,
     provider_id: i64,
     api_key: &str,
@@ -86,8 +86,8 @@ async fn seed_provider_api_key(
                 .into_iter()
                 .rev()
                 .collect(),
-            encrypted_secret,
-            secret_hmac,
+            encrypted_secret: encrypted_secret.to_stored_envelope(),
+            secret_hmac: secret_hmac.as_str().to_string(),
             is_enabled: true,
             created_at,
             updated_at: created_at,

@@ -6,16 +6,16 @@ use std::{
 use chrono::Utc;
 use thiserror::Error;
 
-use crate::{
-    config::CostAnalysisConfig,
-    database::{
+use {
+    crate::config::CostAnalysisConfig,
+    crate::service::request_evidence::{
+        RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
+    },
+    cyder_database::{
         cost_analysis::{
             CostAnalysisRepository, CostAnalysisRepositoryError, ProjectionWriteOutcome,
         },
         runtime::{DatabaseRuntime, DatabaseWorkload},
-    },
-    service::request_evidence::{
-        RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
     },
 };
 
@@ -195,14 +195,14 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::{
-        database::{
+    use {
+        crate::service::{app_state::AppState, cost_analysis::CostAnalysisProjectionMode},
+        cyder_database::{
             TestDatabase,
             cost_analysis::CostAnalysisRepository,
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
-        domain::request_evidence::EvidenceEnvelopeV11,
-        service::{app_state::AppState, cost_analysis::CostAnalysisProjectionMode},
+        cyder_domain::request_evidence::EvidenceEnvelopeV11,
     };
 
     #[tokio::test]
@@ -248,8 +248,7 @@ mod tests {
                     completed_at: 1_700_000_000_050,
                     credit_account: None,
                     final_error_stage: None,
-                    response_visibility:
-                        crate::schema::enum_def::ResponseVisibility::HeadersCommitted,
+                    response_visibility: cyder_domain::enums::ResponseVisibility::HeadersCommitted,
                 })
                 .await,
             Err(RequestRecordPersistedSinkError::IngestFailed)

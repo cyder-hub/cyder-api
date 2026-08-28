@@ -9,7 +9,7 @@ pub(crate) mod timing;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticDetailV3,
 };
 use std::{sync::Arc, time::Duration};
@@ -34,18 +34,15 @@ use self::{
     stream::handle_streaming_response_guarded,
 };
 use crate::proxy::utility::UtilityResponseKind;
-use crate::{
-    domain::cost::picos_to_json_safe_micros,
-    domain::usage::UsageProducerProfile,
-    proxy::{
+use {
+    crate::proxy::{
         CreditBalanceResponseDetail, ExecutionStage, ProxyError, ProxyErrorCode,
         ResponseVisibility, ResponseVisibilityTracker, TimeoutPhase,
         cancellation::{CancellationDropGuard, ProxyCancellationContext},
         logging::{RequestEvidenceContext, RequestEvidenceStatus},
         runtime::api_key_lease::ApiKeyRequestLeaseFinalizer,
     },
-    schema::enum_def::{BillingMode, DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
-    service::{
+    crate::service::{
         app_state::AppState,
         billing_context::{
             BillingContextResolution, BillingDispatchTarget, BillingPreflightFailure,
@@ -54,6 +51,9 @@ use crate::{
         request_evidence::RequestEvidenceHandle,
         upstream_response::normalize_content_type,
     },
+    cyder_domain::cost::picos_to_json_safe_micros,
+    cyder_domain::enums::{BillingMode, DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
+    cyder_domain::usage::UsageProducerProfile,
 };
 
 const RATING_CONTEXT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(1);
@@ -670,7 +670,7 @@ pub(in crate::proxy) async fn send_materialized_request(
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::request_evidence::BillingDiagnosticReasonV1;
+    use cyder_domain::request_evidence::BillingDiagnosticReasonV1;
     use std::{future::pending, time::Duration};
 
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE};
@@ -680,16 +680,16 @@ mod tests {
         BillingLookupError, ProxySendDeadline, billing_diagnostic_reason,
         billing_preflight_proxy_error, is_sse_response, resolve_billing_context_before_dispatch,
     };
-    use crate::{
-        domain::credit::AccountCurrency,
-        proxy::{ProxyErrorCode, TimeoutPhase, cancellation::ProxyCancellationContext},
-        schema::enum_def::CreditAccountStatus,
-        service::{
+    use {
+        crate::proxy::{ProxyErrorCode, TimeoutPhase, cancellation::ProxyCancellationContext},
+        crate::service::{
             billing_context::{
                 BillingContextResolution, BillingPreflightFailure, BillingPreflightFailureKind,
             },
             runtime::credit::{CreditRuntimeFacts, CreditRuntimeRevision, CreditRuntimeSnapshot},
         },
+        cyder_domain::credit::AccountCurrency,
+        cyder_domain::enums::CreditAccountStatus,
     };
 
     fn exhausted_failure(

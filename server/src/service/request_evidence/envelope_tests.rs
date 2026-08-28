@@ -1,6 +1,9 @@
-use crate::{
-    database::request_record::{models_list_record_fixture, success_record_fixture},
-    domain::{
+use {
+    cyder_database::request_record::{models_list_record_fixture, success_record_fixture},
+    cyder_domain::enums::{
+        ActualResponseMode, ExecutionStage, RequestOperation, ResponseVisibility, UpstreamProtocol,
+    },
+    cyder_domain::{
         cost::rating::{
             RatingContextSnapshot, RatingEngineInput, RatingRequestOutcome, ReportedCostEvidence,
             rate_cost_fact, rate_model_free_cost_fact,
@@ -10,9 +13,6 @@ use crate::{
             UsageDetail, UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter,
             UsageObservation, UsageProducerProfile,
         },
-    },
-    schema::enum_def::{
-        ActualResponseMode, ExecutionStage, RequestOperation, ResponseVisibility, UpstreamProtocol,
     },
 };
 
@@ -109,7 +109,7 @@ fn complete_manifest(
         request_id,
         artifact_kind,
         captured_at,
-        crate::domain::request_evidence::ArtifactStorageBackendV4::Local,
+        cyder_domain::request_evidence::ArtifactStorageBackendV4::Local,
     )
 }
 
@@ -117,7 +117,7 @@ fn complete_manifest_with_backend(
     request_id: &str,
     artifact_kind: ArtifactKindV4,
     captured_at: i64,
-    storage_backend: crate::domain::request_evidence::ArtifactStorageBackendV4,
+    storage_backend: cyder_domain::request_evidence::ArtifactStorageBackendV4,
 ) -> ArtifactInitialManifestV4 {
     let request_id = RequestRecordId::parse(request_id).expect("request id should parse");
     ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
@@ -171,7 +171,7 @@ fn partial_manifest(
         stored_size_bytes: 27,
         content_sha256: "c".repeat(64),
         object_sha256: "d".repeat(64),
-        storage_backend: crate::domain::request_evidence::ArtifactStorageBackendV4::Local,
+        storage_backend: cyder_domain::request_evidence::ArtifactStorageBackendV4::Local,
         captured_at,
     })
     .expect("partial Artifact fixture should be valid")
@@ -438,8 +438,8 @@ fn v11_cost_evidence_invariants_and_canonical_order_are_enforced() {
     );
 
     let changed_reported = ReportedCostEvidence::try_new(
-        crate::schema::enum_def::ReportedCostProfile::None,
-        crate::domain::cost::rating::ReportedCostState::Absent,
+        cyder_domain::enums::ReportedCostProfile::None,
+        cyder_domain::cost::rating::ReportedCostState::Absent,
         None,
         None,
         None,
@@ -467,7 +467,7 @@ fn v11_not_billable_and_not_dispatched_shapes_are_explicit() {
         .unwrap()
         .upstream_protocol = UpstreamProtocol::Gemini;
     let usage = UsageFact::freeze(
-        crate::domain::usage::UsageObservation::dispatched(UsageProducerProfile::GeminiCountTokens),
+        cyder_domain::usage::UsageObservation::dispatched(UsageProducerProfile::GeminiCountTokens),
         UsageFinality::Final,
     )
     .unwrap()
@@ -477,7 +477,7 @@ fn v11_not_billable_and_not_dispatched_shapes_are_explicit() {
     assert!(context.is_none());
     assert_eq!(
         cost.as_ref().unwrap().status(),
-        crate::domain::cost::rating::RatingStatus::NotBillable
+        cyder_domain::cost::rating::RatingStatus::NotBillable
     );
     let valid = EvidenceEnvelopeV11::try_new_with_cost_evidence(
         count_tokens.request_id.clone(),
@@ -502,7 +502,7 @@ fn v11_not_billable_and_not_dispatched_shapes_are_explicit() {
         None,
         None,
         None,
-        crate::domain::cost::rating::RatingContextState::MissingBinding,
+        cyder_domain::cost::rating::RatingContextState::MissingBinding,
     )
     .unwrap();
     assert_eq!(
@@ -522,8 +522,8 @@ fn v11_not_billable_and_not_dispatched_shapes_are_explicit() {
 
     let models = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
     let stray_reported = ReportedCostEvidence::try_new(
-        crate::schema::enum_def::ReportedCostProfile::None,
-        crate::domain::cost::rating::ReportedCostState::Absent,
+        cyder_domain::enums::ReportedCostProfile::None,
+        cyder_domain::cost::rating::ReportedCostState::Absent,
         None,
         None,
         None,
@@ -592,7 +592,7 @@ fn canonical_v11_digest_is_storage_backend_sensitive() {
             REQUEST_ID,
             ArtifactKindV4::DownstreamRequest,
             1_700_000_000_030,
-            crate::domain::request_evidence::ArtifactStorageBackendV4::Local,
+            cyder_domain::request_evidence::ArtifactStorageBackendV4::Local,
         )],
     );
     let s3 = envelope_with_artifacts(
@@ -601,7 +601,7 @@ fn canonical_v11_digest_is_storage_backend_sensitive() {
             REQUEST_ID,
             ArtifactKindV4::DownstreamRequest,
             1_700_000_000_030,
-            crate::domain::request_evidence::ArtifactStorageBackendV4::S3,
+            cyder_domain::request_evidence::ArtifactStorageBackendV4::S3,
         )],
     );
 
@@ -928,12 +928,12 @@ fn maximum_event_and_text_bounds_use_the_single_pass_size_and_digest_writer() {
         "the bounded full V11 fixture must fit the default writer byte budget",
     );
 
-    let source = include_str!("../../domain/request_evidence/envelope.rs");
+    let source = include_str!("../../../../crates/domain/src/request_evidence/envelope.rs");
     let constructor = source
-        .split("pub(crate) fn try_new(")
+        .split("pub fn try_new(")
         .nth(1)
         .expect("V11 constructor should exist")
-        .split("pub(crate) fn request_id")
+        .split("pub fn request_id")
         .next()
         .expect("constructor should precede accessors");
     assert!(constructor.contains("serde_json::to_writer"));

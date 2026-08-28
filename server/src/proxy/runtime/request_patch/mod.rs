@@ -1,27 +1,27 @@
-use crate::domain::request_evidence::{
+use axum::http::HeaderMap;
+use cyder_domain::request_evidence::{
     DiagnosticTextV1, DiagnosticValidationError, PatchConflictDetailV1, PatchEvaluatedDetailV1,
     PatchEvaluationFailureKindV1, PatchLayerDetailV1, PatchLayerStatusV1, PatchRuleAppliedDetailV1,
     PatchRuleOverriddenDetailV1, PatchTargetRelationV1, PatchVariantOriginV1,
 };
-use axum::http::HeaderMap;
 use reqwest::{
     Url,
     header::{HeaderName, HeaderValue as ReqwestHeaderValue},
 };
 use serde_json::{Map, Value};
 
-use crate::{
-    domain::request_patch::{
+use cyder_tools::log::debug;
+use {
+    crate::proxy::{ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility},
+    crate::service::{cache::types::CacheUpstreamSource, request_evidence::RequestEvidenceHandle},
+    cyder_domain::enums::{RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType},
+    cyder_domain::request_patch::{
         RequestPatchConflict, RequestPatchEvaluation, RequestPatchExplainEntry,
         RequestPatchExplainStatus, RequestPatchLayerState, RequestPatchSource,
         RequestPatchTargetRelation, RequestPatchVariantOrigin, RuntimeRequestPatchConflict,
         RuntimeResolvedRequestPatch, validate_reserved_target,
     },
-    proxy::{ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility},
-    schema::enum_def::{RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType},
-    service::{cache::types::CacheUpstreamSource, request_evidence::RequestEvidenceHandle},
 };
-use cyder_tools::log::debug;
 
 mod apply;
 
@@ -271,7 +271,7 @@ pub(crate) fn runtime_request_patch_trace_from_plan(
     let runtime_conflicts = evaluation
         .conflicts
         .into_iter()
-        .map(RuntimeRequestPatchConflict::from)
+        .map(to_runtime_request_patch_conflict)
         .collect::<Vec<_>>();
     let has_conflicts = evaluation.has_conflicts || !runtime_conflicts.is_empty();
     let executable = evaluation.executable && !has_conflicts;
@@ -294,25 +294,25 @@ pub(crate) fn runtime_request_patch_trace_from_plan(
     }
 }
 
-impl From<RequestPatchConflict> for RuntimeRequestPatchConflict {
-    fn from(conflict: RequestPatchConflict) -> Self {
-        Self {
-            placement: conflict.placement,
-            lower_priority_source: RequestPatchSource::Variant {
-                variant_id: conflict.lower_priority_variant_id,
-                origin: conflict.lower_priority_origin,
-            },
-            lower_priority_rule_id: conflict.lower_priority_rule_id,
-            higher_priority_source: RequestPatchSource::Variant {
-                variant_id: conflict.higher_priority_variant_id,
-                origin: conflict.higher_priority_origin,
-            },
-            higher_priority_rule_id: conflict.higher_priority_rule_id,
-            lower_priority_target: conflict.lower_priority_target,
-            higher_priority_target: conflict.higher_priority_target,
-            target_relation: conflict.target_relation,
-            reason: conflict.reason,
-        }
+fn to_runtime_request_patch_conflict(
+    conflict: RequestPatchConflict,
+) -> RuntimeRequestPatchConflict {
+    RuntimeRequestPatchConflict {
+        placement: conflict.placement,
+        lower_priority_source: RequestPatchSource::Variant {
+            variant_id: conflict.lower_priority_variant_id,
+            origin: conflict.lower_priority_origin,
+        },
+        lower_priority_rule_id: conflict.lower_priority_rule_id,
+        higher_priority_source: RequestPatchSource::Variant {
+            variant_id: conflict.higher_priority_variant_id,
+            origin: conflict.higher_priority_origin,
+        },
+        higher_priority_rule_id: conflict.higher_priority_rule_id,
+        lower_priority_target: conflict.lower_priority_target,
+        higher_priority_target: conflict.higher_priority_target,
+        target_relation: conflict.target_relation,
+        reason: conflict.reason,
     }
 }
 

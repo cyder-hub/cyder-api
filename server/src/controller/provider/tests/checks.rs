@@ -501,8 +501,8 @@ async fn gemini_source_check_saved_and_draft_share_patch_contract_without_reques
 
                 let provider_id = 26190;
                 let source_id = 26191;
-                let provider = crate::database::provider::ProviderRepository::create(&test_db_context,
-                    &crate::database::provider::NewProvider {
+                let provider = cyder_database::provider::ProviderRepository::create(&test_db_context,
+                    &cyder_database::provider::NewProvider {
                         id: provider_id,
                         provider_key: "gemini-check-provider".to_string(),
                         name: "Gemini Check Provider".to_string(),
@@ -511,7 +511,7 @@ async fn gemini_source_check_saved_and_draft_share_patch_contract_without_reques
                         updated_at: 1,
                         provider_api_key_mode: ProviderApiKeyMode::Queue,
                     },
-                    &crate::database::provider::NewUpstreamSource {
+                    &cyder_database::provider::NewUpstreamSource {
                         id: source_id,
                         provider_id,
                         profile_type: UpstreamProfileType::Gemini,
@@ -521,19 +521,19 @@ async fn gemini_source_check_saved_and_draft_share_patch_contract_without_reques
                         is_default: true,
                         created_at: 1,
                         updated_at: 1,
-                        ..crate::database::provider::NewUpstreamSource::test_defaults(
+                        ..cyder_database::provider::NewUpstreamSource::test_defaults(
                             UpstreamProfileType::Gemini,
                         )
                     },
                 ).await
                 .expect("Gemini provider should seed")
                 .provider;
-                let saved_model = crate::database::model::ModelRepository::create(&test_db_context,
+                let saved_model = cyder_database::model::ModelRepository::create(&test_db_context,
                     provider.id,
                     "saved-gemini-check-model",
                     Some("saved-gemini-upstream-model"),
                     ModelKind::Chat,
-                    crate::schema::enum_def::BillingMode::Metered,
+                    cyder_domain::enums::BillingMode::Metered,
                     true,
                 ).await
                 .expect("saved Gemini model should seed");
@@ -663,9 +663,9 @@ async fn gemini_source_check_invalid_model_and_patch_fail_before_saved_key_decry
         let address = listener.local_addr().unwrap();
         let provider_id = 26192;
         let source_id = 26193;
-        let provider = crate::database::provider::ProviderRepository::create(
+        let provider = cyder_database::provider::ProviderRepository::create(
             &test_db_context,
-            &crate::database::provider::NewProvider {
+            &cyder_database::provider::NewProvider {
                 id: provider_id,
                 provider_key: "gemini-check-zero-decrypt".to_string(),
                 name: "Gemini Check Zero Decrypt".to_string(),
@@ -674,7 +674,7 @@ async fn gemini_source_check_invalid_model_and_patch_fail_before_saved_key_decry
                 updated_at: 1,
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
             },
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Gemini,
@@ -684,7 +684,7 @@ async fn gemini_source_check_invalid_model_and_patch_fail_before_saved_key_decry
                 is_default: true,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Gemini,
                 )
             },
@@ -692,24 +692,24 @@ async fn gemini_source_check_invalid_model_and_patch_fail_before_saved_key_decry
         .await
         .expect("Gemini provider should seed")
         .provider;
-        let invalid_model = crate::database::model::ModelRepository::create(
+        let invalid_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             provider.id,
             "invalid-gemini-model",
             Some(&format!("models/{SENTINEL}")),
             ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
         .expect("invalid legacy model should seed");
-        let patched_model = crate::database::model::ModelRepository::create(
+        let patched_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             provider.id,
             "patched-gemini-model",
             Some("valid-gemini-model"),
             ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
@@ -964,9 +964,9 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
 
         let provider_id = 26006;
         let source_id = 26007;
-        let provider = crate::database::provider::ProviderRepository::create(
+        let provider = cyder_database::provider::ProviderRepository::create(
             &test_db_context,
-            &crate::database::provider::NewProvider {
+            &cyder_database::provider::NewProvider {
                 id: provider_id,
                 provider_key: "check-key-evidence-provider".to_string(),
                 name: "Check Key Evidence Provider".to_string(),
@@ -975,7 +975,7 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
                 updated_at: 1,
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
             },
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Openai,
@@ -985,7 +985,7 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
                 is_default: true,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Openai,
                 )
             },
@@ -993,25 +993,24 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
         .await
         .expect("provider seed should succeed")
         .provider;
-        let saved_model = crate::database::model::ModelRepository::create(
+        let saved_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             provider.id,
             "saved-check-model",
             Some("saved-check-upstream-model"),
             ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
         .expect("saved check model should seed");
-        let model_count_before_draft =
-            crate::database::model::ModelRepository::list_by_provider_id(
-                &test_db_context,
-                provider.id,
-            )
-            .await
-            .expect("provider models should list")
-            .len();
+        let model_count_before_draft = cyder_database::model::ModelRepository::list_by_provider_id(
+            &test_db_context,
+            provider.id,
+        )
+        .await
+        .expect("provider models should list")
+        .len();
         let app_state = create_test_app_state(test_db_context.clone()).await;
 
         let created = send(
@@ -1083,7 +1082,7 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
                 .to_string()
                 .contains("saved-check-secret")
         );
-        let detail = crate::database::provider::ProviderRepository::get_detail_by_id(
+        let detail = cyder_database::provider::ProviderRepository::get_detail_by_id(
             &test_db_context,
             provider.id,
         )
@@ -1119,7 +1118,7 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
         assert!(!draft_body.to_string().contains("draft-check-secret"));
         assert_ne!(draft_body["data"]["provider_api_key_id"], 0);
         assert_eq!(
-            crate::database::model::ModelRepository::list_by_provider_id(
+            cyder_database::model::ModelRepository::list_by_provider_id(
                 &test_db_context,
                 provider.id
             )
@@ -1134,7 +1133,7 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
             .expect("all key evidence checks should reach upstream")
             .expect("upstream fixture should finish");
         assert!(
-            crate::database::provider::ProviderRepository::get_by_id(&test_db_context, provider.id)
+            cyder_database::provider::ProviderRepository::get_by_id(&test_db_context, provider.id)
                 .await
                 .is_ok()
         );
@@ -1170,9 +1169,9 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
 
         let provider_id = 26040;
         let source_id = 26041;
-        let provider = crate::database::provider::ProviderRepository::create(
+        let provider = cyder_database::provider::ProviderRepository::create(
             &test_db_context,
-            &crate::database::provider::NewProvider {
+            &cyder_database::provider::NewProvider {
                 id: provider_id,
                 provider_key: "responses-check-provider".to_string(),
                 name: "Responses Check Provider".to_string(),
@@ -1181,7 +1180,7 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
                 updated_at: 1,
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
             },
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Responses,
@@ -1191,7 +1190,7 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
                 is_default: true,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Responses,
                 )
             },
@@ -1199,13 +1198,13 @@ async fn responses_source_check_saved_and_draft_keys_share_native_contract_witho
         .await
         .expect("Responses provider seed should succeed")
         .provider;
-        let saved_model = crate::database::model::ModelRepository::create(
+        let saved_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             provider.id,
             "saved-responses-model",
             Some("saved-responses-real-model"),
             ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
@@ -1346,9 +1345,9 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
         let provider_id = 26001;
         let checked_source_id = 26002;
         let unbound_source_id = 26003;
-        let provider = crate::database::provider::ProviderRepository::create(
+        let provider = cyder_database::provider::ProviderRepository::create(
             &test_db_context,
-            &crate::database::provider::NewProvider {
+            &cyder_database::provider::NewProvider {
                 id: provider_id,
                 provider_key: "check-scope-provider".to_string(),
                 name: "Check Scope Provider".to_string(),
@@ -1357,7 +1356,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 updated_at: 1,
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
             },
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: checked_source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Openai,
@@ -1367,7 +1366,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 is_default: true,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Openai,
                 )
             },
@@ -1375,9 +1374,9 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
         .await
         .expect("provider seed should succeed")
         .provider;
-        crate::database::provider::UpstreamSourceRepository::create(
+        cyder_database::provider::UpstreamSourceRepository::create(
             &test_db_context,
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: unbound_source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Responses,
@@ -1387,7 +1386,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 is_default: false,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Responses,
                 )
             },
@@ -1399,13 +1398,13 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
             source_id: checked_source_id,
             is_default: true,
         }]);
-        let model = crate::database::model::ModelRepository::create_with_source_config(
+        let model = cyder_database::model::ModelRepository::create_with_source_config(
             &test_db_context,
             provider.id,
             "checkable-model",
             Some("checkable-real-model"),
-            crate::schema::enum_def::ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::ModelKind::Chat,
+            cyder_domain::enums::BillingMode::Metered,
             true,
             Some(&source_config),
         )
@@ -1453,9 +1452,9 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
         let unbound_body = response_json(unbound).await;
         assert!(unbound_body.to_string().contains("not declared"));
 
-        let other_provider = crate::database::provider::ProviderRepository::create(
+        let other_provider = cyder_database::provider::ProviderRepository::create(
             &test_db_context,
-            &crate::database::provider::NewProvider {
+            &cyder_database::provider::NewProvider {
                 id: 26004,
                 provider_key: "other-check-provider".to_string(),
                 name: "Other Check Provider".to_string(),
@@ -1464,7 +1463,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 updated_at: 1,
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
             },
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: 26005,
                 provider_id: 26004,
                 profile_type: UpstreamProfileType::Openai,
@@ -1474,7 +1473,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
                 is_default: true,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Openai,
                 )
             },
@@ -1482,13 +1481,13 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
         .await
         .expect("other provider seed should succeed")
         .provider;
-        let other_model = crate::database::model::ModelRepository::create(
+        let other_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             other_provider.id,
             "other-model",
             None,
-            crate::schema::enum_def::ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::ModelKind::Chat,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
@@ -1507,7 +1506,7 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
         .await;
         assert_eq!(wrong_owner.status(), StatusCode::BAD_REQUEST);
 
-        crate::database::provider::UpstreamSourceRepository::delete(
+        cyder_database::provider::UpstreamSourceRepository::delete(
             &test_db_context,
             checked_source_id,
             provider_id,
@@ -1541,9 +1540,9 @@ async fn source_check_rejects_non_chat_saved_and_draft_models_without_upstream_c
         let address = listener.local_addr().unwrap();
         let provider_id = 26020;
         let source_id = 26021;
-        let provider = crate::database::provider::ProviderRepository::create(
+        let provider = cyder_database::provider::ProviderRepository::create(
             &test_db_context,
-            &crate::database::provider::NewProvider {
+            &cyder_database::provider::NewProvider {
                 id: provider_id,
                 provider_key: "chat-only-check-provider".to_string(),
                 name: "Chat-only Check Provider".to_string(),
@@ -1552,7 +1551,7 @@ async fn source_check_rejects_non_chat_saved_and_draft_models_without_upstream_c
                 updated_at: 1,
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
             },
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Openai,
@@ -1563,7 +1562,7 @@ async fn source_check_rejects_non_chat_saved_and_draft_models_without_upstream_c
                 is_default: true,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Openai,
                 )
             },
@@ -1571,13 +1570,13 @@ async fn source_check_rejects_non_chat_saved_and_draft_models_without_upstream_c
         .await
         .expect("provider seed should succeed")
         .provider;
-        let embedding_model = crate::database::model::ModelRepository::create(
+        let embedding_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             provider.id,
             "embedding-check-model",
             None,
             ModelKind::Embedding,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
@@ -1711,9 +1710,9 @@ async fn saved_check_applies_model_patch_while_draft_check_uses_source_patch_onl
 
         let provider_id = 26030;
         let source_id = 26031;
-        let provider = crate::database::provider::ProviderRepository::create(
+        let provider = cyder_database::provider::ProviderRepository::create(
             &test_db_context,
-            &crate::database::provider::NewProvider {
+            &cyder_database::provider::NewProvider {
                 id: provider_id,
                 provider_key: "check-patch-scope-provider".to_string(),
                 name: "Check Patch Scope Provider".to_string(),
@@ -1722,7 +1721,7 @@ async fn saved_check_applies_model_patch_while_draft_check_uses_source_patch_onl
                 updated_at: 1,
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
             },
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Openai,
@@ -1732,7 +1731,7 @@ async fn saved_check_applies_model_patch_while_draft_check_uses_source_patch_onl
                 is_default: true,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Openai,
                 )
             },
@@ -1740,13 +1739,13 @@ async fn saved_check_applies_model_patch_while_draft_check_uses_source_patch_onl
         .await
         .expect("provider seed should succeed")
         .provider;
-        let saved_model = crate::database::model::ModelRepository::create(
+        let saved_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             provider.id,
             "saved-patch-check-model",
             None,
             ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
@@ -2018,7 +2017,7 @@ async fn bootstrap_save_and_test_checks_chat_and_skips_non_chat_after_persisting
         );
         assert!(!embedding_body.to_string().contains(embedding_secret));
         assert_eq!(
-            crate::database::provider::ProviderRepository::list_all(&test_db_context,)
+            cyder_database::provider::ProviderRepository::list_all(&test_db_context,)
                 .await
                 .expect("both bootstrap providers should persist")
                 .len(),

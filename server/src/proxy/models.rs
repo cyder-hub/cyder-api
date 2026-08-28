@@ -8,17 +8,17 @@ use super::{
     auth::admit_api_key_request_with_evidence, auth::evaluate_access_control,
     request_context::ProxyRequestContext,
 };
-use crate::{
-    schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProtocol},
-    service::{
+use cyder_tools::log::{debug, error};
+use {
+    crate::service::{
         app_state::AppState,
         cache::types::{CacheApiKey, CacheModel, CacheModelsCatalog, CacheProvider},
         request_patch::resolve_request_patch_plan,
         source_selector::{select_source, upstream_wire_family},
         upstream_profile::{UpstreamOperation, resolve_source_operation_url},
     },
+    cyder_domain::enums::{DownstreamProtocol, ModelKind, UpstreamProtocol},
 };
-use cyder_tools::log::{debug, error};
 
 #[derive(Debug)]
 pub(super) struct AccessibleModel {
@@ -288,12 +288,12 @@ fn is_selected_model_statically_executable(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
-    use crate::schema::enum_def::{
+    use crate::service::cache::types::CacheUpstreamSource;
+    use cyder_domain::enums::{
         Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
         UpstreamProfileType,
     };
-    use crate::service::cache::types::CacheUpstreamSource;
+    use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 
     fn allow_all_api_key() -> CacheApiKey {
         CacheApiKey {
@@ -345,7 +345,7 @@ mod tests {
                 upstream_sources: vec![CacheUpstreamSource {
                     id: 2,
                     profile_type: UpstreamProfileType::Openai,
-                    reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+                    reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                     base_url: "https://example.test".to_string(),
                     use_proxy: false,
                     chat_completions_enabled: Some(true),
@@ -363,8 +363,8 @@ mod tests {
                 provider_id: 1,
                 model_name: "gpt-4o".to_string(),
                 real_model_name: None,
-                model_kind: crate::schema::enum_def::ModelKind::Chat,
-                billing_mode: crate::schema::enum_def::BillingMode::Metered,
+                model_kind: cyder_domain::enums::ModelKind::Chat,
+                billing_mode: cyder_domain::enums::BillingMode::Metered,
                 source_selection_mode: "INHERIT_ALL".to_string(),
                 source_bindings: vec![],
                 rate_card_binding: None,
@@ -447,7 +447,7 @@ mod tests {
             model_name: "embed-small".to_string(),
             real_model_name: None,
             model_kind: ModelKind::Embedding,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             source_selection_mode: "INHERIT_ALL".to_string(),
             source_bindings: Vec::new(),
             rate_card_binding: None,
@@ -459,7 +459,7 @@ mod tests {
             model_name: "rerank-small".to_string(),
             real_model_name: None,
             model_kind: ModelKind::Rerank,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             source_selection_mode: "INHERIT_ALL".to_string(),
             source_bindings: Vec::new(),
             rate_card_binding: None,
@@ -546,7 +546,7 @@ mod tests {
             .push(CacheUpstreamSource {
                 id: 3,
                 profile_type: UpstreamProfileType::Gemini,
-                reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+                reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://gemini.example".to_string(),
                 use_proxy: false,
                 chat_completions_enabled: None,

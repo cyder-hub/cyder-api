@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{RequestRecordId, RequestRecordValidationError};
+use cyder_domain::request_evidence::{RequestRecordId, RequestRecordValidationError};
 use std::fmt;
 
 use bytes::Bytes;

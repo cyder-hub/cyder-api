@@ -4,8 +4,8 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    database::{
+use {
+    cyder_database::{
         cost_analysis::{
             CostAnalysisGapProjectionRow, CostAnalysisLiveEntities, CostAnalysisProjectionCursor,
             CostAnalysisProjectionSnapshotEvent, CostAnalysisRepository,
@@ -14,11 +14,11 @@ use crate::{
         },
         runtime::DatabaseWorkload,
     },
-    domain::cost::{
+    cyder_domain::cost::{
         rate_card::CurrencyCode,
         rating::{RatingStatus, ReportedCostProfile, ReportedCostState},
     },
-    domain::usage::{
+    cyder_domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFinality,
         UsageMeter,
     },
@@ -858,16 +858,16 @@ fn request_comparison(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::cost::analysis::CostAnalysisFilter;
-    use crate::{
-        config::CostAnalysisConfig,
-        database::{
+    use cyder_domain::cost::analysis::CostAnalysisFilter;
+    use {
+        crate::config::CostAnalysisConfig,
+        cyder_database::{
             TestDatabase,
             cost_analysis::CostAnalysisRepository,
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
             runtime::DatabaseWorkload,
         },
-        domain::request_evidence::EvidenceEnvelopeV11,
+        cyder_domain::request_evidence::EvidenceEnvelopeV11,
     };
 
     fn scope(timezone: &str, provider_id: Option<i64>) -> NormalizedCostAnalysisScope {

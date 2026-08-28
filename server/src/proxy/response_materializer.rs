@@ -1,25 +1,25 @@
-use crate::domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
-    FailedArtifactManifestInputV4, RequestRecordId,
-};
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
 use chrono::Utc;
+use cyder_domain::request_evidence::{
+    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
+    FailedArtifactManifestInputV4, RequestRecordId,
+};
 
 use super::{
     ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode, ResponseVisibility,
     request_context::RequestId,
 };
-use crate::{
-    schema::enum_def::{ActualResponseMode, DownstreamProtocol},
-    service::{
+use {
+    crate::service::{
         artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore},
         request_evidence::RequestEvidenceHandle,
         upstream_response::normalize_content_type,
     },
+    cyder_domain::enums::{ActualResponseMode, DownstreamProtocol},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,7 +296,7 @@ fn downstream_build_error(
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::request_evidence::*;
+    use cyder_domain::request_evidence::*;
     use std::{
         sync::{Arc, Mutex},
         time::Instant,
@@ -305,15 +305,15 @@ mod tests {
     use axum::{body::to_bytes, http::header::CONTENT_TYPE};
 
     use super::*;
-    use crate::{
-        database::{TestDatabase, request_record::RequestRecordRepository},
-        proxy::runtime::log_writer::finish_request_evidence_error_async,
-        schema::enum_def::{
-            RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility,
-        },
-        service::{
+    use {
+        crate::proxy::runtime::log_writer::finish_request_evidence_error_async,
+        crate::service::{
             artifact::ArtifactPlaintextReservation,
             request_evidence::{EvidenceWriter, RequestEvidenceFinish, RequestEvidenceStart},
+        },
+        cyder_database::{TestDatabase, request_record::RequestRecordRepository},
+        cyder_domain::enums::{
+            RequestOperation, RequestRecordStatus, RequestStreamMode, ResponseVisibility,
         },
     };
 
@@ -373,7 +373,7 @@ mod tests {
                     content_sha256: "a".repeat(64),
                     object_sha256: "b".repeat(64),
                     storage_backend:
-                        crate::domain::request_evidence::ArtifactStorageBackendV4::Local,
+                        cyder_domain::request_evidence::ArtifactStorageBackendV4::Local,
                     object_key,
                     captured_at: parts.captured_at,
                 })

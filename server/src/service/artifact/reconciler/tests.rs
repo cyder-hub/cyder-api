@@ -4,10 +4,8 @@ use bytes::Bytes;
 use rustix::io::write;
 
 use super::*;
-use crate::{
-    database::{TestDatabase, request_record::models_list_record_fixture},
-    domain::request_evidence::*,
-    service::{
+use {
+    crate::service::{
         artifact::{
             ArtifactCaptureOutcomeV4, ArtifactCaptureRequestV4, ArtifactContentEncodingV4,
             ArtifactContentTypeV4, ArtifactKindV4, ArtifactPartialReasonV4,
@@ -19,6 +17,8 @@ use crate::{
         },
         request_evidence::EvidenceSubmission,
     },
+    cyder_database::{TestDatabase, request_record::models_list_record_fixture},
+    cyder_domain::request_evidence::*,
 };
 
 struct ReconcilerFixture {
@@ -126,7 +126,7 @@ fn object_path(
 async fn persisted(
     fixture: &ReconcilerFixture,
     request_id: &str,
-) -> crate::database::request_artifact::PersistedRequestArtifactV4 {
+) -> cyder_database::request_artifact::PersistedRequestArtifactV4 {
     RequestRecordRepository::get_artifact_by_request_and_kind(
         fixture.database.runtime().as_ref(),
         &RequestRecordId::parse(request_id).unwrap(),

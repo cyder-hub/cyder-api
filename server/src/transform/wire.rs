@@ -1,4 +1,4 @@
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 /// Returns whether the downstream and upstream protocols use the same public
 /// wire family. This is the single authority for Transform execution,
@@ -19,9 +19,9 @@ pub(crate) const fn protocols_share_wire_format(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::request_evidence::{DiagnosticDetailV3, TransformSegmentV3};
     use crate::service::request_evidence::project_transform_segment;
     use crate::transform::transform_request_data;
+    use cyder_domain::request_evidence::{DiagnosticDetailV3, TransformSegmentV3};
     use serde_json::{Value, json};
 
     fn request(protocol: DownstreamProtocol) -> Value {

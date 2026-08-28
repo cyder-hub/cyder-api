@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
 
-use crate::schema::enum_def::UpstreamProfileType;
+use cyder_domain::enums::UpstreamProfileType;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpenAiTargetValidationError {

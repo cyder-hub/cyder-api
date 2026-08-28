@@ -7,9 +7,9 @@ use super::{
     pipeline::{AuthenticationStrategy, OperationAdapter},
     utility::{UtilityOperation, UtilityProtocol},
 };
-use crate::{
-    schema::enum_def::{DownstreamProtocol, RequestOperation},
-    service::app_state::AppState,
+use {
+    crate::service::app_state::AppState,
+    cyder_domain::enums::{DownstreamProtocol, RequestOperation},
 };
 
 const GEMINI_GENERATION_ACTIONS: [&str; 2] = ["generateContent", "streamGenerateContent"];

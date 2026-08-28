@@ -10,11 +10,9 @@ use std::{
 use async_trait::async_trait;
 
 use super::*;
-use crate::{
-    config::RequestArtifactConfig,
-    database::{TestDatabase, request_record::models_list_record_fixture},
-    domain::request_evidence::*,
-    service::artifact::{
+use {
+    crate::config::RequestArtifactConfig,
+    crate::service::artifact::{
         ArtifactCaptureRequestV4, ArtifactCodecWriter, ArtifactContentEncodingV4,
         ArtifactContentTypeV4, ArtifactInitialManifestV4, ArtifactS3FailureKind,
         ArtifactS3FailureObservation, ArtifactS3GetObject, ArtifactS3KeyPrefix,
@@ -22,6 +20,8 @@ use crate::{
         CompleteArtifactManifestInputV4,
         local::{LocalArtifactRoot, LocalArtifactRootPolicy, LocalFinalObjectKeyV1},
     },
+    cyder_database::{TestDatabase, request_record::models_list_record_fixture},
+    cyder_domain::request_evidence::*,
 };
 
 struct ReaderFixture {
@@ -143,7 +143,7 @@ fn final_key(fixture: &ReaderFixture) -> LocalFinalObjectKeyV1 {
 
 async fn persisted(
     fixture: &ReaderFixture,
-) -> crate::database::request_artifact::PersistedRequestArtifactV4 {
+) -> cyder_database::request_artifact::PersistedRequestArtifactV4 {
     RequestRecordRepository::get_artifact_by_request_and_kind(
         fixture.database.runtime().as_ref(),
         &fixture.request_id,

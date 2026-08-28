@@ -7,10 +7,8 @@ use axum::{
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::{
-    database::TestDatabase,
-    service::app_state::{AppState, create_test_app_state},
-};
+use crate::service::app_state::{AppState, create_test_app_state};
+use cyder_database::TestDatabase;
 
 use super::{create_promotion_router, parse_effective_query, parse_list_query};
 

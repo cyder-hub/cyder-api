@@ -254,10 +254,10 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
                 }
                 _ => unreachable!("the DeepSeek regression uses four-wire alternates"),
             };
-            let alternate_source = crate::database::provider::UpstreamSourceRepository::create(
+            let alternate_source = cyder_database::provider::UpstreamSourceRepository::create(
                 &router.app_state.database(),
                 &NewUpstreamSource {
-                    id: ID_GENERATOR.generate_id(),
+                    id: crate::service::id_generator::generate_id(),
                     provider_id: router.provider_id,
                     profile_type: alternate_profile.clone(),
                     base_url: alternate_endpoint,
@@ -306,7 +306,7 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
             );
 
             let mutation_time = chrono::Utc::now().timestamp_millis();
-            crate::database::provider::UpstreamSourceRepository::update(
+            cyder_database::provider::UpstreamSourceRepository::update(
                 &router.app_state.database(),
                 router.source_id,
                 router.provider_id,
@@ -321,7 +321,7 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
             )
             .await
             .expect("the initial Source should be disabled");
-            crate::database::provider::UpstreamSourceRepository::update(
+            cyder_database::provider::UpstreamSourceRepository::update(
                 &router.app_state.database(),
                 alternate_source.id,
                 router.provider_id,
@@ -579,7 +579,7 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
         router.wait_for_api_key_lease_release().await;
 
         let mutation_time = chrono::Utc::now().timestamp_millis();
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,
@@ -594,10 +594,10 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
         )
         .await
         .expect("exact Source should be disabled");
-        let default_source = crate::database::provider::UpstreamSourceRepository::create(
+        let default_source = cyder_database::provider::UpstreamSourceRepository::create(
             &router.app_state.database(),
             &NewUpstreamSource {
-                id: ID_GENERATOR.generate_id(),
+                id: crate::service::id_generator::generate_id(),
                 provider_id: router.provider_id,
                 profile_type: UpstreamProfileType::Responses,
                 base_url: format!("{}/v1", upstream.base_url),
@@ -640,14 +640,14 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
         );
         router.wait_for_api_key_lease_release().await;
 
-        crate::database::provider::UpstreamSourceRepository::delete(
+        cyder_database::provider::UpstreamSourceRepository::delete(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,
         )
         .await
         .expect("exact Source should be soft deleted");
-        crate::database::provider::UpstreamSourceRepository::delete(
+        cyder_database::provider::UpstreamSourceRepository::delete(
             &router.app_state.database(),
             default_source.id,
             router.provider_id,
@@ -692,10 +692,10 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let mutation_time = chrono::Utc::now().timestamp_millis();
-        let alternate_source = crate::database::provider::UpstreamSourceRepository::create(
+        let alternate_source = cyder_database::provider::UpstreamSourceRepository::create(
             &router.app_state.database(),
             &NewUpstreamSource {
-                id: ID_GENERATOR.generate_id(),
+                id: crate::service::id_generator::generate_id(),
                 provider_id: router.provider_id,
                 profile_type: UpstreamProfileType::Responses,
                 base_url: "not-a-url".to_string(),
@@ -815,7 +815,7 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
         )
         .await
         .expect("disabled model default Source should be saved");
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             alternate_source.id,
             router.provider_id,
@@ -847,7 +847,7 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .await
             .expect("disabled explicit Source failure should persist by canonical request ID");
 
-        crate::database::provider::UpstreamSourceRepository::delete(
+        cyder_database::provider::UpstreamSourceRepository::delete(
             &router.app_state.database(),
             alternate_source.id,
             router.provider_id,
@@ -1356,7 +1356,7 @@ fn direct_execution_legacy_valid_endpoint_is_normalized_per_request_without_data
             "  {}/v1///  ",
             upstream.base_url.replacen("http://", "HTTP://", 1)
         );
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,
@@ -1384,7 +1384,7 @@ fn direct_execution_legacy_valid_endpoint_is_normalized_per_request_without_data
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(upstream.requests().await.len(), 1);
         assert_eq!(
-            crate::database::provider::ProviderRepository::get_by_id(
+            cyder_database::provider::ProviderRepository::get_by_id(
                 &router.app_state.database(),
                 router.provider_id
             )

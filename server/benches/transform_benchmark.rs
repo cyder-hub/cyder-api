@@ -5,13 +5,13 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use cyder_api::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use cyder_api::transform::quality::{
     BenchmarkScenarioMetrics, BenchmarkSummary, TransformQualityReport,
     build_transform_quality_report, load_benchmark_thresholds, write_transform_quality_report,
 };
 use cyder_api::transform::{StreamTransformer, transform_request_data, transform_result};
 use cyder_api::utils::sse::SseEvent;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

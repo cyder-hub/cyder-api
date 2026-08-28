@@ -3,17 +3,17 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{Datelike, TimeZone, Utc};
 
 use super::MetricsError;
-use crate::database::metrics::{
+use cyder_database::metrics::{
     MetricHttpStatusCount, MetricRequestRollupMinute, MetricRequestWindowAggregate,
     list_request_rollup_minutes, query_http_status_breakdown, query_request_window_aggregates,
 };
-use crate::database::runtime::DatabaseRuntime;
-use crate::database::stat::{
+use cyder_database::runtime::DatabaseRuntime;
+use cyder_database::stat::{
     DashboardTopModelItem, UsageStatsGroupBy, UsageStatsQueryItem, get_dashboard_top_models,
     get_usage_stats_aggregates, start_of_today_timestamp_ms,
 };
-use crate::domain::model::ModelSummaryItem;
-use crate::domain::provider::ProviderSummaryItem;
+use cyder_domain::model::ModelSummaryItem;
+use cyder_domain::provider::ProviderSummaryItem;
 
 use super::service::MetricsService;
 use super::types::MetricsTimeseriesPoint;
@@ -573,19 +573,19 @@ impl UsageRollupSource {
 struct UsageMetadata {
     providers: HashMap<i64, ProviderSummaryItem>,
     models: HashMap<i64, ModelSummaryItem>,
-    api_keys: HashMap<i64, crate::database::api_key::ApiKeySummary>,
+    api_keys: HashMap<i64, cyder_database::api_key::ApiKeySummary>,
 }
 
 impl UsageMetadata {
     async fn load(database: &DatabaseRuntime) -> Result<Self, MetricsError> {
         Ok(Self {
-            providers: crate::database::provider::ProviderRepository::list_summary(database)
+            providers: cyder_database::provider::ProviderRepository::list_summary(database)
                 .await?
                 .into_iter()
                 .map(|item| (item.id, item))
                 .collect(),
             models: model_summary_map(database).await?,
-            api_keys: crate::database::api_key::ApiKeyRepository::list_summary(database)
+            api_keys: cyder_database::api_key::ApiKeyRepository::list_summary(database)
                 .await?
                 .into_iter()
                 .map(|item| (item.id, item))
@@ -611,7 +611,7 @@ async fn model_summary_map(
     database: &DatabaseRuntime,
 ) -> Result<HashMap<i64, ModelSummaryItem>, MetricsError> {
     Ok(
-        crate::database::model::ModelRepository::list_summary(database)
+        cyder_database::model::ModelRepository::list_summary(database)
             .await?
             .into_iter()
             .map(|item| (item.id, item))
@@ -623,7 +623,7 @@ async fn provider_summary_map(
     database: &DatabaseRuntime,
 ) -> Result<HashMap<i64, ProviderSummaryItem>, MetricsError> {
     Ok(
-        crate::database::provider::ProviderRepository::list_summary(database)
+        cyder_database::provider::ProviderRepository::list_summary(database)
             .await?
             .into_iter()
             .map(|item| (item.id, item))

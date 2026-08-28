@@ -6,9 +6,9 @@ use crate::service::cache::types::{
     CacheModel, CacheModelSourceBinding, CacheProvider, CacheUpstreamSource,
 };
 use crate::service::upstream_profile::upstream_runtime_profile;
-use crate::{
-    domain::request_evidence::SourceSelectionReason,
-    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
+use {
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
+    cyder_domain::request_evidence::SourceSelectionReason,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,7 +464,7 @@ pub fn source_binding(source_id: i64, is_default: bool) -> CacheModelSourceBindi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::enum_def::{ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType};
+    use cyder_domain::enums::{ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType};
 
     fn source(
         id: i64,
@@ -482,7 +482,7 @@ mod tests {
         CacheUpstreamSource {
             id,
             profile_type,
-            reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+            reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
             base_url: format!("https://source-{id}.example.com"),
             use_proxy: false,
             chat_completions_enabled,
@@ -513,8 +513,8 @@ mod tests {
             provider_id: 10,
             model_name: "model".to_string(),
             real_model_name: None,
-            model_kind: crate::schema::enum_def::ModelKind::Chat,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            model_kind: cyder_domain::enums::ModelKind::Chat,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             source_selection_mode: mode.to_string(),
             source_bindings: bindings,
             rate_card_binding: None,

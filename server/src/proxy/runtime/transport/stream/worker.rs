@@ -320,7 +320,7 @@ pub(super) async fn run_guarded_stream_worker(
                                 .await
                                 .evidence
                                 .record_upstream_outcome(
-                                    crate::schema::enum_def::UpstreamOutcome::Failed,
+                                    cyder_domain::enums::UpstreamOutcome::Failed,
                                 );
                         }
                         finalize_guarded_transform_failure(
@@ -360,10 +360,10 @@ pub(super) async fn run_guarded_stream_worker(
                         .evidence
                         .record_upstream_outcome(match source_termination {
                             SourceStreamTermination::Succeeded => {
-                                crate::schema::enum_def::UpstreamOutcome::Succeeded
+                                cyder_domain::enums::UpstreamOutcome::Succeeded
                             }
                             SourceStreamTermination::Failed => {
-                                crate::schema::enum_def::UpstreamOutcome::Failed
+                                cyder_domain::enums::UpstreamOutcome::Failed
                             }
                         });
                 }
@@ -552,7 +552,7 @@ pub(super) async fn run_guarded_stream_worker(
                                 .await
                                 .evidence
                                 .record_upstream_outcome(
-                                    crate::schema::enum_def::UpstreamOutcome::Failed,
+                                    cyder_domain::enums::UpstreamOutcome::Failed,
                                 );
                             coordinator.try_terminate_error(&proxy_error);
                             finalize_streaming_error_and_release(
@@ -653,7 +653,7 @@ pub(super) async fn run_guarded_stream_worker(
         .lock()
         .await
         .evidence
-        .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded);
+        .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Succeeded);
     let eof_events = match transformer.finalize_source_eof_events() {
         Ok(success) => success.value,
         Err(failure) => {

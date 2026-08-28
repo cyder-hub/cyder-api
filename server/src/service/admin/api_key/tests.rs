@@ -1,18 +1,18 @@
 use std::{env, sync::Arc, time::Duration};
 
 use crate::config::SecretEncryptionConfig;
-use crate::database::TestDatabase;
-use crate::database::api_key::{CreateApiKeyPayload, RequiredNullable};
-use crate::database::credit_account::CreditAccountRepository;
-use crate::database::error::PersistenceError;
-use crate::domain::api_key::hash_api_key;
-use crate::domain::credit::CreditReplenishmentPlanPayload;
-use crate::schema::enum_def::{
-    Action, CreditAccountStatus, CreditReplenishmentInterval, CreditReplenishmentMode,
-};
 use crate::service::catalog::CatalogService;
 use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
 use crate::service::secret_encryption::SecretEncryptionService;
+use cyder_database::TestDatabase;
+use cyder_database::api_key::{CreateApiKeyPayload, RequiredNullable};
+use cyder_database::credit_account::CreditAccountRepository;
+use cyder_database::error::PersistenceError;
+use cyder_domain::api_key::hash_api_key;
+use cyder_domain::credit::CreditReplenishmentPlanPayload;
+use cyder_domain::enums::{
+    Action, CreditAccountStatus, CreditReplenishmentInterval, CreditReplenishmentMode,
+};
 
 use super::{
     AdminMutationRunner, ApiKeyAdminError, ApiKeyAdminService, UpdateApiKeyMetadataPayload,
@@ -77,20 +77,20 @@ fn payload(name: &str) -> CreateApiKeyPayload {
         quota_monthly_tokens: None,
         acl_rules: None,
         credit_account:
-            crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                crate::domain::credit::AccountCurrency::Cny,
+            cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                cyder_domain::credit::AccountCurrency::Cny,
             ),
     }
 }
 
 async fn load_secret_tuple(database: &TestDatabase, id_value: i64) -> SecretTuple {
-    crate::database::api_key::ApiKeyRepository::secret_tuple_for_test(database, id_value)
+    cyder_database::api_key::ApiKeyRepository::secret_tuple_for_test(database, id_value)
         .await
         .expect("stored secret tuple should load")
 }
 
 async fn update_fingerprint(database: &TestDatabase, id_value: i64, fingerprint: &str) {
-    crate::database::api_key::ApiKeyRepository::update_secret_fingerprint_for_test(
+    cyder_database::api_key::ApiKeyRepository::update_secret_fingerprint_for_test(
         database,
         id_value,
         fingerprint.to_string(),
@@ -100,7 +100,7 @@ async fn update_fingerprint(database: &TestDatabase, id_value: i64, fingerprint:
 }
 
 async fn corrupt_ciphertext(database: &TestDatabase, id_value: i64) {
-    crate::database::api_key::ApiKeyRepository::corrupt_secret_ciphertext_for_test(
+    cyder_database::api_key::ApiKeyRepository::corrupt_secret_ciphertext_for_test(
         database, id_value,
     )
     .await
@@ -128,7 +128,7 @@ async fn downstream_api_key_secret_lifecycle_obeys_modes_and_preserves_history()
         assert!(created.detail.can_reveal);
         assert!(created.reveal.can_reveal);
         assert_eq!(
-            crate::database::api_key::ApiKeyRepository::get_by_hash(&database, &hash_api_key(&raw))
+            cyder_database::api_key::ApiKeyRepository::get_by_hash(&database, &hash_api_key(&raw))
                 .await
                 .expect("created hash should authenticate")
                 .id,
@@ -298,7 +298,7 @@ async fn downstream_api_key_secret_lifecycle_degrades_unknown_and_corrupt_record
             Err(ApiKeyAdminError::SecretUnavailable)
         ));
         assert_eq!(
-            crate::database::api_key::ApiKeyRepository::get_by_hash(
+            cyder_database::api_key::ApiKeyRepository::get_by_hash(
                 &database,
                 &hash_api_key(&corrupt.reveal.api_key)
             )
@@ -348,7 +348,7 @@ async fn downstream_api_key_rotation_invalidates_old_cache_and_delete_clears_sec
                 .is_some()
         );
         assert!(matches!(
-            crate::database::api_key::ApiKeyRepository::get_by_hash(
+            cyder_database::api_key::ApiKeyRepository::get_by_hash(
                 &database,
                 &hash_api_key(&old_raw)
             )
@@ -369,7 +369,7 @@ async fn downstream_api_key_rotation_invalidates_old_cache_and_delete_clears_sec
             .await
             .expect("key should soft delete");
         assert!(matches!(
-            crate::database::api_key::ApiKeyRepository::get_by_id(&database, id).await,
+            cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await,
             Err(PersistenceError::NotFound(_))
         ));
         assert_eq!(
@@ -466,7 +466,7 @@ async fn cancelled_api_key_update_still_invalidates_the_committed_cache_entry() 
     let _ = caller.await;
 
     assert!(
-        !crate::database::api_key::ApiKeyRepository::get_by_id(&database, id)
+        !cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id)
             .await
             .expect("committed key should load")
             .is_enabled
@@ -514,7 +514,7 @@ async fn downstream_api_key_secret_writes_roll_back_as_one_transaction() {
                 .is_err());
             execute_sql(&database, "DROP TRIGGER fail_api_key_secret_create;").await;
             assert_eq!(
-                crate::database::api_key::ApiKeyRepository::list_all_active(&database)
+                cyder_database::api_key::ApiKeyRepository::list_all_active(&database)
                     .await
                     .expect("API keys should list")
                     .into_iter()
@@ -532,7 +532,7 @@ async fn downstream_api_key_secret_writes_roll_back_as_one_transaction() {
                 .is_err());
             execute_sql(&database, "DROP TRIGGER fail_credit_projection_create;").await;
             assert_eq!(
-                crate::database::api_key::ApiKeyRepository::list_all_active(&database)
+                cyder_database::api_key::ApiKeyRepository::list_all_active(&database)
                     .await
                     .expect("API keys should list")
                     .into_iter()
@@ -557,7 +557,7 @@ async fn downstream_api_key_secret_writes_roll_back_as_one_transaction() {
             assert!(service.create_api_key(planned).await.is_err());
             execute_sql(&database, "DROP TRIGGER fail_credit_plan_version_create;").await;
             assert_eq!(
-                crate::database::api_key::ApiKeyRepository::list_all_active(&database)
+                cyder_database::api_key::ApiKeyRepository::list_all_active(&database)
                     .await
                     .expect("API keys should list")
                     .into_iter()
@@ -579,7 +579,7 @@ async fn downstream_api_key_secret_writes_roll_back_as_one_transaction() {
             ).await;
             assert!(service.rotate_api_key(id).await.is_err());
             execute_sql(&database, "DROP TRIGGER fail_api_key_rotate;").await;
-            assert_eq!(crate::database::api_key::ApiKeyRepository::get_by_id(&database, id).await.expect("existing key should remain").api_key_hash, old_hash);
+            assert_eq!(cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await.expect("existing key should remain").api_key_hash, old_hash);
             assert_eq!(load_secret_tuple(&database, id).await, old_secret);
 
             execute_sql(&database,
@@ -587,7 +587,7 @@ async fn downstream_api_key_secret_writes_roll_back_as_one_transaction() {
             ).await;
             assert!(service.delete_api_key(id).await.is_err());
             execute_sql(&database, "DROP TRIGGER fail_api_key_delete;").await;
-            assert!(crate::database::api_key::ApiKeyRepository::get_by_id(&database, id).await.is_ok());
+            assert!(cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await.is_ok());
             assert_eq!(load_secret_tuple(&database, id).await, old_secret);
         })
         .await;
@@ -646,7 +646,7 @@ async fn postgres_downstream_api_key_lifecycle_matches_sqlite_contract() {
                 .is_none()
         );
         assert!(
-            crate::database::api_key::ApiKeyRepository::get_by_hash(
+            cyder_database::api_key::ApiKeyRepository::get_by_hash(
                 &database,
                 &hash_api_key(&rotated.api_key)
             )

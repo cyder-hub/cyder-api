@@ -688,11 +688,11 @@ fn cross_wire_non_stream_decode_failure_returns_502_without_provider_body() {
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+            cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+            cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
         );
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
@@ -710,7 +710,7 @@ fn typed_source_failure_is_protocol_stable_and_never_calls_upstream() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            crate::database::provider::UpstreamSourceRepository::update(
+            cyder_database::provider::UpstreamSourceRepository::update(
                 &router.app_state.database(),
                 router.source_id,
                 router.provider_id,
@@ -831,7 +831,7 @@ fn rejected_upstream_error_reservation_records_one_failure_without_double_counti
         assert_eq!(artifacts.len(), 4);
         assert!(artifacts.iter().all(|artifact| {
             artifact.initial_manifest.capture_outcome()
-                == crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
+                == cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
                 && artifact.initial_manifest.failure_code()
                     == Some(ArtifactFailureCodeV4::WriterUnavailable)
         }));
@@ -850,13 +850,13 @@ fn four_public_downstream_metered_missing_binding_fails_before_upstream_send() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            crate::database::model::ModelRepository::update(
+            cyder_database::model::ModelRepository::update(
                 &router.app_state.database(),
                 router.model_id,
                 &UpdateModelData {
                     model_name: None,
                     real_model_name: None,
-                    billing_mode: Some(crate::schema::enum_def::BillingMode::Metered),
+                    billing_mode: Some(cyder_domain::enums::BillingMode::Metered),
                     is_enabled: None,
                 },
             )
@@ -938,9 +938,9 @@ fn four_public_downstream_metered_missing_binding_fails_before_upstream_send() {
                 .expect("billing diagnostic should persist");
                 assert!(timeline.events.iter().any(|event| matches!(
                     &event.detail,
-                    crate::domain::request_evidence::DiagnosticDetailV3::BillingDecision(
-                        crate::domain::request_evidence::BillingDecisionDetailV1 {
-                            reason: crate::domain::request_evidence::BillingDiagnosticReasonV1::RateCardNotReady,
+                    cyder_domain::request_evidence::DiagnosticDetailV3::BillingDecision(
+                        cyder_domain::request_evidence::BillingDecisionDetailV1 {
+                            reason: cyder_domain::request_evidence::BillingDiagnosticReasonV1::RateCardNotReady,
                         }
                     )
                 )));
@@ -1205,12 +1205,12 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 assert_eq!(artifacts.len(), 4, "{case_name}");
                 assert_eq!(
                     artifacts[2].initial_manifest.artifact_kind(),
-                    crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse,
+                    cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse,
                     "{case_name}"
                 );
                 assert_eq!(
                     artifacts[2].initial_manifest.capture_outcome(),
-                    crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Complete,
+                    cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Complete,
                     "{case_name}"
                 );
                 assert_eq!(
@@ -1220,12 +1220,12 @@ fn direct_execution_non_stream_identity_and_gzip_enforce_exact_and_plus_one_limi
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.artifact_kind(),
-                    crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse,
+                    cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse,
                     "{case_name}"
                 );
                 assert_eq!(
                     artifacts[3].initial_manifest.capture_outcome(),
-                    crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Complete,
+                    cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Complete,
                     "{case_name}"
                 );
                 assert_eq!(
@@ -1620,7 +1620,7 @@ fn direct_execution_legacy_invalid_base_url_fails_before_upstream_access() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,
@@ -1705,7 +1705,7 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        crate::database::provider::UpstreamSourceRepository::hard_delete_for_test(
+        cyder_database::provider::UpstreamSourceRepository::hard_delete_for_test(
             &router.app_state.database(),
             router.source_id,
         )
@@ -1795,7 +1795,7 @@ fn direct_execution_proxy_requirement_without_configuration_fails_closed() {
             .await,
         );
         router.app_state = Arc::new(app_state);
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,

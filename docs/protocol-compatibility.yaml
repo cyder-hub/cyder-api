@@ -1185,11 +1185,11 @@ evidence:
     summary: "Pins the living Manager Request OpenAPI to UsageFact V1, Diagnostic V3, and the current Artifact contract."
   - id: r7-2-sqlite-migration
     kind: test
-    reference: "server/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows"
+    reference: "crates/database/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows"
     summary: "Executes SQLite clean startup and populated R7.1 destructive upgrade, final schema equivalence, business-row purge, migration metadata preservation, and manager re-bootstrap."
   - id: r7-2-postgres-migration
     kind: test
-    reference: "server/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows"
+    reference: "crates/database/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows"
     summary: "Executes the equivalent destructive clean and populated upgrade contract against a dedicated PostgreSQL 17 database."
 
 transform_runtime_contract:

@@ -1,0 +1,116 @@
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use crate::DatabaseIoConfig;
+use cyder_domain::id::IdGenerator;
+use cyder_tools::log::warn;
+use tokio::sync::{Notify, Semaphore};
+
+use crate::{DbType, error::DatabaseRuntimeInitError, parse_db_type};
+
+use super::{
+    DatabaseRuntime, DatabaseRuntimeInner, RUNTIME_CLOSED, RUNTIME_CLOSING, RUNTIME_OPEN,
+    backend::{RuntimePool, build_postgres_pool, build_sqlite_pool},
+    health::RuntimeTelemetry,
+};
+
+impl DatabaseRuntime {
+    pub async fn connect(
+        db_url: &str,
+        pool_size: u32,
+        config: DatabaseIoConfig,
+        id_generator: Arc<IdGenerator>,
+    ) -> Result<Self, DatabaseRuntimeInitError> {
+        if !(1..=128).contains(&pool_size) || config.validate().is_err() {
+            return Err(DatabaseRuntimeInitError::InvalidConfig);
+        }
+        let queue_wait_timeout = Duration::from_secs(config.queue_wait_timeout_seconds);
+        let operation_deadline = Duration::from_secs(config.operation_deadline_seconds);
+        let pool = match parse_db_type(db_url) {
+            DbType::Postgres => RuntimePool::Postgres(
+                build_postgres_pool(db_url, pool_size, queue_wait_timeout, operation_deadline)
+                    .await?,
+            ),
+            DbType::Sqlite => RuntimePool::Sqlite(
+                build_sqlite_pool(
+                    db_url,
+                    pool_size,
+                    queue_wait_timeout,
+                    config.sqlite_busy_timeout(),
+                )
+                .await?,
+            ),
+        };
+        let background_limit = if pool_size > 1 { pool_size - 1 } else { 1 };
+        Ok(Self {
+            inner: Arc::new(DatabaseRuntimeInner {
+                id_generator,
+                pool,
+                capacity: Arc::new(Semaphore::new(pool_size as usize)),
+                waiters: Arc::new(Semaphore::new(config.max_waiters as usize)),
+                background_capacity: Arc::new(Semaphore::new(background_limit as usize)),
+                background_limit: background_limit as usize,
+                queue_wait_timeout,
+                operation_deadline,
+                state: AtomicU8::new(RUNTIME_OPEN),
+                active: AtomicUsize::new(0),
+                operation_lifecycle: Mutex::new(()),
+                waiting: AtomicUsize::new(0),
+                waiting_foreground: AtomicUsize::new(0),
+                state_notify: Notify::new(),
+                admission_notify: Notify::new(),
+                telemetry: RuntimeTelemetry::default(),
+            }),
+        })
+    }
+
+    pub async fn close_and_drain(&self) {
+        {
+            let _lifecycle = self
+                .inner
+                .operation_lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = self.inner.state.compare_exchange(
+                RUNTIME_OPEN,
+                RUNTIME_CLOSING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+        self.inner.admission_notify.notify_waiters();
+        let drain = async {
+            loop {
+                let notified = self.inner.state_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.inner.active.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                notified.await;
+            }
+        };
+        tokio::pin!(drain);
+        let overdue = tokio::time::sleep(self.inner.operation_deadline);
+        tokio::pin!(overdue);
+        tokio::select! {
+            () = &mut drain => {}
+            () = &mut overdue => {
+                warn!(
+                    "database.shutdown_drain_overdue backend={} active_operations={} operation_deadline_ms={}",
+                    self.backend(),
+                    self.inner.active.load(Ordering::Acquire),
+                    self.inner.operation_deadline.as_millis(),
+                );
+                drain.await;
+            }
+        }
+        self.inner.state.store(RUNTIME_CLOSED, Ordering::Release);
+        self.inner.admission_notify.notify_waiters();
+    }
+}

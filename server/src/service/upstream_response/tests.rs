@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
 };
 use std::{

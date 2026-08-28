@@ -2,10 +2,6 @@ use super::dashboard::{
     DashboardFxRateSignal, DashboardOverviewStats, DashboardRuntimeSummary,
     runtime_summary_from_items,
 };
-use crate::database::metrics::MetricUsageAggregate;
-use crate::database::stat::DashboardOverviewStats as DbDashboardOverviewStats;
-use crate::schema::enum_def::FxRateProvider;
-use crate::schema::enum_def::UpstreamProfileType;
 use crate::service::admin::fx_rate::{FxRateStatus, FxSourceHealth, FxSourceStateView};
 use crate::service::metrics::provider_runtime::{
     ProviderRuntimeItem, ProviderRuntimeLevel, ProviderRuntimeStatusCodeStat,
@@ -18,6 +14,10 @@ use crate::service::metrics::usage::{
     UsageStatItem, UsageStatsGroupBy as UsageGroupBy, UsageStatsMetric as UsageMetric,
     top_group_keys,
 };
+use cyder_database::metrics::MetricUsageAggregate;
+use cyder_database::stat::DashboardOverviewStats as DbDashboardOverviewStats;
+use cyder_domain::enums::FxRateProvider;
+use cyder_domain::enums::UpstreamProfileType;
 use serde_json::to_value;
 
 fn sample_runtime_item(

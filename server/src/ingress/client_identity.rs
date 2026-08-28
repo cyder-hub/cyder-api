@@ -13,13 +13,13 @@ use axum::{
 };
 use ipnet::IpNet;
 
-use crate::{
-    config::ClientIdentityConfig,
-    proxy::{
+use {
+    crate::config::ClientIdentityConfig,
+    crate::proxy::{
         ExecutionStage, ProtocolErrorResponseAdapter, ProxyError, ProxyErrorCode,
         ProxyRequestContext, ResponseVisibility,
     },
-    schema::enum_def::DownstreamProtocol,
+    cyder_domain::enums::DownstreamProtocol,
 };
 
 const FORWARDED: &str = "forwarded";

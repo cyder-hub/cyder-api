@@ -5,10 +5,10 @@ use serde::Serialize;
 
 use crate::{
     controller::error::ManagerApiError,
-    database::stat::{SystemOverviewStats, TodayRequestRecordStats},
     service::{app_state::AppState, runtime::RuntimeStateBackendOperatorStatus},
     utils::HttpResult,
 };
+use cyder_database::stat::{SystemOverviewStats, TodayRequestRecordStats};
 
 use super::configured_timezone;
 

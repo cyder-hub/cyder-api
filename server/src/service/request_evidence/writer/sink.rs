@@ -114,9 +114,9 @@ pub(crate) struct RequestRecordPersistedContext {
     pub(crate) completed_at: i64,
     pub(crate) credit_account: Option<CreditAccountSnapshot>,
     #[cfg(test)]
-    pub(crate) final_error_stage: Option<crate::schema::enum_def::ExecutionStage>,
+    pub(crate) final_error_stage: Option<cyder_domain::enums::ExecutionStage>,
     #[cfg(test)]
-    pub(crate) response_visibility: crate::schema::enum_def::ResponseVisibility,
+    pub(crate) response_visibility: cyder_domain::enums::ResponseVisibility,
 }
 
 pub(super) struct PostCommitNotification {

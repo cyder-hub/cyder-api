@@ -8,12 +8,12 @@ use axum::{
 };
 use serde::Serialize;
 
-use crate::{
-    proxy::{
+use {
+    crate::proxy::{
         request_context::{RequestId, X_REQUEST_ID},
         response_materializer::MaterializedHttpResponse,
     },
-    schema::enum_def::DownstreamProtocol,
+    cyder_domain::enums::DownstreamProtocol,
 };
 
 use super::{

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::usage::UsageMergeStrategy;
-use crate::schema::enum_def::UpstreamProtocol;
 use crate::transform::providers::{gemini, responses};
 use crate::transform::unified::{UnifiedBlockKind, UnifiedRole, UnifiedStreamEvent, UnifiedUsage};
 use crate::transform::{
@@ -12,6 +11,7 @@ use crate::transform::{
     TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformSemanticUnit,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::UpstreamProtocol;
 
 const STREAM_DIAGNOSTIC_WINDOW: usize = 32;
 pub(in crate::transform) const MAX_STREAM_TOOL_ARGUMENT_BYTES: usize = 1024 * 1024;
@@ -193,11 +193,13 @@ impl SessionContext {
             return id.to_string();
         }
 
-        use crate::utils::ID_GENERATOR;
         let new_id = if upstream_protocol == UpstreamProtocol::Gemini {
-            format!("gemini-stream-{}", ID_GENERATOR.generate_id())
+            format!(
+                "gemini-stream-{}",
+                crate::service::id_generator::generate_id()
+            )
         } else {
-            format!("chatcmpl-{}", ID_GENERATOR.generate_id())
+            format!("chatcmpl-{}", crate::service::id_generator::generate_id())
         };
         self.stream_id = Some(Arc::from(new_id.as_str()));
         new_id
@@ -661,14 +663,14 @@ impl SessionContext {
 
 pub(crate) struct StreamTransformContext<'a> {
     upstream_protocol: UpstreamProtocol,
-    downstream_protocol: crate::schema::enum_def::DownstreamProtocol,
+    downstream_protocol: cyder_domain::enums::DownstreamProtocol,
     session: &'a mut SessionContext,
 }
 
 impl<'a> StreamTransformContext<'a> {
     pub(in crate::transform) fn new(
         upstream_protocol: UpstreamProtocol,
-        downstream_protocol: crate::schema::enum_def::DownstreamProtocol,
+        downstream_protocol: cyder_domain::enums::DownstreamProtocol,
         session: &'a mut SessionContext,
     ) -> Self {
         Self {
@@ -683,16 +685,16 @@ impl<'a> StreamTransformContext<'a> {
             (self.upstream_protocol, self.downstream_protocol),
             (
                 UpstreamProtocol::Openai,
-                crate::schema::enum_def::DownstreamProtocol::Openai
+                cyder_domain::enums::DownstreamProtocol::Openai
             ) | (
                 UpstreamProtocol::Responses,
-                crate::schema::enum_def::DownstreamProtocol::Responses
+                cyder_domain::enums::DownstreamProtocol::Responses
             ) | (
                 UpstreamProtocol::Anthropic,
-                crate::schema::enum_def::DownstreamProtocol::Anthropic
+                cyder_domain::enums::DownstreamProtocol::Anthropic
             ) | (
                 UpstreamProtocol::Gemini,
-                crate::schema::enum_def::DownstreamProtocol::Gemini
+                cyder_domain::enums::DownstreamProtocol::Gemini
             )
         )
     }

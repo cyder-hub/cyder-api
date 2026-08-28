@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     DiagnosticDetailV3, GovernanceDimensionV1, GovernanceFailedDetailV1, GovernanceFailureKindV1,
     GovernanceRejectedDetailV1,
 };
@@ -8,20 +8,20 @@ use axum::http::HeaderMap;
 use reqwest::header::AUTHORIZATION;
 
 use super::{ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, error::ProxyLogLevel};
-use crate::{
-    domain::api_key::{
-        ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyRequestLease,
-    },
-    service::{
+use {
+    crate::service::{
         app_state::{AppState, AppStoreError},
         cache::types::{CacheApiKey, CacheModel, CacheProvider},
         request_evidence::RequestEvidenceHandle,
     },
-    utils::acl::{ACL_EVALUATOR, AclDecision},
+    crate::utils::acl::{ACL_EVALUATOR, AclDecision},
+    cyder_domain::api_key::{
+        ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyRequestLease,
+    },
 };
 
 #[cfg(test)]
-use crate::domain::api_key::{ApiKey, classify_api_key_authentication};
+use cyder_domain::api_key::{ApiKey, classify_api_key_authentication};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ApiKeyPosition {

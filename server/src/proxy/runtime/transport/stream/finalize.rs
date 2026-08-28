@@ -285,14 +285,14 @@ pub(super) fn aggregate_stream_transform_failure(
     let matching_control_is_already_aggregated =
         stream_summary.control_fact().is_some_and(|fact| {
             let (outcome, action) = match failure.origin {
-                crate::domain::request_evidence::TransformFailureOrigin::DownstreamInput
-                | crate::domain::request_evidence::TransformFailureOrigin::TargetCapability => (
+                cyder_domain::request_evidence::TransformFailureOrigin::DownstreamInput
+                | cyder_domain::request_evidence::TransformFailureOrigin::TargetCapability => (
                     TransformOutcomeKind::ExplicitReject,
                     TransformAction::Reject,
                 ),
-                crate::domain::request_evidence::TransformFailureOrigin::UpstreamPayload
-                | crate::domain::request_evidence::TransformFailureOrigin::TargetEncoding
-                | crate::domain::request_evidence::TransformFailureOrigin::InternalInvariant => {
+                cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload
+                | cyder_domain::request_evidence::TransformFailureOrigin::TargetEncoding
+                | cyder_domain::request_evidence::TransformFailureOrigin::InternalInvariant => {
                     (TransformOutcomeKind::FatalError, TransformAction::Terminate)
                 }
             };
@@ -349,7 +349,7 @@ pub(super) async fn finalize_guarded_stream_success(
             let mut context = evidence_context.lock().await;
             context
                 .evidence
-                .record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded);
+                .record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Succeeded);
             finalize_streaming_evidence_context(
                 &mut context,
                 url,

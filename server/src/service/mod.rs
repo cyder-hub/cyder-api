@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod cost_analysis;
 pub mod credit_replenishment;
 pub mod fx_rate;
+pub mod id_generator;
 pub mod infra;
 pub(crate) mod lifecycle;
 pub mod metrics;

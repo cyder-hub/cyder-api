@@ -39,9 +39,9 @@ impl From<crate::service::admin::auth::AccessCredentialError> for ManagerApiErro
     }
 }
 
-impl From<crate::database::error::PersistenceError> for ManagerApiError {
-    fn from(error: crate::database::error::PersistenceError) -> Self {
-        use crate::database::error::PersistenceError;
+impl From<cyder_database::error::PersistenceError> for ManagerApiError {
+    fn from(error: cyder_database::error::PersistenceError) -> Self {
+        use cyder_database::error::PersistenceError;
 
         match error {
             PersistenceError::ParamInvalid(message) => Self::ParamInvalid(message),
@@ -217,7 +217,7 @@ mod tests {
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
 
     use super::ManagerApiError;
-    use crate::database::error::PersistenceError;
+    use cyder_database::error::PersistenceError;
 
     #[tokio::test]
     async fn manager_api_error_status_and_code_contract_is_stable() {

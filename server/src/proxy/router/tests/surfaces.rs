@@ -66,12 +66,10 @@ async fn r76_removed_api_key_secret_is_rejected_by_all_four_protocols() {
 async fn four_protocol_version_aliases_are_direct_and_equivalent() {
     let database = TestDatabase::new_sqlite_default("proxy-four-protocol-aliases.sqlite").await;
     (async {
-        let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &payload(),
-        )
-        .await
-        .expect("proxy key should create");
+        let created =
+            cyder_database::api_key::ApiKeyRepository::create_test_aggregate(&database, &payload())
+                .await
+                .expect("proxy key should create");
         let api_key = created.reveal.api_key;
         let app_state = create_test_app_state(database.clone()).await;
         let cases: [(&str, &[&str], &str); 4] = [
@@ -260,12 +258,10 @@ async fn route_methods_fail_with_405_before_authentication() {
 async fn anthropic_public_surface_exposes_only_messages_and_local_models() {
     let database = TestDatabase::new_sqlite_default("proxy-anthropic-public-surface.sqlite").await;
     (async {
-        let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &payload(),
-        )
-        .await
-        .expect("proxy key should create");
+        let created =
+            cyder_database::api_key::ApiKeyRepository::create_test_aggregate(&database, &payload())
+                .await
+                .expect("proxy key should create");
         let api_key = created.reveal.api_key;
         let api_key_id = created.detail.id;
         let app_state = create_test_app_state(database.clone()).await;
@@ -412,12 +408,10 @@ async fn anthropic_public_surface_exposes_only_messages_and_local_models() {
 async fn r3_19_gemini_public_surface_aliases_methods_and_prohibited_products_are_closed() {
     let database = TestDatabase::new_sqlite_default("r3-19-gemini-public-surface.sqlite").await;
     (async {
-        let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &payload(),
-        )
-        .await
-        .expect("proxy key should create");
+        let created =
+            cyder_database::api_key::ApiKeyRepository::create_test_aggregate(&database, &payload())
+                .await
+                .expect("proxy key should create");
         let api_key = created.reveal.api_key;
         let api_key_id = created.detail.id;
         let app_state = create_test_app_state(database.clone()).await;

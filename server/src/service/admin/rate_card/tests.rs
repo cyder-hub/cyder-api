@@ -1,13 +1,13 @@
 use super::*;
-use crate::{
-    database::{
+use {
+    crate::service::{cache::repository::FailingCacheRepository, catalog::CatalogService},
+    cyder_database::{
         TestDatabase,
         provider::{NewProvider, NewUpstreamSource},
     },
-    domain::cost::rate_card::{PriceBandCandidate, PriceItemCandidate},
-    domain::usage::UsageMeter,
-    schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType},
-    service::{cache::repository::FailingCacheRepository, catalog::CatalogService},
+    cyder_domain::cost::rate_card::{PriceBandCandidate, PriceItemCandidate},
+    cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType},
+    cyder_domain::usage::UsageMeter,
 };
 
 const POSTGRES_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
@@ -46,8 +46,8 @@ async fn service(
 
 async fn seed_summary_binding(database: &TestDatabase, rate_card_id: i64) -> i64 {
     let runtime = database.runtime();
-    let provider_id = ID_GENERATOR.generate_id();
-    crate::database::provider::ProviderRepository::create(
+    let provider_id = crate::service::id_generator::generate_id();
+    cyder_database::provider::ProviderRepository::create(
         &runtime,
         &NewProvider {
             id: provider_id,
@@ -59,7 +59,7 @@ async fn seed_summary_binding(database: &TestDatabase, rate_card_id: i64) -> i64
             provider_api_key_mode: ProviderApiKeyMode::Queue,
         },
         &NewUpstreamSource {
-            id: ID_GENERATOR.generate_id(),
+            id: crate::service::id_generator::generate_id(),
             provider_id,
             profile_type: UpstreamProfileType::Openai,
             base_url: "https://rate-card-summary.example/v1".to_string(),
@@ -73,13 +73,13 @@ async fn seed_summary_binding(database: &TestDatabase, rate_card_id: i64) -> i64
     )
     .await
     .unwrap();
-    let model = crate::database::model::ModelRepository::create(
+    let model = cyder_database::model::ModelRepository::create(
         &runtime,
         provider_id,
         "rate-card-summary",
         None,
         ModelKind::Chat,
-        crate::schema::enum_def::BillingMode::Metered,
+        cyder_domain::enums::BillingMode::Metered,
         true,
     )
     .await

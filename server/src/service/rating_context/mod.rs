@@ -1,16 +1,16 @@
-use crate::{
-    domain::cost::{
+use {
+    crate::service::{
+        cache::types::{CacheModelRateCardBinding, CachePublishedVersionSnapshot},
+        catalog::CatalogService,
+    },
+    cyder_domain::cost::{
         rate_card::PublishedVersionResolutionError,
         rating::{
             RateCardBindingSnapshot, RateCardVersionSnapshot, RatingContextSnapshot,
             RatingContextState,
         },
     },
-    schema::enum_def::ModelKind,
-    service::{
-        cache::types::{CacheModelRateCardBinding, CachePublishedVersionSnapshot},
-        catalog::CatalogService,
-    },
+    cyder_domain::enums::ModelKind,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

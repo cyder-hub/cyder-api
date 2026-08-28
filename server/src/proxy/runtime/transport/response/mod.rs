@@ -1,7 +1,3 @@
-use crate::domain::request_evidence::{
-    TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
-    TransformReasonCode, TransformSemanticUnit,
-};
 use axum::{
     body::Bytes,
     http::{
@@ -10,16 +6,20 @@ use axum::{
     },
     response::Response,
 };
+use cyder_domain::request_evidence::{
+    TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
+    TransformReasonCode, TransformSemanticUnit,
+};
 use serde_json::Value;
 
-use crate::{
-    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
-    service::upstream_response::normalize_content_type,
-    transform::{
+use {
+    crate::service::upstream_response::normalize_content_type,
+    crate::transform::{
         TransformDiagnosticCollector, TransformDiagnosticFact, TransformFailure,
         TransformOutcomeSummary, TransformSafeSummary, diagnostics::transform_failure,
         transform_result_with_usage,
     },
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
 };
 
 pub(super) fn response_content_type(headers: &HeaderMap) -> Option<String> {

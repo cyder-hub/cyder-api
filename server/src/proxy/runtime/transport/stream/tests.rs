@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ApiKeySnapshot, ArtifactFailureCodeV4, DiagnosticDetailV3, TransformOutcomeKind,
     TransformReasonCode, TransformSegmentV3, normalize_url,
 };
@@ -14,12 +14,8 @@ use super::{
     validate_stream_chunk,
 };
 use crate::config::RequestArtifactConfig;
-use crate::database::{TestDatabase, request_record::RequestRecordRepository};
 use crate::proxy::request_context::RequestId;
 use crate::proxy::{ExecutionStage, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker};
-use crate::schema::enum_def::{
-    ActualResponseMode, DownstreamProtocol, RequestOperation, RequestStreamMode, UpstreamProtocol,
-};
 use crate::service::{
     artifact::{
         ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactPlaintextReservation,
@@ -33,6 +29,10 @@ use crate::service::{
 };
 use crate::transform::{FatalStreamEncodeError, StreamTransformer};
 use crate::utils::sse::SseEvent;
+use cyder_database::{TestDatabase, request_record::RequestRecordRepository};
+use cyder_domain::enums::{
+    ActualResponseMode, DownstreamProtocol, RequestOperation, RequestStreamMode, UpstreamProtocol,
+};
 use tokio::time::Instant;
 
 struct DefaultStreamArtifactStore;
@@ -96,10 +96,10 @@ async fn streaming_facts_are_committed_before_the_worker_is_released() {
         pending,
         |sessions| {
             assert!(evidence.has_artifact_capture_for_test(
-                crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
             ));
             assert!(evidence.has_artifact_capture_for_test(
-                crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
             ));
             conflicting_release_write.set(Some(
                 evidence.record_actual_response(ActualResponseMode::NotFormed, None),
@@ -129,8 +129,8 @@ async fn streaming_facts_are_committed_before_the_worker_is_released() {
             .unwrap();
     assert_eq!(artifacts.len(), 2);
     for (artifact, kind) in artifacts.into_iter().zip([
-        crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse,
-        crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse,
+        cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse,
+        cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse,
     ]) {
         assert_eq!(artifact.initial_manifest.artifact_kind(), kind);
         assert_eq!(
@@ -223,10 +223,10 @@ async fn builder_and_atomic_commit_failures_abort_unregistered_stream_sessions()
     assert!(!released.get());
     assert_eq!(visibility.current(), ResponseVisibility::NotVisible);
     assert!(!evidence.has_artifact_capture_for_test(
-        crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+        cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
     ));
     assert!(!evidence.has_artifact_capture_for_test(
-        crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+        cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
     ));
 
     tokio::time::timeout(Duration::from_secs(5), async {

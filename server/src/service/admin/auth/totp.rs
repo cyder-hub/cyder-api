@@ -4,8 +4,8 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use crate::domain::auth;
 use crate::service::secret_encryption::SensitiveSecret;
+use cyder_domain::auth;
 
 pub(crate) use auth::{
     MANAGER_TOTP_PERIOD_SEC, ManagerTotpPrimitiveError, normalize_manager_totp_recovery_code,

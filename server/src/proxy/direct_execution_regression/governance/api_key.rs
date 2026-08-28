@@ -29,7 +29,7 @@ fn acl_rejection_precedes_missing_proxy_preflight() {
             .await,
         );
         router.app_state = Arc::new(app_state);
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &router.app_state.database(),
             router.source_id,
             router.provider_id,

@@ -362,7 +362,7 @@ fn rejection_after_diagnostic_detail_cap_still_fails_closed() {
         failure
             .summary
             .action_counts
-            .get(&crate::domain::request_evidence::TransformAction::Reject),
+            .get(&cyder_domain::request_evidence::TransformAction::Reject),
         Some(&1)
     );
 }

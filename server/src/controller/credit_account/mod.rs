@@ -10,20 +10,20 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::{
-    domain::credit::{
-        AccountCurrency, CreditAdjustmentOperation, CreditReplenishmentPlanPayload,
-        ManagerAmountMicros,
-    },
-    schema::enum_def::{CreditReplenishmentInterval, CreditReplenishmentMode},
-    service::{
+use {
+    crate::service::{
         admin::credit_account::{
             CreditAccountAdminError, CreditAccountAdminFailure, CreditAccountDetailView,
             CreditAdjustmentResultView, CreditTransactionPageCursor, CreditTransactionPageView,
         },
         app_state::{AppState, StateRouter, create_state_router},
     },
-    utils::HttpResult,
+    crate::utils::HttpResult,
+    cyder_domain::credit::{
+        AccountCurrency, CreditAdjustmentOperation, CreditReplenishmentPlanPayload,
+        ManagerAmountMicros,
+    },
+    cyder_domain::enums::{CreditReplenishmentInterval, CreditReplenishmentMode},
 };
 
 const DEFAULT_TRANSACTION_LIMIT: usize = 50;

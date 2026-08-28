@@ -1,6 +1,6 @@
 //! Request evidence runtime orchestration used by the proxy and persistence layers.
 
-use crate::domain::request_evidence::*;
+use cyder_domain::request_evidence::*;
 
 pub(crate) mod finalizer;
 pub(crate) mod handle;

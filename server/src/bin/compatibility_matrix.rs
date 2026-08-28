@@ -7,12 +7,10 @@ use std::{
     process::ExitCode,
 };
 
-use cyder_api::{
-    domain::usage::{UsageDetail, UsageMeter, UsageProducerProfile},
-    schema::enum_def::{
-        DownstreamProtocol, RequestOperation, UpstreamProfileType, UpstreamProtocol,
-    },
-    service::upstream_profile::upstream_runtime_profile,
+use cyder_api::service::upstream_profile::upstream_runtime_profile;
+use cyder_domain::{
+    enums::{DownstreamProtocol, RequestOperation, UpstreamProfileType, UpstreamProtocol},
+    usage::{UsageDetail, UsageMeter, UsageProducerProfile},
 };
 use serde::Deserialize;
 

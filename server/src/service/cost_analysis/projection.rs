@@ -2,8 +2,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::{
-    database::{
+use {
+    cyder_database::{
         cost_analysis::{
             CostAnalysisGapProjectionRow, CostAnalysisRequestProjectionRow,
             CostAnalysisSourceSnapshot, LatestCostFactSource, ProjectedCostAnalysisRequest,
@@ -12,15 +12,15 @@ use crate::{
         cost_fact::PersistedCostFact,
         reported_cost_evidence::PersistedReportedCostEvidence,
     },
-    domain::cost::rating::{
+    cyder_domain::cost::rating::{
         RatingContextState, RatingFingerprint, RatingIssueCode, RatingStatus, ReportedCostEvidence,
         ReportedCostProfile, ReportedCostState,
     },
-    domain::usage::{
+    cyder_domain::enums::{DownstreamProtocol, ModelKind, UpstreamProtocol},
+    cyder_domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFact,
         UsageFinality, UsageMeter, UsageValue,
     },
-    schema::enum_def::{DownstreamProtocol, ModelKind, UpstreamProtocol},
 };
 
 use super::CostAnalysisGapCode;
@@ -568,9 +568,9 @@ const fn gap_code_name(value: CostAnalysisGapCode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::enum_def::RequestRecordStatus;
-    use crate::{
-        domain::cost::{
+    use cyder_domain::enums::RequestRecordStatus;
+    use {
+        cyder_domain::cost::{
             rate_card::{
                 ChargeTrigger, CurrencyCode, PriceBandCandidate, PriceItemCandidate,
                 RateCardConfigCandidate,
@@ -581,7 +581,7 @@ mod tests {
                 ReportedCostEvidence, ReportedUsdAmount,
             },
         },
-        domain::usage::{UsageObservation, UsageProducerProfile},
+        cyder_domain::usage::{UsageObservation, UsageProducerProfile},
     };
 
     const REQUEST_ID: &str = "75a50000-0000-4000-8000-000000000075";

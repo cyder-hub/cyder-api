@@ -119,7 +119,7 @@ pub struct ModelRateCardSummary {
     pub binding_revision: i64,
     pub name: String,
     pub currency_code: String,
-    pub state: crate::domain::cost::rate_card::CardState,
+    pub state: cyder_domain::cost::rate_card::CardState,
     pub current_version: Option<RateCardVersionSummary>,
     pub next_future_version: Option<RateCardVersionSummary>,
     pub warnings: Vec<RateCardWarning>,
@@ -227,7 +227,7 @@ pub async fn load_model_source_config_summaries(
         })
         .collect::<Vec<_>>();
     let snapshots = load_cache_model_snapshots(database, &models).await?;
-    let providers = crate::database::provider::ProviderRepository::list_all(database)
+    let providers = cyder_database::provider::ProviderRepository::list_all(database)
         .await?
         .into_iter()
         .map(|aggregate| (aggregate.id, CacheProvider::from(aggregate)))

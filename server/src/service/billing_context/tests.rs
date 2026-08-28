@@ -4,18 +4,18 @@ use chrono::NaiveDate;
 use uuid::Uuid;
 
 use super::*;
-use crate::{
-    database::{
+use {
+    crate::service::app_state::create_test_app_state,
+    cyder_database::{
         TestDatabase,
         fx_rate::FxManualObservationInput,
         provider::{NewProvider, NewUpstreamSource},
     },
-    domain::{
+    cyder_domain::enums::{ModelKind, ProviderApiKeyMode, UpstreamProfileType},
+    cyder_domain::{
         cost::rate_card::CurrencyCode,
         fx::{FxRatePair, FxRatio},
     },
-    schema::enum_def::{ModelKind, ProviderApiKeyMode, UpstreamProfileType},
-    service::app_state::create_test_app_state,
 };
 
 #[derive(Clone, Copy)]
@@ -36,7 +36,7 @@ async fn seeded_app(
     let runtime = database.runtime();
     let provider_id = 71_001;
     let source_id = 71_002;
-    crate::database::provider::ProviderRepository::create(
+    cyder_database::provider::ProviderRepository::create(
         &runtime,
         &NewProvider {
             id: provider_id,
@@ -62,7 +62,7 @@ async fn seeded_app(
     )
     .await
     .unwrap();
-    let model = crate::database::model::ModelRepository::create(
+    let model = cyder_database::model::ModelRepository::create(
         &runtime,
         provider_id,
         "billing-preflight-model",

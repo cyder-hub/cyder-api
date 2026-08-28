@@ -349,7 +349,7 @@ fn responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_no
                 assert_eq!(log.error_code.as_deref(), Some("upstream_response_error"));
             }
             let usage_fact =
-                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                     &router.app_state.database(),
                     log.internal_record_id(),
                 )
@@ -358,7 +358,7 @@ fn responses_non_stream_incomplete_succeeds_but_failed_and_illegal_finals_are_no
                 .expect("a complete Responses application terminal must retain one UsageFact");
             assert_eq!(
                 usage_fact.finality(),
-                crate::domain::usage::UsageFinality::Final
+                cyder_domain::usage::UsageFinality::Final
             );
             router.wait_for_api_key_lease_release().await;
             upstream.shutdown().await;
@@ -452,7 +452,7 @@ fn responses_target_http_429_is_authentic_bounded_and_never_retried_for_all_down
                 "{case_name}: provider body must not enter persisted diagnostics"
             );
             let usage_fact =
-                crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+                cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                     &router.app_state.database(),
                     log.internal_record_id(),
                 )
@@ -484,7 +484,7 @@ fn responses_target_falls_back_to_model_name_when_real_model_name_is_absent() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        crate::database::model::ModelRepository::update(
+        cyder_database::model::ModelRepository::update(
             &router.app_state.database(),
             router.model_id,
             &UpdateModelData {

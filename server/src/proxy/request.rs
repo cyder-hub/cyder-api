@@ -2,10 +2,6 @@ use super::{
     ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, classify_request_body_error,
     util::top_level_json_field_count,
 };
-use crate::domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
-    FailedArtifactManifestInputV4, RequestRecordId,
-};
 use axum::{
     body::Body,
     extract::Request,
@@ -13,6 +9,10 @@ use axum::{
 };
 use bytes::Bytes;
 use chrono::Utc;
+use cyder_domain::request_evidence::{
+    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
+    FailedArtifactManifestInputV4, RequestRecordId,
+};
 use serde_json::Value;
 
 use crate::service::artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore};
@@ -153,7 +153,7 @@ fn artifact_capture_contract_error() -> ProxyError {
 
 #[cfg(test)]
 mod tests {
-    use crate::domain::request_evidence::*;
+    use cyder_domain::request_evidence::*;
     use std::sync::Mutex;
 
     use sha2::{Digest, Sha256};
@@ -205,7 +205,7 @@ mod tests {
                     content_sha256: digest(&parts.body),
                     object_sha256: "b".repeat(64),
                     storage_backend:
-                        crate::domain::request_evidence::ArtifactStorageBackendV4::Local,
+                        cyder_domain::request_evidence::ArtifactStorageBackendV4::Local,
                     captured_at: parts.captured_at,
                 })
                 .unwrap();

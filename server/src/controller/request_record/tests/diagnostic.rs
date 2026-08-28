@@ -626,9 +626,9 @@ async fn http_diagnostics_fails_closed_when_a_typed_detail_is_missing() {
 }
 #[test]
 fn diagnostic_detail_json_shapes_are_exhaustive_typed_and_value_free() {
-    use crate::{
-        domain::request_evidence::*,
-        schema::enum_def::{RequestPatchOperation, RequestPatchPlacement},
+    use {
+        cyder_domain::enums::{RequestPatchOperation, RequestPatchPlacement},
+        cyder_domain::request_evidence::*,
     };
 
     let text = || DiagnosticTextV1::new("safe.target");

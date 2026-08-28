@@ -18,7 +18,7 @@ use super::{
     TransformAction, TransformDiagnosticFact, TransformOutcomeKind, TransformPhase,
     TransformProtocol, TransformReasonCode, TransformSemanticUnit, apply_transform_policy,
 };
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::transform) struct SourceSemanticError {

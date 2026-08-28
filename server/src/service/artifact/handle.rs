@@ -149,7 +149,7 @@ pub(crate) enum ArtifactCaptureResolutionError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::request_evidence::*;
+    use cyder_domain::request_evidence::*;
 
     const REQUEST_ID: &str = "018f0f52-9f87-7d6b-bc11-493b7a1a4fb2";
 

@@ -11,11 +11,11 @@ async fn assert_upstream_response_artifact_failure(
     let manifest = &artifacts[2].initial_manifest;
     assert_eq!(
         manifest.artifact_kind(),
-        crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+        cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
     );
     assert_eq!(
         manifest.capture_outcome(),
-        crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
+        cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
     );
     assert_eq!(manifest.failure_code(), Some(expected_failure));
     assert_eq!(manifest.original_size_bytes(), None);
@@ -24,11 +24,11 @@ async fn assert_upstream_response_artifact_failure(
     assert_eq!(manifest.object_key(), None);
     assert_eq!(
         artifacts[3].initial_manifest.artifact_kind(),
-        crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+        cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
     );
     assert_eq!(
         artifacts[3].initial_manifest.capture_outcome(),
-        crate::domain::request_evidence::ArtifactCaptureOutcomeV4::Complete
+        cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Complete
     );
 }
 
@@ -960,7 +960,7 @@ async fn assert_gemini_usage_fact_values(
     expected_finality: UsageFinality,
     case_name: &str,
 ) {
-    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+    let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
         &router.app_state.database(),
         log.internal_record_id(),
     )

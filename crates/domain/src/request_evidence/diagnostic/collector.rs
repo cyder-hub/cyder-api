@@ -1,0 +1,647 @@
+use std::collections::BTreeSet;
+
+use crate::{
+    enums::ExecutionStage,
+    {request_evidence::RequestRecordId, usage::UsageIssueReason},
+};
+
+#[cfg(any(test, feature = "test-support"))]
+use crate::{
+    enums::{DownstreamProtocol, RequestPatchOperation, RequestPatchPlacement},
+    {
+        request_evidence::{
+            TransformAction, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+            TransformSemanticUnit,
+        },
+        usage::UsageFieldSet,
+    },
+};
+
+use super::{
+    contract::{
+        DiagnosticScopeV3, DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V3,
+        MAX_PATCH_DETAIL_EVENTS_V3, MAX_PATCH_LAYER_EVENTS_V3, MAX_RECORDED_DECISION_EVENTS_V3,
+        MAX_TRANSFORM_EVENTS_PER_SEGMENT_V3, MAX_TRANSFORM_EVENTS_V3, invalid,
+    },
+    detail::{
+        CollectionTruncatedDetailV1, DiagnosticDetailV3, PatchConflictDetailV1,
+        PatchRuleAppliedDetailV1, PatchRuleOverriddenDetailV1, TransformSegmentV3,
+    },
+    event::DiagnosticEventV3,
+};
+
+#[cfg(any(test, feature = "test-support"))]
+use super::{
+    contract::{DiagnosticTextV1, MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V3},
+    detail::{
+        AclDecisionDetailV1, AclEffectV1, PatchEvaluatedDetailV1, PatchLayerDetailV1,
+        PatchLayerStatusV1, PatchTargetRelationV1, PatchVariantOriginV1,
+        ProviderKeySelectedDetailV1, ProviderKeySelectionStrategyV1, SourceSelectedDetailV1,
+        SourceSelectionModeV1, SourceSelectionReasonV1, TransformIssueDetailV3,
+        TransformSegmentSummaryDetailV3, UsageObservationDegradedDetailV1,
+    },
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatchOmissionCategory {
+    Applied,
+    Overridden,
+    Conflict,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct OmissionAccumulatorV3 {
+    first_stage: Option<ExecutionStage>,
+    first_occurred_after_ms: Option<i64>,
+    omitted: u64,
+    omitted_applied: u64,
+    omitted_overridden: u64,
+    omitted_conflict: u64,
+}
+
+impl OmissionAccumulatorV3 {
+    fn omit(
+        &mut self,
+        stage: ExecutionStage,
+        occurred_after_ms: i64,
+        category: Option<PatchOmissionCategory>,
+    ) {
+        self.first_stage.get_or_insert(stage);
+        self.first_occurred_after_ms
+            .get_or_insert(occurred_after_ms);
+        self.omitted = self.omitted.saturating_add(1);
+        match category {
+            Some(PatchOmissionCategory::Applied) => {
+                self.omitted_applied = self.omitted_applied.saturating_add(1);
+            }
+            Some(PatchOmissionCategory::Overridden) => {
+                self.omitted_overridden = self.omitted_overridden.saturating_add(1);
+            }
+            Some(PatchOmissionCategory::Conflict) => {
+                self.omitted_conflict = self.omitted_conflict.saturating_add(1);
+            }
+            None => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticCollectorV3 {
+    request_id: RequestRecordId,
+    events: Vec<DiagnosticEventV3>,
+    observed: u64,
+    seen_source: bool,
+    seen_acl: bool,
+    seen_governance: bool,
+    seen_provider_key: bool,
+    seen_billing: bool,
+    seen_patch_evaluation: bool,
+    patch_layer_events: usize,
+    patch_detail_events: usize,
+    transform_events: usize,
+    seen_transform_segments: BTreeSet<TransformSegmentV3>,
+    seen_usage_reasons: BTreeSet<UsageIssueReason>,
+    omissions: OmissionAccumulatorV3,
+}
+
+impl DiagnosticCollectorV3 {
+    pub fn new(request_id: RequestRecordId) -> Self {
+        Self {
+            request_id,
+            events: Vec::with_capacity(MAX_DIAGNOSTIC_EVENTS_V3),
+            observed: 0,
+            seen_source: false,
+            seen_acl: false,
+            seen_governance: false,
+            seen_provider_key: false,
+            seen_billing: false,
+            seen_patch_evaluation: false,
+            patch_layer_events: 0,
+            patch_detail_events: 0,
+            transform_events: 0,
+            seen_transform_segments: BTreeSet::new(),
+            seen_usage_reasons: BTreeSet::new(),
+            omissions: OmissionAccumulatorV3::default(),
+        }
+    }
+
+    pub fn try_record(
+        &mut self,
+        stage: ExecutionStage,
+        occurred_after_ms: i64,
+        detail: DiagnosticDetailV3,
+    ) -> Result<bool, DiagnosticValidationError> {
+        if matches!(
+            detail,
+            DiagnosticDetailV3::CollectionTruncated(_)
+                | DiagnosticDetailV3::TransformSegmentSummarized(_)
+                | DiagnosticDetailV3::TransformIssueGrouped(_)
+        ) {
+            return Err(invalid(
+                "event.detail",
+                "Transform batches and COLLECTION_TRUNCATED are collector-owned",
+            ));
+        }
+        if occurred_after_ms < 0 {
+            return Err(invalid("event.occurred_after_ms", "must be non-negative"));
+        }
+
+        detail.validate()?;
+        let within_domain_budget = self.reserve_domain_slot(&detail)?;
+        self.observed = self.observed.saturating_add(1);
+        let category = patch_omission_category(&detail);
+        if !within_domain_budget || self.events.len() >= MAX_RECORDED_DECISION_EVENTS_V3 {
+            self.omissions.omit(stage, occurred_after_ms, category);
+            return Ok(false);
+        }
+
+        let event = DiagnosticEventV3::try_new(
+            self.request_id.clone(),
+            self.events.len() + 1,
+            stage,
+            occurred_after_ms,
+            detail,
+        )?;
+        self.events.push(event);
+        Ok(true)
+    }
+
+    pub fn record_transform_segment(
+        &mut self,
+        stage: ExecutionStage,
+        occurred_after_ms: i64,
+        segment: TransformSegmentV3,
+        details: Vec<DiagnosticDetailV3>,
+    ) -> Result<bool, DiagnosticValidationError> {
+        validate_transform_batch(segment, &details)?;
+        if self.seen_transform_segments.contains(&segment) {
+            return Ok(false);
+        }
+        if segment.is_response()
+            && self
+                .seen_transform_segments
+                .iter()
+                .copied()
+                .any(TransformSegmentV3::is_response)
+        {
+            return Err(invalid(
+                "transform.segment",
+                "NON_STREAM_RESPONSE and STREAM_RESPONSE are mutually exclusive",
+            ));
+        }
+        if self.transform_events.saturating_add(details.len()) > MAX_TRANSFORM_EVENTS_V3 {
+            return Err(invalid(
+                "transform.event_count",
+                "exceeds the Transform domain budget",
+            ));
+        }
+        if self.events.len().saturating_add(details.len()) > MAX_RECORDED_DECISION_EVENTS_V3 {
+            return Err(invalid(
+                "event.count",
+                "fixed domain budgets exceed the sealed event limit",
+            ));
+        }
+
+        let mut projected = Vec::with_capacity(details.len());
+        for detail in details {
+            projected.push(DiagnosticEventV3::try_new(
+                self.request_id.clone(),
+                self.events.len() + projected.len() + 1,
+                stage,
+                occurred_after_ms,
+                detail,
+            )?);
+        }
+        self.observed = self.observed.saturating_add(projected.len() as u64);
+        self.transform_events += projected.len();
+        self.seen_transform_segments.insert(segment);
+        self.events.extend(projected);
+        Ok(true)
+    }
+
+    pub fn record_patch_details<C, A, O>(
+        &mut self,
+        stage: ExecutionStage,
+        occurred_after_ms: i64,
+        conflicts: C,
+        applied: A,
+        overridden: O,
+    ) -> Result<(), DiagnosticValidationError>
+    where
+        C: IntoIterator<Item = PatchConflictDetailV1>,
+        A: IntoIterator<Item = PatchRuleAppliedDetailV1>,
+        O: IntoIterator<Item = PatchRuleOverriddenDetailV1>,
+    {
+        for detail in conflicts {
+            self.try_record(
+                stage,
+                occurred_after_ms,
+                DiagnosticDetailV3::PatchConflict(detail),
+            )?;
+        }
+        for detail in applied {
+            self.try_record(
+                stage,
+                occurred_after_ms,
+                DiagnosticDetailV3::PatchRuleApplied(detail),
+            )?;
+        }
+        for detail in overridden {
+            self.try_record(
+                stage,
+                occurred_after_ms,
+                DiagnosticDetailV3::PatchRuleOverridden(detail),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn into_events(mut self) -> Vec<DiagnosticEventV3> {
+        if self.omissions.omitted == 0 {
+            return self.events;
+        }
+
+        let detail = CollectionTruncatedDetailV1 {
+            limit: MAX_DIAGNOSTIC_EVENTS_V3 as u32,
+            observed: self.observed,
+            recorded: self.events.len() as u32,
+            omitted: self.omissions.omitted,
+            omitted_applied: self.omissions.omitted_applied,
+            omitted_overridden: self.omissions.omitted_overridden,
+            omitted_conflict: self.omissions.omitted_conflict,
+        };
+        let event = DiagnosticEventV3::try_new(
+            self.request_id,
+            self.events.len() + 1,
+            self.omissions
+                .first_stage
+                .unwrap_or(ExecutionStage::Receive),
+            self.omissions.first_occurred_after_ms.unwrap_or_default(),
+            DiagnosticDetailV3::CollectionTruncated(detail),
+        )
+        .expect("collector-owned truncation detail must satisfy the V3 contract");
+        self.events.push(event);
+        self.events
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_event_sequence_for_test(&mut self, index: usize, sequence: u16) {
+        self.events[index].set_sequence_for_test(sequence);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn full_contract_for_test(request_id: RequestRecordId, target: &str) -> Self {
+        let mut collector = Self::new(request_id);
+        collector
+            .try_record(
+                ExecutionStage::Authentication,
+                1,
+                DiagnosticDetailV3::AclAllowed(AclDecisionDetailV1::default(AclEffectV1::Allow)),
+            )
+            .expect("ACL fixture should be valid");
+        collector
+            .try_record(
+                ExecutionStage::Capability,
+                2,
+                DiagnosticDetailV3::SourceSelected(SourceSelectedDetailV1 {
+                    mode: SourceSelectionModeV1::InheritAll,
+                    downstream_protocol: DownstreamProtocol::Openai,
+                    reason: SourceSelectionReasonV1::ProtocolMatch,
+                    source_id: 1,
+                    total_count: 1,
+                    eligible_count: 1,
+                    protocol_match_count: 1,
+                }),
+            )
+            .expect("source fixture should be valid");
+        collector
+            .try_record(
+                ExecutionStage::Patch,
+                3,
+                DiagnosticDetailV3::PatchEvaluated(PatchEvaluatedDetailV1 {
+                    source_id: 1,
+                    model_id: Some(1),
+                    suffix: Some(DiagnosticTextV1::new(target)),
+                    executable: true,
+                    relevant_layer_count: MAX_PATCH_LAYER_EVENTS_V3 as u32,
+                    applied_count: (MAX_PATCH_DETAIL_EVENTS_V3 - 2) as u32,
+                    overridden_count: 2,
+                    conflict_count: 1,
+                    failure: None,
+                }),
+            )
+            .expect("Patch evaluation fixture should be valid");
+        for variant_id in 1..=MAX_PATCH_LAYER_EVENTS_V3 as i64 {
+            collector
+                .try_record(
+                    ExecutionStage::Patch,
+                    3,
+                    DiagnosticDetailV3::PatchLayer(PatchLayerDetailV1 {
+                        variant_id,
+                        origin: PatchVariantOriginV1::SourceBase,
+                        status: PatchLayerStatusV1::Effective,
+                        rule_count: 1,
+                        enabled: true,
+                        tombstone: false,
+                    }),
+                )
+                .expect("Patch layer fixture should be valid");
+        }
+        collector
+            .record_patch_details(
+                ExecutionStage::Patch,
+                3,
+                [PatchConflictDetailV1 {
+                    lower_variant_id: 1,
+                    lower_rule_id: 10_001,
+                    lower_origin: PatchVariantOriginV1::SourceBase,
+                    higher_variant_id: 2,
+                    higher_rule_id: 10_002,
+                    higher_origin: PatchVariantOriginV1::ModelBase,
+                    placement: RequestPatchPlacement::Body,
+                    lower_target: DiagnosticTextV1::new(target),
+                    higher_target: DiagnosticTextV1::new(target),
+                    target_relation: PatchTargetRelationV1::Equal,
+                }],
+                (0..MAX_PATCH_DETAIL_EVENTS_V3 - 2).map(|index| PatchRuleAppliedDetailV1 {
+                    variant_id: 1,
+                    rule_id: index as i64 + 1,
+                    origin: PatchVariantOriginV1::SourceBase,
+                    placement: RequestPatchPlacement::Body,
+                    target: DiagnosticTextV1::new(target),
+                    action: RequestPatchOperation::Set,
+                    application_order: index as u32 + 1,
+                }),
+                (0..2).map(|index| PatchRuleOverriddenDetailV1 {
+                    variant_id: 2,
+                    rule_id: index + 20_001,
+                    origin: PatchVariantOriginV1::ModelBase,
+                    placement: RequestPatchPlacement::Body,
+                    target: DiagnosticTextV1::new(target),
+                    action: RequestPatchOperation::Set,
+                    effective_rule_id: 1,
+                }),
+            )
+            .expect("Patch detail fixture should be valid");
+        collector
+            .try_record(
+                ExecutionStage::Governance,
+                4,
+                DiagnosticDetailV3::GovernanceAdmitted,
+            )
+            .expect("governance fixture should be valid");
+        collector
+            .try_record(
+                ExecutionStage::Materialize,
+                5,
+                DiagnosticDetailV3::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+                    strategy: ProviderKeySelectionStrategyV1::Queue,
+                    eligible_count: 1,
+                    provider_key_id: 1,
+                }),
+            )
+            .expect("Provider Key fixture should be valid");
+        for (reason, field) in UsageIssueReason::ALL
+            .into_iter()
+            .zip(crate::usage::UsageField::ALL)
+        {
+            collector
+                .try_record(
+                    ExecutionStage::UpstreamResponse,
+                    5,
+                    DiagnosticDetailV3::UsageObservationDegraded(
+                        UsageObservationDegradedDetailV1 {
+                            reason,
+                            affected_fields: UsageFieldSet::from_field(field),
+                        },
+                    ),
+                )
+                .expect("Usage diagnostic fixture should be valid");
+        }
+        for (segment, stage) in [
+            (TransformSegmentV3::Request, ExecutionStage::Transform),
+            (
+                TransformSegmentV3::NonStreamResponse,
+                ExecutionStage::UpstreamResponse,
+            ),
+        ] {
+            collector
+                .record_transform_segment(stage, 6, segment, full_transform_batch_for_test(segment))
+                .expect("full Transform fixture should be valid");
+        }
+        collector
+    }
+
+    fn reserve_domain_slot(
+        &mut self,
+        detail: &DiagnosticDetailV3,
+    ) -> Result<bool, DiagnosticValidationError> {
+        let duplicate = match detail.scope() {
+            DiagnosticScopeV3::Source => replace_true(&mut self.seen_source),
+            DiagnosticScopeV3::ApiKeyAcl => replace_true(&mut self.seen_acl),
+            DiagnosticScopeV3::ApiKeyGovernance => replace_true(&mut self.seen_governance),
+            DiagnosticScopeV3::ProviderKey => replace_true(&mut self.seen_provider_key),
+            DiagnosticScopeV3::RequestPatch => false,
+            DiagnosticScopeV3::Transform => {
+                return Err(invalid(
+                    "transform.batch",
+                    "Transform events must use record_transform_segment",
+                ));
+            }
+            DiagnosticScopeV3::Usage => {
+                let DiagnosticDetailV3::UsageObservationDegraded(detail) = detail else {
+                    return Err(invalid("usage.detail", "must use the typed Usage detail"));
+                };
+                if !self.seen_usage_reasons.insert(detail.reason) {
+                    return Err(invalid(
+                        "usage.reason",
+                        "only one aggregated event is allowed per reason",
+                    ));
+                }
+                false
+            }
+            DiagnosticScopeV3::Billing => replace_true(&mut self.seen_billing),
+            DiagnosticScopeV3::Evidence => unreachable!("manual truncation is rejected first"),
+        };
+        if duplicate {
+            return Err(invalid(
+                "event.scope",
+                "only one non-Patch decision is allowed per scope",
+            ));
+        }
+
+        match detail {
+            DiagnosticDetailV3::PatchEvaluated(_) => {
+                if replace_true(&mut self.seen_patch_evaluation) {
+                    return Err(invalid(
+                        "patch.evaluation",
+                        "only one evaluation event is allowed",
+                    ));
+                }
+            }
+            DiagnosticDetailV3::PatchLayer(_) => {
+                if self.patch_layer_events >= MAX_PATCH_LAYER_EVENTS_V3 {
+                    return Ok(false);
+                }
+                self.patch_layer_events += 1;
+            }
+            DiagnosticDetailV3::PatchRuleApplied(_)
+            | DiagnosticDetailV3::PatchRuleOverridden(_)
+            | DiagnosticDetailV3::PatchConflict(_) => {
+                if self.patch_detail_events >= MAX_PATCH_DETAIL_EVENTS_V3 {
+                    return Ok(false);
+                }
+                self.patch_detail_events += 1;
+            }
+            _ => {}
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn full_transform_batch_for_test(
+    segment: TransformSegmentV3,
+) -> Vec<DiagnosticDetailV3> {
+    let phases = [
+        TransformPhase::RequestDecode,
+        TransformPhase::RequestEncode,
+        TransformPhase::ResponseObserve,
+        TransformPhase::ResponseDecode,
+        TransformPhase::ResponseEncode,
+        TransformPhase::StreamDecode,
+        TransformPhase::StreamEncode,
+    ];
+    let semantics = [
+        TransformSemanticUnit::RequestEnvelope,
+        TransformSemanticUnit::ResponseEnvelope,
+        TransformSemanticUnit::StreamFrame,
+        TransformSemanticUnit::TopKParameter,
+        TransformSemanticUnit::ToolDefinitions,
+    ];
+    let mut details = (0..MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V3)
+        .map(|index| {
+            DiagnosticDetailV3::TransformIssueGrouped(TransformIssueDetailV3 {
+                segment,
+                phase: phases[index % phases.len()],
+                semantic_unit: semantics[index / phases.len()],
+                outcome: TransformOutcomeKind::ControlledLossMinor,
+                action: TransformAction::Drop,
+                reason_code: TransformReasonCode::UnsupportedContent,
+                occurrence_count: 1,
+                first_internal_sequence: u64::try_from(index + 1).unwrap(),
+                failure_origin: None,
+            })
+        })
+        .collect::<Vec<_>>();
+    details.push(DiagnosticDetailV3::TransformSegmentSummarized(
+        TransformSegmentSummaryDetailV3 {
+            segment,
+            total_fact_count: 33,
+            internal_retained_count: 32,
+            internal_dropped_count: 1,
+            issue_group_retained_count: 33,
+            omitted_fatal_issue_fact_count: 0,
+            omitted_reject_issue_fact_count: 0,
+            omitted_major_loss_issue_fact_count: 0,
+            omitted_observation_degraded_issue_fact_count: 0,
+            omitted_minor_loss_issue_fact_count: 0,
+            passthrough_count: 0,
+            lossless_count: 0,
+            controlled_loss_minor_count: 33,
+            controlled_loss_major_count: 0,
+            explicit_reject_count: 0,
+            fatal_error_count: 0,
+            observation_degraded_count: 0,
+            highest_outcome: TransformOutcomeKind::ControlledLossMinor,
+        },
+    ));
+    details
+}
+
+fn replace_true(value: &mut bool) -> bool {
+    std::mem::replace(value, true)
+}
+
+fn patch_omission_category(detail: &DiagnosticDetailV3) -> Option<PatchOmissionCategory> {
+    match detail {
+        DiagnosticDetailV3::PatchRuleApplied(_) => Some(PatchOmissionCategory::Applied),
+        DiagnosticDetailV3::PatchRuleOverridden(_) => Some(PatchOmissionCategory::Overridden),
+        DiagnosticDetailV3::PatchConflict(_) => Some(PatchOmissionCategory::Conflict),
+        _ => None,
+    }
+}
+
+fn validate_transform_batch(
+    segment: TransformSegmentV3,
+    details: &[DiagnosticDetailV3],
+) -> Result<(), DiagnosticValidationError> {
+    if details.is_empty() || details.len() > MAX_TRANSFORM_EVENTS_PER_SEGMENT_V3 {
+        return Err(invalid("transform.batch", "must contain one to 34 events"));
+    }
+    let Some(DiagnosticDetailV3::TransformSegmentSummarized(summary)) = details.last() else {
+        return Err(invalid(
+            "transform.batch",
+            "Segment Summary must be the final event",
+        ));
+    };
+    if summary.segment != segment {
+        return Err(invalid(
+            "transform.segment",
+            "batch and Segment Summary do not match",
+        ));
+    }
+
+    let mut issue_occurrences = 0_u64;
+    let mut previous_sequence = None;
+    let mut failure_origin_count = 0_usize;
+    for detail in &details[..details.len() - 1] {
+        let DiagnosticDetailV3::TransformIssueGrouped(issue) = detail else {
+            return Err(invalid(
+                "transform.batch",
+                "only grouped Issues may precede Segment Summary",
+            ));
+        };
+        issue.validate()?;
+        if issue.segment != segment {
+            return Err(invalid(
+                "transform.segment",
+                "Issue and batch segment do not match",
+            ));
+        }
+        if previous_sequence.is_some_and(|value| value >= issue.first_internal_sequence) {
+            return Err(invalid(
+                "transform.issue.first_internal_sequence",
+                "Issues must be ordered by first internal sequence",
+            ));
+        }
+        previous_sequence = Some(issue.first_internal_sequence);
+        issue_occurrences = issue_occurrences.saturating_add(issue.occurrence_count);
+        failure_origin_count += usize::from(issue.failure_origin.is_some());
+    }
+    if failure_origin_count > 1 {
+        return Err(invalid(
+            "transform.issue.failure_origin",
+            "at most one Issue per segment may carry failure origin",
+        ));
+    }
+    if usize::try_from(summary.issue_group_retained_count).ok() != Some(details.len() - 1) {
+        return Err(invalid(
+            "transform.issue_group_retained_count",
+            "must equal the grouped Issue event count",
+        ));
+    }
+    let critical_fact_count = summary
+        .controlled_loss_minor_count
+        .saturating_add(summary.controlled_loss_major_count)
+        .saturating_add(summary.explicit_reject_count)
+        .saturating_add(summary.fatal_error_count)
+        .saturating_add(summary.observation_degraded_count);
+    if issue_occurrences.saturating_add(summary.omitted_issue_fact_count()) != critical_fact_count {
+        return Err(invalid(
+            "transform.issue_counts",
+            "retained occurrences plus omissions must equal critical outcome facts",
+        ));
+    }
+    Ok(())
+}

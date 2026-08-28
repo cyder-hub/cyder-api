@@ -368,7 +368,7 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
         assert_eq!(delete_response.status(), StatusCode::OK);
         assert!(response_json(delete_response).await["data"].is_null());
         let provider_after_delete =
-            crate::database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
                 .await
                 .expect("provider should remain after deleting its final source");
         assert!(provider_after_delete.upstream_sources.is_empty());
@@ -400,9 +400,9 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
         let provider_id = 24301;
         let default_source_id = 24302;
         let responses_source_id = 24303;
-        let provider = crate::database::provider::ProviderRepository::create(
+        let provider = cyder_database::provider::ProviderRepository::create(
             &test_db_context,
-            &crate::database::provider::NewProvider {
+            &cyder_database::provider::NewProvider {
                 id: provider_id,
                 provider_key: "source-impact-provider".to_string(),
                 name: "Source Impact Provider".to_string(),
@@ -411,7 +411,7 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
                 updated_at: 1,
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
             },
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: default_source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Openai,
@@ -421,7 +421,7 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
                 is_default: true,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Openai,
                 )
             },
@@ -429,9 +429,9 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
         .await
         .expect("provider seed should succeed")
         .provider;
-        crate::database::provider::UpstreamSourceRepository::create(
+        cyder_database::provider::UpstreamSourceRepository::create(
             &test_db_context,
-            &crate::database::provider::NewUpstreamSource {
+            &cyder_database::provider::NewUpstreamSource {
                 id: responses_source_id,
                 provider_id,
                 profile_type: UpstreamProfileType::Responses,
@@ -441,7 +441,7 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
                 is_default: false,
                 created_at: 1,
                 updated_at: 1,
-                ..crate::database::provider::NewUpstreamSource::test_defaults(
+                ..cyder_database::provider::NewUpstreamSource::test_defaults(
                     UpstreamProfileType::Responses,
                 )
             },
@@ -449,36 +449,36 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
         .await
         .expect("secondary source seed should succeed");
 
-        let inherit_model = crate::database::model::ModelRepository::create(
+        let inherit_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             provider.id,
             "impact-inherit",
             None,
-            crate::schema::enum_def::ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::ModelKind::Chat,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
         .expect("inherit model should seed");
-        let disabled_inherit_model = crate::database::model::ModelRepository::create(
+        let disabled_inherit_model = cyder_database::model::ModelRepository::create(
             &test_db_context,
             provider.id,
             "impact-disabled-inherit",
             None,
-            crate::schema::enum_def::ModelKind::Chat,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::ModelKind::Chat,
+            cyder_domain::enums::BillingMode::Metered,
             false,
         )
         .await
         .expect("disabled inherit model should seed");
         let explicit_default_model =
-            crate::database::model::ModelRepository::create_with_source_config(
+            cyder_database::model::ModelRepository::create_with_source_config(
                 &test_db_context,
                 provider.id,
                 "impact-explicit-default",
                 None,
-                crate::schema::enum_def::ModelKind::Chat,
-                crate::schema::enum_def::BillingMode::Metered,
+                cyder_domain::enums::ModelKind::Chat,
+                cyder_domain::enums::BillingMode::Metered,
                 true,
                 Some(&ModelSourceConfig::explicit(vec![
                     ModelSourceBindingInput {
@@ -490,13 +490,13 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
             .await
             .expect("explicit default model should seed");
         let explicit_other_model =
-            crate::database::model::ModelRepository::create_with_source_config(
+            cyder_database::model::ModelRepository::create_with_source_config(
                 &test_db_context,
                 provider.id,
                 "impact-explicit-other",
                 None,
-                crate::schema::enum_def::ModelKind::Chat,
-                crate::schema::enum_def::BillingMode::Metered,
+                cyder_domain::enums::ModelKind::Chat,
+                cyder_domain::enums::BillingMode::Metered,
                 true,
                 Some(&ModelSourceConfig::explicit(vec![
                     ModelSourceBindingInput {
@@ -508,13 +508,13 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
             .await
             .expect("explicit other model should seed");
         let explicit_empty_model =
-            crate::database::model::ModelRepository::create_with_source_config(
+            cyder_database::model::ModelRepository::create_with_source_config(
                 &test_db_context,
                 provider.id,
                 "impact-explicit-empty",
                 None,
-                crate::schema::enum_def::ModelKind::Chat,
-                crate::schema::enum_def::BillingMode::Metered,
+                cyder_domain::enums::ModelKind::Chat,
+                cyder_domain::enums::BillingMode::Metered,
                 true,
                 Some(&ModelSourceConfig::explicit(Vec::new())),
             )
@@ -604,7 +604,7 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
         assert_eq!(openai_delete["would_become_unselectable_count"], 3);
 
         let unchanged_provider =
-            crate::database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
                 .await
                 .expect("provider should remain readable after previews");
         let unchanged_source = unchanged_provider
@@ -615,12 +615,12 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
         assert!(unchanged_source.is_enabled);
         assert!(unchanged_source.is_default);
         assert!(
-            crate::database::model::ModelRepository::get_by_id(&test_db_context, inherit_model.id)
+            cyder_database::model::ModelRepository::get_by_id(&test_db_context, inherit_model.id)
                 .await
                 .is_ok()
         );
         assert!(
-            crate::database::model::ModelRepository::get_by_id(
+            cyder_database::model::ModelRepository::get_by_id(
                 &test_db_context,
                 disabled_inherit_model.id
             )
@@ -628,7 +628,7 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
             .is_ok()
         );
         assert!(
-            crate::database::model::ModelRepository::get_by_id(
+            cyder_database::model::ModelRepository::get_by_id(
                 &test_db_context,
                 explicit_default_model.id
             )
@@ -636,7 +636,7 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
             .is_ok()
         );
         assert!(
-            crate::database::model::ModelRepository::get_by_id(
+            cyder_database::model::ModelRepository::get_by_id(
                 &test_db_context,
                 explicit_other_model.id
             )
@@ -644,7 +644,7 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
             .is_ok()
         );
         assert!(
-            crate::database::model::ModelRepository::get_by_id(
+            cyder_database::model::ModelRepository::get_by_id(
                 &test_db_context,
                 explicit_empty_model.id
             )
@@ -652,7 +652,7 @@ async fn source_impact_http_preview_covers_all_actions_without_side_effects() {
             .is_ok()
         );
         assert_eq!(
-            crate::database::model_source_binding::ModelSourceBindingRepository::get_config(
+            cyder_database::model_source_binding::ModelSourceBindingRepository::get_config(
                 &test_db_context,
                 explicit_default_model.id,
             )

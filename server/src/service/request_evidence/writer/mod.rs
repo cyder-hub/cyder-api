@@ -11,14 +11,14 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use crate::{
     config::EvidenceWriterConfig,
-    database::{
-        credit_account::CreditAccountSnapshot,
-        request_record::{
-            EvidenceConflictKind, EvidencePersistenceError, PersistOutcome, RequestRecordRepository,
-        },
-        runtime::{DatabaseBackendKind, DatabaseRuntime},
-    },
     service::{artifact::ArtifactOwnershipGuard, runtime::credit::CreditRuntimeLease},
+};
+use cyder_database::{
+    credit_account::CreditAccountSnapshot,
+    request_record::{
+        EvidenceConflictKind, EvidencePersistenceError, PersistOutcome, RequestRecordRepository,
+    },
+    runtime::{DatabaseBackendKind, DatabaseRuntime},
 };
 
 use super::{

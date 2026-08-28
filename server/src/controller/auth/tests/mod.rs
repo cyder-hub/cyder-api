@@ -11,27 +11,29 @@ use axum::{
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::{
-    config::{ClientIdentityConfig, SecretEncryptionConfig},
-    controller::create_manager_router,
-    database::{
-        TestDatabase,
-        manager_auth::{
-            ManagerAuthInstance, ManagerCredential, ManagerTotpRecoveryCode, NewManagerCredential,
-        },
+use {
+    crate::config::{ClientIdentityConfig, SecretEncryptionConfig},
+    crate::controller::create_manager_router,
+    crate::ingress::client_identity::{
+        ClientIdentity, ClientIdentityResolver, ClientIdentitySource,
     },
-    domain::auth::{MANAGER_ID, SECRET_GOVERNANCE_REAUTH_TTL_SEC},
-    ingress::client_identity::{ClientIdentity, ClientIdentityResolver, ClientIdentitySource},
-    service::{
+    crate::service::{
         admin::AdminServices,
         admin::auth::{ManagerAuthService, totp::generate_manager_totp_code},
         app_state::{AppState, create_test_app_state},
         secret_encryption::{SecretEncryptionService, SensitiveSecret},
     },
-    utils::auth::{
+    crate::utils::auth::{
         AccessGuardError, decode_access_token, generate_token_jti, get_current_timestamp,
         issue_access_token,
     },
+    cyder_database::{
+        TestDatabase,
+        manager_auth::{
+            ManagerAuthInstance, ManagerCredential, ManagerTotpRecoveryCode, NewManagerCredential,
+        },
+    },
+    cyder_domain::auth::{MANAGER_ID, SECRET_GOVERNANCE_REAUTH_TTL_SEC},
 };
 
 use super::{

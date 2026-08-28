@@ -8,7 +8,7 @@ impl CatalogService {
 
         let result = self
             .get_or_load(&self.api_key_cache, &cache_key, || async {
-                match crate::database::api_key::ApiKeyRepository::get_active_by_hash(
+                match cyder_database::api_key::ApiKeyRepository::get_active_by_hash(
                     &self.database,
                     &hashed_key,
                 )
@@ -45,7 +45,7 @@ impl CatalogService {
 
         let result = self
             .get_or_load(&self.api_key_cache, &cache_key, || async {
-                match crate::database::api_key::ApiKeyRepository::get_active_by_hash(
+                match cyder_database::api_key::ApiKeyRepository::get_active_by_hash(
                     &self.database,
                     api_key_hash,
                 )
@@ -80,7 +80,7 @@ impl CatalogService {
     }
 
     pub async fn invalidate_api_key_id(&self, id: i64) -> Result<(), AppStoreError> {
-        match crate::database::api_key::ApiKeyRepository::get_by_id(&self.database, id).await {
+        match cyder_database::api_key::ApiKeyRepository::get_by_id(&self.database, id).await {
             Ok(row) => self.invalidate_api_key_hash(&row.api_key_hash).await?,
             Err(PersistenceError::NotFound(_)) => {}
             Err(error) => {
@@ -121,7 +121,7 @@ impl CatalogService {
         let cache_key = CacheKey::ProviderById(id).to_compact_string();
 
         self.get_or_load(&self.provider_cache, &cache_key, || async {
-            match crate::database::provider::ProviderRepository::get_by_id(&self.database, id).await
+            match cyder_database::provider::ProviderRepository::get_by_id(&self.database, id).await
             {
                 Ok(db_provider) => {
                     let cache_item = CacheProvider::from(db_provider.clone());
@@ -159,7 +159,7 @@ impl CatalogService {
         let cache_key = CacheKey::ProviderByKey(key).to_compact_string();
 
         self.get_or_load(&self.provider_cache, &cache_key, || async {
-            match crate::database::provider::ProviderRepository::get_by_key(&self.database, key)
+            match cyder_database::provider::ProviderRepository::get_by_key(&self.database, key)
                 .await
             {
                 Ok(Some(db_provider)) => {
@@ -209,7 +209,7 @@ impl CatalogService {
 
         self.get_or_load(&self.model_cache, &cache_key, || async {
             if let Some(provider) = self.get_provider_by_key(provider_key).await? {
-                match crate::database::model::ModelRepository::get_by_name_and_provider_id(
+                match cyder_database::model::ModelRepository::get_by_name_and_provider_id(
                     &self.database,
                     model_name,
                     provider.id,
@@ -245,7 +245,7 @@ impl CatalogService {
         let cache_key = CacheKey::ModelById(id).to_compact_string();
 
         self.get_or_load(&self.model_cache, &cache_key, || async {
-            match crate::database::model::ModelRepository::get_by_id(&self.database, id).await {
+            match cyder_database::model::ModelRepository::get_by_id(&self.database, id).await {
                 Ok(db_model) => {
                     let provider_id = db_model.provider_id;
                     let model_name = db_model.model_name.clone();
@@ -462,7 +462,7 @@ impl CatalogService {
 
     async fn load_models_catalog(&self) -> Result<CacheModelsCatalog, AppStoreError> {
         let providers: Vec<CacheProvider> =
-            crate::database::provider::ProviderRepository::list_all(&self.database)
+            cyder_database::provider::ProviderRepository::list_all(&self.database)
                 .await
                 .map_err(|e| {
                     AppStoreError::DatabaseError(format!("failed to list providers: {e:?}"))
@@ -470,7 +470,7 @@ impl CatalogService {
                 .into_iter()
                 .map(CacheProvider::from)
                 .collect();
-        let model_rows = crate::database::model::ModelRepository::list_all(&self.database)
+        let model_rows = cyder_database::model::ModelRepository::list_all(&self.database)
             .await
             .map_err(|e| AppStoreError::DatabaseError(format!("failed to list models: {e:?}")))?;
         let mut models = Vec::with_capacity(model_rows.len());
@@ -501,7 +501,7 @@ impl CatalogService {
         let request_patch_variants = source_variants
             .into_iter()
             .chain(model_variants)
-            .map(CatalogRequestPatchVariant::from)
+            .map(crate::service::cache::types::catalog_request_patch_variant)
             .collect();
 
         Ok(CacheModelsCatalog {

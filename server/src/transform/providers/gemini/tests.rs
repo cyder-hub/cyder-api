@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
 
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::transform::{
     StreamTransformer, TransformAction, TransformOutcomeKind, TransformPhase, TransformReasonCode,
     TransformSemanticUnit, unified::*,
 };
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 use super::*;
 
@@ -1311,7 +1311,7 @@ fn test_transform_unified_chunk_to_gemini_events_keeps_diagnostic_internal_for_i
     assert_eq!(summary.total_fact_count, 1);
     assert_eq!(
         summary.facts[0].semantic_unit,
-        crate::domain::request_evidence::TransformSemanticUnit::ImageDelta
+        cyder_domain::request_evidence::TransformSemanticUnit::ImageDelta
     );
 }
 

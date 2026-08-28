@@ -157,7 +157,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
         assert_eq!(legacy_flat_response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(response_json(legacy_flat_response).await["code"], 1001);
         assert!(
-            crate::database::provider::ProviderRepository::list_all(&test_db_context,)
+            cyder_database::provider::ProviderRepository::list_all(&test_db_context,)
                 .await
                 .expect("providers should list")
                 .is_empty()
@@ -196,7 +196,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
             .as_i64()
             .expect("provider id should be returned");
         let provider =
-            crate::database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
                 .await
                 .expect("provider should persist");
         assert_eq!(provider.name, "HTTP Provider");
@@ -379,7 +379,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
         assert!(delete_body["data"].is_null());
 
         assert!(
-            crate::database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
+            cyder_database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
                 .await
                 .is_err()
         );

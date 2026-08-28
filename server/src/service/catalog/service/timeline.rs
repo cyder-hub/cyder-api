@@ -111,7 +111,7 @@ impl CatalogService {
                     .versions
                     .iter()
                     .filter(|version| {
-                        version.state == crate::domain::cost::rate_card::VersionState::Published
+                        version.state == cyder_domain::cost::rate_card::VersionState::Published
                     })
                     .map(|version| {
                         Ok(CachePublishedVersionRef {
@@ -131,8 +131,8 @@ impl CatalogService {
                 Ok(Some(CacheRateCardTimeline {
                     rate_card_id,
                     state: match aggregate.card.state {
-                        crate::domain::cost::rate_card::CardState::Active => "ACTIVE",
-                        crate::domain::cost::rate_card::CardState::Archived => "ARCHIVED",
+                        cyder_domain::cost::rate_card::CardState::Active => "ACTIVE",
+                        cyder_domain::cost::rate_card::CardState::Archived => "ARCHIVED",
                     }
                     .to_string(),
                     model_kind: aggregate.card.model_kind,
@@ -146,13 +146,13 @@ impl CatalogService {
 
     pub async fn get_promotion_timeline(
         &self,
-        target: crate::domain::cost::promotion::PromotionTarget,
+        target: cyder_domain::cost::promotion::PromotionTarget,
     ) -> Result<Option<Arc<CachePromotionTimeline>>, AppStoreError> {
         let (scope, target_id) = match target {
-            crate::domain::cost::promotion::PromotionTarget::Provider { provider_id } => {
+            cyder_domain::cost::promotion::PromotionTarget::Provider { provider_id } => {
                 ("PROVIDER", provider_id)
             }
-            crate::domain::cost::promotion::PromotionTarget::Model { model_id } => {
+            cyder_domain::cost::promotion::PromotionTarget::Model { model_id } => {
                 ("MODEL", model_id)
             }
         };
@@ -197,10 +197,9 @@ impl CatalogService {
         model_id: i64,
         pricing_at: i64,
     ) -> Result<CatalogPromotionResolution, AppStoreError> {
-        let provider_target =
-            crate::domain::cost::promotion::PromotionTarget::provider(provider_id)
-                .map_err(|error| AppStoreError::DatabaseError(error.to_string()))?;
-        let model_target = crate::domain::cost::promotion::PromotionTarget::model(model_id)
+        let provider_target = cyder_domain::cost::promotion::PromotionTarget::provider(provider_id)
+            .map_err(|error| AppStoreError::DatabaseError(error.to_string()))?;
+        let model_target = cyder_domain::cost::promotion::PromotionTarget::model(model_id)
             .map_err(|error| AppStoreError::DatabaseError(error.to_string()))?;
         let (provider_timeline, model_timeline) = tokio::try_join!(
             self.get_promotion_timeline(provider_target),
@@ -252,13 +251,13 @@ impl CatalogService {
 
     pub async fn invalidate_promotion_timeline(
         &self,
-        target: crate::domain::cost::promotion::PromotionTarget,
+        target: cyder_domain::cost::promotion::PromotionTarget,
     ) -> Result<(), AppStoreError> {
         let (scope, target_id) = match target {
-            crate::domain::cost::promotion::PromotionTarget::Provider { provider_id } => {
+            cyder_domain::cost::promotion::PromotionTarget::Provider { provider_id } => {
                 ("PROVIDER", provider_id)
             }
-            crate::domain::cost::promotion::PromotionTarget::Model { model_id } => {
+            cyder_domain::cost::promotion::PromotionTarget::Model { model_id } => {
                 ("MODEL", model_id)
             }
         };
@@ -305,7 +304,7 @@ impl CatalogService {
             Some(timeline) => timeline.resolve(pricing_at)?,
             None => {
                 return Err(
-                    crate::domain::cost::rate_card::PublishedVersionResolutionError::NoEffectiveVersion {
+                    cyder_domain::cost::rate_card::PublishedVersionResolutionError::NoEffectiveVersion {
                         rate_card_id,
                         pricing_at,
                     }

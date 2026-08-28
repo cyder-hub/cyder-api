@@ -1,25 +1,25 @@
-use crate::domain::request_evidence::ApiKeySnapshot;
+use cyder_domain::request_evidence::ApiKeySnapshot;
 use std::{sync::Arc, time::Duration};
 
 use axum::http::HeaderMap;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::{
-    config::{DatabaseIoConfig, EvidenceWriterConfig},
-    database::{TestDatabase, error::PersistenceError, runtime::DatabaseWorkload},
-    domain::cost::rating::{RatingContextSnapshot, RatingContextState},
-    domain::usage::{UsageDetail, UsageEvidenceSource, UsageMeter, UsageProducerProfile},
-    proxy::request_context::ProxyRequestContext,
-    schema::enum_def::{
-        Action, ModelKind, ProviderApiKeyMode, RequestOperation, RequestStreamMode,
-        UpstreamProfileType, UpstreamProtocol,
-    },
-    service::{
+use {
+    crate::config::{DatabaseIoConfig, EvidenceWriterConfig},
+    crate::proxy::request_context::ProxyRequestContext,
+    crate::service::{
         app_state::create_test_app_state,
         cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
         request_evidence::{EvidenceWriter, RequestEvidenceStart},
     },
+    cyder_database::{TestDatabase, error::PersistenceError, runtime::DatabaseWorkload},
+    cyder_domain::cost::rating::{RatingContextSnapshot, RatingContextState},
+    cyder_domain::enums::{
+        Action, ModelKind, ProviderApiKeyMode, RequestOperation, RequestStreamMode,
+        UpstreamProfileType, UpstreamProtocol,
+    },
+    cyder_domain::usage::{UsageDetail, UsageEvidenceSource, UsageMeter, UsageProducerProfile},
 };
 
 const API_KEY_ID: i64 = 42;
@@ -79,7 +79,7 @@ fn api_key() -> CacheApiKey {
 
 async fn wait_for_writer_snapshot(
     writer: &EvidenceWriter,
-    predicate: impl Fn(&crate::domain::request_evidence::EvidenceWriterSnapshot) -> bool,
+    predicate: impl Fn(&cyder_domain::request_evidence::EvidenceWriterSnapshot) -> bool,
 ) {
     let result = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -149,7 +149,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
         let release = Arc::clone(&database_release);
         tokio::spawn(async move {
             runtime
-                .run(DatabaseWorkload::Foreground, move |_connection| {
+                .run_test_operation(DatabaseWorkload::Foreground, move || {
                     Box::pin(async move {
                         started.notify_one();
                         release.notified().await;
@@ -171,7 +171,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
     )
     .expect("first queue filler should construct");
     assert!(first.record_actual_response(
-        crate::schema::enum_def::ActualResponseMode::NonStreaming,
+        cyder_domain::enums::ActualResponseMode::NonStreaming,
         Some(200),
     ));
     assert_eq!(
@@ -192,7 +192,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
     )
     .expect("second queue filler should construct");
     assert!(second.record_actual_response(
-        crate::schema::enum_def::ActualResponseMode::NonStreaming,
+        cyder_domain::enums::ActualResponseMode::NonStreaming,
         Some(200),
     ));
     assert_eq!(
@@ -217,7 +217,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
     let source = Arc::new(CacheUpstreamSource {
         id: 3,
         profile_type: UpstreamProfileType::Openai,
-        reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+        reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
         base_url: "https://example.com/v1".to_string(),
         use_proxy: false,
         chat_completions_enabled: Some(true),
@@ -244,7 +244,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
             model_name: "model".to_string(),
             real_model_name: Some("upstream-model".to_string()),
             model_kind: ModelKind::Chat,
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             source_selection_mode: "ordered".to_string(),
             source_bindings: vec![],
             rate_card_binding: None,
@@ -277,8 +277,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
         ..RequestEvidenceTimingFacts::default()
     }));
     assert!(
-        evidence
-            .begin_reported_cost_observation(crate::schema::enum_def::ReportedCostProfile::None,)
+        evidence.begin_reported_cost_observation(cyder_domain::enums::ReportedCostProfile::None,)
     );
     assert!(
         evidence.freeze_rating_context(Some(
@@ -329,7 +328,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
         ),
         Ok(true)
     );
-    assert!(evidence.record_upstream_outcome(crate::schema::enum_def::UpstreamOutcome::Succeeded));
+    assert!(evidence.record_upstream_outcome(cyder_domain::enums::UpstreamOutcome::Succeeded));
     finalize_non_streaming_evidence_context(
         &mut evidence_context,
         "https://example.com/v1/chat/completions",
@@ -338,7 +337,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
         RequestEvidenceStatus::Success,
     );
     assert!(evidence.record_actual_response(
-        crate::schema::enum_def::ActualResponseMode::NonStreaming,
+        cyder_domain::enums::ActualResponseMode::NonStreaming,
         Some(200),
     ));
 

@@ -261,7 +261,7 @@ mod tests {
         os::unix::fs::{PermissionsExt, symlink},
     };
 
-    use crate::domain::request_evidence::{ArtifactKindV4, RequestRecordId};
+    use cyder_domain::request_evidence::{ArtifactKindV4, RequestRecordId};
 
     use super::*;
     use crate::service::artifact::local::{ArtifactStagingNonceV1, LocalArtifactRootPolicy};

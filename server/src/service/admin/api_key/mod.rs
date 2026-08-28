@@ -2,18 +2,17 @@ use std::sync::Arc;
 
 use cyder_tools::log::{info, warn};
 
-use crate::database::api_key::{
-    ApiKeyDetail, ApiKeyDetailWithSecret, ApiKeyIssuance, ApiKeyReveal, ApiKeySummary,
-    CreateApiKeyPayload, UpdateApiKeyMetadataPayload, build_reveal, generate_api_key_secret,
-};
-use crate::database::credit_account::CreditAccountRepository;
-use crate::database::error::PersistenceError;
 use crate::logging::event_message_with_fields;
 use crate::service::runtime::credit::CreditRuntimeService;
 use crate::service::secret_encryption::{
     EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
 };
-use crate::utils::ID_GENERATOR;
+use cyder_database::api_key::{
+    ApiKeyDetail, ApiKeyDetailWithSecret, ApiKeyIssuance, ApiKeyReveal, ApiKeySummary,
+    CreateApiKeyPayload, UpdateApiKeyMetadataPayload, build_reveal, generate_api_key_secret,
+};
+use cyder_database::credit_account::CreditAccountRepository;
+use cyder_database::error::PersistenceError;
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
 use super::await_cancellation_safe;
@@ -67,9 +66,9 @@ impl ApiKeyAdminService {
     pub async fn list_api_keys(&self) -> Result<Vec<ApiKeySummary>, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
         let mut summaries =
-            crate::database::api_key::ApiKeyRepository::list_summary(&database).await?;
+            cyder_database::api_key::ApiKeyRepository::list_summary(&database).await?;
         let metadata =
-            crate::database::api_key::ApiKeyRepository::list_reveal_metadata(&database).await?;
+            cyder_database::api_key::ApiKeyRepository::list_reveal_metadata(&database).await?;
         let in_flight_counts = futures::future::join_all(summaries.iter().map(|summary| {
             let credit_runtime = Arc::clone(&self.credit_runtime);
             let account_id = summary.credit_account.id;
@@ -97,7 +96,7 @@ impl ApiKeyAdminService {
     pub async fn get_api_key_detail(&self, id: i64) -> Result<ApiKeyDetail, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
         let mut detail =
-            crate::database::api_key::ApiKeyRepository::get_detail(&database, id).await?;
+            cyder_database::api_key::ApiKeyRepository::get_detail(&database, id).await?;
         self.apply_can_reveal(&mut detail).await?;
         Ok(detail)
     }
@@ -105,7 +104,7 @@ impl ApiKeyAdminService {
     pub async fn ensure_api_key_exists(&self, id: i64) -> Result<(), ApiKeyAdminError> {
         let database = self.mutation_runner.database();
         Ok(
-            crate::database::api_key::ApiKeyRepository::get_by_id(&database, id)
+            cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id)
                 .await
                 .map(|_| ())?,
         )
@@ -126,11 +125,15 @@ impl ApiKeyAdminService {
         payload: CreateApiKeyPayload,
     ) -> Result<ApiKeyDetailWithSecret, ApiKeyAdminError> {
         let secret = SensitiveSecret::new(generate_api_key_secret());
-        let id = ID_GENERATOR.generate_id();
+        let id = crate::service::id_generator::generate_id();
         let encrypted = self.encrypt_for_current_mode(id, &secret)?;
-        let issuance = ApiKeyIssuance::new(id, secret.expose(), encrypted);
+        let issuance = ApiKeyIssuance::new(
+            id,
+            secret.expose(),
+            encrypted.as_ref().map(EncryptedSecret::to_stored_envelope),
+        );
         let database = self.mutation_runner.database();
-        let mut detail = crate::database::api_key::ApiKeyRepository::create_issued(
+        let mut detail = cyder_database::api_key::ApiKeyRepository::create_issued(
             &database,
             &payload,
             &issuance,
@@ -175,7 +178,7 @@ impl ApiKeyAdminService {
     ) -> Result<ApiKeyDetail, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
         let mut updated =
-            crate::database::api_key::ApiKeyRepository::update_metadata(&database, id, &payload)
+            cyder_database::api_key::ApiKeyRepository::update_metadata(&database, id, &payload)
                 .await?;
         self.apply_can_reveal(&mut updated).await?;
         self.run_post_commit_effects(vec![
@@ -200,13 +203,17 @@ impl ApiKeyAdminService {
 
     async fn rotate_api_key_owned(&self, id: i64) -> Result<ApiKeyReveal, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
-        let existing = crate::database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
+        let existing = cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
         let old_hash = existing.api_key_hash.clone();
         let secret = SensitiveSecret::new(generate_api_key_secret());
         let encrypted = self.encrypt_for_current_mode(id, &secret)?;
-        let issuance = ApiKeyIssuance::new(id, secret.expose(), encrypted);
+        let issuance = ApiKeyIssuance::new(
+            id,
+            secret.expose(),
+            encrypted.as_ref().map(EncryptedSecret::to_stored_envelope),
+        );
         let rotated =
-            crate::database::api_key::ApiKeyRepository::rotate_issued(&database, id, &issuance)
+            cyder_database::api_key::ApiKeyRepository::rotate_issued(&database, id, &issuance)
                 .await?;
         let reveal = build_reveal(
             &rotated,
@@ -235,7 +242,7 @@ impl ApiKeyAdminService {
     pub async fn reveal_api_key(&self, id: i64) -> Result<ApiKeyReveal, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
         let metadata =
-            crate::database::api_key::ApiKeyRepository::get_reveal_metadata(&database, id).await?;
+            cyder_database::api_key::ApiKeyRepository::get_reveal_metadata(&database, id).await?;
         if !self.secret_encryption.can_reveal(
             metadata.secret_tuple_complete,
             metadata.secret_key_fingerprint.as_deref(),
@@ -245,14 +252,8 @@ impl ApiKeyAdminService {
         }
 
         let stored =
-            crate::database::api_key::ApiKeyRepository::get_stored_secret(&database, id).await?;
-        let encrypted = EncryptedSecret::from_parts(
-            stored.ciphertext,
-            stored.nonce,
-            stored.format_version,
-            stored.key_fingerprint,
-        )
-        .map_err(|_| {
+            cyder_database::api_key::ApiKeyRepository::get_stored_secret(&database, id).await?;
+        let encrypted = EncryptedSecret::from_stored_envelope(stored.envelope).map_err(|_| {
             self.log_reveal_unavailable(id, "invalid_stored_format");
             ApiKeyAdminError::SecretUnavailable
         })?;
@@ -290,7 +291,7 @@ impl ApiKeyAdminService {
 
     async fn delete_api_key_owned(&self, id: i64) -> Result<(), ApiKeyAdminError> {
         let database = self.mutation_runner.database();
-        let existing = crate::database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
+        let existing = cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
         let account = CreditAccountRepository::load_by_api_key(&database, id)
             .await
             .map_err(|error| {
@@ -304,7 +305,7 @@ impl ApiKeyAdminService {
                 ))))
             })?;
         let api_key_hash = existing.api_key_hash.clone();
-        crate::database::api_key::ApiKeyRepository::delete(&database, id).await?;
+        cyder_database::api_key::ApiKeyRepository::delete(&database, id).await?;
         self.publish_credit_runtime(account.id).await;
 
         self.run_post_commit_effects(vec![
@@ -341,7 +342,7 @@ impl ApiKeyAdminService {
     async fn apply_can_reveal(&self, detail: &mut ApiKeyDetail) -> Result<(), ApiKeyAdminError> {
         let database = self.mutation_runner.database();
         let metadata =
-            crate::database::api_key::ApiKeyRepository::get_reveal_metadata(&database, detail.id)
+            cyder_database::api_key::ApiKeyRepository::get_reveal_metadata(&database, detail.id)
                 .await?;
         detail.can_reveal = self.secret_encryption.can_reveal(
             metadata.secret_tuple_complete,

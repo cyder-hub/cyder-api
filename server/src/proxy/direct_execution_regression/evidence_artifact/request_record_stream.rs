@@ -142,7 +142,7 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
         assert!(record.upstream_first_body_chunk_after_ms.is_some());
         assert!(record.first_response_body_after_ms.is_none());
         assert!(record.first_token_after_ms.is_none());
-        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let usage_fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             record.internal_record_id(),
         )
@@ -339,7 +339,7 @@ fn request_record_body_drop_finishes_cancelled_once() {
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.upstream_outcome, UpstreamOutcome::Indeterminate);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
-        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let usage_fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             record.internal_record_id(),
         )
@@ -348,7 +348,7 @@ fn request_record_body_drop_finishes_cancelled_once() {
         .expect("a dispatched cancelled stream must retain a UsageFact");
         assert_eq!(
             usage_fact.finality(),
-            crate::domain::usage::UsageFinality::NonFinal
+            cyder_domain::usage::UsageFinality::NonFinal
         );
         assert_initial_cost_evidence(
             &router.app_state,
@@ -446,7 +446,7 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         assert_eq!(record.visibility, ResponseVisibility::BodyStarted);
         assert_eq!(record.upstream_outcome, UpstreamOutcome::Indeterminate);
         assert_eq!(record.error_code.as_deref(), Some("client_cancelled_error"));
-        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let usage_fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             record.internal_record_id(),
         )
@@ -455,7 +455,7 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         .expect("a dispatched explicitly cancelled stream must retain a UsageFact");
         assert_eq!(
             usage_fact.finality(),
-            crate::domain::usage::UsageFinality::NonFinal
+            cyder_domain::usage::UsageFinality::NonFinal
         );
         assert_initial_cost_evidence(
             &router.app_state,

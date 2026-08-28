@@ -1,12 +1,12 @@
 use serde_json::Value;
 
-use crate::domain::usage::UsageDomainError;
-use crate::schema::enum_def::UpstreamProtocol;
 use crate::transform::response::{
     materialized_response_output_image_count,
     materialized_responses_stream_terminal_output_image_count,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::UpstreamProtocol;
+use cyder_domain::usage::UsageDomainError;
 
 /// Observes output-image occurrences from source-wire frames independently of
 /// provider Usage parsing and downstream projection state.

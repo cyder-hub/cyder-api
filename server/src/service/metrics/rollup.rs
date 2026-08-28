@@ -1,13 +1,13 @@
-use crate::{
-    database::{
+use {
+    cyder_database::{
         metrics::{MetricHttpStatusRollupMinute, MetricRequestRollupMinute},
         request_record::RequestRecordRow,
     },
-    domain::usage::{
-        UsageCompleteness, UsageDetail, UsageFact, UsageFinality, UsageMeter, UsageValue,
-    },
-    schema::enum_def::{
+    cyder_domain::enums::{
         RequestOperation, RequestRecordStatus, RequestStreamMode, UpstreamProfileType,
+    },
+    cyder_domain::usage::{
+        UsageCompleteness, UsageDetail, UsageFact, UsageFinality, UsageMeter, UsageValue,
     },
 };
 
@@ -157,7 +157,9 @@ fn upstream_profile_wire_name(profile: UpstreamProfileType) -> String {
 #[cfg(test)]
 mod tests {
     use super::execution_scopes_from_snapshots;
-    use crate::{schema::enum_def::UpstreamProfileType, service::metrics::types::MetricsScopeType};
+    use {
+        crate::service::metrics::types::MetricsScopeType, cyder_domain::enums::UpstreamProfileType,
+    };
 
     #[test]
     fn request_scopes_preserve_provider_and_add_selected_source() {

@@ -14,7 +14,7 @@ impl CatalogService {
         let mut provider_api_key_group_count = 0usize;
         let mut request_patch_variant_count = 0usize;
 
-        match crate::database::api_key::ApiKeyRepository::list_all_active(&self.database).await {
+        match cyder_database::api_key::ApiKeyRepository::list_all_active(&self.database).await {
             Ok(keys) => {
                 api_key_count = keys.len();
                 let now = chrono::Utc::now().timestamp_millis();
@@ -41,7 +41,7 @@ impl CatalogService {
         }
 
         let mut provider_id_to_key: HashMap<i64, String> = HashMap::new();
-        match crate::database::provider::ProviderRepository::list_all(&self.database).await {
+        match cyder_database::provider::ProviderRepository::list_all(&self.database).await {
             Ok(providers) => {
                 provider_count = providers.len();
                 for provider in providers {
@@ -69,7 +69,7 @@ impl CatalogService {
             }
         }
 
-        match crate::database::model::ModelRepository::list_all(&self.database).await {
+        match cyder_database::model::ModelRepository::list_all(&self.database).await {
             Ok(models) => {
                 model_count = models.len();
                 for model in models {
@@ -124,7 +124,7 @@ impl CatalogService {
                 source_variants
                     .into_iter()
                     .chain(model_variants)
-                    .map(CatalogRequestPatchVariant::from)
+                    .map(crate::service::cache::types::catalog_request_patch_variant)
                     .collect::<Vec<_>>(),
             )
         }

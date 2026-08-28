@@ -1,19 +1,18 @@
-use crate::domain::request_evidence::TransformSegmentV3;
+use cyder_domain::request_evidence::TransformSegmentV3;
 use reqwest::StatusCode;
 
-use crate::{
-    proxy::{
+use {
+    crate::proxy::{
         ExecutionStage, ResponseVisibility,
         request_context::{ProxyRequestContext, RequestId},
         runtime::transport::timing::TransportTimingState,
     },
-    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
-    service::{
+    crate::service::{
         cache::types::CacheApiKey, provider_http::normalize_provider_base_url,
         request_evidence::RequestEvidenceHandle,
     },
-    transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
-    utils::ID_GENERATOR,
+    crate::transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,7 +63,7 @@ impl RequestEvidenceContext {
             evidence: request_context
                 .evidence()
                 .expect("authenticated request evidence should be attached"),
-            id: ID_GENERATOR.generate_id(),
+            id: crate::service::id_generator::generate_id(),
             request_id: request_context.request_id.clone(),
             source_base_url: None,
             provider_api_key_id,
@@ -259,16 +258,16 @@ fn transform_summary_log_level(
 }
 
 fn transform_failure_log_level(
-    origin: crate::domain::request_evidence::TransformFailureOrigin,
+    origin: cyder_domain::request_evidence::TransformFailureOrigin,
 ) -> crate::logging::StructuredEventLevel {
     match origin {
-        crate::domain::request_evidence::TransformFailureOrigin::DownstreamInput
-        | crate::domain::request_evidence::TransformFailureOrigin::TargetCapability => {
+        cyder_domain::request_evidence::TransformFailureOrigin::DownstreamInput
+        | cyder_domain::request_evidence::TransformFailureOrigin::TargetCapability => {
             crate::logging::StructuredEventLevel::Debug
         }
-        crate::domain::request_evidence::TransformFailureOrigin::UpstreamPayload
-        | crate::domain::request_evidence::TransformFailureOrigin::TargetEncoding
-        | crate::domain::request_evidence::TransformFailureOrigin::InternalInvariant => {
+        cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload
+        | cyder_domain::request_evidence::TransformFailureOrigin::TargetEncoding
+        | cyder_domain::request_evidence::TransformFailureOrigin::InternalInvariant => {
             crate::logging::StructuredEventLevel::Error
         }
     }
@@ -323,10 +322,10 @@ fn safe_source_base_url_snapshot(base_url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::request_evidence::*;
-    use crate::{
-        logging::StructuredEventLevel,
-        transform::{
+    use cyder_domain::request_evidence::*;
+    use {
+        crate::logging::StructuredEventLevel,
+        crate::transform::{
             TransformDiagnosticCollector, TransformDiagnosticFact, TransformSafeSummary,
             transform_failure,
         },

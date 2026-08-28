@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::cost::rating::ReportedCostState;
+use cyder_domain::cost::rating::ReportedCostState;
 use serde_json::json;
 
 fn openrouter() -> ReportedCostProfile {
@@ -133,8 +133,8 @@ fn stream_done_eof_malformed_and_cancel_without_terminal_are_absent() {
 
 #[test]
 fn stream_observer_does_not_change_same_wire_or_cross_wire_events() {
-    use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
     use crate::transform::StreamTransformer;
+    use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
     let terminal = event(json!({
         "id": "chatcmpl-safe",

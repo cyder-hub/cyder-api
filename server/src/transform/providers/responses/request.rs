@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
-use crate::schema::enum_def::UpstreamProtocol;
 use crate::transform::unified::*;
 use crate::transform::{TransformProtocol, TransformValueKind, apply_transform_policy};
+use cyder_domain::enums::UpstreamProtocol;
 
 use super::payload::*;
 use super::response::*;
@@ -188,7 +188,7 @@ impl From<UnifiedRequest> for ResponsesRequestPayload {
                     }
                     UnifiedItem::Reasoning(item) => vec![ItemField::Reasoning(ReasoningBody {
                         _type: "reasoning".to_string(),
-                        id: format!("rs_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("rs_{}", crate::service::id_generator::generate_id()),
                         content: Some(
                             item.content
                                 .into_iter()
@@ -200,7 +200,7 @@ impl From<UnifiedRequest> for ResponsesRequestPayload {
                     })],
                     UnifiedItem::FunctionCall(call) => vec![ItemField::FunctionCall(FunctionCall {
                         _type: "function_call".to_string(),
-                        id: format!("fc_{}", crate::utils::ID_GENERATOR.generate_id()),
+                        id: format!("fc_{}", crate::service::id_generator::generate_id()),
                         call_id: call.id,
                         name: call.name,
                         arguments: stringify_function_arguments(call.arguments),
@@ -209,7 +209,7 @@ impl From<UnifiedRequest> for ResponsesRequestPayload {
                     UnifiedItem::FunctionCallOutput(output) => vec![ItemField::FunctionCallOutput(
                         FunctionCallOutput {
                             _type: "function_call_output".to_string(),
-                            id: format!("fco_{}", crate::utils::ID_GENERATOR.generate_id()),
+                            id: format!("fco_{}", crate::service::id_generator::generate_id()),
                             call_id: output.tool_call_id,
                             output: unified_tool_result_to_function_output_payload(output.output),
                             status: MessageStatus::Completed,
@@ -217,7 +217,7 @@ impl From<UnifiedRequest> for ResponsesRequestPayload {
                     )],
         UnifiedItem::FileReference(file) => vec![ItemField::Message(Message {
             _type: "message".to_string(),
-            id: format!("msg_{}", crate::utils::ID_GENERATOR.generate_id()),
+            id: format!("msg_{}", crate::service::id_generator::generate_id()),
             role: MessageRole::User,
             status: MessageStatus::Completed,
             content: vec![ItemContentPart::InputFile {

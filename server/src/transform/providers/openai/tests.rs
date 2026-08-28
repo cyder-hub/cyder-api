@@ -1,6 +1,6 @@
 use super::*;
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::transform::{StreamTransformer, unified::*};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 use serde_json::{Value, json};
 
 #[test]
@@ -771,7 +771,7 @@ fn test_transform_unified_chunk_to_openai_events_keeps_diagnostic_internal_for_i
     assert_eq!(summary.total_fact_count, 1);
     assert_eq!(
         summary.facts[0].semantic_unit,
-        crate::domain::request_evidence::TransformSemanticUnit::ImageDelta
+        cyder_domain::request_evidence::TransformSemanticUnit::ImageDelta
     );
 }
 

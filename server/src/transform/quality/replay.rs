@@ -3,13 +3,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::transform::StreamTransformer;
 use crate::transform::providers::{anthropic, gemini, openai, responses};
 use crate::transform::unified::{
     UnifiedChunkResponse, UnifiedContentPartDelta, UnifiedStreamEvent,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticToolCall {

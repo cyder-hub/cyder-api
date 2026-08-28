@@ -9,16 +9,6 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::config::{CONFIG, CacheBackendType};
-use crate::database::error::PersistenceError;
-use crate::database::model_source_binding::ModelSourceBindingRepository;
-use crate::database::promotion::PromotionRepository;
-use crate::database::provider::ProviderApiKeyRepository;
-use crate::database::rate_card::RateCardRepository;
-use crate::database::request_patch::RequestPatchVariantRepository;
-use crate::database::runtime::DatabaseRuntime;
-use crate::domain::api_key::ApiKey;
-use crate::domain::model::Model;
-use crate::domain::request_patch::CatalogRequestPatchVariant;
 use crate::service::app_state::AppStoreError;
 use crate::service::cache::CacheBackend;
 use crate::service::cache::memory::MemoryCacheBackend;
@@ -30,6 +20,16 @@ use crate::service::cache::types::{
     CachePublishedVersionSnapshot, CacheRateCardTimeline,
 };
 use crate::service::redis::{self, RedisPool};
+use cyder_database::error::PersistenceError;
+use cyder_database::model_source_binding::ModelSourceBindingRepository;
+use cyder_database::promotion::PromotionRepository;
+use cyder_database::provider::ProviderApiKeyRepository;
+use cyder_database::rate_card::RateCardRepository;
+use cyder_database::request_patch::RequestPatchVariantRepository;
+use cyder_database::runtime::DatabaseRuntime;
+use cyder_domain::api_key::ApiKey;
+use cyder_domain::model::Model;
+use cyder_domain::request_patch::CatalogRequestPatchVariant;
 
 use super::keys::CacheKey;
 use super::reload::{
@@ -67,7 +67,7 @@ pub enum CatalogRateCardResolutionError {
     #[error(transparent)]
     Store(#[from] AppStoreError),
     #[error(transparent)]
-    Resolution(#[from] crate::domain::cost::rate_card::PublishedVersionResolutionError),
+    Resolution(#[from] cyder_domain::cost::rate_card::PublishedVersionResolutionError),
     #[error("published Rate Card version {version_id} disappeared from persistence")]
     SnapshotMissing { version_id: i64 },
 }
@@ -81,10 +81,10 @@ pub enum CatalogPromotionWinnerScope {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogPromotionResolution {
-    pub provider_candidate: Option<crate::domain::cost::promotion::PromotionSnapshot>,
-    pub model_candidate: Option<crate::domain::cost::promotion::PromotionSnapshot>,
+    pub provider_candidate: Option<cyder_domain::cost::promotion::PromotionSnapshot>,
+    pub model_candidate: Option<cyder_domain::cost::promotion::PromotionSnapshot>,
     pub winner_scope: Option<CatalogPromotionWinnerScope>,
-    pub winner: Option<crate::domain::cost::promotion::PromotionSnapshot>,
+    pub winner: Option<cyder_domain::cost::promotion::PromotionSnapshot>,
     pub next_change_at: Option<i64>,
 }
 
@@ -269,7 +269,7 @@ impl CatalogService {
 
     async fn load_cache_api_key(&self, row: ApiKey) -> Result<CacheApiKey, AppStoreError> {
         let acl_rules =
-            crate::database::api_key::ApiKeyRepository::load_acl_rules(&self.database, row.id)
+            cyder_database::api_key::ApiKeyRepository::load_acl_rules(&self.database, row.id)
                 .await
                 .map_err(|err| {
                     AppStoreError::DatabaseError(format!(

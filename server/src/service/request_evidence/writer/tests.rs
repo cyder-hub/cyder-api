@@ -1,19 +1,19 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use super::*;
-use crate::{
-    config::DatabaseIoConfig,
-    database::{
+use tokio::sync::{Mutex as TokioMutex, Notify};
+use {
+    crate::config::DatabaseIoConfig,
+    cyder_database::{
         TestDatabase, error::PersistenceError, runtime::DatabaseWorkload,
         test_support::TestPostgresAdvisoryLock,
     },
-    domain::request_evidence::*,
-    schema::enum_def::{
+    cyder_domain::enums::{
         ActualResponseMode, DownstreamProtocol, ModelKind, RequestOperation, RequestStreamMode,
         ResponseVisibility, UpstreamProfileType, UpstreamProtocol,
     },
+    cyder_domain::request_evidence::*,
 };
-use tokio::sync::{Mutex as TokioMutex, Notify};
 
 fn record(request_id: &str) -> RequestRecord {
     RequestRecord::try_new(RequestRecordInput {
@@ -60,7 +60,7 @@ fn record(request_id: &str) -> RequestRecord {
             request_url: normalize_url("https://example.com/v1/chat/completions"),
             http_status: Some(200),
         }),
-        upstream_outcome: crate::schema::enum_def::UpstreamOutcome::Succeeded,
+        upstream_outcome: cyder_domain::enums::UpstreamOutcome::Succeeded,
         actual_response_mode: ActualResponseMode::NonStreaming,
         downstream_http_status: Some(200),
         outcome: TerminalOutcome::success(ResponseVisibility::HeadersCommitted),
@@ -949,7 +949,7 @@ async fn slow_metrics_never_blocks_evidence_and_queue_full_defers_to_reconciliat
     assert_eq!(report.notification_deferred, 1);
     assert_eq!(report.notification_failed, 0);
     assert_eq!(
-        crate::database::metrics::count_ingested_request_record_markers(&database)
+        cyder_database::metrics::count_ingested_request_record_markers(&database)
             .await
             .expect("marker count should query"),
         2
@@ -967,7 +967,7 @@ async fn slow_metrics_never_blocks_evidence_and_queue_full_defers_to_reconciliat
     assert_eq!(reconciliation.ingested, 1);
     assert_eq!(reconciliation.failed, 0);
     assert_eq!(
-        crate::database::metrics::count_ingested_request_record_markers(&database)
+        cyder_database::metrics::count_ingested_request_record_markers(&database)
             .await
             .expect("marker count should query after reconciliation"),
         3
@@ -1004,7 +1004,7 @@ async fn persisted_sink_fanout_preserves_order_and_isolates_errors_and_panics() 
                 completed_at: 3,
                 credit_account: None,
                 final_error_stage: None,
-                response_visibility: crate::schema::enum_def::ResponseVisibility::HeadersCommitted,
+                response_visibility: cyder_domain::enums::ResponseVisibility::HeadersCommitted,
             })
             .await,
         Err(RequestRecordPersistedSinkError::IngestFailed)
@@ -1198,7 +1198,7 @@ async fn bounded_fifo_admission_waits_once_and_rejects_excess_waiters() {
         let release = Arc::clone(&release);
         tokio::spawn(async move {
             runtime
-                .run(DatabaseWorkload::Foreground, move |_connection| {
+                .run_test_operation(DatabaseWorkload::Foreground, move || {
                     Box::pin(async move {
                         started.notify_one();
                         release.notified().await;
@@ -1301,7 +1301,7 @@ async fn bounded_fifo_admission_waits_once_and_rejects_excess_waiters() {
         "R7.6 performance: fixture=Evidence writer queue=1/inflight=1/waiter=1 with four admissions; elapsed_ms={}; query_count={}; peak_rss_kib={}",
         performance_started.elapsed().as_millis(),
         18,
-        crate::database::test_support::process_peak_resident_kib().unwrap_or(0),
+        cyder_database::test_support::process_peak_resident_kib().unwrap_or(0),
     );
     let mut record_ids = Vec::new();
     for request_id in [
@@ -1341,7 +1341,7 @@ async fn admission_wait_timeout_is_deterministic_and_releases_all_budget() {
         let release = Arc::clone(&release);
         tokio::spawn(async move {
             runtime
-                .run(DatabaseWorkload::Foreground, move |_connection| {
+                .run_test_operation(DatabaseWorkload::Foreground, move || {
                     Box::pin(async move {
                         started.notify_one();
                         release.notified().await;
@@ -1457,7 +1457,7 @@ async fn canonical_byte_budget_rejects_oversize_and_exhaustion_but_allows_large_
         let release = Arc::clone(&release);
         tokio::spawn(async move {
             runtime
-                .run(DatabaseWorkload::Foreground, move |_connection| {
+                .run_test_operation(DatabaseWorkload::Foreground, move || {
                     Box::pin(async move {
                         started.notify_one();
                         release.notified().await;
@@ -1531,7 +1531,7 @@ async fn writer_triggers_request_record_metrics_marker_after_insert() {
     let report = writer.flush().await.expect("writer flush should report");
     assert_eq!(report.notification_completed, 1, "{report:?}");
     assert_eq!(
-        crate::database::metrics::count_ingested_request_record_markers(&database)
+        cyder_database::metrics::count_ingested_request_record_markers(&database)
             .await
             .expect("RequestRecord marker count should query"),
         1
@@ -1542,8 +1542,6 @@ async fn writer_triggers_request_record_metrics_marker_after_insert() {
 #[tokio::test]
 #[ignore = "requires a destructive dedicated PostgreSQL 17 database"]
 async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
-    use diesel::connection::SimpleConnection;
-
     const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
     const DATABASE_NAME: &str = "cyder_r42_migration_test";
     const DATABASE_USER: &str = "cyder_r42_test";
@@ -1585,20 +1583,9 @@ async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
         .expect("PostgreSQL RequestRecord should persist");
     assert_eq!(persisted.request_id, request_id);
 
-    let execute_ddl = |statement: &str| {
-        let mut startup = database.startup_connection();
-        let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
-            startup.backend_mut()
-        else {
-            panic!("PostgreSQL writer test opened the wrong backend")
-        };
-        connection
-            .batch_execute(statement)
-            .expect("PostgreSQL writer fault fixture DDL should execute");
-    };
-
-    execute_ddl(
-        "CREATE SEQUENCE evidence_serialization_once_seq;
+    database
+        .execute_unbounded_fixture_batch(
+            "CREATE SEQUENCE evidence_serialization_once_seq;
          CREATE FUNCTION evidence_serialization_once() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
              IF nextval('evidence_serialization_once_seq') = 1 THEN
@@ -1609,7 +1596,8 @@ async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
          CREATE TRIGGER evidence_serialization_once_trigger
              BEFORE INSERT ON request_record
              FOR EACH ROW EXECUTE FUNCTION evidence_serialization_once();",
-    );
+        )
+        .await;
     let serialization_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef9";
     assert!(writer.submit(record(serialization_id)));
     let serialization = writer
@@ -1621,14 +1609,17 @@ async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
     RequestRecordRepository::get_by_request_id(&database, serialization_id)
         .await
         .expect("real PostgreSQL serialization failure should recover");
-    execute_ddl(
-        "DROP TRIGGER evidence_serialization_once_trigger ON request_record;
+    database
+        .execute_unbounded_fixture_batch(
+            "DROP TRIGGER evidence_serialization_once_trigger ON request_record;
          DROP FUNCTION evidence_serialization_once();
          DROP SEQUENCE evidence_serialization_once_seq;",
-    );
+        )
+        .await;
 
-    execute_ddl(
-        "CREATE SEQUENCE evidence_disconnect_once_seq;
+    database
+        .execute_unbounded_fixture_batch(
+            "CREATE SEQUENCE evidence_disconnect_once_seq;
          CREATE FUNCTION evidence_disconnect_once() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
              IF nextval('evidence_disconnect_once_seq') = 1 THEN
@@ -1639,7 +1630,8 @@ async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
          CREATE TRIGGER evidence_disconnect_once_trigger
              BEFORE INSERT ON request_record
              FOR EACH ROW EXECUTE FUNCTION evidence_disconnect_once();",
-    );
+        )
+        .await;
     let disconnect_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fefa";
     assert!(writer.submit(record(disconnect_id)));
     let disconnect = writer
@@ -1651,14 +1643,17 @@ async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
     RequestRecordRepository::get_by_request_id(&database, disconnect_id)
         .await
         .expect("terminated PostgreSQL connection should recover on retry");
-    execute_ddl(
-        "DROP TRIGGER evidence_disconnect_once_trigger ON request_record;
+    database
+        .execute_unbounded_fixture_batch(
+            "DROP TRIGGER evidence_disconnect_once_trigger ON request_record;
          DROP FUNCTION evidence_disconnect_once();
          DROP SEQUENCE evidence_disconnect_once_seq;",
-    );
+        )
+        .await;
 
-    execute_ddl(&format!(
-        "CREATE FUNCTION evidence_advisory_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "CREATE FUNCTION evidence_advisory_gate() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
              PERFORM pg_advisory_xact_lock({ADVISORY_LOCK_ID});
              RETURN NEW;
@@ -1666,7 +1661,8 @@ async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
          CREATE TRIGGER evidence_advisory_gate_trigger
              BEFORE INSERT ON request_record
              FOR EACH ROW EXECUTE FUNCTION evidence_advisory_gate();"
-    ));
+        ))
+        .await;
     let advisory_lock =
         TestPostgresAdvisoryLock::acquire(database_url.clone(), ADVISORY_LOCK_ID).await;
 
@@ -1693,12 +1689,14 @@ async fn postgres_writer_concurrency_retry_recovery_and_metrics_contract() {
     assert_eq!(concurrent.inserted, 8);
     assert_eq!(concurrent.retry_attempts, 2);
 
-    execute_ddl(
-        "DROP TRIGGER evidence_advisory_gate_trigger ON request_record;
+    database
+        .execute_unbounded_fixture_batch(
+            "DROP TRIGGER evidence_advisory_gate_trigger ON request_record;
          DROP FUNCTION evidence_advisory_gate();",
-    );
+        )
+        .await;
     assert_eq!(
-        crate::database::metrics::count_ingested_request_record_markers(&database)
+        cyder_database::metrics::count_ingested_request_record_markers(&database)
             .await
             .expect("PostgreSQL RequestRecord marker count should query"),
         8

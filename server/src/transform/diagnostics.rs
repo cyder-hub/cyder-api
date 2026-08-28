@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
     TransformReasonCode, TransformSemanticUnit,
 };
@@ -17,8 +17,12 @@ use super::stream::StreamTransformContext;
 pub(crate) const TRANSFORM_DIAGNOSTIC_LIMIT: usize = 32;
 pub(crate) const TRANSFORM_ISSUE_GROUP_LIMIT: usize = 33;
 
-impl TransformOutcomeKind {
-    const fn severity(self) -> TransformSeverity {
+trait TransformOutcomeKindExt {
+    fn severity(self) -> TransformSeverity;
+}
+
+impl TransformOutcomeKindExt for TransformOutcomeKind {
+    fn severity(self) -> TransformSeverity {
         match self {
             Self::Passthrough | Self::Lossless => TransformSeverity::Debug,
             Self::ControlledLossMinor | Self::ControlledLossMajor | Self::ObservationDegraded => {

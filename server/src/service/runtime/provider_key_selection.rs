@@ -3,10 +3,10 @@ use rand::{Rng, rng};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use crate::schema::enum_def::ProviderApiKeyMode;
 use crate::service::app_state::AppStoreError;
 use crate::service::cache::types::CacheProviderKey;
 use crate::service::catalog::CatalogService;
+use cyder_domain::enums::ProviderApiKeyMode;
 
 mod redis_cursor_store;
 
@@ -241,9 +241,9 @@ mod contract_tests;
 mod tests {
     use super::GroupItemSelectionStrategy;
     use crate::config::DatabaseIoConfig;
-    use crate::database::test_support::TestDatabase;
-    use crate::schema::enum_def::ProviderApiKeyMode;
     use crate::service::catalog::CatalogService;
+    use cyder_database::test_support::TestDatabase;
+    use cyder_domain::enums::ProviderApiKeyMode;
     use std::sync::Arc;
 
     #[test]

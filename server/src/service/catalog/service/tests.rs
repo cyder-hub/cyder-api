@@ -3,15 +3,6 @@ use super::{
     select_catalog_cache_backend_status,
 };
 use crate::config::{CacheBackendType, DatabaseIoConfig};
-use crate::database::TestDatabase;
-use crate::database::provider::NewProvider;
-use crate::database::provider::NewUpstreamSource;
-use crate::database::request_patch::RequestPatchVariantRepository;
-use crate::domain::provider::ProviderAggregate;
-use crate::domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
-use crate::schema::enum_def::{
-    Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
-};
 use crate::service::cache::repository::FailingCacheRepository;
 use crate::service::cache::types::{
     CacheApiKey, CacheEntry, CacheModel, CacheModelRateCardBinding, CacheModelSourceBinding,
@@ -20,6 +11,15 @@ use crate::service::cache::types::{
 };
 use crate::service::catalog::keys::CacheKey;
 use chrono::Utc;
+use cyder_database::TestDatabase;
+use cyder_database::provider::NewProvider;
+use cyder_database::provider::NewUpstreamSource;
+use cyder_database::request_patch::RequestPatchVariantRepository;
+use cyder_domain::enums::{
+    Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
+};
+use cyder_domain::provider::ProviderAggregate;
+use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 use std::{sync::Arc, time::Duration};
 
 async fn seed_rate_card_cache_fixture(
@@ -94,11 +94,11 @@ fn cache_api_key() -> CacheApiKey {
 }
 
 async fn seed_provider(
-    database: &crate::database::runtime::DatabaseRuntime,
+    database: &cyder_database::runtime::DatabaseRuntime,
     id: i64,
     provider_key: &str,
 ) -> ProviderAggregate {
-    crate::database::provider::ProviderRepository::create(
+    cyder_database::provider::ProviderRepository::create(
         database,
         &NewProvider {
             id,
@@ -127,23 +127,23 @@ async fn seed_provider(
 }
 
 async fn seed_model(
-    database: &crate::database::runtime::DatabaseRuntime,
+    database: &cyder_database::runtime::DatabaseRuntime,
     provider_id: i64,
     model_name: &str,
 ) -> CacheModel {
-    let model = crate::database::model::ModelRepository::create(
+    let model = cyder_database::model::ModelRepository::create(
         database,
         provider_id,
         model_name,
         None,
-        crate::schema::enum_def::ModelKind::Chat,
-        crate::schema::enum_def::BillingMode::Metered,
+        cyder_domain::enums::ModelKind::Chat,
+        cyder_domain::enums::BillingMode::Metered,
         true,
     )
     .await
     .expect("model seed should succeed");
     let bindings =
-        crate::database::model_source_binding::ModelSourceBindingRepository::list_visible_by_model_id(database, model.id)
+        cyder_database::model_source_binding::ModelSourceBindingRepository::list_visible_by_model_id(database, model.id)
             .await
             .expect("model source snapshot should load");
     CacheModel::from_db_with_bindings(model, bindings)
@@ -275,7 +275,7 @@ async fn promotion_cache_memory_resolves_override_negative_and_invalidation() {
     );
     catalog
         .invalidate_promotion_timeline(
-            crate::domain::cost::promotion::PromotionTarget::model(model.id).unwrap(),
+            cyder_domain::cost::promotion::PromotionTarget::model(model.id).unwrap(),
         )
         .await
         .unwrap();
@@ -286,7 +286,7 @@ async fn promotion_cache_memory_resolves_override_negative_and_invalidation() {
     assert!(refreshed.model_candidate.is_none());
     assert_eq!(refreshed.winner.unwrap().id(), 70_101);
 
-    let missing_target = crate::domain::cost::promotion::PromotionTarget::provider(79_999).unwrap();
+    let missing_target = cyder_domain::cost::promotion::PromotionTarget::provider(79_999).unwrap();
     assert!(
         catalog
             .get_promotion_timeline(missing_target)
@@ -649,7 +649,7 @@ async fn r7_4_redis_external() {
     let timeline = CacheRateCardTimeline {
         rate_card_id: 50_001,
         state: "ACTIVE".to_string(),
-        model_kind: crate::schema::enum_def::ModelKind::Chat,
+        model_kind: cyder_domain::enums::ModelKind::Chat,
         currency_code: "USD".to_string(),
         versions: vec![crate::service::cache::types::CachePublishedVersionRef {
             version_id: 50_101,
@@ -663,7 +663,7 @@ async fn r7_4_redis_external() {
         version_id: 50_101,
         version_number: 1,
         revision: 1,
-        model_kind: crate::schema::enum_def::ModelKind::Chat,
+        model_kind: cyder_domain::enums::ModelKind::Chat,
         currency_code: "USD".to_string(),
         effective_from: 100,
         base: crate::service::cache::types::CacheRateCardPriceBand {
@@ -694,8 +694,8 @@ async fn r7_4_redis_external() {
         provider_id: 50_200,
         model_name: "redis-rating-context".to_string(),
         real_model_name: None,
-        model_kind: crate::schema::enum_def::ModelKind::Chat,
-        billing_mode: crate::schema::enum_def::BillingMode::Metered,
+        model_kind: cyder_domain::enums::ModelKind::Chat,
+        billing_mode: cyder_domain::enums::BillingMode::Metered,
         source_selection_mode: "EXPLICIT".to_string(),
         source_bindings: vec![CacheModelSourceBinding {
             source_id: 50_202,

@@ -1,9 +1,9 @@
 use super::*;
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
 use crate::transform::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind, TransformPhase,
     TransformReasonCode, TransformSemanticUnit,
 };
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
 use serde_json::{Value, json};
 
 #[path = "anthropic.rs"]

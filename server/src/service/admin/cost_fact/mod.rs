@@ -3,8 +3,8 @@ use std::sync::Arc;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{
-    database::{
+use {
+    cyder_database::{
         cost_fact::{CostFactRepository, CostFactRepositoryError},
         credit_account::{
             CreditAccountRepository, CreditAccountRepositoryError, PersistedCreditSettlement,
@@ -15,10 +15,10 @@ use crate::{
         },
         request_record::RequestRecordRepository,
     },
-    domain::cost::rating::{
+    cyder_domain::cost::rating::{
         CostFactDraft, ReportedCostEvidence, ReportedCostProfile, ReportedCostState,
     },
-    domain::credit::CreditSettlementStatus,
+    cyder_domain::credit::CreditSettlementStatus,
 };
 
 use super::mutation::AdminMutationRunner;

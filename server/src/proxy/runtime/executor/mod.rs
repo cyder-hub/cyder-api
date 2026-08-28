@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4, DiagnosticDetailV3,
     ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1, ProviderKeySelectionFailureV1,
     ProviderKeySelectionStrategyV1, ProviderKeySnapshot, TransformSegmentV3, normalize_url,
@@ -10,8 +10,8 @@ use bytes::Bytes;
 use chrono::Utc;
 use serde_json::Value;
 
-use crate::{
-    proxy::{
+use {
+    crate::proxy::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
         auth::admit_api_key_request_with_evidence,
         cancellation::ProxyCancellationContext,
@@ -37,8 +37,7 @@ use crate::{
         },
         utility::{UtilityOperation, validate_utility_target},
     },
-    schema::enum_def::{DownstreamProtocol, UpstreamProtocol},
-    service::{
+    crate::service::{
         app_state::AppState,
         artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore},
         cache::types::CacheApiKey,
@@ -52,12 +51,13 @@ use crate::{
         runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
         upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
     },
-    transform::{TransformFailure, TransformOutcomeSummary, protocols_share_wire_format},
+    crate::transform::{TransformFailure, TransformOutcomeSummary, protocols_share_wire_format},
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
 };
 
 fn capture_upstream_request_artifact(
     artifact_store: &dyn ArtifactStore,
-    request_id: crate::domain::request_evidence::RequestRecordId,
+    request_id: cyder_domain::request_evidence::RequestRecordId,
     final_body: &Bytes,
 ) -> Option<ArtifactCaptureHandle> {
     let capture_request = match ArtifactCaptureRequestV4::try_new(

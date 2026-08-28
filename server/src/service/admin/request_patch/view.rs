@@ -1,14 +1,14 @@
 use serde::Serialize;
 
-use crate::{
-    database::request_patch::{
+use {
+    cyder_database::request_patch::{
         RequestPatchPreviewConflict as PersistedRequestPatchPreviewConflict,
         RequestPatchRule as PersistedRequestPatchRule,
         RequestPatchVariant as PersistedRequestPatchVariant,
         RequestPatchVariantAggregate as PersistedRequestPatchVariantAggregate,
         RequestPatchVariantPreview as PersistedRequestPatchVariantPreview,
     },
-    schema::enum_def::{RequestPatchOperation, RequestPatchPlacement},
+    cyder_domain::enums::{RequestPatchOperation, RequestPatchPlacement},
 };
 
 #[derive(Debug, Clone, Serialize)]

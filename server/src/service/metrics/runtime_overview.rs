@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::database::metrics::MetricUsageAggregate;
+use cyder_database::metrics::MetricUsageAggregate;
 
 use super::{
     MetricsError,
@@ -282,8 +282,8 @@ fn runtime_level_priority(level: ProviderRuntimeLevel) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::enum_def::UpstreamProfileType;
     use crate::service::metrics::provider_runtime::ProviderRuntimeStatusCodeStat;
+    use cyder_domain::enums::UpstreamProfileType;
 
     #[test]
     fn dashboard_runtime_overview_is_stateless_and_sorted() {

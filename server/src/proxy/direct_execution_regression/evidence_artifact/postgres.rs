@@ -56,8 +56,6 @@ fn postgres_proxy_persists_request_record_by_canonical_id() {
 #[test]
 #[ignore = "requires the destructive dedicated R4.2 PostgreSQL 17 database"]
 fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
-    use diesel::connection::SimpleConnection;
-
     const DATABASE_URL_ENV: &str = "CYDER_R42_POSTGRES_URL";
     const DATABASE_NAME: &str = "cyder_r42_migration_test";
     const DATABASE_USER: &str = "cyder_r42_test";
@@ -83,16 +81,9 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
             DatabaseIoConfig::default(),
         )
         .await;
-        {
-            let mut startup = database.startup_connection();
-            let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
-                startup.backend_mut()
-            else {
-                panic!("PostgreSQL saturated proxy test opened the wrong backend")
-            };
-            connection
-                .batch_execute(&format!(
-                    "CREATE FUNCTION evidence_proxy_advisory_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+        database
+            .execute_unbounded_fixture_batch(format!(
+                "CREATE FUNCTION evidence_proxy_advisory_gate() RETURNS trigger LANGUAGE plpgsql AS $$
                      BEGIN
                          PERFORM pg_advisory_xact_lock({ADVISORY_LOCK_ID});
                          RETURN NEW;
@@ -100,9 +91,8 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
                      CREATE TRIGGER evidence_proxy_advisory_gate_trigger
                          BEFORE INSERT ON request_record
                          FOR EACH ROW EXECUTE FUNCTION evidence_proxy_advisory_gate();"
-                ))
-                .expect("PostgreSQL saturated proxy gate should install");
-        }
+            ))
+            .await;
 
         for (case_index, (name, fixture)) in fixtures().into_iter().enumerate() {
             let upstream = TestUpstream::spawn(ScriptedReply::Json {
@@ -252,20 +242,12 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
             upstream.shutdown().await;
         }
 
-        {
-            let mut startup = database.startup_connection();
-            let crate::database::startup::StartupDatabaseBackend::Postgres(connection) =
-                startup.backend_mut()
-            else {
-                panic!("PostgreSQL saturated proxy cleanup opened the wrong backend")
-            };
-            connection
-                .batch_execute(
-                    "DROP TRIGGER evidence_proxy_advisory_gate_trigger ON request_record;
+        database
+            .execute_unbounded_fixture_batch(
+                "DROP TRIGGER evidence_proxy_advisory_gate_trigger ON request_record;
                      DROP FUNCTION evidence_proxy_advisory_gate();",
-                )
-                .expect("PostgreSQL saturated proxy gate should clean up");
-        }
+            )
+            .await;
         database.runtime().close_and_drain().await;
     });
 }

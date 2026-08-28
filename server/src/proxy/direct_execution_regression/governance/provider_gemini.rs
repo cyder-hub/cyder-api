@@ -22,7 +22,7 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
                     .replace_default_gemini_profile_in_place(&upstream.base_url, profile_type)
                     .await;
             }
-            crate::database::model::ModelRepository::update(
+            cyder_database::model::ModelRepository::update(
                 &router.app_state.database(),
                 router.model_id,
                 &UpdateModelData {
@@ -84,11 +84,11 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
             assert_eq!(artifacts.len(), 2);
             assert_eq!(
                 artifacts[0].initial_manifest.artifact_kind(),
-                crate::domain::request_evidence::ArtifactKindV4::DownstreamRequest
+                cyder_domain::request_evidence::ArtifactKindV4::DownstreamRequest
             );
             assert_eq!(
                 artifacts[1].initial_manifest.artifact_kind(),
-                crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+                cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
             );
             assert_eq!(log.actual_response_mode, ActualResponseMode::NonStreaming);
             assert_eq!(log.downstream_http_status, Some(500));
@@ -281,7 +281,7 @@ fn r3_19_gemini_and_vertex_unsafe_collection_query_is_precredential_zero_call() 
                 ),
                 _ => unreachable!(),
             };
-            crate::database::provider::UpstreamSourceRepository::update(
+            cyder_database::provider::UpstreamSourceRepository::update(
                 &router.app_state.database(),
                 router.source_id,
                 router.provider_id,

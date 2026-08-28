@@ -50,10 +50,11 @@ fn run() -> Result<(), String> {
 
 fn collect_violations(root: &Path) -> Result<Vec<Violation>, String> {
     let server_src = root.join("server/src");
-    let database_dir = server_src.join("database");
+    let database_src = root.join("crates/database/src");
     let lint_path = server_src.join("bin/persistence_boundary_lint.rs");
     let mut files = Vec::new();
     collect_files_with_extension(&server_src, "rs", &mut files)?;
+    collect_files_with_extension(&database_src, "rs", &mut files)?;
 
     let mut violations = Vec::new();
     for path in files {
@@ -65,26 +66,34 @@ fn collect_violations(root: &Path) -> Result<Vec<Violation>, String> {
         violations.extend(scan_source(
             &path,
             &contents,
-            path.starts_with(&database_dir),
+            path.starts_with(&database_src),
         ));
     }
 
     let mut migrations = Vec::new();
-    collect_files_with_extension(&root.join("server/migrations"), "sql", &mut migrations)?;
+    collect_files_with_extension(
+        &root.join("crates/database/migrations"),
+        "sql",
+        &mut migrations,
+    )?;
     for path in migrations {
         let contents = fs::read_to_string(&path)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
         violations.extend(scan_request_artifact_sql(&path, &contents));
     }
 
-    let manifest = root.join("server/Cargo.toml");
-    let manifest_contents = fs::read_to_string(&manifest)
-        .map_err(|error| format!("read {}: {error}", manifest.display()))?;
-    violations.extend(find_patterns(
-        &manifest,
-        &manifest_contents,
-        &[("r2d2", "database r2d2 dependency or feature is forbidden")],
-    ));
+    for manifest in [
+        root.join("server/Cargo.toml"),
+        root.join("crates/database/Cargo.toml"),
+    ] {
+        let manifest_contents = fs::read_to_string(&manifest)
+            .map_err(|error| format!("read {}: {error}", manifest.display()))?;
+        violations.extend(find_patterns(
+            &manifest,
+            &manifest_contents,
+            &[("r2d2", "database r2d2 dependency or feature is forbidden")],
+        ));
+    }
 
     violations.sort_by(|left, right| {
         left.path

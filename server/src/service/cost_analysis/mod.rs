@@ -13,10 +13,10 @@ pub mod types;
 
 use thiserror::Error;
 
-use crate::domain::cost::analysis::{CostAnalysisTimeRange, MAX_ANALYSIS_RANGE_MS};
+use cyder_domain::cost::analysis::{CostAnalysisTimeRange, MAX_ANALYSIS_RANGE_MS};
 
 #[cfg(test)]
-use crate::domain::cost::analysis::MAX_ANALYSIS_RANGE_DAYS;
+use cyder_domain::cost::analysis::MAX_ANALYSIS_RANGE_DAYS;
 
 pub(crate) use export::CostAnalysisExportFile;
 pub(crate) use service::*;

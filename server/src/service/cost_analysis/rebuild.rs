@@ -2,7 +2,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use chrono::Utc;
 
-use crate::database::{
+use cyder_database::{
     cost_analysis::{
         CostAnalysisProjectionStateRow, CostAnalysisRebuildValidation, CostAnalysisRepository,
         ProjectionWriteOutcome,
@@ -412,14 +412,14 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::{
-        config::CostAnalysisConfig,
-        database::{
+    use {
+        crate::config::CostAnalysisConfig,
+        crate::service::cost_analysis::{CostAnalysisProjectionHealth, CostAnalysisProjectionMode},
+        cyder_database::{
             TestDatabase,
             request_record::{PersistOutcome, RequestRecordRepository, success_record_fixture},
         },
-        domain::request_evidence::EvidenceEnvelopeV11,
-        service::cost_analysis::{CostAnalysisProjectionHealth, CostAnalysisProjectionMode},
+        cyder_domain::request_evidence::EvidenceEnvelopeV11,
     };
 
     async fn insert_request(database: &TestDatabase, suffix: u64, received_at: i64) -> i64 {

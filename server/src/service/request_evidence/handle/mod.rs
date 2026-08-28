@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ArtifactKindV4, BillingContextSnapshot, build_initial_cost_fact,
     build_terminal_credit_settlement,
 };
@@ -10,21 +10,21 @@ use std::{
     time::Instant,
 };
 
-use crate::domain::cost::rating::{
-    OPENROUTER_REPORTED_COST_JSON_PATH, RatingContextSnapshot, ReportedCostEvidence,
-    ReportedCostProfile, ReportedCostState, ReportedCostValidationError,
-};
-use crate::domain::usage::{
-    UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField, UsageFinality,
-    UsageIssueReason, UsageMeter, UsageObservation, UsageProducerProfile, UsageValue,
-};
-use crate::schema::enum_def::{
-    ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode,
-    ResponseVisibility, UpstreamOutcome,
-};
 use crate::service::artifact::ArtifactCaptureHandle;
 use crate::service::runtime::credit::CreditRuntimeLease;
 use crate::transform::{TransformFailure, TransformOutcomeSummary};
+use cyder_domain::cost::rating::{
+    OPENROUTER_REPORTED_COST_JSON_PATH, RatingContextSnapshot, ReportedCostEvidence,
+    ReportedCostProfile, ReportedCostState, ReportedCostValidationError,
+};
+use cyder_domain::enums::{
+    ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode,
+    ResponseVisibility, UpstreamOutcome,
+};
+use cyder_domain::usage::{
+    UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField, UsageFinality,
+    UsageIssueReason, UsageMeter, UsageObservation, UsageProducerProfile, UsageValue,
+};
 
 use super::{
     ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV3,
@@ -309,7 +309,7 @@ impl RequestEvidenceHandle {
         upstream_response: ArtifactCaptureHandle,
         downstream_response: ArtifactCaptureHandle,
     ) -> RequestEvidenceStreamingResponseCommit {
-        if super::validate_actual_response(
+        if cyder_domain::request_evidence::validate_actual_response(
             ActualResponseMode::Streaming,
             Some(downstream_http_status),
         )
@@ -389,7 +389,9 @@ impl RequestEvidenceHandle {
         mode: ActualResponseMode,
         downstream_http_status: Option<u16>,
     ) -> bool {
-        if super::validate_actual_response(mode, downstream_http_status).is_err() {
+        if cyder_domain::request_evidence::validate_actual_response(mode, downstream_http_status)
+            .is_err()
+        {
             return false;
         }
         self.mutate(|draft| {

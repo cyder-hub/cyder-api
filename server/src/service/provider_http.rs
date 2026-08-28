@@ -9,7 +9,7 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 
-use crate::schema::enum_def::UpstreamProfileType;
+use cyder_domain::enums::UpstreamProfileType;
 
 pub(crate) const VERTEX_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 pub(crate) const OPENAI_DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";

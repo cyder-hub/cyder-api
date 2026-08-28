@@ -10,13 +10,13 @@ use super::super::{
     ArtifactS3ServiceCode,
 };
 use super::ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES;
-use crate::domain::request_evidence::RequestRecordId;
 #[cfg(test)]
 use crate::service::artifact::ArtifactCodecWriter;
 use crate::service::artifact::{
     ArtifactCodecCompletion, ArtifactCodecError, ArtifactKindV4, ArtifactObjectWriteSuccess,
     ArtifactStorageBackendV4,
 };
+use cyder_domain::request_evidence::RequestRecordId;
 
 pub(crate) struct ArtifactS3PreparedObject {
     pub(super) bytes: Bytes,
@@ -132,7 +132,7 @@ pub(super) async fn publish_prepared_small<T: ArtifactS3FiniteTransport>(
     if !prepared.is_small() {
         return Err(ArtifactS3FiniteWriteError::RequiresMultipart);
     }
-    let logical_key = crate::domain::request_evidence::ArtifactObjectKeyV1::for_request(
+    let logical_key = cyder_domain::request_evidence::ArtifactObjectKeyV1::for_request(
         &request_id,
         artifact_kind,
     );

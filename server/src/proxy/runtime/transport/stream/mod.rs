@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4, ArtifactPartialReasonV4,
     TransformAction, TransformOutcomeKind, TransformSegmentV3, TransformSemanticUnit,
 };
@@ -27,10 +27,9 @@ use super::{
     },
     response::build_response_builder,
 };
-use crate::{
-    config::{ProxyTimeoutConfig, SseResponseConfig},
-    domain::usage::{UsageEvidenceSource, UsageMeter},
-    proxy::{
+use {
+    crate::config::{ProxyTimeoutConfig, SseResponseConfig},
+    crate::proxy::{
         ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, ResponseVisibilityTracker,
         TimeoutPhase,
         cancellation::ProxyCancellationContext,
@@ -46,8 +45,7 @@ use crate::{
             log_writer::{finalize_streaming_evidence_context, record_streaming_completion},
         },
     },
-    schema::enum_def::{DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
-    service::{
+    crate::service::{
         app_state::AppState,
         artifact::{
             ArtifactStore, ArtifactStreamCaptureRequestV4, ArtifactStreamFinalOutcomeV4,
@@ -56,14 +54,16 @@ use crate::{
         request_evidence::{RequestEvidenceHandle, RequestEvidenceStreamingResponseCommit},
         upstream_response::{UpstreamContentEncoding, parse_content_encoding},
     },
-    transform::{
+    crate::transform::{
         FatalStreamEncodeError, FatalStreamErrorFact, SourceStreamTermination, StreamTransformer,
         TransformFailure, TransformOutcomeSummary, encode_fatal_stream_error,
         merge_transform_summaries, protocols_share_wire_format,
     },
-    utils::sse::{
+    crate::utils::sse::{
         SseBodyLimitCounter, SseEvent, SseFrame, SseNormalFinishItem, SseParser, SseRawRecord,
     },
+    cyder_domain::enums::{DownstreamProtocol, ReportedCostProfile, UpstreamProtocol},
+    cyder_domain::usage::{UsageEvidenceSource, UsageMeter},
 };
 
 mod capture;

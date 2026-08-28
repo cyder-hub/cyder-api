@@ -3,17 +3,17 @@ use std::time::Duration;
 
 use super::AppState;
 use crate::config::{CONFIG, MetricsConfig, RedisConfig, RuntimeStateBackendType};
-use crate::database::manager_auth::ManagerAuthInstance;
-use crate::database::request_record::{RequestRecordRepository, success_record_fixture};
-use crate::database::{TestDatabase, runtime::DatabaseRuntime};
-use crate::domain::cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange};
-use crate::domain::request_evidence::EvidenceEnvelopeV11;
 use crate::service::cost_analysis::{
     CostAnalysisInterval, CostAnalysisQueryRequest, CostAnalysisScopeRequest, CostAnalysisTimezone,
 };
 use crate::service::runtime::RuntimeStateBackendBundle;
 use bb8::Pool;
 use bb8_redis::RedisConnectionManager;
+use cyder_database::manager_auth::ManagerAuthInstance;
+use cyder_database::request_record::{RequestRecordRepository, success_record_fixture};
+use cyder_database::{TestDatabase, runtime::DatabaseRuntime};
+use cyder_domain::cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange};
+use cyder_domain::request_evidence::EvidenceEnvelopeV11;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -50,7 +50,7 @@ async fn app_state_exposes_target_module_handles() {
     assert_eq!(Arc::strong_count(&app_state.artifact_reconciler()), 1);
     assert_eq!(
         app_state.evidence_writer().snapshot().lifecycle,
-        crate::domain::request_evidence::EvidenceWriterLifecycle::Open
+        cyder_domain::request_evidence::EvidenceWriterLifecycle::Open
     );
     assert_eq!(Arc::strong_count(&app_state.catalog()), 3);
     assert_eq!(Arc::strong_count(&app_state.admin()), 1);
@@ -77,6 +77,10 @@ async fn app_state_exposes_target_module_handles() {
     assert!(std::ptr::eq(
         app_state.database().as_ref(),
         app_state.admin().auth.database(),
+    ));
+    assert!(Arc::ptr_eq(
+        app_state.id_generator(),
+        app_state.database().id_generator(),
     ));
 }
 
@@ -313,7 +317,7 @@ async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_las
     let evidence = app_state.evidence_writer().snapshot();
     assert_eq!(
         evidence.lifecycle,
-        crate::domain::request_evidence::EvidenceWriterLifecycle::Closed
+        cyder_domain::request_evidence::EvidenceWriterLifecycle::Closed
     );
     assert_eq!(evidence.inserted, 1);
     assert!(evidence.last_drain_report.is_some());
@@ -327,7 +331,7 @@ async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_las
     assert!(app_state.database().snapshot().shutting_down);
     assert!(matches!(
         app_state.database().readiness_probe().await,
-        Err(crate::database::error::PersistenceError::ShuttingDown)
+        Err(cyder_database::error::PersistenceError::ShuttingDown)
     ));
 
     let restarted_database = Arc::new(
@@ -335,18 +339,25 @@ async fn app_state_shutdown_joins_workers_drains_records_and_closes_database_las
             &database_url,
             CONFIG.db_pool_size,
             CONFIG.database_io.clone(),
+            Arc::clone(app_state.id_generator()),
         )
         .await
         .expect("AppState restart database should reconnect after ordered shutdown"),
     );
-    let restarted = Arc::new(AppState::new(Arc::clone(&restarted_database)).await);
+    let restarted = Arc::new(
+        AppState::new(
+            Arc::clone(&restarted_database),
+            Arc::clone(restarted_database.id_generator()),
+        )
+        .await,
+    );
     let persisted = RequestRecordRepository::get_by_request_id(&restarted_database, request_id)
         .await
         .expect("drained RequestRecord should survive AppState recreation");
     assert_eq!(persisted.request_id, request_id);
     assert_eq!(
         restarted.evidence_writer().snapshot().lifecycle,
-        crate::domain::request_evidence::EvidenceWriterLifecycle::Open
+        cyder_domain::request_evidence::EvidenceWriterLifecycle::Open
     );
     restarted.start_background_workers();
     assert_eq!(
@@ -384,11 +395,11 @@ async fn app_state_registers_exactly_one_cancellable_fx_worker() {
     .enable_fx_worker()
     .build()
     .await;
-    crate::database::fx_rate::FxRateRepository::configure_automatic_source(
+    cyder_database::fx_rate::FxRateRepository::configure_automatic_source(
         &app_state.database(),
         0,
         false,
-        crate::schema::enum_def::FxRateProvider::Ecb,
+        cyder_domain::enums::FxRateProvider::Ecb,
         1,
     )
     .await

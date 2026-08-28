@@ -13,14 +13,14 @@ use super::{
         route_resolver::ExecutionPlan,
     },
 };
-use crate::{
-    domain::model::required_model_kind,
-    schema::enum_def::{
-        DownstreamProtocol, ModelKind, RequestOperation, UpstreamProfileType, UpstreamProtocol,
-    },
-    service::{
+use {
+    crate::service::{
         app_state::AppState, cache::types::CacheApiKey, upstream_profile::UpstreamOperation,
     },
+    cyder_domain::enums::{
+        DownstreamProtocol, ModelKind, RequestOperation, UpstreamProfileType, UpstreamProtocol,
+    },
+    cyder_domain::model::required_model_kind,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -582,9 +582,9 @@ mod tests {
         validate_embeddings_request, validate_gemini_count_tokens_request, validate_rerank_request,
         validate_utility_target,
     };
-    use crate::{
-        proxy::ProxyErrorCode,
-        schema::enum_def::{
+    use {
+        crate::proxy::ProxyErrorCode,
+        cyder_domain::enums::{
             DownstreamProtocol, RequestOperation, UpstreamProfileType, UpstreamProtocol,
         },
     };

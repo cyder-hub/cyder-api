@@ -1,9 +1,9 @@
 use serde_json::Value;
 
-use crate::{
-    schema::enum_def::UpstreamProtocol,
-    service::cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
-    service::upstream_profile::upstream_runtime_profile,
+use {
+    crate::service::cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
+    crate::service::upstream_profile::upstream_runtime_profile,
+    cyder_domain::enums::UpstreamProtocol,
 };
 
 pub(super) fn top_level_json_field_count(value: &Value) -> usize {
@@ -50,8 +50,8 @@ mod tests {
         determine_upstream_protocol, json_top_level_field_count_from_bytes,
         top_level_json_field_count,
     };
-    use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
     use crate::service::cache::types::{CacheProvider, CacheUpstreamSource};
+    use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
     use serde_json::Value;
 
     #[test]
@@ -65,7 +65,7 @@ mod tests {
             upstream_sources: vec![CacheUpstreamSource {
                 id: 2,
                 profile_type: UpstreamProfileType::GeminiOpenai,
-                reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+                reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://example.com".to_string(),
                 use_proxy: false,
                 chat_completions_enabled: Some(true),
@@ -81,7 +81,7 @@ mod tests {
 
         assert_eq!(
             determine_upstream_protocol(&provider.upstream_sources[0]),
-            crate::schema::enum_def::UpstreamProtocol::Openai
+            cyder_domain::enums::UpstreamProtocol::Openai
         );
     }
 

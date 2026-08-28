@@ -1,18 +1,9 @@
 use std::{fmt, sync::Arc};
 
-use crate::{
-    domain::{
-        request_evidence::{
-            AclDecisionDetailV1, AclEffectV1, AclRuleScopeV1, DiagnosticDetailV3, ModelSnapshot,
-            ProviderSnapshot, SourceSelectedDetailV1, SourceSelectionFailedDetailV1,
-            SourceSelectionFailureV1, SourceSelectionModeV1, SourceSelectionReason,
-            SourceSelectionReasonV1, SourceSnapshot, normalize_url,
-        },
-        request_patch::CatalogRequestPatchVariant,
-    },
-    proxy::auth::evaluate_access_control,
-    schema::enum_def::{Action, DownstreamProtocol, ModelKind, RuleScope, UpstreamProtocol},
-    service::{
+use cyder_tools::log::error;
+use {
+    crate::proxy::auth::evaluate_access_control,
+    crate::service::{
         app_state::AppState,
         cache::types::{
             CacheApiKey, CacheModel, CacheModelsCatalog, CacheProvider, CacheUpstreamSource,
@@ -24,9 +15,18 @@ use crate::{
             select_source as select_model_source,
         },
     },
-    utils::acl::{AclDecision, AclDecisionOrigin},
+    crate::utils::acl::{AclDecision, AclDecisionOrigin},
+    cyder_domain::enums::{Action, DownstreamProtocol, ModelKind, RuleScope, UpstreamProtocol},
+    cyder_domain::{
+        request_evidence::{
+            AclDecisionDetailV1, AclEffectV1, AclRuleScopeV1, DiagnosticDetailV3, ModelSnapshot,
+            ProviderSnapshot, SourceSelectedDetailV1, SourceSelectionFailedDetailV1,
+            SourceSelectionFailureV1, SourceSelectionModeV1, SourceSelectionReason,
+            SourceSelectionReasonV1, SourceSnapshot, normalize_url,
+        },
+        request_patch::CatalogRequestPatchVariant,
+    },
 };
-use cyder_tools::log::error;
 
 use super::super::{
     requested_model::{enabled_patch_suffixes, parse_patch_suffix},
@@ -288,7 +288,7 @@ fn diagnostic_failure(failure: SourceSelectionFailure) -> SourceSelectionFailure
 
 fn record_diagnostic(
     evidence: &RequestEvidenceHandle,
-    stage: crate::schema::enum_def::ExecutionStage,
+    stage: cyder_domain::enums::ExecutionStage,
     detail: DiagnosticDetailV3,
 ) {
     let kind = detail.kind().as_str();
@@ -366,7 +366,7 @@ fn diagnostic_acl_detail(decision: &AclDecision) -> DiagnosticDetailV3 {
 fn record_acl_decision(evidence: &RequestEvidenceHandle, decision: &AclDecision) {
     record_diagnostic(
         evidence,
-        crate::schema::enum_def::ExecutionStage::Governance,
+        cyder_domain::enums::ExecutionStage::Governance,
         diagnostic_acl_detail(decision),
     );
 }
@@ -379,7 +379,7 @@ fn record_source_selected(
     let counts = selection.counts;
     record_diagnostic(
         evidence,
-        crate::schema::enum_def::ExecutionStage::Capability,
+        cyder_domain::enums::ExecutionStage::Capability,
         DiagnosticDetailV3::SourceSelected(SourceSelectedDetailV1 {
             mode: diagnostic_mode(selection.mode),
             downstream_protocol,
@@ -433,7 +433,7 @@ fn record_source_failed(
     let counts = error.counts;
     record_diagnostic(
         evidence,
-        crate::schema::enum_def::ExecutionStage::Capability,
+        cyder_domain::enums::ExecutionStage::Capability,
         DiagnosticDetailV3::SourceSelectionFailed(SourceSelectionFailedDetailV1 {
             mode: diagnostic_mode(mode),
             downstream_protocol,

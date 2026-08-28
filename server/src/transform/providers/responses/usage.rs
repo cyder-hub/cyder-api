@@ -1,6 +1,6 @@
 use serde_json::{Map, Value};
 
-use crate::domain::usage::{
+use cyder_domain::usage::{
     UsageDetail, UsageDomainError, UsageEvidenceSource, UsageField, UsageIssueReason, UsageMeter,
     UsageObservation, UsageProducerProfile,
 };
@@ -280,7 +280,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::domain::usage::{UsageFieldSet, UsageValue};
+    use cyder_domain::usage::{UsageFieldSet, UsageValue};
 
     fn observation(body: Value) -> UsageObservation {
         observe_responses_usage(&body, true)

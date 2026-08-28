@@ -4,10 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    config::CostAnalysisConfig,
-    database::TestDatabase,
-    domain::cost::{
+use {
+    crate::config::CostAnalysisConfig,
+    cyder_database::TestDatabase,
+    cyder_domain::cost::{
         analysis::{CostAnalysisFilter, CostAnalysisTimeRange},
         rate_card::CurrencyCode,
     },

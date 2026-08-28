@@ -516,8 +516,8 @@ Contract evidence: r7-2-usage-domain-registry, r7-2-generation-usage-32-cells, r
 | `r7-2-diagnostic-v3` | test | `domain::request_evidence::diagnostic::tests::kind_scope_and_detail_are_derived_as_one_sealed_mapping` | Pins Diagnostic V3 Usage scope and typed observation-degraded details to one sealed mapping. |
 | `r7-2-manager-usage-contract` | test | `controller::request_record::tests::http_usage_fact_contract_and_known_lower_bound_filter_are_exact` | Executes fixed Manager UsageFact detail, list lower-bound summaries, nullable evidence, and destructive filter replacement. |
 | `r7-2-manager-openapi` | test | `controller::request_record::tests::manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contracts` | Pins the living Manager Request OpenAPI to UsageFact V1, Diagnostic V3, and the current Artifact contract. |
-| `r7-2-sqlite-migration` | test | `server/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows` | Executes SQLite clean startup and populated R7.1 destructive upgrade, final schema equivalence, business-row purge, migration metadata preservation, and manager re-bootstrap. |
-| `r7-2-postgres-migration` | test | `server/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows` | Executes the equivalent destructive clean and populated upgrade contract against a dedicated PostgreSQL 17 database. |
+| `r7-2-sqlite-migration` | test | `crates/database/tests/r7_2_migration.rs::sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows` | Executes SQLite clean startup and populated R7.1 destructive upgrade, final schema equivalence, business-row purge, migration metadata preservation, and manager re-bootstrap. |
+| `r7-2-postgres-migration` | test | `crates/database/tests/r7_2_migration.rs::postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_rows` | Executes the equivalent destructive clean and populated upgrade contract against a dedicated PostgreSQL 17 database. |
 
 ## Status semantics
 

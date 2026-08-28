@@ -2,9 +2,9 @@ use std::{sync::Arc, time::Duration};
 
 use axum::Router;
 use chrono::Utc;
+use cyder_domain::id::IdGenerator;
 use thiserror::Error;
 
-use crate::database::runtime::DatabaseRuntime;
 use crate::service::admin::AdminServices;
 use crate::service::artifact::{ArtifactReader, ArtifactReconciler, ArtifactWriter};
 use crate::service::cache::CacheError;
@@ -21,19 +21,21 @@ use crate::service::runtime::{
     RuntimeStateBackendOperatorStatus, RuntimeStateBackendStatus,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
+use cyder_database::runtime::DatabaseRuntime;
 
 #[cfg(test)]
 use crate::config::RequestArtifactConfig;
 #[cfg(test)]
-use crate::database::test_support::TestDatabase;
-#[cfg(test)]
 use crate::service::artifact::ArtifactObjectBackend;
 #[cfg(test)]
 use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
+#[cfg(test)]
+use cyder_database::test_support::TestDatabase;
 
 #[derive(Clone)]
 pub(super) struct PersistenceContext {
     pub(super) database: Arc<DatabaseRuntime>,
+    pub(super) id_generator: Arc<IdGenerator>,
     pub(super) evidence_writer: Arc<EvidenceWriter>,
     pub(super) evidence_finalizer: Arc<EvidenceFinalizer>,
     pub(super) artifact_writer: Arc<ArtifactWriter>,
@@ -95,15 +97,16 @@ pub struct AppState {
 
 impl AppState {
     #[cfg(not(test))]
-    pub async fn new(database: Arc<DatabaseRuntime>) -> Self {
-        crate::service::bootstrap::AppStateBuilder::new(database)
+    pub async fn new(database: Arc<DatabaseRuntime>, id_generator: Arc<IdGenerator>) -> Self {
+        crate::service::bootstrap::AppStateBuilder::new(database, id_generator)
             .build()
             .await
             .expect("failed to initialize app state")
     }
 
     #[cfg(test)]
-    pub async fn new(database: Arc<DatabaseRuntime>) -> Self {
+    pub async fn new(database: Arc<DatabaseRuntime>, id_generator: Arc<IdGenerator>) -> Self {
+        assert!(Arc::ptr_eq(database.id_generator(), &id_generator));
         crate::service::bootstrap::TestAppStateBuilder::from_runtime(database)
             .build()
             .await
@@ -148,6 +151,10 @@ impl AppState {
 
     pub(crate) fn database(&self) -> &Arc<DatabaseRuntime> {
         &self.persistence.database
+    }
+
+    pub(crate) fn id_generator(&self) -> &Arc<IdGenerator> {
+        &self.persistence.id_generator
     }
 
     pub(crate) fn infra(&self) -> &Arc<AppInfra> {
@@ -390,8 +397,15 @@ impl From<CacheError> for AppStoreError {
     }
 }
 
-pub async fn create_app_state(database: Arc<DatabaseRuntime>) -> Arc<AppState> {
-    let app_state = create_configured_app_state(AppState::new(database).await).await;
+pub async fn create_app_state(
+    database: Arc<DatabaseRuntime>,
+    id_generator: Arc<IdGenerator>,
+) -> Arc<AppState> {
+    let app_state = create_configured_app_state(AppState::new(database, id_generator).await).await;
+    debug_assert!(Arc::ptr_eq(
+        app_state.id_generator(),
+        app_state.database().id_generator(),
+    ));
     #[cfg(not(test))]
     app_state.start_background_workers();
     app_state

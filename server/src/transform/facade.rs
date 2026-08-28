@@ -3,7 +3,7 @@ use serde_json::Value;
 use super::TransformResult;
 pub use super::response::{ResponseApplicationOutcome, ResponseTransformValue};
 use super::{request, response};
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
 
 pub fn finalize_request_data(
     data: Value,

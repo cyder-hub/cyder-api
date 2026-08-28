@@ -1,11 +1,11 @@
 use async_trait::async_trait;
 
-use crate::domain::api_key::{
+use crate::service::app_state::AppStoreError;
+use crate::service::cache::types::CacheApiKey;
+use cyder_domain::api_key::{
     ApiKeyGovernanceAdmissionError, ApiKeyGovernancePolicy, ApiKeyGovernanceSnapshot,
     ApiKeyRequestLease, ApiKeyRollupBaseline,
 };
-use crate::service::app_state::AppStoreError;
-use crate::service::cache::types::CacheApiKey;
 
 pub(crate) fn governance_policy(api_key: &CacheApiKey) -> ApiKeyGovernancePolicy {
     ApiKeyGovernancePolicy {

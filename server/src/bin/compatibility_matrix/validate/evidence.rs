@@ -896,4 +896,3 @@ fn validate_r49_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Resu
     }
     Ok(())
 }
-

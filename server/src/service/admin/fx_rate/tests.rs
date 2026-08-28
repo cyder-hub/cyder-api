@@ -1,8 +1,6 @@
 use super::*;
-use crate::{
-    database::TestDatabase,
-    service::{admin::mutation::AdminMutationRunner, catalog::CatalogService},
-};
+use crate::service::{admin::mutation::AdminMutationRunner, catalog::CatalogService};
+use cyder_database::TestDatabase;
 
 fn source_state(
     automatic_enabled: bool,

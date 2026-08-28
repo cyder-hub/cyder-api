@@ -11,10 +11,10 @@ use tower::ServiceExt;
 use crate::{
     config::ClientIdentityConfig,
     controller::create_manager_router,
-    database::TestDatabase,
     ingress::client_identity::ClientIdentityResolver,
     service::app_state::{AppState, create_test_app_state},
 };
+use cyder_database::TestDatabase;
 
 use super::*;
 

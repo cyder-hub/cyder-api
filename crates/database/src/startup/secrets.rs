@@ -1,0 +1,433 @@
+use crate::{
+    StoredProviderSecretEnvelope, StoredProviderSecretEnvelopeState, StoredSecretEnvelope,
+    StoredSecretEnvelopeState,
+};
+use diesel::{Connection, PgConnection, SqliteConnection};
+
+use crate::error::PersistenceError;
+
+use super::{StartupDatabaseBackend, StartupDatabaseConnection};
+
+type RawDownstreamSecret = (
+    i64,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<i32>,
+    Option<String>,
+);
+
+type RawProviderSecret = (
+    i64,
+    i64,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+);
+
+type RawManagerTotpSecret = (
+    String,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<i32>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+);
+
+pub struct StoredDownstreamSecret {
+    pub id: i64,
+    pub secret: StoredSecretEnvelopeState,
+}
+
+pub struct StoredProviderSecret {
+    pub id: i64,
+    pub provider_id: i64,
+    pub secret: StoredProviderSecretEnvelopeState,
+}
+
+pub struct StoredManagerTotpSecret {
+    pub expected_epoch: String,
+    pub secret: StoredSecretEnvelopeState,
+    pub format_version_hint: Option<i32>,
+    pub key_fingerprint_hint: Option<String>,
+    pub last_accepted_step: Option<i64>,
+    pub enabled_at: Option<i64>,
+}
+
+pub struct DownstreamSecretRotation {
+    pub id: i64,
+    pub expected: StoredSecretEnvelope,
+    pub replacement: StoredSecretEnvelope,
+}
+
+pub struct ManagerTotpSecretRotation {
+    pub expected_epoch: String,
+    pub expected: StoredSecretEnvelope,
+    pub expected_last_accepted_step: i64,
+    pub expected_enabled_at: i64,
+    pub replacement: StoredSecretEnvelope,
+}
+
+pub struct ProviderSecretRotation {
+    pub id: i64,
+    pub provider_id: i64,
+    pub expected: StoredProviderSecretEnvelope,
+    pub replacement: StoredProviderSecretEnvelope,
+}
+
+enum StartupSecretTransaction<'a> {
+    Postgres(&'a mut PgConnection),
+    Sqlite(&'a mut SqliteConnection),
+}
+
+pub struct StartupSecretStore<'a> {
+    transaction: StartupSecretTransaction<'a>,
+}
+
+#[derive(Debug)]
+pub enum StartupSecretTransactionError<E> {
+    Persistence(PersistenceError),
+    Operation(E),
+}
+
+impl<E> From<PersistenceError> for StartupSecretTransactionError<E> {
+    fn from(error: PersistenceError) -> Self {
+        Self::Persistence(error)
+    }
+}
+
+impl<E> From<diesel::result::Error> for StartupSecretTransactionError<E> {
+    fn from(error: diesel::result::Error) -> Self {
+        Self::Persistence(error.into())
+    }
+}
+
+macro_rules! startup_secret_execute {
+    ($store:expr, $conn:ident, $block:block) => {{
+        match &mut $store.transaction {
+            StartupSecretTransaction::Postgres($conn) => {
+                use crate::_postgres_schema::*;
+                use diesel::prelude::*;
+                $block
+            }
+            StartupSecretTransaction::Sqlite($conn) => {
+                use crate::_sqlite_schema::*;
+                use diesel::prelude::*;
+                $block
+            }
+        }
+    }};
+}
+
+pub fn with_startup_secret_transaction<T, E>(
+    connection: &mut StartupDatabaseConnection,
+    operation: impl FnOnce(&mut StartupSecretStore<'_>) -> Result<T, StartupSecretTransactionError<E>>,
+) -> Result<T, StartupSecretTransactionError<E>> {
+    let mut operation = Some(operation);
+    match connection.backend_mut() {
+        StartupDatabaseBackend::Postgres(connection) => connection.transaction(|connection| {
+            let mut store = StartupSecretStore {
+                transaction: StartupSecretTransaction::Postgres(connection),
+            };
+            operation
+                .take()
+                .expect("startup secret transaction operation should run once")(
+                &mut store
+            )
+        }),
+        StartupDatabaseBackend::Sqlite(connection) => connection.transaction(|connection| {
+            let mut store = StartupSecretStore {
+                transaction: StartupSecretTransaction::Sqlite(connection),
+            };
+            operation
+                .take()
+                .expect("startup secret transaction operation should run once")(
+                &mut store
+            )
+        }),
+    }
+}
+
+impl StartupSecretStore<'_> {
+    pub fn load_downstream_secrets(
+        &mut self,
+    ) -> Result<Vec<StoredDownstreamSecret>, PersistenceError> {
+        startup_secret_execute!(self, connection, {
+            let rows = api_key::table
+                .filter(api_key::dsl::secret_ciphertext.is_not_null())
+                .order(api_key::dsl::id.asc())
+                .select((
+                    api_key::dsl::id,
+                    api_key::dsl::secret_ciphertext,
+                    api_key::dsl::secret_nonce,
+                    api_key::dsl::secret_format_version,
+                    api_key::dsl::secret_key_fingerprint,
+                ))
+                .load::<RawDownstreamSecret>(&mut **connection)
+                .map_err(|error| {
+                    PersistenceError::DatabaseFatal(Some(format!(
+                        "Failed to scan downstream api key secrets: {error}"
+                    )))
+                })?;
+            Ok(rows
+                .into_iter()
+                .map(|(id, ciphertext, nonce, format_version, key_fingerprint)| {
+                    StoredDownstreamSecret {
+                        id,
+                        secret: StoredSecretEnvelopeState::classify(
+                            ciphertext,
+                            nonce,
+                            format_version,
+                            key_fingerprint,
+                        ),
+                    }
+                })
+                .collect())
+        })
+    }
+
+    pub fn rotate_downstream_secret(
+        &mut self,
+        rotation: DownstreamSecretRotation,
+    ) -> Result<usize, PersistenceError> {
+        let (expected_ciphertext, expected_nonce, expected_format_version, expected_fingerprint) =
+            rotation.expected.into_parts();
+        let (
+            replacement_ciphertext,
+            replacement_nonce,
+            replacement_format_version,
+            replacement_fingerprint,
+        ) = rotation.replacement.into_parts();
+        startup_secret_execute!(self, connection, {
+            diesel::update(
+                api_key::table.filter(
+                    api_key::dsl::id
+                        .eq(rotation.id)
+                        .and(api_key::dsl::secret_ciphertext.eq(Some(expected_ciphertext)))
+                        .and(api_key::dsl::secret_nonce.eq(Some(expected_nonce)))
+                        .and(api_key::dsl::secret_format_version.eq(Some(expected_format_version)))
+                        .and(api_key::dsl::secret_key_fingerprint.eq(Some(expected_fingerprint))),
+                ),
+            )
+            .set((
+                api_key::dsl::secret_ciphertext.eq(Some(replacement_ciphertext)),
+                api_key::dsl::secret_nonce.eq(Some(replacement_nonce)),
+                api_key::dsl::secret_format_version.eq(Some(replacement_format_version)),
+                api_key::dsl::secret_key_fingerprint.eq(Some(replacement_fingerprint)),
+            ))
+            .execute(&mut **connection)
+            .map_err(|error| {
+                PersistenceError::DatabaseFatal(Some(format!(
+                    "Failed to rotate downstream api key secret {}: {error}",
+                    rotation.id
+                )))
+            })
+        })
+    }
+
+    pub fn load_manager_totp_secret(
+        &mut self,
+    ) -> Result<Option<StoredManagerTotpSecret>, PersistenceError> {
+        startup_secret_execute!(self, connection, {
+            let row = manager_credential::table
+                .filter(manager_credential::dsl::manager_id.eq(0_i64))
+                .select((
+                    manager_credential::dsl::credential_epoch,
+                    manager_credential::dsl::totp_secret_ciphertext,
+                    manager_credential::dsl::totp_secret_nonce,
+                    manager_credential::dsl::totp_secret_format_version,
+                    manager_credential::dsl::totp_secret_key_fingerprint,
+                    manager_credential::dsl::totp_last_accepted_step,
+                    manager_credential::dsl::totp_enabled_at,
+                ))
+                .first::<RawManagerTotpSecret>(&mut **connection)
+                .optional()
+                .map_err(|error| {
+                    PersistenceError::DatabaseFatal(Some(format!(
+                        "Failed to scan manager TOTP secret: {error}"
+                    )))
+                })?;
+            Ok(row.map(
+                |(
+                    expected_epoch,
+                    ciphertext,
+                    nonce,
+                    format_version,
+                    key_fingerprint,
+                    last_accepted_step,
+                    enabled_at,
+                )| StoredManagerTotpSecret {
+                    expected_epoch,
+                    secret: StoredSecretEnvelopeState::classify(
+                        ciphertext,
+                        nonce,
+                        format_version,
+                        key_fingerprint.clone(),
+                    ),
+                    format_version_hint: format_version,
+                    key_fingerprint_hint: key_fingerprint,
+                    last_accepted_step,
+                    enabled_at,
+                },
+            ))
+        })
+    }
+
+    pub fn rotate_manager_totp_secret(
+        &mut self,
+        rotation: ManagerTotpSecretRotation,
+    ) -> Result<usize, PersistenceError> {
+        let (expected_ciphertext, expected_nonce, expected_format_version, expected_fingerprint) =
+            rotation.expected.into_parts();
+        let (
+            replacement_ciphertext,
+            replacement_nonce,
+            replacement_format_version,
+            replacement_fingerprint,
+        ) = rotation.replacement.into_parts();
+        startup_secret_execute!(self, connection, {
+            diesel::update(
+                manager_credential::table.filter(
+                    manager_credential::dsl::manager_id
+                        .eq(0_i64)
+                        .and(manager_credential::dsl::credential_epoch.eq(rotation.expected_epoch))
+                        .and(
+                            manager_credential::dsl::totp_secret_ciphertext
+                                .eq(Some(expected_ciphertext)),
+                        )
+                        .and(manager_credential::dsl::totp_secret_nonce.eq(Some(expected_nonce)))
+                        .and(
+                            manager_credential::dsl::totp_secret_format_version
+                                .eq(Some(expected_format_version)),
+                        )
+                        .and(
+                            manager_credential::dsl::totp_secret_key_fingerprint
+                                .eq(Some(expected_fingerprint)),
+                        )
+                        .and(
+                            manager_credential::dsl::totp_last_accepted_step
+                                .eq(Some(rotation.expected_last_accepted_step)),
+                        )
+                        .and(
+                            manager_credential::dsl::totp_enabled_at
+                                .eq(Some(rotation.expected_enabled_at)),
+                        ),
+                ),
+            )
+            .set((
+                manager_credential::dsl::totp_secret_ciphertext.eq(Some(replacement_ciphertext)),
+                manager_credential::dsl::totp_secret_nonce.eq(Some(replacement_nonce)),
+                manager_credential::dsl::totp_secret_format_version
+                    .eq(Some(replacement_format_version)),
+                manager_credential::dsl::totp_secret_key_fingerprint
+                    .eq(Some(replacement_fingerprint)),
+            ))
+            .execute(&mut **connection)
+            .map_err(|error| {
+                PersistenceError::DatabaseFatal(Some(format!(
+                    "Failed to rotate manager TOTP secret: {error}"
+                )))
+            })
+        })
+    }
+
+    pub fn load_provider_secrets(&mut self) -> Result<Vec<StoredProviderSecret>, PersistenceError> {
+        startup_secret_execute!(self, connection, {
+            let rows = provider_api_key::table
+                .filter(provider_api_key::dsl::deleted_at.is_null())
+                .order(provider_api_key::dsl::id.asc())
+                .select((
+                    provider_api_key::dsl::id,
+                    provider_api_key::dsl::provider_id,
+                    provider_api_key::dsl::secret_ciphertext,
+                    provider_api_key::dsl::secret_nonce,
+                    provider_api_key::dsl::secret_format_version,
+                    provider_api_key::dsl::secret_key_fingerprint,
+                    provider_api_key::dsl::secret_hmac,
+                ))
+                .load::<RawProviderSecret>(&mut **connection)
+                .map_err(|_| {
+                    PersistenceError::DatabaseFatal(Some(
+                        "Failed to scan provider API key secrets".to_string(),
+                    ))
+                })?;
+            Ok(rows
+                .into_iter()
+                .map(
+                    |(
+                        id,
+                        provider_id,
+                        ciphertext,
+                        nonce,
+                        format_version,
+                        key_fingerprint,
+                        hmac,
+                    )| StoredProviderSecret {
+                        id,
+                        provider_id,
+                        secret: StoredProviderSecretEnvelopeState::classify(
+                            ciphertext,
+                            nonce,
+                            format_version,
+                            key_fingerprint,
+                            hmac,
+                        ),
+                    },
+                )
+                .collect())
+        })
+    }
+
+    pub fn rotate_provider_secret(
+        &mut self,
+        rotation: ProviderSecretRotation,
+    ) -> Result<usize, PersistenceError> {
+        let (expected_secret, expected_hmac) = rotation.expected.into_parts();
+        let (expected_ciphertext, expected_nonce, expected_format_version, expected_fingerprint) =
+            expected_secret.into_parts();
+        let (replacement_secret, replacement_hmac) = rotation.replacement.into_parts();
+        let (
+            replacement_ciphertext,
+            replacement_nonce,
+            replacement_format_version,
+            replacement_fingerprint,
+        ) = replacement_secret.into_parts();
+        startup_secret_execute!(self, connection, {
+            diesel::update(
+                provider_api_key::table.filter(
+                    provider_api_key::dsl::id
+                        .eq(rotation.id)
+                        .and(provider_api_key::dsl::provider_id.eq(rotation.provider_id))
+                        .and(provider_api_key::dsl::deleted_at.is_null())
+                        .and(provider_api_key::dsl::secret_ciphertext.eq(Some(expected_ciphertext)))
+                        .and(provider_api_key::dsl::secret_nonce.eq(Some(expected_nonce)))
+                        .and(
+                            provider_api_key::dsl::secret_format_version
+                                .eq(Some(expected_format_version)),
+                        )
+                        .and(
+                            provider_api_key::dsl::secret_key_fingerprint
+                                .eq(Some(expected_fingerprint)),
+                        )
+                        .and(provider_api_key::dsl::secret_hmac.eq(Some(expected_hmac))),
+                ),
+            )
+            .set((
+                provider_api_key::dsl::secret_ciphertext.eq(Some(replacement_ciphertext)),
+                provider_api_key::dsl::secret_nonce.eq(Some(replacement_nonce)),
+                provider_api_key::dsl::secret_format_version.eq(Some(replacement_format_version)),
+                provider_api_key::dsl::secret_key_fingerprint.eq(Some(replacement_fingerprint)),
+                provider_api_key::dsl::secret_hmac.eq(Some(replacement_hmac)),
+            ))
+            .execute(&mut **connection)
+            .map_err(|_| {
+                PersistenceError::DatabaseFatal(Some(format!(
+                    "Failed to rotate provider API key secret {}",
+                    rotation.id
+                )))
+            })
+        })
+    }
+}

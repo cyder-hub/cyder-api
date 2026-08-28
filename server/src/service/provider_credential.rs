@@ -3,21 +3,21 @@ use std::{fmt, sync::Arc, time::Duration};
 use axum::http::HeaderMap;
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 
-use crate::{
-    config::NonStreamResponseConfig,
-    database::provider::ProviderApiKeyRepository,
-    domain::provider::ProviderAggregate,
-    schema::enum_def::{UpstreamProfileType, UpstreamProtocol},
-    service::{
+use {
+    crate::config::NonStreamResponseConfig,
+    crate::service::{
         app_state::AppState,
         cache::types::{CacheProvider, CacheProviderKey, CacheUpstreamSource},
         runtime::{
             GroupItemSelectionStrategy, ProviderKeySelectionFailure, ProviderKeySelectionOutcome,
         },
-        secret_encryption::{SecretDomain, SensitiveSecret},
+        secret_encryption::{EncryptedSecret, SecretDomain, SensitiveSecret},
         upstream_profile::{UpstreamAuthProfile, upstream_runtime_profile},
         vertex::get_vertex_token,
     },
+    cyder_database::provider::ProviderApiKeyRepository,
+    cyder_domain::enums::{UpstreamProfileType, UpstreamProtocol},
+    cyder_domain::provider::ProviderAggregate,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,8 +255,10 @@ pub async fn resolve_saved_provider_credential(
         ProviderApiKeyRepository::get_stored_by_id(&app_state.database(), provider.id, key_id)
             .await
             .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    let encrypted = stored
-        .encrypted_secret()
+    let stored = stored
+        .stored_secret()
+        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
+    let encrypted = EncryptedSecret::from_stored_envelope(stored.secret().clone())
         .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
     let secret = app_state
         .secret_encryption()
@@ -341,8 +343,8 @@ mod tests {
     use axum::http::HeaderValue;
 
     use super::*;
-    use crate::schema::enum_def::ProviderApiKeyMode;
     use crate::service::cache::types::CacheUpstreamSource;
+    use cyder_domain::enums::ProviderApiKeyMode;
 
     fn provider(profile_type: UpstreamProfileType) -> CacheProvider {
         CacheProvider {
@@ -354,7 +356,7 @@ mod tests {
             upstream_sources: vec![CacheUpstreamSource {
                 id: 2,
                 profile_type,
-                reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+                reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                 base_url: "https://example.com".to_string(),
                 use_proxy: false,
                 chat_completions_enabled: None,

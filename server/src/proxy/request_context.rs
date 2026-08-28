@@ -4,8 +4,8 @@ use std::{sync::OnceLock, time::Instant};
 use uuid::Uuid;
 
 use super::ResponseVisibilityTracker;
-use crate::schema::enum_def::{DownstreamProtocol, RequestOperation, RequestStreamMode};
 use crate::service::request_evidence::RequestEvidenceHandle;
+use cyder_domain::enums::{DownstreamProtocol, RequestOperation, RequestStreamMode};
 
 pub(crate) const X_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 pub(crate) const X_CLIENT_REQUEST_ID: HeaderName = HeaderName::from_static("x-client-request-id");
@@ -126,9 +126,9 @@ mod tests {
         ClientRequestId, MAX_CLIENT_REQUEST_ID_LEN, ProxyRequestContext, ProxyRouteMetadata,
         RequestId, X_CLIENT_REQUEST_ID,
     };
-    use crate::{
-        proxy::ResponseVisibility,
-        schema::enum_def::{DownstreamProtocol, RequestOperation, RequestStreamMode},
+    use {
+        crate::proxy::ResponseVisibility,
+        cyder_domain::enums::{DownstreamProtocol, RequestOperation, RequestStreamMode},
     };
 
     #[test]

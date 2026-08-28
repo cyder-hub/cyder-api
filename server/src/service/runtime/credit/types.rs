@@ -4,9 +4,9 @@ use async_trait::async_trait;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{
-    database::credit_account::CreditAccountSnapshot, domain::credit::AccountCurrency,
-    schema::enum_def::CreditAccountStatus,
+use {
+    cyder_database::credit_account::CreditAccountSnapshot, cyder_domain::credit::AccountCurrency,
+    cyder_domain::enums::CreditAccountStatus,
 };
 
 pub const CREDIT_RUNTIME_NAMESPACE: &str = "credit_balance:v1";

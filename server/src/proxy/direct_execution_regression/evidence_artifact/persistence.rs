@@ -88,11 +88,11 @@ fn authenticated_malformed_request_persists_one_parse_error_record() {
         assert_eq!(artifacts.len(), 2);
         assert_eq!(
             artifacts[0].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::DownstreamRequest
+            cyder_domain::request_evidence::ArtifactKindV4::DownstreamRequest
         );
         assert_eq!(
             artifacts[1].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+            cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
         );
         upstream.shutdown().await;
     });
@@ -261,7 +261,7 @@ fn same_wire_non_stream_missing_usage_persists_degraded_observation() {
                 .any(|event| { event.kind.as_str() == "USAGE_OBSERVATION_DEGRADED" })
         );
         assert!(diagnostics.usage.iter().any(|usage| {
-            usage.reason == crate::domain::usage::UsageIssueReason::ExpectedFieldMissing.as_str()
+            usage.reason == cyder_domain::usage::UsageIssueReason::ExpectedFieldMissing.as_str()
         }));
         assert!(!format!("{:?}{:?}", diagnostics.events, diagnostics.usage).contains(PRIVATE_TEXT));
         assert_eq!(upstream.requests().await.len(), 1);
@@ -1053,7 +1053,7 @@ fn persisted_record_sink_receives_the_canonical_request_id() {
         assert!(record.first_token_after_ms.is_none());
         assert!(record.error_code.is_none());
 
-        crate::database::provider::ProviderRepository::delete(
+        cyder_database::provider::ProviderRepository::delete(
             &router.app_state.database(),
             router.provider_id,
         )
@@ -1128,7 +1128,7 @@ fn gemini_materialized_image_response_persists_exact_output_count() {
                 .expect("Gemini image response should drain");
 
             let record = router.wait_for_record(RequestRecordStatus::Success).await;
-            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
                 record.internal_record_id(),
             )
@@ -1283,10 +1283,10 @@ fn direct_execution_model_default_selection_reason_is_persisted_after_flush() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let model_default_source = crate::database::provider::UpstreamSourceRepository::create(
+        let model_default_source = cyder_database::provider::UpstreamSourceRepository::create(
             &router.app_state.database(),
             &NewUpstreamSource {
-                id: ID_GENERATOR.generate_id(),
+                id: crate::service::id_generator::generate_id(),
                 provider_id: router.provider_id,
                 profile_type: UpstreamProfileType::Responses,
                 base_url: format!("{}/v1", upstream.base_url),

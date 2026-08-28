@@ -16,29 +16,29 @@ use tower::util::ServiceExt;
 
 use super::*;
 use crate::controller::ManagerApiError;
-use crate::database::TestDatabase;
-use crate::database::provider::ProviderApiKeyRepository;
-use crate::database::request_patch::RequestPatchVariantRepository;
-use crate::database::request_record::{RequestRecordListQuery, RequestRecordRepository};
-use crate::domain::model::{Model, ModelSourceBindingInput, ModelSourceConfig};
-use crate::domain::provider::{
-    Provider, ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
-};
-use crate::domain::request_patch::{
-    RequestPatchRuleInput, RequestPatchSource, RequestPatchVariantInput, RequestPatchVariantOrigin,
-    RuntimeResolvedRequestPatch,
-};
 use crate::ingress::client_identity::{ClientIdentity, ClientIdentitySource};
-use crate::schema::enum_def::{
-    ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
-    UpstreamProfileType,
-};
 use crate::service::app_state::{AppState, create_test_app_state};
 use crate::service::provider_credential::ProviderCredential;
 use crate::service::secret_encryption::SecretDomain;
 use crate::service::vertex::{cache_vertex_token_for_test, vertex_token_is_cached_for_test};
 use crate::utils::HttpResult;
 use crate::utils::auth::decode_access_token;
+use cyder_database::TestDatabase;
+use cyder_database::provider::ProviderApiKeyRepository;
+use cyder_database::request_patch::RequestPatchVariantRepository;
+use cyder_database::request_record::{RequestRecordListQuery, RequestRecordRepository};
+use cyder_domain::enums::{
+    ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
+    UpstreamProfileType,
+};
+use cyder_domain::model::{Model, ModelSourceBindingInput, ModelSourceConfig};
+use cyder_domain::provider::{
+    Provider, ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
+};
+use cyder_domain::request_patch::{
+    RequestPatchRuleInput, RequestPatchSource, RequestPatchVariantInput, RequestPatchVariantOrigin,
+    RuntimeResolvedRequestPatch,
+};
 
 fn request_patch(
     id: i64,
@@ -120,9 +120,9 @@ fn sample_bootstrap_result() -> super::BootstrapProviderResult {
             provider_id: 1,
             model_name: "gpt-4o-mini".to_string(),
             real_model_name: None,
-            model_kind: crate::schema::enum_def::ModelKind::Chat,
+            model_kind: cyder_domain::enums::ModelKind::Chat,
             source_selection_mode: "INHERIT_ALL".to_string(),
-            billing_mode: crate::schema::enum_def::BillingMode::Metered,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
             deleted_at: None,
             is_enabled: true,
             created_at: 0,

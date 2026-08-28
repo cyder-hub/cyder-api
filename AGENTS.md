@@ -68,7 +68,7 @@ When deciding what to build next, bias toward those areas.
 
 ## Project Structure
 
-- Server-side code lives under `/server`.
+- The Rust workspace spans `/server` plus shared crates under `/crates`.
 - Frontend code lives under `/front`.
 
 ### Frontend
@@ -82,10 +82,9 @@ When deciding what to build next, bias toward those areas.
 
 ### Backend
 
-- `server/migrations`: SQL migrations for SQLite and PostgreSQL
-- `server/src/domain`: pure business contracts and invariants
-- `server/src/database`: DB models and persistence logic
-- `server/src/schema`: Diesel-generated schema
+- `crates/domain`: the `cyder-domain` crate with pure business contracts, invariants, and shared IDs
+- `crates/database`: the `cyder-database` crate with DB models, persistence logic, Diesel schema, migrations, and focused migration tests
+- `crates/database/migrations`: SQL migrations for SQLite and PostgreSQL
 - `server/src/controller`: management API handlers
 - `server/src/proxy`: gateway runtime path, auth, routing, execution, and logging
 - `server/src/service`: application services, composition, cache, runtime state, evidence, artifacts, and request patch logic
@@ -212,9 +211,11 @@ For Codex/AI agent execution, keep `rtk` as the outer command runner and do not 
 | --- | --- |
 | `cargo run -p cyder-api` | Run backend dev server |
 | `cargo build -p cyder-api --release` | Build backend release binary |
-| `cargo fmt --check` | Check Rust formatting |
+| `cargo fmt --all -- --check` | Check Rust workspace formatting |
 | `cargo run -p cyder-api --bin log_lint` | Run backend log lint |
-| `cargo test -p cyder-api` | Run backend tests |
+| `cargo test --locked --workspace` | Run all backend workspace tests |
+| `cargo test --locked -p cyder-domain` | Run domain tests |
+| `cargo test --locked -p cyder-database` | Run database tests |
 | `cargo run -p cyder-api --bin transform_quality_gate -- --quick` | Run transform quality gate |
 | `npm --prefix front install` | Install frontend dependencies for development |
 | `npm --prefix front ci` | Install locked frontend dependencies for CI/release builds |

@@ -6,13 +6,13 @@ use serde_json::json;
 use tower::ServiceExt;
 
 use super::*;
-use crate::{
-    database::{
+use {
+    crate::service::app_state::create_test_app_state,
+    cyder_database::{
         TestDatabase,
         api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload, RequiredNullable},
     },
-    schema::enum_def::Action,
-    service::app_state::create_test_app_state,
+    cyder_domain::enums::Action,
 };
 
 async fn send_direct(
@@ -255,7 +255,7 @@ fn credit_account_openapi_matches_routes_strict_dtos_errors_and_no_store() {
         document["components"]["schemas"]["CreditAdjustmentRequest"]["properties"]["amount_micros"]
             ["maximum"]
             .as_i64(),
-        Some(crate::domain::credit::MAX_MANAGER_AMOUNT_MICROS)
+        Some(cyder_domain::credit::MAX_MANAGER_AMOUNT_MICROS)
     );
     let detail_required =
         document["components"]["schemas"]["CreditAccountDetail"]["allOf"][1]["required"]

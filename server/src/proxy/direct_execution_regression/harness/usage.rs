@@ -179,7 +179,7 @@ fn assert_generation_downstream_usage_projection(
 
 async fn configure_metered_ready_router(
     router: &RouterFixture,
-) -> crate::database::credit_account::CreditAccountSnapshot {
+) -> cyder_database::credit_account::CreditAccountSnapshot {
     let account = CreditAccountRepository::load_by_api_key(
         &router.app_state.database(),
         router.downstream_api_key_id,
@@ -230,13 +230,13 @@ async fn configure_metered_ready_router(
         })
         .await
         .expect("direct metered Rate Card should bind");
-    crate::database::model::ModelRepository::update(
+    cyder_database::model::ModelRepository::update(
         &router.app_state.database(),
         router.model_id,
         &UpdateModelData {
             model_name: None,
             real_model_name: None,
-            billing_mode: Some(crate::schema::enum_def::BillingMode::Metered),
+            billing_mode: Some(cyder_domain::enums::BillingMode::Metered),
             is_enabled: None,
         },
     )
@@ -256,8 +256,8 @@ async fn configure_metered_ready_router(
 
 async fn assert_metered_terminal_settlement_applied(
     router: &RouterFixture,
-    record: &crate::database::request_record::RequestRecordRow,
-    before: &crate::database::credit_account::CreditAccountSnapshot,
+    record: &cyder_database::request_record::RequestRecordRow,
+    before: &cyder_database::credit_account::CreditAccountSnapshot,
 ) {
     let settlement = CreditAccountRepository::load_settlement_by_request(
         &router.app_state.database(),
@@ -381,7 +381,7 @@ fn assert_openai_compatible_terminal_choice_usage(
             log.source_profile_type,
             Some(UpstreamProfileType::OpenaiCompatible)
         );
-        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let usage_fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             log.internal_record_id(),
         )

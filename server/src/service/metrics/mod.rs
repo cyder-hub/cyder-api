@@ -11,7 +11,7 @@ pub mod usage;
 
 pub use service::MetricsService;
 
-use crate::database::error::PersistenceError;
+use cyder_database::error::PersistenceError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MetricsError {

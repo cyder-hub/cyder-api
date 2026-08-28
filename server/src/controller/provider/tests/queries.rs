@@ -79,7 +79,7 @@ async fn provider_http_write_rejects_query_endpoint_before_persistence() {
             "upstream source base URL must not contain a query string"
         );
         assert!(
-            crate::database::provider::ProviderRepository::list_all(&test_db_context,)
+            cyder_database::provider::ProviderRepository::list_all(&test_db_context,)
                 .await
                 .expect("providers should list")
                 .is_empty()
@@ -93,9 +93,9 @@ async fn provider_model_details_expose_server_owned_billing_readiness() {
     let database =
         TestDatabase::new_sqlite_default("controller-provider-model-readiness.sqlite").await;
     let provider_id = 28_001;
-    let provider = crate::database::provider::ProviderRepository::create(
+    let provider = cyder_database::provider::ProviderRepository::create(
         &database,
-        &crate::database::provider::NewProvider {
+        &cyder_database::provider::NewProvider {
             id: provider_id,
             provider_key: "readiness-provider".to_string(),
             name: "Readiness Provider".to_string(),
@@ -104,14 +104,14 @@ async fn provider_model_details_expose_server_owned_billing_readiness() {
             updated_at: 1,
             provider_api_key_mode: ProviderApiKeyMode::Queue,
         },
-        &crate::database::provider::NewUpstreamSource {
+        &cyder_database::provider::NewUpstreamSource {
             id: 28_002,
             provider_id,
             profile_type: UpstreamProfileType::Openai,
             base_url: "https://readiness.example.test/v1".to_string(),
             is_enabled: true,
             is_default: true,
-            ..crate::database::provider::NewUpstreamSource::test_defaults(
+            ..cyder_database::provider::NewUpstreamSource::test_defaults(
                 UpstreamProfileType::Openai,
             )
         },
@@ -119,24 +119,24 @@ async fn provider_model_details_expose_server_owned_billing_readiness() {
     .await
     .unwrap()
     .provider;
-    let free = crate::database::model::ModelRepository::create(
+    let free = cyder_database::model::ModelRepository::create(
         &database,
         provider.id,
         "free-provider-model",
         None,
         ModelKind::Chat,
-        crate::schema::enum_def::BillingMode::Free,
+        cyder_domain::enums::BillingMode::Free,
         true,
     )
     .await
     .unwrap();
-    let metered = crate::database::model::ModelRepository::create(
+    let metered = cyder_database::model::ModelRepository::create(
         &database,
         provider.id,
         "metered-provider-model",
         None,
         ModelKind::Chat,
-        crate::schema::enum_def::BillingMode::Metered,
+        cyder_domain::enums::BillingMode::Metered,
         true,
     )
     .await

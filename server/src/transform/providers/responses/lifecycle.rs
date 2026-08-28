@@ -126,8 +126,8 @@ pub(super) fn resolve_responses_stream_item_identity(
         state.responses_mut().next_output_index = next.saturating_add(1);
         next
     });
-    let item_id =
-        item_id.unwrap_or_else(|| format!("{prefix}_{}", crate::utils::ID_GENERATOR.generate_id()));
+    let item_id = item_id
+        .unwrap_or_else(|| format!("{prefix}_{}", crate::service::id_generator::generate_id()));
     state
         .responses_mut()
         .output_item_ids
@@ -289,7 +289,7 @@ pub(super) fn encode_formal_responses_stream_event(
                         .get(&output_index)
                         .cloned()
                 })
-                .unwrap_or_else(|| format!("item_{}", crate::utils::ID_GENERATOR.generate_id()));
+                .unwrap_or_else(|| format!("item_{}", crate::service::id_generator::generate_id()));
 
             let item = match item {
                 UnifiedItem::Message(message) => build_formal_responses_message_item(
@@ -363,7 +363,7 @@ pub(super) fn encode_formal_responses_stream_event(
                 }));
             }
 
-            let item_id = format!("msg_{}", crate::utils::ID_GENERATOR.generate_id());
+            let item_id = format!("msg_{}", crate::service::id_generator::generate_id());
             let output_index = state.responses_mut().next_output_index;
             state.responses_mut().current_item_id = Some(item_id.clone());
             state.responses_mut().current_item_role = Some(role.clone());
@@ -417,7 +417,7 @@ pub(super) fn encode_formal_responses_stream_event(
                         )
                     }));
                 }
-                let item_id = format!("msg_{}", crate::utils::ID_GENERATOR.generate_id());
+                let item_id = format!("msg_{}", crate::service::id_generator::generate_id());
                 let output_index = item_index.unwrap_or_else(|| {
                     let next = state.responses_mut().next_output_index;
                     state.responses_mut().next_output_index = next.saturating_add(1);
@@ -675,7 +675,7 @@ pub(super) fn encode_formal_responses_stream_event(
             }
         }
         UnifiedStreamEvent::ReasoningStart { index } => {
-            let item_id = format!("rs_{}", crate::utils::ID_GENERATOR.generate_id());
+            let item_id = format!("rs_{}", crate::service::id_generator::generate_id());
             state
                 .responses_mut()
                 .reasoning_item_ids
@@ -745,9 +745,9 @@ pub(super) fn encode_formal_responses_stream_event(
                 .reasoning_item_ids
                 .contains_key(&output_index)
             {
-                let item_id = item_id
-                    .clone()
-                    .unwrap_or_else(|| format!("rs_{}", crate::utils::ID_GENERATOR.generate_id()));
+                let item_id = item_id.clone().unwrap_or_else(|| {
+                    format!("rs_{}", crate::service::id_generator::generate_id())
+                });
                 state
                     .responses_mut()
                     .reasoning_item_ids

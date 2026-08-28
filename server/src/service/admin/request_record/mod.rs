@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use crate::{
-    database::{
+use {
+    cyder_database::{
         error::PersistenceError,
         request_artifact::PersistedRequestArtifactV4,
         request_record::{
@@ -9,11 +9,11 @@ use crate::{
         },
         runtime::DatabaseRuntime,
     },
-    domain::request_evidence::{ArtifactCaptureOutcomeV4, ArtifactKindV4},
-    schema::enum_def::{
+    cyder_domain::enums::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
+    cyder_domain::request_evidence::{ArtifactCaptureOutcomeV4, ArtifactKindV4},
 };
 
 mod artifact;

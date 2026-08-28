@@ -9,8 +9,8 @@ use super::super::{
     TransformOutcomeKind, TransformOutcomeSummary, TransformPhase, TransformReasonCode,
     TransformResult, TransformSemanticUnit, transform_request_data, transform_result,
 };
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::utils::sse::SseEvent;
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
 const CONTRACT_FORMAT_VERSION: u32 = 1;
 

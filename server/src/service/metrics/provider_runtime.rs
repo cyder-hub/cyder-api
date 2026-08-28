@@ -6,17 +6,17 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::MetricsError;
-use crate::database::metrics::{
+use crate::service::app_state::AppState;
+use crate::service::runtime::RuntimeStateBackendOperatorStatus;
+use cyder_database::metrics::{
     MetricRequestWindowAggregate, MetricUsageAggregate, list_http_status_rollup_minutes,
 };
-use crate::database::provider::ProviderApiKeyRepository;
-use crate::database::provider_runtime::{
+use cyder_database::provider::ProviderApiKeyRepository;
+use cyder_database::provider_runtime::{
     ProviderRuntimeAggregate, ProviderRuntimeStatusCodeCount,
     get_provider_runtime_aggregates_in_range,
 };
-use crate::schema::enum_def::UpstreamProfileType;
-use crate::service::app_state::AppState;
-use crate::service::runtime::RuntimeStateBackendOperatorStatus;
+use cyder_domain::enums::UpstreamProfileType;
 
 use super::service::MetricsService;
 
@@ -256,7 +256,7 @@ impl MetricsService {
         provider_id_filter: Option<i64>,
     ) -> Result<Vec<ProviderRuntimeAggregate>, MetricsError> {
         let providers =
-            crate::database::provider::ProviderRepository::list_all(self.database()).await?;
+            cyder_database::provider::ProviderRepository::list_all(self.database()).await?;
         let source_to_provider = providers
             .into_iter()
             .flat_map(|provider| {
@@ -411,11 +411,11 @@ impl MetricsService {
         only_enabled: bool,
     ) -> Result<Vec<ProviderRuntimeItem>, MetricsError> {
         let mut providers =
-            crate::database::provider::ProviderRepository::list_all(self.database()).await?;
+            cyder_database::provider::ProviderRepository::list_all(self.database()).await?;
         if only_enabled {
             providers.retain(|provider| provider.is_enabled);
         }
-        let models = crate::database::model::ModelRepository::list_all(self.database()).await?;
+        let models = cyder_database::model::ModelRepository::list_all(self.database()).await?;
         let provider_api_keys =
             ProviderApiKeyRepository::list_all_summaries(self.database()).await?;
 
@@ -557,7 +557,7 @@ impl MetricsService {
             runtime_backend_status_for_provider_items(app_state, items).await;
         apply_runtime_backend_status_to_items(items, &runtime_state_backend);
         let mut providers =
-            crate::database::provider::ProviderRepository::list_all(self.database()).await?;
+            cyder_database::provider::ProviderRepository::list_all(self.database()).await?;
         if only_enabled {
             providers.retain(|provider| provider.is_enabled);
         }

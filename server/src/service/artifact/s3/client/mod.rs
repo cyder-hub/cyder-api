@@ -23,12 +23,12 @@ use super::{
 use super::{
     ArtifactS3FiniteWriteError, ArtifactS3ReadOpenError, ArtifactS3SequentialRead, write_finite,
 };
-use crate::domain::request_evidence::RequestRecordId;
 #[cfg(test)]
 use crate::service::artifact::ArtifactObjectKeyV1;
 use crate::service::artifact::{
     ARTIFACT_ROOT_MARKER_CONTENT, ArtifactKindV4, ArtifactObjectWriteSuccess,
 };
+use cyder_domain::request_evidence::RequestRecordId;
 
 mod namespace;
 mod transport;

@@ -7,9 +7,9 @@ use super::{
     pipeline::{AuthenticationStrategy, OperationAdapter},
     utility::{UtilityOperation, UtilityProtocol},
 };
-use crate::{
-    schema::enum_def::{DownstreamProtocol, RequestOperation},
-    service::app_state::AppState,
+use {
+    crate::service::app_state::AppState,
+    cyder_domain::enums::{DownstreamProtocol, RequestOperation},
 };
 
 pub(super) async fn openai_utility_handler(

@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{ApiKeySnapshot, ArtifactKindV4, normalize_url};
+use cyder_domain::request_evidence::{ApiKeySnapshot, ArtifactKindV4, normalize_url};
 use std::{collections::HashMap, sync::Arc};
 
 use axum::{body::Body, extract::Request, http::HeaderMap, response::Response};
@@ -20,15 +20,15 @@ use super::{
     },
     utility::{UtilityExecutionInput, UtilityOperation, execute_utility_proxy},
 };
-use crate::{
-    ingress::client_identity::ClientIdentity,
-    schema::enum_def::{
-        ActualResponseMode, DownstreamProtocol, RequestOperation, RequestStreamMode,
-    },
-    service::{
+use {
+    crate::ingress::client_identity::ClientIdentity,
+    crate::service::{
         app_state::AppState,
         cache::types::CacheApiKey,
         request_evidence::{RequestEvidenceHandle, RequestEvidenceStart},
+    },
+    cyder_domain::enums::{
+        ActualResponseMode, DownstreamProtocol, RequestOperation, RequestStreamMode,
     },
 };
 
@@ -513,7 +513,7 @@ async fn execute_generation_operation(
             .expect("authenticated request evidence should be attached"),
         &requested_model,
         operation.downstream_protocol,
-        crate::domain::model::required_model_kind(RequestOperation::Generation)
+        cyder_domain::model::required_model_kind(RequestOperation::Generation)
             .expect("generation is a model execution operation"),
         true,
     )

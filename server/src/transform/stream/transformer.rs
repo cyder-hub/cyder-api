@@ -6,9 +6,6 @@ use serde_json::Value;
 use super::output_images::OutputImageStreamReducer;
 use super::session::{SessionContext, StreamTransformContext};
 use super::usage::{UsageMergeStrategy, WireUsageStreamReducer};
-use crate::domain::cost::rating::{ReportedCostEvidence, ReportedCostProfile};
-use crate::domain::usage::{UsageDomainError, UsageObservation};
-use crate::schema::enum_def::{DownstreamProtocol, UpstreamProtocol};
 use crate::service::reported_cost::ReportedCostStreamReducer;
 use crate::transform::adapter::{
     DecodedSourceStreamFrame, DownstreamAdapter, UpstreamAdapter, downstream_adapter_for,
@@ -25,6 +22,9 @@ use crate::transform::{
     TransformSemanticUnit, TransformSuccess,
 };
 use crate::utils::sse::SseEvent;
+use cyder_domain::cost::rating::{ReportedCostEvidence, ReportedCostProfile};
+use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
+use cyder_domain::usage::{UsageDomainError, UsageObservation};
 
 pub struct StreamTransformer {
     pub(in crate::transform) upstream_protocol: UpstreamProtocol,

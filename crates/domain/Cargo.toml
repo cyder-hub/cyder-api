@@ -1,0 +1,29 @@
+[package]
+name = "cyder-domain"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+bincode = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+http = "1.3.1"
+mime = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_with = { workspace = true }
+sha2 = { workspace = true }
+strum = { workspace = true }
+strum_macros = { workspace = true }
+thiserror = { workspace = true }
+totp-rs = { version = "=5.7.2", default-features = false, features = ["otpauth", "zeroize"] }
+unicode-normalization = "0.1.24"
+url = { workspace = true }
+uuid = { workspace = true }
+zeroize = { workspace = true }

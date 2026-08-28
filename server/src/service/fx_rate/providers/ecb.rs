@@ -12,12 +12,12 @@ use reqwest::{Client, StatusCode, Url, header};
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
-use crate::{
-    domain::cost::rate_card::CurrencyCode,
-    domain::fx::{
+use {
+    cyder_domain::cost::rate_card::CurrencyCode,
+    cyder_domain::enums::{FxRateDerivation, FxRateProvider},
+    cyder_domain::fx::{
         FxFactCandidate, FxObservationCandidate, FxRatePair, FxRatio, triangulate_common_base,
     },
-    schema::enum_def::{FxRateDerivation, FxRateProvider},
 };
 
 use super::super::provider::{FxProviderError, FxProviderObservation, FxRateProviderAdapter};

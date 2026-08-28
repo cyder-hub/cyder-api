@@ -134,11 +134,11 @@ fn streaming_request_with_provider_http_error_records_a_finite_response() {
         assert_eq!(artifacts.len(), 4);
         assert_eq!(
             artifacts[2].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse
+            cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse
         );
         assert_eq!(
             artifacts[3].initial_manifest.artifact_kind(),
-            crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse
+            cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse
         );
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.shutdown().await;
@@ -236,7 +236,7 @@ fn four_public_downstream_metered_stream_and_nonstream_settle_before_lease_relea
                         .iter()
                         .filter(|transaction| {
                             transaction.kind
-                                == crate::schema::enum_def::CreditTransactionKind::CostDebit
+                                == cyder_domain::enums::CreditTransactionKind::CostDebit
                         })
                         .count(),
                     1,
@@ -459,7 +459,7 @@ fn successful_stream_without_upstream_usage_keeps_tokens_unknown() {
         )
         .await
         .expect("missing stream usage diagnostics should query");
-        let usage_fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let usage_fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             log.internal_record_id(),
         )
@@ -468,7 +468,7 @@ fn successful_stream_without_upstream_usage_keeps_tokens_unknown() {
         .expect("a completed dispatched stream must retain a partial UsageFact");
         assert_eq!(
             usage_fact.finality(),
-            crate::domain::usage::UsageFinality::Final
+            cyder_domain::usage::UsageFinality::Final
         );
         assert_eq!(
             usage_fact.meters().get(UsageMeter::TokenOutput),
@@ -481,7 +481,7 @@ fn successful_stream_without_upstream_usage_keeps_tokens_unknown() {
                 .any(|event| { event.kind.as_str() == "USAGE_OBSERVATION_DEGRADED" })
         );
         assert!(diagnostics.usage.iter().any(|usage| {
-            usage.reason == crate::domain::usage::UsageIssueReason::ExpectedFieldMissing.as_str()
+            usage.reason == cyder_domain::usage::UsageIssueReason::ExpectedFieldMissing.as_str()
         }));
         upstream.shutdown().await;
     });

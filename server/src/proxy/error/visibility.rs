@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-pub(crate) use crate::schema::enum_def::ResponseVisibility;
+pub(crate) use cyder_domain::enums::ResponseVisibility;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResponseVisibilityTracker {

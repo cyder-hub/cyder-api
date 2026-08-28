@@ -1,4 +1,4 @@
-use crate::domain::request_evidence::{
+use cyder_domain::request_evidence::{
     ErrorFacts, ModelSnapshot, ProviderSnapshot, SourceSelectionReason, SourceSnapshot,
     TargetSnapshot, normalize_url,
 };
@@ -8,15 +8,14 @@ use axum::http::StatusCode;
 use chrono::Utc;
 use tokio::sync::Mutex as TokioMutex;
 
-use crate::{
-    proxy::{
+use {
+    crate::proxy::{
         ProxyError, ProxyErrorCode,
         logging::{RequestEvidenceContext, RequestEvidenceStatus},
         request_context::ProxyRequestContext,
         runtime::route_resolver::ExecutionTarget,
     },
-    schema::enum_def::{DownstreamProtocol, ResponseVisibility},
-    service::{
+    crate::service::{
         app_state::AppState,
         cache::types::CacheApiKey,
         provider_http::normalize_provider_base_url,
@@ -24,6 +23,7 @@ use crate::{
             RequestEvidenceFinish, RequestEvidenceHandle, RequestEvidenceTimingFacts,
         },
     },
+    cyder_domain::enums::{DownstreamProtocol, ResponseVisibility},
 };
 
 pub(in crate::proxy) struct RequestEvidenceContextInput<'a> {

@@ -647,7 +647,7 @@ async fn assert_stream_failure_retains_usage_fact_with_rating(
         .expect("a post-dispatch stream failure must retain its upstream wire");
     let profile = UsageProducerProfile::for_request(upstream_protocol, log.operation)
         .expect("a dispatched metered operation must have a Usage producer profile");
-    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+    let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
         &router.app_state.database(),
         log.internal_record_id(),
     )
@@ -687,7 +687,7 @@ async fn assert_anthropic_usage_fact(
     expected_finality: UsageFinality,
     case_name: &str,
 ) {
-    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+    let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
         &router.app_state.database(),
         log.internal_record_id(),
     )
@@ -926,7 +926,7 @@ async fn assert_generation_usage_fact(
     is_stream: bool,
     cell_name: &str,
 ) {
-    let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+    let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
         &router.app_state.database(),
         record.internal_record_id(),
     )
@@ -946,9 +946,9 @@ async fn assert_generation_usage_fact(
     assert_eq!(fact.finality(), UsageFinality::Final, "{cell_name}");
     let expected_completeness = match (upstream_protocol, is_stream) {
         (UpstreamProtocol::Openai, _) | (UpstreamProtocol::Gemini, true) => {
-            crate::domain::usage::UsageCompleteness::Partial
+            cyder_domain::usage::UsageCompleteness::Partial
         }
-        _ => crate::domain::usage::UsageCompleteness::Complete,
+        _ => cyder_domain::usage::UsageCompleteness::Complete,
     };
     assert_eq!(
         fact.completeness(),

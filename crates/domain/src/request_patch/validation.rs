@@ -1,0 +1,434 @@
+use http::header::{HeaderName, HeaderValue};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestPatchValidationError {
+    ParamInvalid(Option<String>),
+}
+
+impl std::fmt::Display for RequestPatchValidationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ParamInvalid(message) => {
+                formatter.write_str(message.as_deref().unwrap_or("invalid Request Patch input"))
+            }
+        }
+    }
+}
+
+impl std::error::Error for RequestPatchValidationError {}
+
+impl RequestPatchValidationError {
+    pub fn into_message(self) -> Option<String> {
+        match self {
+            Self::ParamInvalid(message) => message,
+        }
+    }
+}
+
+pub type RequestPatchValidationResult<T> = Result<T, RequestPatchValidationError>;
+
+const HARD_FORBIDDEN_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "api-key",
+    "x-api-key",
+    "x-goog-api-key",
+    "anthropic-version",
+    "cookie",
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "accept-encoding",
+    "x-request-id",
+    "x-client-request-id",
+];
+const HARD_FORBIDDEN_BODY_TARGETS: &[&str] = &[
+    "/model",
+    "/stream",
+    "/stream_options/include_usage",
+    "/store",
+    "/previous_response_id",
+    "/conversation",
+    "/background",
+    "/generationConfig/candidateCount",
+];
+const HARD_FORBIDDEN_QUERY_TARGETS: &[&str] = &["key", "alt"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RequestPatchVariantInput {
+    pub source_id: i64,
+    pub model_id: Option<i64>,
+    pub suffix: Option<String>,
+    pub enabled: bool,
+    pub expose_in_models: bool,
+    pub rules: Vec<RequestPatchRuleInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RequestPatchRuleInput {
+    pub placement: RequestPatchPlacement,
+    pub target: String,
+    pub operation: RequestPatchOperation,
+    #[serde(default, with = "::serde_with::rust::double_option")]
+    pub value_json: Option<Option<Value>>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NormalizedRequestPatchRule {
+    pub placement: RequestPatchPlacement,
+    pub target: String,
+    pub operation: RequestPatchOperation,
+    pub value_json: Option<String>,
+    pub description: Option<String>,
+}
+
+fn json_scalar_to_string(value: &Value) -> RequestPatchValidationResult<String> {
+    match value {
+        Value::Null => Ok("null".to_string()),
+        Value::Bool(value) => Ok(value.to_string()),
+        Value::Number(value) => Ok(value.to_string()),
+        Value::String(value) => Ok(value.clone()),
+        Value::Array(_) | Value::Object(_) => Err(RequestPatchValidationError::ParamInvalid(Some(
+            "HEADER and QUERY rules only accept JSON scalar values".to_string(),
+        ))),
+    }
+}
+
+fn normalize_header_target(target: &str) -> RequestPatchValidationResult<String> {
+    if target.is_empty() || target.trim().is_empty() {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "request patch target cannot be empty".to_string(),
+        )));
+    }
+    if target.trim() != target {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "HEADER target cannot contain surrounding whitespace".to_string(),
+        )));
+    }
+    let normalized = target.to_ascii_lowercase();
+    HeaderName::from_bytes(normalized.as_bytes()).map_err(|error| {
+        RequestPatchValidationError::ParamInvalid(Some(format!(
+            "invalid HEADER target '{target}': {error}"
+        )))
+    })?;
+    Ok(normalized)
+}
+
+fn normalize_query_target(target: &str) -> RequestPatchValidationResult<String> {
+    if target.is_empty() || target.trim().is_empty() {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "request patch target cannot be empty".to_string(),
+        )));
+    }
+    if target.trim() != target {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "QUERY target cannot contain surrounding whitespace".to_string(),
+        )));
+    }
+    if target.chars().any(|character| {
+        character.is_control()
+            || character.is_whitespace()
+            || matches!(character, '&' | '=' | '#' | '?')
+    }) {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+            "invalid QUERY target '{target}'"
+        ))));
+    }
+    Ok(target.to_string())
+}
+
+fn validate_json_pointer(target: &str) -> RequestPatchValidationResult<()> {
+    if target.is_empty() || target.trim().is_empty() {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "request patch target cannot be empty".to_string(),
+        )));
+    }
+    if target.trim() != target {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "BODY target cannot contain surrounding whitespace".to_string(),
+        )));
+    }
+    if !target.starts_with('/') {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+            "BODY target '{target}' must be a JSON Pointer"
+        ))));
+    }
+    for segment in target.split('/').skip(1) {
+        let mut characters = segment.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == '~' {
+                match characters.next() {
+                    Some('0') | Some('1') => {}
+                    _ => {
+                        return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+                            "BODY target '{target}' contains an invalid JSON Pointer escape"
+                        ))));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn normalize_target(
+    placement: RequestPatchPlacement,
+    target: &str,
+) -> RequestPatchValidationResult<String> {
+    match placement {
+        RequestPatchPlacement::Header => normalize_header_target(target),
+        RequestPatchPlacement::Query => normalize_query_target(target),
+        RequestPatchPlacement::Body => {
+            validate_json_pointer(target)?;
+            Ok(target.to_string())
+        }
+    }
+}
+
+pub fn normalize_suffix(suffix: Option<&str>) -> RequestPatchValidationResult<Option<String>> {
+    let Some(suffix) = suffix else {
+        return Ok(None);
+    };
+    if suffix.is_empty()
+        || suffix.starts_with('-')
+        || suffix.ends_with('-')
+        || suffix.contains("--")
+        || suffix.chars().any(|character| {
+            !character.is_ascii_lowercase() && !character.is_ascii_digit() && character != '-'
+        })
+    {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "request patch suffix must match [a-z0-9]+(?:-[a-z0-9]+)*".to_string(),
+        )));
+    }
+    Ok(Some(suffix.to_string()))
+}
+
+fn validate_value_for_placement(
+    placement: RequestPatchPlacement,
+    operation: RequestPatchOperation,
+    value_json: &Option<Option<Value>>,
+) -> RequestPatchValidationResult<Option<String>> {
+    match operation {
+        RequestPatchOperation::Remove => {
+            if value_json.as_ref().is_some_and(Option::is_some) {
+                return Err(RequestPatchValidationError::ParamInvalid(Some(
+                    "REMOVE rules must not include value_json".to_string(),
+                )));
+            }
+            Ok(None)
+        }
+        RequestPatchOperation::Set => {
+            let null_value = Value::Null;
+            let value = match value_json {
+                Some(Some(value)) => value,
+                Some(None) => &null_value,
+                None => {
+                    return Err(RequestPatchValidationError::ParamInvalid(Some(
+                        "SET rules must include value_json".to_string(),
+                    )));
+                }
+            };
+            match placement {
+                RequestPatchPlacement::Header => {
+                    let rendered = json_scalar_to_string(value)?;
+                    HeaderValue::from_str(&rendered).map_err(|error| {
+                        RequestPatchValidationError::ParamInvalid(Some(format!(
+                            "invalid HEADER value for target: {error}"
+                        )))
+                    })?;
+                }
+                RequestPatchPlacement::Query => {
+                    json_scalar_to_string(value)?;
+                }
+                RequestPatchPlacement::Body => {}
+            }
+            serde_json::to_string(value).map(Some).map_err(|error| {
+                RequestPatchValidationError::ParamInvalid(Some(format!(
+                    "failed to serialize value_json: {error}"
+                )))
+            })
+        }
+    }
+}
+
+fn matches_body_prefix(target: &str, prefix: &str) -> bool {
+    target == prefix || target.starts_with(&format!("{prefix}/"))
+}
+
+pub fn is_body_ancestor_or_descendant(left: &str, right: &str) -> bool {
+    left != right && (matches_body_prefix(left, right) || matches_body_prefix(right, left))
+}
+
+fn is_request_id_header(target: &str) -> bool {
+    target == "request-id"
+        || target.ends_with("-request-id")
+        || matches!(target, "x-amzn-requestid" | "x-amz-request-id")
+}
+
+pub fn validate_reserved_target(
+    placement: RequestPatchPlacement,
+    target: &str,
+) -> RequestPatchValidationResult<()> {
+    match placement {
+        RequestPatchPlacement::Header => {
+            if HARD_FORBIDDEN_HEADERS.contains(&target) || is_request_id_header(target) {
+                return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+                    "HEADER target '{target}' is reserved and cannot be modified"
+                ))));
+            }
+        }
+        RequestPatchPlacement::Query => {
+            if HARD_FORBIDDEN_QUERY_TARGETS
+                .iter()
+                .any(|reserved| target.eq_ignore_ascii_case(reserved))
+            {
+                return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+                    "QUERY target '{target}' is reserved and cannot be modified"
+                ))));
+            }
+        }
+        RequestPatchPlacement::Body => {
+            if HARD_FORBIDDEN_BODY_TARGETS.iter().any(|reserved| {
+                target == *reserved
+                    || matches_body_prefix(target, reserved)
+                    || matches_body_prefix(reserved, target)
+            }) {
+                return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+                    "BODY target '{target}' is reserved and cannot be modified"
+                ))));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn normalize_rules(
+    inputs: &[RequestPatchRuleInput],
+) -> RequestPatchValidationResult<Vec<NormalizedRequestPatchRule>> {
+    let mut identities: Vec<(RequestPatchPlacement, String)> = Vec::new();
+    let mut normalized = Vec::with_capacity(inputs.len());
+
+    for input in inputs {
+        let target = normalize_target(input.placement, &input.target)?;
+        if identities.contains(&(input.placement, target.clone())) {
+            return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+                "duplicate active request patch rule target: {:?} {target}",
+                input.placement
+            ))));
+        }
+        identities.push((input.placement, target.clone()));
+        validate_reserved_target(input.placement, &target)?;
+        let value_json =
+            validate_value_for_placement(input.placement, input.operation, &input.value_json)?;
+        normalized.push(NormalizedRequestPatchRule {
+            placement: input.placement,
+            target,
+            operation: input.operation,
+            value_json,
+            description: input.description.clone(),
+        });
+    }
+
+    for (left_index, left) in normalized.iter().enumerate() {
+        for right in normalized.iter().skip(left_index + 1) {
+            if left.placement == RequestPatchPlacement::Body
+                && right.placement == RequestPatchPlacement::Body
+                && is_body_ancestor_or_descendant(&left.target, &right.target)
+            {
+                return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
+                    "BODY targets '{}' and '{}' cannot coexist in one Variant",
+                    left.target, right.target
+                ))));
+            }
+        }
+    }
+    Ok(normalized)
+}
+
+fn validate_variant_shape(
+    input: &RequestPatchVariantInput,
+    suffix: &Option<String>,
+    normalized_rules: &[NormalizedRequestPatchRule],
+) -> RequestPatchValidationResult<()> {
+    if (suffix.is_none() || !input.enabled) && input.expose_in_models {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "base or disabled request patch Variants cannot be exposed in models".to_string(),
+        )));
+    }
+    if suffix.is_none() && normalized_rules.is_empty() {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "an empty base Variant is not persisted".to_string(),
+        )));
+    }
+    if suffix.is_some() && input.model_id.is_none() && input.enabled && normalized_rules.is_empty()
+    {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "an enabled Source suffix Variant requires at least one Rule".to_string(),
+        )));
+    }
+    if suffix.is_some() && input.model_id.is_some() && !input.enabled {
+        return Ok(());
+    }
+    if suffix.is_some() && input.model_id.is_some() && input.enabled && normalized_rules.is_empty()
+    {
+        // The transaction-level validator checks the Source suffix before write.
+        return Ok(());
+    }
+    if normalized_rules.is_empty() {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "an enabled request patch Variant requires at least one Rule".to_string(),
+        )));
+    }
+    Ok(())
+}
+
+pub fn normalize_variant_input(
+    input: &RequestPatchVariantInput,
+) -> RequestPatchValidationResult<(Option<String>, Vec<NormalizedRequestPatchRule>)> {
+    normalize_variant_input_inner(input, false)
+}
+
+pub fn normalize_variant_input_for_replace(
+    input: &RequestPatchVariantInput,
+) -> RequestPatchValidationResult<(Option<String>, Vec<NormalizedRequestPatchRule>)> {
+    normalize_variant_input_inner(input, true)
+}
+
+fn normalize_variant_input_inner(
+    input: &RequestPatchVariantInput,
+    allow_empty_base: bool,
+) -> RequestPatchValidationResult<(Option<String>, Vec<NormalizedRequestPatchRule>)> {
+    if input.source_id <= 0 {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "request patch source_id must be positive".to_string(),
+        )));
+    }
+    if input.model_id.is_some_and(|model_id| model_id <= 0) {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "request patch model_id must be positive".to_string(),
+        )));
+    }
+    let suffix = normalize_suffix(input.suffix.as_deref())?;
+    let normalized_rules = normalize_rules(&input.rules)?;
+    if allow_empty_base && suffix.is_none() && normalized_rules.is_empty() {
+        if input.expose_in_models {
+            return Err(RequestPatchValidationError::ParamInvalid(Some(
+                "base request patch Variants cannot be exposed in models".to_string(),
+            )));
+        }
+    } else {
+        validate_variant_shape(input, &suffix, &normalized_rules)?;
+    }
+    Ok((suffix, normalized_rules))
+}
+
+#[cfg(test)]
+mod tests;

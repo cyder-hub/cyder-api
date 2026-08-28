@@ -15,17 +15,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::{
-    domain::request_evidence::{
-        ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
-        ArtifactKindV4, ArtifactStorageBackendV4, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
-        EvidenceGapReason, RequestRecordId,
-    },
-    schema::enum_def::{
-        ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
-        RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
-    },
-    service::{
+use {
+    crate::service::{
         admin::{
             cost_fact::{CostFactAdminError, CostFactView},
             request_record::{
@@ -37,7 +28,16 @@ use crate::{
         app_state::{AppState, StateRouter},
         artifact::{ArtifactReadEncoding, ArtifactReadOpenError, ArtifactReadStreamError},
     },
-    utils::HttpResult,
+    crate::utils::HttpResult,
+    cyder_domain::enums::{
+        ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
+        RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
+    },
+    cyder_domain::request_evidence::{
+        ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
+        ArtifactKindV4, ArtifactStorageBackendV4, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11,
+        EvidenceGapReason, RequestRecordId,
+    },
 };
 
 use super::error::ManagerApiError;

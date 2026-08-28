@@ -10,18 +10,18 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 use crate::config::SecretEncryptionConfig;
-use crate::database::TestDatabase;
-use crate::database::api_key::CreateApiKeyPayload;
-use crate::database::api_key_rollup::{
-    ApiKeyRollupRepository, NewApiKeyRollupDaily, NewApiKeyRollupMonthly, day_bucket_start,
-    month_bucket_start,
-};
 use crate::ingress::client_identity::{ClientIdentity, ClientIdentitySource};
-use crate::schema::enum_def::Action;
 use crate::service::admin::AdminServices;
 use crate::service::app_state::create_test_app_state;
 use crate::service::secret_encryption::SecretEncryptionService;
 use crate::utils::auth::decode_access_token;
+use cyder_database::TestDatabase;
+use cyder_database::api_key::CreateApiKeyPayload;
+use cyder_database::api_key_rollup::{
+    ApiKeyRollupRepository, NewApiKeyRollupDaily, NewApiKeyRollupMonthly, day_bucket_start,
+    month_bucket_start,
+};
+use cyder_domain::enums::Action;
 
 use super::{ManagerApiError, create_api_key_management_router};
 
@@ -41,8 +41,8 @@ fn payload() -> CreateApiKeyPayload {
         quota_monthly_tokens: None,
         acl_rules: None,
         credit_account:
-            crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                crate::domain::credit::AccountCurrency::Cny,
+            cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                cyder_domain::credit::AccountCurrency::Cny,
             ),
     }
 }
@@ -138,7 +138,7 @@ async fn api_key_create_requires_credit_account_and_persists_one_complete_aggreg
     assert_eq!(api_keys[0].name, payload().name);
     assert_eq!(
         api_keys[0].credit_account.currency_code,
-        crate::domain::credit::AccountCurrency::Cny
+        cyder_domain::credit::AccountCurrency::Cny
     );
 }
 
@@ -223,7 +223,7 @@ async fn api_key_reveal_contract_is_post_only_and_returns_recoverable_secret() {
 #[tokio::test]
 async fn api_key_runtime_contract_exposes_known_lower_bounds_and_usage_gaps() {
     let database = TestDatabase::new_sqlite_default("controller-api-key-runtime.sqlite").await;
-    let created = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+    let created = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &payload(),
     )

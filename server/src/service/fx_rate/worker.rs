@@ -171,16 +171,16 @@ mod tests {
     use crate::service::fx_rate::provider::{
         FxProviderError, FxProviderObservation, FxRateProviderAdapter,
     };
-    use crate::{
-        database::{
+    use {
+        cyder_database::{
             TestDatabase,
             fx_rate::{FxManualObservationInput, FxRateRepository},
         },
-        domain::{
+        cyder_domain::enums::{FxRateDerivation, FxRateProvider},
+        cyder_domain::{
             cost::rate_card::CurrencyCode,
             fx::{FxFactCandidate, FxObservationCandidate, FxRatePair, FxRatio},
         },
-        schema::enum_def::{FxRateDerivation, FxRateProvider},
     };
 
     struct TestClock(AtomicI64);

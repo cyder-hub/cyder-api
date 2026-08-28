@@ -37,16 +37,18 @@ pub struct ProviderCheckContext {
 
 impl ProviderAdminService {
     pub async fn list_providers(&self) -> Result<Vec<ProviderAggregate>, ProviderAdminError> {
-        Ok(crate::database::provider::ProviderRepository::list_all(
-            &self.mutation_runner.database(),
+        Ok(
+            cyder_database::provider::ProviderRepository::list_all(
+                &self.mutation_runner.database(),
+            )
+            .await?,
         )
-        .await?)
     }
 
     pub async fn list_provider_summaries(
         &self,
     ) -> Result<Vec<ProviderSummaryItem>, ProviderAdminError> {
-        Ok(crate::database::provider::ProviderRepository::list_summary(
+        Ok(cyder_database::provider::ProviderRepository::list_summary(
             &self.mutation_runner.database(),
         )
         .await?)
@@ -56,7 +58,7 @@ impl ProviderAdminService {
         &self,
         provider_id: i64,
     ) -> Result<ProviderAggregate, ProviderAdminError> {
-        Ok(crate::database::provider::ProviderRepository::get_by_id(
+        Ok(cyder_database::provider::ProviderRepository::get_by_id(
             &self.mutation_runner.database(),
             provider_id,
         )
@@ -69,7 +71,7 @@ impl ProviderAdminService {
         model_admin: &ModelAdminService,
         fx_rate_admin: &FxRateAdminService,
     ) -> Result<ProviderAdminDetail, ProviderAdminError> {
-        let detail = crate::database::provider::ProviderRepository::get_detail_by_id(
+        let detail = cyder_database::provider::ProviderRepository::get_detail_by_id(
             &self.mutation_runner.database(),
             provider_id,
         )
@@ -187,7 +189,7 @@ impl ProviderAdminService {
         let (saved_model, upstream_model_name) = match (input.model_id, input.draft_model) {
             (Some(model_id), None) => {
                 let model =
-                    crate::database::model::ModelRepository::get_by_id(&database, model_id).await?;
+                    cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
                 if model.provider_id != provider_id {
                     return Err(ProviderAdminError::InvalidInput(Some(format!(
                         "Model {model_id} does not belong to provider {provider_id}"
@@ -232,10 +234,9 @@ impl ProviderAdminService {
         };
 
         let provider =
-            crate::database::provider::ProviderRepository::get_by_id(&database, provider_id)
-                .await?;
+            cyder_database::provider::ProviderRepository::get_by_id(&database, provider_id).await?;
         let source =
-            crate::database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
+            cyder_database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
                 &database,
                 source_id,
                 provider_id,

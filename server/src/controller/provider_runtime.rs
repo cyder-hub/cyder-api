@@ -61,12 +61,12 @@ mod tests {
 
     use super::create_provider_runtime_router;
     use crate::config::{CacheBackendType, MetricsConfig, RuntimeStateBackendType};
-    use crate::database::TestDatabase;
-    use crate::database::provider::NewProvider;
-    use crate::database::provider::NewUpstreamSource;
-    use crate::schema::enum_def::{ProviderApiKeyMode, UpstreamProfileType};
     use crate::service::app_state::{AppState, create_test_app_state};
     use crate::service::runtime::{RuntimeStateBackendHealth, RuntimeStateBackendStatus};
+    use cyder_database::TestDatabase;
+    use cyder_database::provider::NewProvider;
+    use cyder_database::provider::NewUpstreamSource;
+    use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
 
     fn with_metrics_config(
         app_state: Arc<AppState>,
@@ -115,11 +115,11 @@ mod tests {
     }
 
     async fn insert_provider(
-        database: &crate::database::runtime::DatabaseRuntime,
+        database: &cyder_database::runtime::DatabaseRuntime,
         id: i64,
         is_enabled: bool,
     ) {
-        crate::database::provider::ProviderRepository::create(
+        cyder_database::provider::ProviderRepository::create(
             database,
             &NewProvider {
                 id,
@@ -154,11 +154,11 @@ mod tests {
     }
 
     async fn insert_provider_without_source(
-        database: &crate::database::runtime::DatabaseRuntime,
+        database: &cyder_database::runtime::DatabaseRuntime,
         id: i64,
         is_enabled: bool,
     ) {
-        crate::database::provider::ProviderRepository::create_optional(
+        cyder_database::provider::ProviderRepository::create_optional(
             database,
             &NewProvider {
                 id,

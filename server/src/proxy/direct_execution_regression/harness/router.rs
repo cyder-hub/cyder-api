@@ -111,7 +111,7 @@ impl RouterFixture {
         model_name: &str,
         model_kind: ModelKind,
     ) -> Self {
-        let nonce = ID_GENERATOR.generate_id();
+        let nonce = crate::service::id_generator::generate_id();
         let endpoint = match fixture.profile_type {
             UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
             _ => format!("{base_url}/v1"),
@@ -128,7 +128,7 @@ impl RouterFixture {
                 name: provider_name.clone(),
                 source: crate::service::admin::provider::UpstreamSourceCreateInput {
                     profile_type: fixture.profile_type.clone(),
-                    reported_cost_profile: crate::schema::enum_def::ReportedCostProfile::None,
+                    reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
                     base_url: Some(endpoint),
                     use_proxy: false,
                     chat_completions_enabled: None,
@@ -146,12 +146,12 @@ impl RouterFixture {
                 model_name: model_name.to_string(),
                 real_model_name: Some(UPSTREAM_MODEL.to_string()),
                 model_kind,
-                billing_mode: crate::schema::enum_def::BillingMode::Free,
+                billing_mode: cyder_domain::enums::BillingMode::Free,
             })
             .await
             .expect("provider fixture should bootstrap");
         let downstream_key_name = format!("direct-execution-key-{nonce}");
-        let created_key = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+        let created_key = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
             &app_state.database(),
             &CreateApiKeyPayload {
                 name: downstream_key_name.clone(),
@@ -165,8 +165,8 @@ impl RouterFixture {
                 quota_daily_tokens: None,
                 quota_monthly_tokens: None,
                 acl_rules: None,
-                credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                    crate::domain::credit::AccountCurrency::Cny,
+                credit_account: cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                    cyder_domain::credit::AccountCurrency::Cny,
                 ),
             },
         )
@@ -243,10 +243,10 @@ impl RouterFixture {
             _ => format!("{base_url}/v1"),
         };
         let now = chrono::Utc::now().timestamp_millis();
-        let source = crate::database::provider::UpstreamSourceRepository::create(
+        let source = cyder_database::provider::UpstreamSourceRepository::create(
             &self.app_state.database(),
             &NewUpstreamSource {
-                id: ID_GENERATOR.generate_id(),
+                id: crate::service::id_generator::generate_id(),
                 provider_id: self.provider_id,
                 profile_type: profile_type.clone(),
                 base_url: endpoint,
@@ -260,7 +260,7 @@ impl RouterFixture {
         )
         .await
         .expect("replacement Source should be created");
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &self.app_state.database(),
             self.source_id,
             self.provider_id,
@@ -275,7 +275,7 @@ impl RouterFixture {
         )
         .await
         .expect("original Source should be disabled");
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &self.app_state.database(),
             source.id,
             self.provider_id,
@@ -311,7 +311,7 @@ impl RouterFixture {
         }
         let endpoint = format!("{base_url}/v1");
         let now = chrono::Utc::now().timestamp_millis();
-        crate::database::provider::UpstreamSourceRepository::replace_profile_for_test(
+        cyder_database::provider::UpstreamSourceRepository::replace_profile_for_test(
             &self.app_state.database(),
             self.source_id,
             profile_type,
@@ -345,7 +345,7 @@ impl RouterFixture {
             _ => unreachable!(),
         };
         let now = chrono::Utc::now().timestamp_millis();
-        crate::database::provider::UpstreamSourceRepository::replace_profile_for_test(
+        cyder_database::provider::UpstreamSourceRepository::replace_profile_for_test(
             &self.app_state.database(),
             self.source_id,
             profile_type,
@@ -380,7 +380,7 @@ impl RouterFixture {
     }
 
     async fn update_source_operation(&self, update: UpdateUpstreamSourceData) {
-        crate::database::provider::UpstreamSourceRepository::update(
+        cyder_database::provider::UpstreamSourceRepository::update(
             &self.app_state.database(),
             self.source_id,
             self.provider_id,
@@ -946,7 +946,7 @@ async fn assert_pre_dispatch_has_no_cost_evidence(
     record: &RequestRecordRow,
     case_name: &str,
 ) {
-    let usage = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+    let usage = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
         &app_state.database(),
         record.internal_record_id(),
     )
@@ -1048,11 +1048,11 @@ async fn assert_stream_response_facts_with_registered_response_artifacts(
     assert_eq!(artifacts.len(), 4, "actual SSE must register four stages");
     assert_eq!(
         artifacts[0].initial_manifest.artifact_kind(),
-        crate::domain::request_evidence::ArtifactKindV4::DownstreamRequest
+        cyder_domain::request_evidence::ArtifactKindV4::DownstreamRequest
     );
     assert_eq!(
         artifacts[1].initial_manifest.artifact_kind(),
-        crate::domain::request_evidence::ArtifactKindV4::UpstreamRequest
+        cyder_domain::request_evidence::ArtifactKindV4::UpstreamRequest
     );
     let upstream = &artifacts[2].initial_manifest;
     assert_eq!(upstream.artifact_kind(), ArtifactKindV4::UpstreamResponse);
@@ -1164,10 +1164,10 @@ async fn assert_artifact_runtime_released(app_state: &AppState, request_id: &str
     assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
     let request_id = RequestRecordId::parse(request_id).expect("test request id must be valid");
     for kind in [
-        crate::domain::request_evidence::ArtifactKindV4::DownstreamRequest,
-        crate::domain::request_evidence::ArtifactKindV4::UpstreamRequest,
-        crate::domain::request_evidence::ArtifactKindV4::UpstreamResponse,
-        crate::domain::request_evidence::ArtifactKindV4::DownstreamResponse,
+        cyder_domain::request_evidence::ArtifactKindV4::DownstreamRequest,
+        cyder_domain::request_evidence::ArtifactKindV4::UpstreamRequest,
+        cyder_domain::request_evidence::ArtifactKindV4::UpstreamResponse,
+        cyder_domain::request_evidence::ArtifactKindV4::DownstreamResponse,
     ] {
         assert!(
             !app_state.artifact_writer().owns_artifact(&request_id, kind),

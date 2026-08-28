@@ -379,7 +379,7 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
             let log = router.wait_for_record(RequestRecordStatus::Success).await;
             assert_eq!(log.model_kind, Some(ModelKind::Embedding));
             assert_eq!(log.source_profile_type, Some(profile_type));
-            let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+            let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
                 &router.app_state.database(),
                 log.internal_record_id(),
             )
@@ -389,7 +389,7 @@ fn embeddings_execute_once_for_each_openai_wire_profile_and_preserve_the_respons
             assert_eq!(fact.finality(), UsageFinality::Final);
             assert_eq!(
                 fact.completeness(),
-                crate::domain::usage::UsageCompleteness::Complete
+                cyder_domain::usage::UsageCompleteness::Complete
             );
             assert_eq!(
                 fact.meters().get(UsageMeter::TokenUncachedInput),
@@ -439,7 +439,7 @@ fn embeddings_upstream_errors_are_single_call_and_release_the_lease() {
         assert_eq!(upstream.requests().await.len(), 1);
         let log = router.wait_for_record(RequestRecordStatus::Error).await;
         assert_eq!(log.upstream_http_status, Some(429));
-        let fact = crate::database::usage_fact::UsageFactRepository::load_for_request_record(
+        let fact = cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &router.app_state.database(),
             log.internal_record_id(),
         )
@@ -449,7 +449,7 @@ fn embeddings_upstream_errors_are_single_call_and_release_the_lease() {
         assert_eq!(fact.finality(), UsageFinality::Final);
         assert_eq!(
             fact.completeness(),
-            crate::domain::usage::UsageCompleteness::Partial
+            cyder_domain::usage::UsageCompleteness::Partial
         );
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
@@ -815,24 +815,24 @@ fn models_routes_apply_static_kind_and_source_operation_filters_without_exposing
     run_case("models-kind-filter", move |context| async move {
         let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"unexpected": true})).await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        crate::database::model::ModelRepository::create(
+        cyder_database::model::ModelRepository::create(
             &router.app_state.database(),
             router.provider_id,
             "embedding-model",
             None,
             ModelKind::Embedding,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await
         .expect("embedding model should create");
-        crate::database::model::ModelRepository::create(
+        cyder_database::model::ModelRepository::create(
             &router.app_state.database(),
             router.provider_id,
             "rerank-model",
             None,
             ModelKind::Rerank,
-            crate::schema::enum_def::BillingMode::Metered,
+            cyder_domain::enums::BillingMode::Metered,
             true,
         )
         .await

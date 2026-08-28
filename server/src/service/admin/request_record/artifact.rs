@@ -1,14 +1,14 @@
 use serde::Serialize;
 
-use crate::{
-    database::request_artifact::{PersistedRequestArtifactV4, RequestArtifactRecordContext},
-    domain::request_evidence::{
+use {
+    cyder_database::request_artifact::{PersistedRequestArtifactV4, RequestArtifactRecordContext},
+    cyder_domain::enums::ActualResponseMode,
+    cyder_domain::request_evidence::{
         ARTIFACT_SCHEMA_VERSION_V4, ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV4,
         ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
         ArtifactObjectStateV4, ArtifactPartialReasonV4, ArtifactStorageBackendV4,
         ArtifactStorageFormatV1,
     },
-    schema::enum_def::ActualResponseMode,
 };
 
 #[derive(Serialize, Debug, PartialEq, Eq)]

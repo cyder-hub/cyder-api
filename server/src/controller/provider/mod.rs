@@ -1,12 +1,4 @@
 use crate::config::{NonStreamResponseConfig, ProxyTimeoutConfig};
-use crate::database::{
-    provider::BootstrapProviderResult, request_patch::RequestPatchVariantAggregate,
-};
-use crate::domain::model::Model;
-use crate::domain::provider::{
-    ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
-};
-use crate::domain::request_patch::RuntimeResolvedRequestPatch;
 use crate::proxy::runtime::{
     request_patch::runtime_request_patch_trace_from_plan, transport::send_with_deadline,
 };
@@ -29,6 +21,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
+use cyder_database::{
+    provider::BootstrapProviderResult, request_patch::RequestPatchVariantAggregate,
+};
+use cyder_domain::model::Model;
+use cyder_domain::provider::{
+    ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
+};
+use cyder_domain::request_patch::RuntimeResolvedRequestPatch;
 use cyder_tools::log::info;
 use reqwest::{
     StatusCode, Url,
@@ -38,13 +38,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc; // Added Arc
 
-use crate::utils::{HttpResult, ID_GENERATOR, auth::ManagerAuthContext};
+use crate::utils::{HttpResult, auth::ManagerAuthContext};
 
 use super::{ManagerApiError, auth::authorize_secret_governance_command};
-use crate::schema::enum_def::{
-    BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
-    UpstreamProtocol,
-};
 use crate::service::cache::types::{CacheModel, CacheProvider};
 use crate::service::provider_credential::{
     ProviderCredential, ProviderCredentialError, apply_provider_request_auth_header,
@@ -65,6 +61,10 @@ use crate::service::upstream_response::{
     read_complete_response_body_with_timeouts,
 };
 use crate::transform::{finalize_request_data, validate_final_generation_request};
+use cyder_domain::enums::{
+    BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
+    UpstreamProtocol,
+};
 
 #[derive(Serialize)]
 struct ProviderModelDetailResponse {
@@ -205,7 +205,7 @@ impl From<UpstreamSource> for UpstreamSourceResponse {
 #[derive(Serialize)]
 struct ProviderAggregateResponse {
     #[serde(flatten)]
-    provider: crate::domain::provider::Provider,
+    provider: cyder_domain::provider::Provider,
     upstream_sources: Vec<UpstreamSourceResponse>,
 }
 

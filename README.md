@@ -78,14 +78,14 @@ domain contracts; none reads, adapts, or exposes a legacy cost fact.
 
 ### Backend
 
+- `crates/domain`: `cyder-domain` business contracts, invariants, and shared IDs
+- `crates/database`: `cyder-database` persistence models, repositories, runtime, and Diesel schema
+- `crates/database/migrations`: SQLite and PostgreSQL migrations
+- `crates/database/tests`: focused migration integration contracts
 - `server/src/controller`: management API endpoints
 - `server/src/proxy`: gateway request path, routing, auth, proxy execution, logging
-- `server/src/domain`: business contracts and invariants
 - `server/src/service`: application services, app composition, runtime state, evidence, artifacts, and request patch resolution
 - `server/src/transform`: protocol decoding, unified IR, encoding, audit, and quality contracts
-- `server/src/database`: persistence models and DB operations
-- `server/src/schema`: Diesel-generated SQLite/PostgreSQL schema
-- `server/migrations`: SQLite and PostgreSQL migrations
 
 See [Backend Architecture](docs/backend-architecture.md) for dependency direction, module ownership, request-path entry points, approved structural exceptions, and retired capabilities.
 
@@ -489,7 +489,12 @@ See [Web Security and Client Identity](docs/web-security-client-identity.md) for
 
 Primary backend verification:
 
-- `just check`
+- `cargo fmt --all -- --check`
+- `cargo check --locked --workspace --all-targets`
+- `cargo test --locked --workspace`
+
+The human `just check` shortcut includes the full backend workspace test suite
+plus the frontend checks. Agent-driven work uses the native commands above.
 
 Frontend verification:
 

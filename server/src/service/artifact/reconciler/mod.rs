@@ -14,12 +14,10 @@ use super::{
     ArtifactObjectStateV4, ArtifactReconcileTick, ArtifactS3HeadStatus,
     ArtifactS3Reconciler as S3ArtifactReconciler, ArtifactStorageBackendV4, ArtifactWriter,
 };
-use crate::{
-    config::RequestArtifactConfig,
-    database::{
-        request_artifact::ArtifactLifecycleCursor, request_record::RequestRecordRepository,
-        runtime::DatabaseRuntime,
-    },
+use crate::config::RequestArtifactConfig;
+use cyder_database::{
+    request_artifact::ArtifactLifecycleCursor, request_record::RequestRecordRepository,
+    runtime::DatabaseRuntime,
 };
 
 pub(crate) struct ArtifactReconciler {

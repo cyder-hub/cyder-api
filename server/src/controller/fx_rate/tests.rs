@@ -11,13 +11,13 @@ use tower::ServiceExt;
 use super::*;
 use crate::{
     config::ClientIdentityConfig,
-    database::TestDatabase,
     ingress::{
         client_identity::ClientIdentityResolver,
         web_security::{MANAGER_CONTENT_SECURITY_POLICY, MANAGER_PERMISSIONS_POLICY},
     },
     service::app_state::create_test_app_state,
 };
+use cyder_database::TestDatabase;
 
 async fn send_direct(
     app_state: &Arc<AppState>,

@@ -1,16 +1,16 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    domain::cost::{
+use {
+    cyder_domain::cost::{
         analysis::{CostAnalysisFilter, CostAnalysisTimeRange},
         rate_card::CurrencyCode,
         rating::{RatingContextState, RatingStatus, ReportedCostProfile, ReportedCostState},
     },
-    domain::usage::{
+    cyder_domain::enums::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
+    cyder_domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFinality,
         UsageMeter,
     },
-    schema::enum_def::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
 };
 
 use super::{CostAnalysisBucket, CostAnalysisInterval};

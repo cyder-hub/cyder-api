@@ -66,7 +66,7 @@ fn hot_path_modules_do_not_use_structured_builder_api() {
 
 #[test]
 fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence() {
-    let types = include_str!("../domain/request_evidence/record.rs");
+    let types = include_str!("../../../crates/domain/src/request_evidence/record.rs");
     let handle = include_str!("../service/request_evidence/handle/mod.rs");
     let finalizer = include_str!("../service/request_evidence/finalizer.rs");
     let pipeline = include_str!("pipeline/mod.rs");
@@ -248,7 +248,7 @@ fn upstream_payload_capture_uses_the_final_transport_bytes_before_all_post_mater
 
 #[test]
 fn request_record_contract_excludes_payload_headers_cookies_and_raw_error_bodies() {
-    let types = include_str!("../domain/request_evidence/record.rs");
+    let types = include_str!("../../../crates/domain/src/request_evidence/record.rs");
     for forbidden in [
         "request_body:",
         "response_body:",
@@ -278,8 +278,8 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
         include_str!("../service/request_evidence/writer/sink.rs"),
         include_str!("../service/request_evidence/writer/state.rs"),
         include_str!("../service/request_evidence/handle/mod.rs"),
-        include_str!("../domain/request_evidence/envelope.rs"),
-        include_str!("../domain/request_evidence/status.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/envelope.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/status.rs"),
         include_str!("../service/app_state.rs"),
         include_str!("../service/infra.rs"),
     ];
@@ -297,8 +297,12 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
     }
 
     let migrations = [
-        include_str!("../../migrations/sqlite/2026-08-19-090000_reliable_evidence_writer/up.sql"),
-        include_str!("../../migrations/postgres/2026-08-19-090000_reliable_evidence_writer/up.sql"),
+        include_str!(
+            "../../../crates/database/migrations/sqlite/2026-08-19-090000_reliable_evidence_writer/up.sql"
+        ),
+        include_str!(
+            "../../../crates/database/migrations/postgres/2026-08-19-090000_reliable_evidence_writer/up.sql"
+        ),
     ];
     for forbidden in [
         "request_evidence_gap",
@@ -316,10 +320,12 @@ fn reliable_evidence_writer_does_not_restore_retired_or_future_contracts() {
 
 #[test]
 fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_closed() {
-    let sqlite_migration =
-        include_str!("../../migrations/sqlite/2026-08-20-090000_transform_evidence_v2/up.sql");
-    let postgres_migration =
-        include_str!("../../migrations/postgres/2026-08-20-090000_transform_evidence_v2/up.sql");
+    let sqlite_migration = include_str!(
+        "../../../crates/database/migrations/sqlite/2026-08-20-090000_transform_evidence_v2/up.sql"
+    );
+    let postgres_migration = include_str!(
+        "../../../crates/database/migrations/postgres/2026-08-20-090000_transform_evidence_v2/up.sql"
+    );
     let migrations = [sqlite_migration, postgres_migration];
 
     for table in [
@@ -368,15 +374,15 @@ fn transform_diagnostic_timeline_is_relational_bounded_payload_free_and_scope_cl
 
     let diagnostics_api = include_str!("../service/admin/request_record/diagnostic.rs");
     let production_sources = [
-        include_str!("../domain/request_evidence/diagnostic/mod.rs"),
-        include_str!("../domain/request_evidence/diagnostic/contract.rs"),
-        include_str!("../domain/request_evidence/diagnostic/detail.rs"),
-        include_str!("../domain/request_evidence/diagnostic/event.rs"),
-        include_str!("../domain/request_evidence/diagnostic/collector.rs"),
-        include_str!("../domain/request_evidence/envelope.rs"),
-        include_str!("../database/request_diagnostic/mod.rs"),
-        include_str!("../database/request_diagnostic/mapping.rs"),
-        include_str!("../database/request_diagnostic/reconstruction.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/diagnostic/mod.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/diagnostic/contract.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/diagnostic/detail.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/diagnostic/event.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/diagnostic/collector.rs"),
+        include_str!("../../../crates/domain/src/request_evidence/envelope.rs"),
+        include_str!("../../../crates/database/src/request_diagnostic/mod.rs"),
+        include_str!("../../../crates/database/src/request_diagnostic/mapping.rs"),
+        include_str!("../../../crates/database/src/request_diagnostic/reconstruction.rs"),
         diagnostics_api,
     ];
     let production = production_sources.join("\n");

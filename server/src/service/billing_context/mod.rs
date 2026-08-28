@@ -1,20 +1,8 @@
 use chrono::Utc;
 use serde::Serialize;
 
-use crate::{
-    database::{
-        credit_account::CreditAccountRepository,
-        credit_replenishment::CreditReplenishmentRepository,
-        fx_rate::{FxRateRepository, FxRateRepositoryError, FxRateSnapshot},
-        runtime::DatabaseRuntime,
-    },
-    domain::cost::rating::{RatingContextSnapshot, RatingContextState},
-    domain::request_evidence::{
-        BILLING_CONTEXT_SCHEMA_VERSION, BillingContextSnapshot, BillingCreditFacts,
-        BillingCreditRevision, BillingCreditSnapshot, BillingFxSnapshot,
-    },
-    schema::enum_def::BillingMode,
-    service::{
+use {
+    crate::service::{
         app_state::AppState,
         cache::types::CacheModelRateCardBinding,
         rating_context::{
@@ -22,6 +10,18 @@ use crate::{
             resolve_dispatch_rating_context,
         },
         runtime::credit::{CreditAdmissionError, CreditRuntimeLease, CreditRuntimeSnapshot},
+    },
+    cyder_database::{
+        credit_account::CreditAccountRepository,
+        credit_replenishment::CreditReplenishmentRepository,
+        fx_rate::{FxRateRepository, FxRateRepositoryError, FxRateSnapshot},
+        runtime::DatabaseRuntime,
+    },
+    cyder_domain::cost::rating::{RatingContextSnapshot, RatingContextState},
+    cyder_domain::enums::BillingMode,
+    cyder_domain::request_evidence::{
+        BILLING_CONTEXT_SCHEMA_VERSION, BillingContextSnapshot, BillingCreditFacts,
+        BillingCreditRevision, BillingCreditSnapshot, BillingFxSnapshot,
     },
 };
 
@@ -129,23 +129,21 @@ impl BillingPreflightFailure {
     }
 }
 
-impl From<FxRateSnapshot> for BillingFxSnapshot {
-    fn from(snapshot: FxRateSnapshot) -> Self {
-        Self {
-            source_currency: snapshot.source_currency,
-            account_currency: snapshot.account_currency,
-            ratio: snapshot.ratio,
-            fact_id: snapshot.fact_id,
-            observation_id: snapshot.observation_id,
-            derivation: snapshot.derivation,
-            readiness_anchor_only: snapshot.readiness_anchor_only,
-            provider: snapshot.provider,
-            provider_date: snapshot.provider_date.to_string(),
-            published_at: snapshot.published_at,
-            fetched_at: snapshot.fetched_at,
-            effective_at: snapshot.effective_at,
-            created_at: snapshot.created_at,
-        }
+fn billing_fx_snapshot(snapshot: FxRateSnapshot) -> BillingFxSnapshot {
+    BillingFxSnapshot {
+        source_currency: snapshot.source_currency,
+        account_currency: snapshot.account_currency,
+        ratio: snapshot.ratio,
+        fact_id: snapshot.fact_id,
+        observation_id: snapshot.observation_id,
+        derivation: snapshot.derivation,
+        readiness_anchor_only: snapshot.readiness_anchor_only,
+        provider: snapshot.provider,
+        provider_date: snapshot.provider_date.to_string(),
+        published_at: snapshot.published_at,
+        fetched_at: snapshot.fetched_at,
+        effective_at: snapshot.effective_at,
+        created_at: snapshot.created_at,
     }
 }
 
@@ -172,7 +170,18 @@ impl From<&CreditRuntimeSnapshot> for BillingCreditSnapshot {
     }
 }
 
-impl BillingContextSnapshot {
+trait BillingContextSnapshotExt: Sized {
+    fn free(pricing_at: i64) -> Self;
+
+    fn metered(
+        pricing_at: i64,
+        rating_context: RatingContextSnapshot,
+        fx: BillingFxSnapshot,
+        credit: BillingCreditSnapshot,
+    ) -> Result<Self, BillingPreflightFailure>;
+}
+
+impl BillingContextSnapshotExt for BillingContextSnapshot {
     fn free(pricing_at: i64) -> Self {
         Self {
             schema_version: BILLING_CONTEXT_SCHEMA_VERSION,
@@ -291,7 +300,7 @@ impl BillingContextResolution {
                 BillingContextSnapshot::metered(
                     pricing_at,
                     rating_context,
-                    BillingFxSnapshot::from(fx),
+                    billing_fx_snapshot(fx),
                     credit,
                 )
                 .map(Some)
@@ -432,7 +441,7 @@ pub(crate) async fn resolve_dispatch_billing_context(
     let snapshot = match BillingContextSnapshot::metered(
         pricing_at,
         rating_context,
-        BillingFxSnapshot::from(fx),
+        billing_fx_snapshot(fx),
         BillingCreditSnapshot::from(&credit),
     ) {
         Ok(snapshot) => snapshot,

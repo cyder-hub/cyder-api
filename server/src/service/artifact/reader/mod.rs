@@ -19,13 +19,13 @@ use super::{
     ArtifactS3ReadPumpOutcome, ArtifactS3ReadTransport, ArtifactS3SequentialReader,
     ArtifactStorageBackendV4, ArtifactWriter, lower_digest,
 };
-use crate::{
-    database::{
+use {
+    cyder_database::{
         request_artifact::PersistedRequestArtifactV4, request_record::RequestRecordRepository,
         runtime::DatabaseRuntime,
     },
-    domain::request_evidence::RequestRecordId,
-    schema::enum_def::{ActualResponseMode, RequestOperation},
+    cyder_domain::enums::{ActualResponseMode, RequestOperation},
+    cyder_domain::request_evidence::RequestRecordId,
 };
 
 pub(crate) const ARTIFACT_READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -108,7 +108,7 @@ impl ArtifactReader {
         )
         .await
         .map_err(|error| match error {
-            crate::database::error::PersistenceError::NotFound(_) => {
+            cyder_database::error::PersistenceError::NotFound(_) => {
                 ArtifactReadOpenError::RecordNotFound
             }
             _ => ArtifactReadOpenError::StorageUnavailable,

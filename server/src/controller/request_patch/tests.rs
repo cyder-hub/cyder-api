@@ -8,15 +8,15 @@ use serde_json::{Value, json};
 use tower::util::ServiceExt;
 
 use super::create_request_patch_router;
-use crate::database::TestDatabase;
-use crate::database::provider::NewProvider;
-use crate::database::provider::NewUpstreamSource;
-use crate::domain::model::Model;
-use crate::domain::provider::Provider;
-use crate::schema::enum_def::{
+use crate::service::app_state::{AppState, create_test_app_state};
+use cyder_database::TestDatabase;
+use cyder_database::provider::NewProvider;
+use cyder_database::provider::NewUpstreamSource;
+use cyder_domain::enums::{
     ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
 };
-use crate::service::app_state::{AppState, create_test_app_state};
+use cyder_domain::model::Model;
+use cyder_domain::provider::Provider;
 
 #[test]
 fn request_patch_router_registers_only_aggregate_routes() {
@@ -216,11 +216,11 @@ fn request_patch_openapi_matches_aggregate_routes_and_current_detail_shapes() {
 }
 
 async fn seed_provider(
-    database: &crate::database::runtime::DatabaseRuntime,
+    database: &cyder_database::runtime::DatabaseRuntime,
     provider_id: i64,
     source_id: i64,
 ) -> (Provider, Model) {
-    let provider = crate::database::provider::ProviderRepository::create(
+    let provider = cyder_database::provider::ProviderRepository::create(
         database,
         &NewProvider {
             id: provider_id,
@@ -253,13 +253,13 @@ async fn seed_provider(
     .await
     .expect("provider seed should succeed")
     .provider;
-    let model = crate::database::model::ModelRepository::create(
+    let model = cyder_database::model::ModelRepository::create(
         database,
         provider.id,
         "model-a",
         None,
-        crate::schema::enum_def::ModelKind::Chat,
-        crate::schema::enum_def::BillingMode::Metered,
+        cyder_domain::enums::ModelKind::Chat,
+        cyder_domain::enums::BillingMode::Metered,
         true,
     )
     .await

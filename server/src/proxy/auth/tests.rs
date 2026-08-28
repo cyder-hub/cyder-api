@@ -3,22 +3,22 @@ use super::{
     classify_inactive_api_key_row, governance_diagnostic_detail, governance_error,
     parse_anthropic_api_key_from_headers,
 };
-use crate::domain::request_evidence::{
-    DiagnosticCollectorV3, DiagnosticDetailV3, GovernanceDimensionV1, RequestRecordId,
-};
 use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use chrono::Utc;
+use cyder_domain::request_evidence::{
+    DiagnosticCollectorV3, DiagnosticDetailV3, GovernanceDimensionV1, RequestRecordId,
+};
 use std::{sync::Arc, time::Duration};
 
 use crate::config::SecretEncryptionConfig;
-use crate::database::TestDatabase;
-use crate::database::api_key::CreateApiKeyPayload;
-use crate::domain::api_key::{ApiKey, ApiKeyGovernanceAdmissionError};
-use crate::schema::enum_def::{Action, ExecutionStage};
 use crate::service::admin::AdminServices;
 use crate::service::app_state::create_test_app_state;
 use crate::service::cache::types::CacheApiKey;
 use crate::service::secret_encryption::SecretEncryptionService;
+use cyder_database::TestDatabase;
+use cyder_database::api_key::CreateApiKeyPayload;
+use cyder_domain::api_key::{ApiKey, ApiKeyGovernanceAdmissionError};
+use cyder_domain::enums::{Action, ExecutionStage};
 
 fn governance_cache_api_key() -> CacheApiKey {
     CacheApiKey {
@@ -58,8 +58,8 @@ fn persisted_api_key_payload(
         quota_monthly_tokens: None,
         acl_rules: None,
         credit_account:
-            crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                crate::domain::credit::AccountCurrency::Cny,
+            cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                cyder_domain::credit::AccountCurrency::Cny,
             ),
     }
 }
@@ -291,31 +291,31 @@ async fn async_auth_cache_and_database_failure_contracts_are_stable() {
     let database =
         TestDatabase::new_sqlite_default("proxy-auth-async-database-contract.sqlite").await;
     (async {
-        let active = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+        let active = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
             &database,
             &persisted_api_key_payload("active", true, None),
         )
         .await
         .expect("active api key should create");
-        let disabled = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+        let disabled = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
             &database,
             &persisted_api_key_payload("disabled", false, None),
         )
         .await
         .expect("disabled api key should create");
-        let expired = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+        let expired = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
             &database,
             &persisted_api_key_payload("expired", true, Some(Utc::now().timestamp_millis() + 100)),
         )
         .await
         .expect("expired api key should create");
-        let deleted = crate::database::api_key::ApiKeyRepository::create_test_aggregate(
+        let deleted = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
             &database,
             &persisted_api_key_payload("deleted", true, None),
         )
         .await
         .expect("deleted api key should create");
-        crate::database::api_key::ApiKeyRepository::delete(&database, deleted.detail.id)
+        cyder_database::api_key::ApiKeyRepository::delete(&database, deleted.detail.id)
             .await
             .expect("api key should soft delete");
 
@@ -439,8 +439,8 @@ let admin = Arc::new(AdminServices::new(
                     quota_daily_tokens: None,
                     quota_monthly_tokens: None,
                     acl_rules: None,
-                    credit_account: crate::database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                        crate::domain::credit::AccountCurrency::Cny,
+                    credit_account: cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+                        cyder_domain::credit::AccountCurrency::Cny,
                     ),
                 })
                 .await

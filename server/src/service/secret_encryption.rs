@@ -17,14 +17,18 @@ use std::sync::{
 };
 
 use crate::config::{DownstreamSecretMode, SecretEncryptionConfig, SecretEncryptionKey};
-use crate::database::error::PersistenceError;
-use crate::database::startup::{
+use crate::service::admin::auth::totp::validate_manager_totp_secret;
+use cyder_database::error::PersistenceError;
+use cyder_database::startup::{
     DownstreamSecretRotation, ManagerTotpSecretRotation, ProviderSecretRotation,
     StartupDatabaseConnection, StartupSecretTransactionError, StoredManagerTotpSecret,
     with_startup_secret_transaction,
 };
-use crate::domain::auth::MANAGER_ID;
-use crate::service::admin::auth::totp::validate_manager_totp_secret;
+use cyder_database::{
+    StoredProviderSecretEnvelope, StoredProviderSecretEnvelopeState, StoredSecretEnvelope,
+    StoredSecretEnvelopeState,
+};
+use cyder_domain::auth::MANAGER_ID;
 
 pub const SECRET_FORMAT_VERSION: i32 = 1;
 pub const SECRET_NONCE_LEN: usize = 24;
@@ -270,6 +274,22 @@ impl EncryptedSecret {
     pub fn key_fingerprint(&self) -> &KeyFingerprint {
         &self.key_fingerprint
     }
+
+    pub fn to_stored_envelope(&self) -> StoredSecretEnvelope {
+        StoredSecretEnvelope::new(
+            self.ciphertext.clone(),
+            self.nonce.to_vec(),
+            self.format_version,
+            self.key_fingerprint.as_str().to_string(),
+        )
+    }
+
+    pub fn from_stored_envelope(
+        stored: StoredSecretEnvelope,
+    ) -> Result<Self, SecretEncryptionError> {
+        let (ciphertext, nonce, format_version, key_fingerprint) = stored.into_parts();
+        Self::from_parts(ciphertext, nonce, format_version, key_fingerprint)
+    }
 }
 
 impl fmt::Debug for EncryptedSecret {
@@ -403,20 +423,9 @@ impl SecretEncryptionService {
     }
 }
 
-struct ManagerTotpRotation {
-    expected_epoch: String,
-    expected_ciphertext: Vec<u8>,
-    expected_nonce: Vec<u8>,
-    expected_format_version: i32,
-    expected_fingerprint: String,
-    expected_last_accepted_step: i64,
-    expected_enabled_at: i64,
-    replacement: EncryptedSecret,
-}
-
 struct ManagerTotpInspection {
     summary: ManagerTotpPreparationSummary,
-    rotation: Option<ManagerTotpRotation>,
+    rotation: Option<ManagerTotpSecretRotation>,
 }
 
 fn inspect_manager_totp(
@@ -426,32 +435,16 @@ fn inspect_manager_totp(
     previous_key: Option<&SecretEncryptionKey>,
     previous_fingerprint: Option<&KeyFingerprint>,
 ) -> ManagerTotpInspection {
-    let Some((
-        expected_epoch,
-        ciphertext,
-        nonce,
-        format_version,
-        fingerprint,
-        last_accepted_step,
-        enabled_at,
-    )) = row
-    else {
+    let Some(row) = row else {
         return ManagerTotpInspection {
             summary: ManagerTotpPreparationSummary::default(),
             rotation: None,
         };
     };
 
-    if [
-        ciphertext.is_some(),
-        nonce.is_some(),
-        format_version.is_some(),
-        fingerprint.is_some(),
-        last_accepted_step.is_some(),
-        enabled_at.is_some(),
-    ]
-    .iter()
-    .all(|present| !present)
+    if matches!(row.secret, StoredSecretEnvelopeState::Absent)
+        && row.last_accepted_step.is_none()
+        && row.enabled_at.is_none()
     {
         return ManagerTotpInspection {
             summary: ManagerTotpPreparationSummary::default(),
@@ -462,24 +455,22 @@ fn inspect_manager_totp(
     let summary_context = ManagerTotpPreparationSummary {
         state: ManagerTotpPreparationState::UnavailablePreserved,
         failure: None,
-        secret_format_version: format_version,
-        key_fingerprint_short: fingerprint.as_deref().and_then(short_fingerprint_bytes),
+        secret_format_version: row.format_version_hint,
+        key_fingerprint_short: row
+            .key_fingerprint_hint
+            .as_deref()
+            .and_then(short_fingerprint_bytes),
     };
-    let (
-        Some(ciphertext),
-        Some(nonce),
-        Some(format_version),
-        Some(fingerprint),
-        Some(last_accepted_step),
-        Some(enabled_at),
-    ) = (
-        ciphertext,
-        nonce,
-        format_version,
-        fingerprint,
-        last_accepted_step,
-        enabled_at,
-    )
+    let StoredSecretEnvelopeState::Complete(stored) = row.secret else {
+        return ManagerTotpInspection {
+            summary: ManagerTotpPreparationSummary {
+                failure: Some(ManagerTotpPreparationFailure::IncompleteFields),
+                ..summary_context
+            },
+            rotation: None,
+        };
+    };
+    let (Some(last_accepted_step), Some(enabled_at)) = (row.last_accepted_step, row.enabled_at)
     else {
         return ManagerTotpInspection {
             summary: ManagerTotpPreparationSummary {
@@ -490,12 +481,8 @@ fn inspect_manager_totp(
         };
     };
 
-    let encrypted = match EncryptedSecret::from_parts(
-        ciphertext.clone(),
-        nonce.clone(),
-        format_version,
-        fingerprint.clone(),
-    ) {
+    let fingerprint = stored.key_fingerprint().to_string();
+    let encrypted = match EncryptedSecret::from_stored_envelope(stored.clone()) {
         Ok(encrypted) => encrypted,
         Err(_) => {
             return ManagerTotpInspection {
@@ -598,15 +585,12 @@ fn inspect_manager_totp(
             secret_format_version: Some(replacement.format_version()),
             key_fingerprint_short: short_fingerprint_bytes(replacement.key_fingerprint().as_str()),
         },
-        rotation: Some(ManagerTotpRotation {
-            expected_epoch,
-            expected_ciphertext: ciphertext,
-            expected_nonce: nonce,
-            expected_format_version: format_version,
-            expected_fingerprint: fingerprint,
+        rotation: Some(ManagerTotpSecretRotation {
+            expected_epoch: row.expected_epoch,
+            expected: stored,
             expected_last_accepted_step: last_accepted_step,
             expected_enabled_at: enabled_at,
-            replacement,
+            replacement: replacement.to_stored_envelope(),
         }),
     }
 }
@@ -638,13 +622,13 @@ pub fn prepare_secrets_before_startup(
         let rows = transaction.load_downstream_secrets()?;
         let mut downstream = SecretRotationSummary::default();
 
-        for (id, ciphertext, nonce, format_version, fingerprint) in rows {
-            let (Some(ciphertext), Some(nonce), Some(format_version), Some(fingerprint)) =
-                (ciphertext, nonce, format_version, fingerprint)
-            else {
+        for row in rows {
+            let id = row.id;
+            let StoredSecretEnvelopeState::Complete(stored) = row.secret else {
                 downstream.unavailable_preserved += 1;
                 continue;
             };
+            let fingerprint = stored.key_fingerprint().to_string();
 
             if fingerprint.eq_ignore_ascii_case(current_fingerprint.as_str()) {
                 downstream.current += 1;
@@ -660,12 +644,7 @@ pub fn prepare_secrets_before_startup(
                 continue;
             };
 
-            let old_encrypted = match EncryptedSecret::from_parts(
-                ciphertext.clone(),
-                nonce.clone(),
-                format_version,
-                fingerprint.clone(),
-            ) {
+            let old_encrypted = match EncryptedSecret::from_stored_envelope(stored.clone()) {
                 Ok(encrypted) => encrypted,
                 Err(_) => {
                     downstream.unavailable_preserved += 1;
@@ -693,14 +672,8 @@ pub fn prepare_secrets_before_startup(
 
             let updated = transaction.rotate_downstream_secret(DownstreamSecretRotation {
                 id,
-                expected_ciphertext: ciphertext,
-                expected_nonce: nonce,
-                expected_format_version: format_version,
-                expected_fingerprint: fingerprint,
-                replacement_ciphertext: new_encrypted.ciphertext().to_vec(),
-                replacement_nonce: new_encrypted.nonce().to_vec(),
-                replacement_format_version: new_encrypted.format_version(),
-                replacement_fingerprint: new_encrypted.key_fingerprint().as_str().to_string(),
+                expected: stored,
+                replacement: new_encrypted.to_stored_envelope(),
             })?;
             if updated != 1 {
                 return Err(SecretTransactionError::Operation(
@@ -719,23 +692,7 @@ pub fn prepare_secrets_before_startup(
             previous_fingerprint.as_ref(),
         );
         if let Some(rotation) = manager_totp.rotation.take() {
-            let updated = transaction.rotate_manager_totp_secret(ManagerTotpSecretRotation {
-                expected_epoch: rotation.expected_epoch,
-                expected_ciphertext: rotation.expected_ciphertext,
-                expected_nonce: rotation.expected_nonce,
-                expected_format_version: rotation.expected_format_version,
-                expected_fingerprint: rotation.expected_fingerprint,
-                expected_last_accepted_step: rotation.expected_last_accepted_step,
-                expected_enabled_at: rotation.expected_enabled_at,
-                replacement_ciphertext: rotation.replacement.ciphertext().to_vec(),
-                replacement_nonce: rotation.replacement.nonce().to_vec(),
-                replacement_format_version: rotation.replacement.format_version(),
-                replacement_fingerprint: rotation
-                    .replacement
-                    .key_fingerprint()
-                    .as_str()
-                    .to_string(),
-            })?;
+            let updated = transaction.rotate_manager_totp_secret(rotation)?;
             if updated != 1 {
                 manager_totp.summary.state = ManagerTotpPreparationState::UnavailablePreserved;
                 manager_totp.summary.failure =
@@ -746,30 +703,19 @@ pub fn prepare_secrets_before_startup(
         let provider_rows = transaction.load_provider_secrets()?;
         let mut provider = SecretRotationSummary::default();
 
-        for (id, provider_id, ciphertext, nonce, format_version, fingerprint, stored_hmac) in
-            provider_rows
-        {
-            let (
-                Some(ciphertext),
-                Some(nonce),
-                Some(format_version),
-                Some(fingerprint),
-                Some(stored_hmac),
-            ) = (ciphertext, nonce, format_version, fingerprint, stored_hmac)
-            else {
+        for row in provider_rows {
+            let id = row.id;
+            let provider_id = row.provider_id;
+            let StoredProviderSecretEnvelopeState::Complete(stored) = row.secret else {
                 return Err(provider_secret_startup_error(
                     id,
                     provider_id,
                     "incomplete_fields",
                 ));
             };
-            let encrypted = EncryptedSecret::from_parts(
-                ciphertext.clone(),
-                nonce.clone(),
-                format_version,
-                fingerprint.clone(),
-            )
-            .map_err(|_| provider_secret_startup_error(id, provider_id, "invalid_format"))?;
+            let fingerprint = stored.secret().key_fingerprint().to_string();
+            let encrypted = EncryptedSecret::from_stored_envelope(stored.secret().clone())
+                .map_err(|_| provider_secret_startup_error(id, provider_id, "invalid_format"))?;
 
             let (plaintext, source_key, rotate) = if fingerprint
                 .eq_ignore_ascii_case(current_fingerprint.as_str())
@@ -805,7 +751,7 @@ pub fn prepare_secrets_before_startup(
 
             let expected_hmac =
                 provider_secret_fingerprint_with_key(source_key, provider_id, &plaintext);
-            if stored_hmac != expected_hmac.as_str() {
+            if stored.hmac() != expected_hmac.as_str() {
                 return Err(provider_secret_startup_error(
                     id,
                     provider_id,
@@ -829,16 +775,11 @@ pub fn prepare_secrets_before_startup(
                 .rotate_provider_secret(ProviderSecretRotation {
                     id,
                     provider_id,
-                    expected_ciphertext: ciphertext,
-                    expected_nonce: nonce,
-                    expected_format_version: format_version,
-                    expected_fingerprint: fingerprint,
-                    expected_hmac: stored_hmac,
-                    replacement_ciphertext: new_encrypted.ciphertext().to_vec(),
-                    replacement_nonce: new_encrypted.nonce().to_vec(),
-                    replacement_format_version: new_encrypted.format_version(),
-                    replacement_fingerprint: new_encrypted.key_fingerprint().as_str().to_string(),
-                    replacement_hmac: new_hmac.as_str().to_string(),
+                    expected: stored,
+                    replacement: StoredProviderSecretEnvelope::new(
+                        new_encrypted.to_stored_envelope(),
+                        new_hmac.as_str().to_string(),
+                    ),
                 })
                 .map_err(|_| provider_secret_startup_error(id, provider_id, "write_failed"))?;
             if updated != 1 {
@@ -1054,6 +995,49 @@ mod tests {
             service.decrypt_current(SecretDomain::DownstreamApiKey(7), &fingerprint),
             Err(SecretEncryptionError::KeyMismatch)
         ));
+    }
+
+    #[test]
+    fn storage_conversion_round_trips_and_crypto_rejects_corrupt_envelopes() {
+        let service = SecretEncryptionService::from_config(&recoverable_config());
+        let encrypted = service
+            .encrypt_current(
+                SecretDomain::DownstreamApiKey(71),
+                &SensitiveSecret::new("stored-round-trip".to_string()),
+            )
+            .expect("fixture should encrypt");
+        assert_eq!(
+            EncryptedSecret::from_stored_envelope(encrypted.to_stored_envelope())
+                .expect("valid storage envelope should convert"),
+            encrypted
+        );
+
+        for (stored, expected) in [
+            (
+                StoredSecretEnvelope::new(
+                    vec![1],
+                    vec![2; SECRET_NONCE_LEN - 1],
+                    1,
+                    "a".repeat(64),
+                ),
+                SecretEncryptionError::InvalidNonce,
+            ),
+            (
+                StoredSecretEnvelope::new(vec![1], vec![2; SECRET_NONCE_LEN], 2, "a".repeat(64)),
+                SecretEncryptionError::UnsupportedFormat,
+            ),
+            (
+                StoredSecretEnvelope::new(
+                    vec![1],
+                    vec![2; SECRET_NONCE_LEN],
+                    1,
+                    "invalid".to_string(),
+                ),
+                SecretEncryptionError::InvalidFingerprint,
+            ),
+        ] {
+            assert_eq!(EncryptedSecret::from_stored_envelope(stored), Err(expected));
+        }
     }
 
     #[test]

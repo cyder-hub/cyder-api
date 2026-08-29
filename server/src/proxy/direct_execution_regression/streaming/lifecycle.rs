@@ -407,7 +407,7 @@ fn direct_execution_regression_stream_events_usage_and_single_call_golden() {
                 .iter()
                 .filter(|segment| segment.segment == "STREAM_RESPONSE")
                 .collect::<Vec<_>>();
-            if crate::transform::protocols_share_wire_format(fixture.protocol, upstream_protocol) {
+            if cyder_transform::protocols_share_wire_format(fixture.protocol, upstream_protocol) {
                 assert!(
                     stream_segments.is_empty(),
                     "{name}: same-wire normal is sparse"

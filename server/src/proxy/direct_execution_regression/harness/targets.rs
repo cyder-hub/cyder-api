@@ -362,7 +362,8 @@ fn assert_anthropic_structured_output_cell(test_name: &'static str, protocol: Do
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let request = anthropic_structured_downstream_request(protocol, &router.requested_model());
 
-        let transformed = crate::transform::transform_request_data(
+        let transformed = cyder_transform::transform_request_data(
+            router.app_state.transform_context(),
             request.clone(),
             protocol,
             UpstreamProtocol::Anthropic,

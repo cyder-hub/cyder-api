@@ -22,6 +22,7 @@ impl LocalFinalObjectKeyV1 {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn parse_for_request(
         request_id: RequestRecordId,
         artifact_kind: ArtifactKindV4,
@@ -84,25 +85,14 @@ impl LocalFinalObjectKeyV1 {
         &self.object_key
     }
 
+    #[cfg(test)]
     pub(super) fn first_shard(&self) -> &str {
         &self.request_id.as_str()[0..2]
     }
 
+    #[cfg(test)]
     pub(super) fn second_shard(&self) -> &str {
         &self.request_id.as_str()[2..4]
-    }
-
-    pub(super) fn request_id_component(&self) -> &str {
-        self.request_id.as_str()
-    }
-
-    pub(super) const fn file_name(&self) -> &'static str {
-        match self.artifact_kind {
-            ArtifactKindV4::DownstreamRequest => "downstream-request.body.gz",
-            ArtifactKindV4::UpstreamRequest => "upstream-request.body.gz",
-            ArtifactKindV4::UpstreamResponse => "upstream-response.body.gz",
-            ArtifactKindV4::DownstreamResponse => "downstream-response.body.gz",
-        }
     }
 }
 
@@ -176,9 +166,13 @@ impl LocalStagingKeyV1 {
         Ok(Self::for_request(request_id, artifact_kind, nonce))
     }
 
+    pub(crate) fn relative_key_value(&self) -> String {
+        format!("staging/v1/{}/{}", self.request_id.as_str(), self.file_name)
+    }
+
     #[cfg(test)]
     pub(crate) fn relative_key(&self) -> String {
-        format!("staging/v1/{}/{}", self.request_id.as_str(), self.file_name)
+        self.relative_key_value()
     }
 
     pub(crate) fn request_id(&self) -> &RequestRecordId {
@@ -187,14 +181,6 @@ impl LocalStagingKeyV1 {
 
     pub(crate) const fn artifact_kind(&self) -> ArtifactKindV4 {
         self.artifact_kind
-    }
-
-    pub(super) fn request_id_component(&self) -> &str {
-        self.request_id.as_str()
-    }
-
-    pub(super) fn file_name(&self) -> &str {
-        &self.file_name
     }
 }
 

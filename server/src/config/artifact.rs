@@ -1,3 +1,6 @@
+use cyder_object_store::{
+    OptionsError, RedactedSecret, S3StoreOptions, S3StoreOptionsInput, S3Timeouts,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 use std::{
     fmt,
@@ -151,6 +154,28 @@ impl fmt::Debug for RequestArtifactS3BackendConfig {
                 &self.stream_idle_timeout_seconds,
             )
             .finish()
+    }
+}
+
+impl RequestArtifactS3BackendConfig {
+    pub(crate) fn object_store_options(&self) -> Result<S3StoreOptions, OptionsError> {
+        S3StoreOptions::try_new(S3StoreOptionsInput {
+            endpoint_url: self.endpoint_url.expose().to_string(),
+            region: self.region.expose().to_string(),
+            bucket: self.bucket.expose().to_string(),
+            key_prefix: self
+                .key_prefix
+                .as_ref()
+                .map_or_else(String::new, |value| value.expose().to_string()),
+            access_key_id: RedactedSecret::new(self.access_key_id.expose()),
+            secret_access_key: RedactedSecret::new(self.secret_access_key.expose()),
+            timeouts: S3Timeouts {
+                connect: Duration::from_secs(self.connect_timeout_seconds),
+                operation_attempt: Duration::from_secs(self.operation_attempt_timeout_seconds),
+                operation: Duration::from_secs(self.operation_timeout_seconds),
+                stream_idle: Duration::from_secs(self.stream_idle_timeout_seconds),
+            },
+        })
     }
 }
 
@@ -347,29 +372,14 @@ impl RequestArtifactConfig {
                 }
             }
             RequestArtifactBackendConfig::S3(s3) => {
-                crate::service::artifact::ArtifactS3ClientOptions::try_new(
-                    crate::service::artifact::ArtifactS3ClientOptionsInput {
-                        endpoint_url: s3.endpoint_url.expose().to_string(),
-                        region: s3.region.expose().to_string(),
-                        bucket: s3.bucket.expose().to_string(),
-                        key_prefix: s3
-                            .key_prefix
-                            .as_ref()
-                            .map_or_else(String::new, |value| value.expose().to_string()),
-                        access_key_id: crate::service::artifact::ArtifactS3Secret::new(
-                            s3.access_key_id.expose(),
-                        ),
-                        secret_access_key: crate::service::artifact::ArtifactS3Secret::new(
-                            s3.secret_access_key.expose(),
-                        ),
-                        connect_timeout_seconds: s3.connect_timeout_seconds,
-                        operation_attempt_timeout_seconds: s3.operation_attempt_timeout_seconds,
-                        operation_timeout_seconds: s3.operation_timeout_seconds,
-                        stream_idle_timeout_seconds: s3.stream_idle_timeout_seconds,
-                        completion_timeout_seconds: self.completion_timeout_seconds,
-                    },
-                )
-                .map_err(|error| format!("request_artifact.backend is invalid: {error}"))?;
+                s3.object_store_options()
+                    .map_err(|error| format!("request_artifact.backend is invalid: {error}"))?;
+                if s3.operation_timeout_seconds > self.completion_timeout_seconds {
+                    return Err(
+                        "request_artifact.backend.operation_timeout_seconds must be <= request_artifact.completion_timeout_seconds"
+                            .to_string(),
+                    );
+                }
             }
         }
         if !(Self::MIN_BODY_SIZE_BYTES..=Self::MAX_BODY_SIZE_BYTES).contains(&max_body_size) {

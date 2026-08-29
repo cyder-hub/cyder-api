@@ -6,7 +6,6 @@ use super::*;
 use tokio::sync::{Barrier, Notify};
 use {
     crate::config::{DatabaseIoConfig, EvidenceWriterConfig},
-    crate::transform::{TransformDiagnosticCollector, TransformDiagnosticFact, transform_failure},
     cyder_database::{
         TestDatabase, error::PersistenceError, request_record::RequestRecordRepository,
         runtime::DatabaseWorkload,
@@ -21,6 +20,7 @@ use {
         },
         usage::{UsageBillability, UsageCompleteness},
     },
+    cyder_transform::{TransformDiagnosticCollector, TransformDiagnosticFact, transform_failure},
 };
 
 #[test]
@@ -202,7 +202,7 @@ async fn reported_cost_observation_is_profile_scoped_and_single_assignment() {
     assert!(handle.begin_reported_cost_observation(ReportedCostProfile::OpenrouterUsageCostUsd));
     assert!(!handle.begin_reported_cost_observation(ReportedCostProfile::None));
 
-    let observation = crate::service::reported_cost::observe_non_stream_body(
+    let observation = cyder_transform::observe_non_stream_body(
         ReportedCostProfile::OpenrouterUsageCostUsd,
         br#"{"usage":{"cost":0.5}}"#,
         1_700_000_000_010,

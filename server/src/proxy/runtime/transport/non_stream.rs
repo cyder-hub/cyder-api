@@ -39,27 +39,22 @@ use {
             ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactPlaintextReservation,
             ArtifactStore,
         },
-        reported_cost::observe_non_stream_body,
         request_evidence::RequestEvidenceHandle,
         upstream_response::{
             UpstreamResponseArtifactBody, normalize_content_type, parse_content_encoding,
         },
     },
-    crate::transform::{
-        ResponseApplicationOutcome, TransformDiagnosticCollector, TransformDiagnosticFact,
-        TransformFailure, TransformOutcomeSummary, TransformSafeSummary,
-        protocols_share_wire_format,
-        providers::anthropic::observe_anthropic_response_usage_bytes,
-        providers::gemini::observe_gemini_usage_bytes,
-        providers::openai::{
-            observe_openai_embedding_usage_bytes, observe_openai_rerank_usage_bytes,
-            observe_openai_response_usage_bytes,
-        },
-        providers::responses::observe_responses_usage_bytes,
-        response::materialized_response_output_image_count,
-    },
     cyder_domain::enums::ReportedCostProfile,
     cyder_domain::usage::{UsageEvidenceSource, UsageMeter},
+    cyder_transform::observe_non_stream_body,
+    cyder_transform::{
+        ResponseApplicationOutcome, TransformContext, TransformDiagnosticCollector,
+        TransformDiagnosticFact, TransformFailure, TransformOutcomeSummary, TransformSafeSummary,
+        materialized_response_output_image_count, observe_anthropic_response_usage_bytes,
+        observe_gemini_usage_bytes, observe_openai_embedding_usage_bytes,
+        observe_openai_rerank_usage_bytes, observe_openai_response_usage_bytes,
+        observe_responses_usage_bytes, protocols_share_wire_format,
+    },
 };
 
 fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> ArtifactContentTypeV4 {
@@ -305,6 +300,7 @@ fn record_non_stream_response_transform_diagnostics(
 }
 
 pub(super) async fn handle_non_streaming_response(
+    transform_context: &TransformContext,
     cancellation: &ProxyCancellationContext,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     artifact_store: &dyn ArtifactStore,
@@ -450,6 +446,7 @@ pub(super) async fn handle_non_streaming_response(
                 downstream_protocol,
                 upstream_protocol,
             } => process_success_response_body(
+                transform_context,
                 &decompressed_body,
                 downstream_protocol,
                 upstream_protocol,

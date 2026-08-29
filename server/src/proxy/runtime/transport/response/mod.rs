@@ -14,12 +14,12 @@ use serde_json::Value;
 
 use {
     crate::service::upstream_response::normalize_content_type,
-    crate::transform::{
-        TransformDiagnosticCollector, TransformDiagnosticFact, TransformFailure,
-        TransformOutcomeSummary, TransformSafeSummary, diagnostics::transform_failure,
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
+    cyder_transform::{
+        TransformContext, TransformDiagnosticCollector, TransformDiagnosticFact, TransformFailure,
+        TransformOutcomeSummary, TransformSafeSummary, transform_failure,
         transform_result_with_usage,
     },
-    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
 };
 
 pub(super) fn response_content_type(headers: &HeaderMap) -> Option<String> {
@@ -52,13 +52,14 @@ pub(super) fn build_response_headers(response_headers: &HeaderMap) -> HeaderMap 
 }
 
 pub(crate) fn process_success_response_body(
+    transform_context: &TransformContext,
     decompressed_body: &Bytes,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
 ) -> Result<
     (
         Bytes,
-        crate::transform::ResponseApplicationOutcome,
+        cyder_transform::ResponseApplicationOutcome,
         TransformOutcomeSummary,
     ),
     TransformFailure,
@@ -66,6 +67,7 @@ pub(crate) fn process_success_response_body(
     match serde_json::from_slice::<Value>(decompressed_body) {
         Ok(original_value) => {
             let output = transform_result_with_usage(
+                transform_context,
                 original_value,
                 upstream_protocol,
                 downstream_protocol,
@@ -88,7 +90,7 @@ pub(crate) fn process_success_response_body(
             Ok((body_bytes, output.value.application_outcome, output.summary))
         }
         Err(_)
-            if crate::transform::protocols_share_wire_format(
+            if cyder_transform::protocols_share_wire_format(
                 downstream_protocol,
                 upstream_protocol,
             ) =>
@@ -106,9 +108,9 @@ pub(crate) fn process_success_response_body(
             Ok((
                 decompressed_body.clone(),
                 if upstream_protocol == UpstreamProtocol::Gemini {
-                    crate::transform::ResponseApplicationOutcome::Indeterminate
+                    cyder_transform::ResponseApplicationOutcome::Indeterminate
                 } else {
-                    crate::transform::ResponseApplicationOutcome::Success
+                    cyder_transform::ResponseApplicationOutcome::Success
                 },
                 collector.into_summary(),
             ))

@@ -11,8 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     ArtifactObjectBackend, ArtifactObjectFileError, ArtifactObjectReadOpenError,
     ArtifactObjectScanCursor, ArtifactObjectScanError, ArtifactObjectScannedEntry,
-    ArtifactObjectStateV4, ArtifactReconcileTick, ArtifactS3HeadStatus,
-    ArtifactS3Reconciler as S3ArtifactReconciler, ArtifactStorageBackendV4, ArtifactWriter,
+    ArtifactObjectStateV4, ArtifactReconcileTick, ArtifactStorageBackendV4, ArtifactWriter,
 };
 use crate::config::RequestArtifactConfig;
 use cyder_database::{
@@ -25,8 +24,9 @@ pub(crate) struct ArtifactReconciler {
     writer: Arc<ArtifactWriter>,
     backend: Arc<ArtifactObjectBackend>,
     staging_cursor: Option<Arc<Mutex<ArtifactObjectScanCursor>>>,
-    final_cursor: Option<Arc<Mutex<ArtifactObjectScanCursor>>>,
-    s3: Option<Arc<S3ArtifactReconciler>>,
+    final_cursor: Arc<Mutex<ArtifactObjectScanCursor>>,
+    probe_cursor: Option<Arc<Mutex<ArtifactObjectScanCursor>>>,
+    multipart_cursor: Option<Arc<Mutex<ArtifactObjectScanCursor>>>,
     database_cursor: Mutex<DatabaseCursorState>,
     batch_size: usize,
     orphan_grace_millis: i64,
@@ -46,31 +46,26 @@ impl ArtifactReconciler {
     ) -> Result<Self, ArtifactReconcilerError> {
         let orphan_grace_millis = i64::try_from(config.orphan_grace().as_millis())
             .map_err(|_| ArtifactReconcilerError::DurationOverflow)?;
-        let (staging_cursor, final_cursor, s3) = match backend.storage_backend() {
+        let (staging_cursor, probe_cursor, multipart_cursor) = match backend.storage_backend() {
             ArtifactStorageBackendV4::Local => (
                 Some(Arc::new(Mutex::new(backend.staging_scan_cursor()?))),
-                Some(Arc::new(Mutex::new(backend.final_scan_cursor()?))),
+                None,
                 None,
             ),
-            ArtifactStorageBackendV4::S3 => {
-                let client = backend
-                    .s3_client()
-                    .cloned()
-                    .ok_or(ArtifactReconcilerError::BackendMismatch)?;
-                let namespace = client.namespace();
-                (
-                    None,
-                    None,
-                    Some(Arc::new(S3ArtifactReconciler::new(client, namespace))),
-                )
-            }
+            ArtifactStorageBackendV4::S3 => (
+                None,
+                Some(Arc::new(Mutex::new(backend.probe_scan_cursor()?))),
+                Some(Arc::new(Mutex::new(backend.multipart_scan_cursor()?))),
+            ),
         };
+        let final_cursor = Arc::new(Mutex::new(backend.final_scan_cursor()));
         Ok(Self {
             database,
             writer,
             staging_cursor,
             final_cursor,
-            s3,
+            probe_cursor,
+            multipart_cursor,
             backend,
             database_cursor: Mutex::new(DatabaseCursorState::default()),
             batch_size: config.reconcile_batch_size,
@@ -140,14 +135,13 @@ impl ArtifactReconciler {
             ..ArtifactReconcileTick::default()
         };
         self.writer.probe_and_recover().await;
-        if self.s3.is_some() {
-            self.reconcile_s3_probes(ran_at, &mut tick).await;
-            self.reconcile_s3_multipart(ran_at, &mut tick).await;
-            self.reconcile_s3_final_orphans(ran_at, &mut tick).await;
+        if self.backend.storage_backend() == ArtifactStorageBackendV4::S3 {
+            self.reconcile_probes(ran_at, &mut tick).await;
+            self.reconcile_multipart(ran_at, &mut tick).await;
         } else {
             self.reconcile_staging(ran_at, &mut tick).await;
-            self.reconcile_final_orphans(ran_at, &mut tick).await;
         }
+        self.reconcile_final_orphans(ran_at, &mut tick).await;
         self.reconcile_present_rows(&mut tick).await;
         if tick.errors > 0 {
             self.writer.mark_observation_degraded();
@@ -213,7 +207,12 @@ impl ArtifactReconciler {
                 {
                     match backend.remove_staging(&key) {
                         Ok(()) => deleted = deleted.saturating_add(1),
-                        Err(_) => errors = errors.saturating_add(1),
+                        Err(error) => {
+                            if let Some(error) = error.object_store_error() {
+                                writer.record_backend_error(error);
+                            }
+                            errors = errors.saturating_add(1);
+                        }
                     }
                 }
             }
@@ -226,7 +225,11 @@ impl ArtifactReconciler {
                 tick.deleted = tick.deleted.saturating_add(deleted);
                 tick.errors = tick.errors.saturating_add(errors);
             }
-            _ => tick.errors = tick.errors.saturating_add(1),
+            Ok(Err(error)) => {
+                record_reconciler_error(&self.writer, &error);
+                tick.errors = tick.errors.saturating_add(1);
+            }
+            Err(_) => tick.errors = tick.errors.saturating_add(1),
         }
     }
 
@@ -235,10 +238,7 @@ impl ArtifactReconciler {
             tick.errors = tick.errors.saturating_add(1);
             return;
         };
-        let Some(cursor) = self.final_cursor.as_ref().map(Arc::clone) else {
-            tick.errors = tick.errors.saturating_add(1);
-            return;
-        };
+        let cursor = Arc::clone(&self.final_cursor);
         let backend = Arc::clone(&self.backend);
         let batch_size = self.batch_size;
         let grace = self.orphan_grace_millis;
@@ -266,9 +266,17 @@ impl ArtifactReconciler {
             ))
         })
         .await;
-        let Ok(Ok((examined, errors, candidates))) = scanned else {
-            tick.errors = tick.errors.saturating_add(1);
-            return;
+        let (examined, errors, candidates) = match scanned {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => {
+                record_reconciler_error(&self.writer, &error);
+                tick.errors = tick.errors.saturating_add(1);
+                return;
+            }
+            Err(_) => {
+                tick.errors = tick.errors.saturating_add(1);
+                return;
+            }
         };
         tick.examined = tick.examined.saturating_add(examined);
         tick.errors = tick.errors.saturating_add(errors);
@@ -307,113 +315,109 @@ impl ArtifactReconciler {
             {
                 Ok(Ok(())) => tick.deleted = tick.deleted.saturating_add(1),
                 Ok(Err(ArtifactObjectFileError::NotFound)) => {}
-                _ => tick.errors = tick.errors.saturating_add(1),
-            }
-        }
-    }
-
-    async fn reconcile_s3_probes(&self, ran_at: i64, tick: &mut ArtifactReconcileTick) {
-        let Some(s3) = self.s3.as_ref() else {
-            return;
-        };
-        let batch = match s3.list_probe_batch(self.batch_size).await {
-            Ok(batch) => batch,
-            Err(_) => {
-                tick.errors = tick.errors.saturating_add(1);
-                return;
-            }
-        };
-        tick.examined = tick.examined.saturating_add(batch.examined);
-        tick.errors = tick.errors.saturating_add(batch.unknown);
-        for candidate in batch.items {
-            if !is_stale(
-                ran_at,
-                candidate.modified_at_millis,
-                self.orphan_grace_millis,
-            ) {
-                continue;
-            }
-            match s3.delete_object(&candidate.key).await {
-                Ok(()) => tick.deleted = tick.deleted.saturating_add(1),
-                Err(_) => tick.errors = tick.errors.saturating_add(1),
-            }
-        }
-    }
-
-    async fn reconcile_s3_multipart(&self, ran_at: i64, tick: &mut ArtifactReconcileTick) {
-        let Some(s3) = self.s3.as_ref() else {
-            return;
-        };
-        let batch = match s3.list_multipart_batch(self.batch_size).await {
-            Ok(batch) => batch,
-            Err(_) => {
-                tick.errors = tick.errors.saturating_add(1);
-                return;
-            }
-        };
-        tick.examined = tick.examined.saturating_add(batch.examined);
-        tick.errors = tick.errors.saturating_add(batch.unknown);
-        for candidate in batch.items {
-            if !is_stale(
-                ran_at,
-                candidate.initiated_at_millis,
-                self.orphan_grace_millis,
-            ) || self
-                .writer
-                .owns_artifact(&candidate.request_id, candidate.artifact_kind)
-            {
-                continue;
-            }
-            match s3.abort_upload(&candidate.key, &candidate.upload_id).await {
-                Ok(()) => tick.deleted = tick.deleted.saturating_add(1),
-                Err(_) => tick.errors = tick.errors.saturating_add(1),
-            }
-        }
-    }
-
-    async fn reconcile_s3_final_orphans(&self, ran_at: i64, tick: &mut ArtifactReconcileTick) {
-        let Some(s3) = self.s3.as_ref() else {
-            return;
-        };
-        let batch = match s3.list_final_batch(self.batch_size).await {
-            Ok(batch) => batch,
-            Err(_) => {
-                tick.errors = tick.errors.saturating_add(1);
-                return;
-            }
-        };
-        tick.examined = tick.examined.saturating_add(batch.examined);
-        tick.errors = tick.errors.saturating_add(batch.unknown);
-        for candidate in batch.items {
-            if !is_stale(
-                ran_at,
-                candidate.modified_at_millis,
-                self.orphan_grace_millis,
-            ) || self
-                .writer
-                .owns_artifact(&candidate.request_id, candidate.artifact_kind)
-            {
-                continue;
-            }
-            match RequestRecordRepository::final_artifact_reference_exists(
-                &self.database,
-                &candidate.request_id,
-                candidate.artifact_kind,
-            )
-            .await
-            {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(_) => {
+                Ok(Err(error)) => {
+                    if let Some(error) = error.object_store_error() {
+                        self.writer.record_backend_error(error);
+                    }
                     tick.errors = tick.errors.saturating_add(1);
-                    continue;
+                }
+                Err(_) => tick.errors = tick.errors.saturating_add(1),
+            }
+        }
+    }
+
+    async fn reconcile_probes(&self, ran_at: i64, tick: &mut ArtifactReconcileTick) {
+        let Some(cursor) = self.probe_cursor.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let Some(permit) = self.writer.acquire_blocking_permit().await else {
+            tick.errors = tick.errors.saturating_add(1);
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        let writer = Arc::clone(&self.writer);
+        let batch_size = self.batch_size;
+        let grace = self.orphan_grace_millis;
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut cursor = cursor
+                .lock()
+                .map_err(|_| ArtifactReconcilerError::CursorPoisoned)?;
+            let batch = backend.scan_batch(&mut cursor, batch_size)?;
+            let mut deleted = 0_u64;
+            let mut errors = batch.unknown as u64;
+            for entry in batch.entries {
+                if let ArtifactObjectScannedEntry::Probe {
+                    key,
+                    modified_at_millis,
+                } = entry
+                    && is_stale(ran_at, modified_at_millis, grace)
+                {
+                    match backend.remove_probe(&key) {
+                        Ok(()) | Err(ArtifactObjectFileError::NotFound) => {
+                            deleted = deleted.saturating_add(1)
+                        }
+                        Err(error) => {
+                            if let Some(error) = error.object_store_error() {
+                                writer.record_backend_error(error);
+                            }
+                            errors = errors.saturating_add(1);
+                        }
+                    }
                 }
             }
-            match s3.delete_object(&candidate.key).await {
-                Ok(()) => tick.deleted = tick.deleted.saturating_add(1),
-                Err(_) => tick.errors = tick.errors.saturating_add(1),
+            Ok::<_, ArtifactReconcilerError>((batch.examined as u64, deleted, errors))
+        })
+        .await;
+        apply_blocking_counts(tick, result, &self.writer);
+    }
+
+    async fn reconcile_multipart(&self, ran_at: i64, tick: &mut ArtifactReconcileTick) {
+        let Some(cursor) = self.multipart_cursor.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let Some(permit) = self.writer.acquire_blocking_permit().await else {
+            tick.errors = tick.errors.saturating_add(1);
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        let writer = Arc::clone(&self.writer);
+        let batch_size = self.batch_size;
+        let grace = self.orphan_grace_millis;
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut cursor = cursor
+                .lock()
+                .map_err(|_| ArtifactReconcilerError::CursorPoisoned)?;
+            let batch = backend.scan_batch(&mut cursor, batch_size)?;
+            let mut deleted = 0_u64;
+            let mut errors = batch.unknown as u64;
+            for entry in batch.entries {
+                if let ArtifactObjectScannedEntry::Multipart {
+                    business,
+                    upload,
+                    initiated_at_millis,
+                } = entry
+                    && is_stale(ran_at, initiated_at_millis, grace)
+                    && !writer.owns_artifact(business.request_id(), business.artifact_kind())
+                {
+                    match backend.abort_multipart(upload) {
+                        Ok(()) | Err(ArtifactObjectFileError::NotFound) => {
+                            deleted = deleted.saturating_add(1)
+                        }
+                        Err(error) => {
+                            if let Some(error) = error.object_store_error() {
+                                writer.record_backend_error(error);
+                            }
+                            errors = errors.saturating_add(1);
+                        }
+                    }
+                }
             }
-        }
+            Ok::<_, ArtifactReconcilerError>((batch.examined as u64, deleted, errors))
+        })
+        .await;
+        apply_blocking_counts(tick, result, &self.writer);
     }
 
     async fn reconcile_present_rows(&self, tick: &mut ArtifactReconcileTick) {
@@ -471,60 +475,37 @@ impl ArtifactReconciler {
                 continue;
             };
             let artifact_kind = manifest.artifact_kind();
-            let transition = if let Some(s3) = self.s3.as_ref() {
-                let Some(permit) = self.writer.acquire_blocking_permit().await else {
-                    tick.errors = tick.errors.saturating_add(1);
-                    continue;
-                };
-                let result = s3.head(&row.request_id, artifact_kind, object_key).await;
-                drop(permit);
-                match result {
-                    Ok(ArtifactS3HeadStatus::Present { stored_size_bytes })
-                        if stored_size_bytes == stored_size =>
-                    {
-                        continue;
-                    }
-                    Ok(ArtifactS3HeadStatus::Present { .. }) => {
-                        Some((ArtifactObjectStateV4::Corrupt, ReconcileTransition::Corrupt))
-                    }
-                    Ok(ArtifactS3HeadStatus::Missing) => {
-                        Some((ArtifactObjectStateV4::Missing, ReconcileTransition::Missing))
-                    }
-                    Err(_) => {
-                        tick.errors = tick.errors.saturating_add(1);
-                        None
-                    }
+            let Some(permit) = self.writer.acquire_blocking_permit().await else {
+                tick.errors = tick.errors.saturating_add(1);
+                continue;
+            };
+            let backend = Arc::clone(&self.backend);
+            let request_id = row.request_id.clone();
+            let object_key = object_key.clone();
+            let presence = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                backend.head(request_id, artifact_kind, &object_key, stored_size)
+            })
+            .await;
+            let transition = match presence {
+                Ok(Ok(())) => continue,
+                Ok(Err(ArtifactObjectReadOpenError::NotFound)) => {
+                    Some((ArtifactObjectStateV4::Missing, ReconcileTransition::Missing))
                 }
-            } else {
-                let Some(permit) = self.writer.acquire_blocking_permit().await else {
+                Ok(Err(
+                    ArtifactObjectReadOpenError::SizeMismatch
+                    | ArtifactObjectReadOpenError::SizeInvalid
+                    | ArtifactObjectReadOpenError::KeyInvalid,
+                )) => Some((ArtifactObjectStateV4::Corrupt, ReconcileTransition::Corrupt)),
+                Ok(Err(ArtifactObjectReadOpenError::Storage(error))) => {
                     tick.errors = tick.errors.saturating_add(1);
-                    continue;
-                };
-                let backend = Arc::clone(&self.backend);
-                let request_id = row.request_id.clone();
-                let object_key = object_key.clone();
-                let presence = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    backend
-                        .open(request_id, artifact_kind, &object_key, stored_size)
-                        .map(|opened| drop(opened))
-                })
-                .await;
-                match presence {
-                    Ok(Ok(())) => continue,
-                    Ok(Err(ArtifactObjectReadOpenError::NotFound)) => {
-                        Some((ArtifactObjectStateV4::Missing, ReconcileTransition::Missing))
-                    }
-                    Ok(Err(
-                        ArtifactObjectReadOpenError::SizeMismatch
-                        | ArtifactObjectReadOpenError::SizeInvalid
-                        | ArtifactObjectReadOpenError::KeyInvalid,
-                    )) => Some((ArtifactObjectStateV4::Corrupt, ReconcileTransition::Corrupt)),
-                    _ => {
-                        tick.errors = tick.errors.saturating_add(1);
-                        self.writer.mark_storage_degraded();
-                        None
-                    }
+                    self.writer.record_backend_error(error);
+                    None
+                }
+                Err(_) => {
+                    tick.errors = tick.errors.saturating_add(1);
+                    self.writer.mark_storage_degraded();
+                    None
                 }
             };
             let Some((next_state, transition)) = transition else {
@@ -557,22 +538,33 @@ impl ArtifactReconciler {
                 .expect("Artifact staging cursor mutex poisoned")
                 .generation()
         });
-        let final_generation = self.final_cursor.as_ref().map_or(0, |cursor| {
+        let final_generation = self
+            .final_cursor
+            .lock()
+            .expect("Artifact final cursor mutex poisoned")
+            .generation();
+        let probe_generation = self.probe_cursor.as_ref().map_or(0, |cursor| {
             cursor
                 .lock()
-                .expect("Artifact final cursor mutex poisoned")
+                .expect("Artifact probe cursor mutex poisoned")
                 .generation()
         });
-        let s3 = match self.s3.as_ref() {
-            Some(s3) => s3.generation().await,
-            None => 0,
-        };
+        let multipart_generation = self.multipart_cursor.as_ref().map_or(0, |cursor| {
+            cursor
+                .lock()
+                .expect("Artifact multipart cursor mutex poisoned")
+                .generation()
+        });
         let database = self
             .database_cursor
             .lock()
             .expect("Artifact database cursor mutex poisoned")
             .generation;
-        staging.max(final_generation).max(s3).max(database)
+        staging
+            .max(final_generation)
+            .max(probe_generation)
+            .max(multipart_generation)
+            .max(database)
     }
 }
 
@@ -591,6 +583,33 @@ fn is_stale(now: i64, modified_at: i64, grace: i64) -> bool {
     now.checked_sub(modified_at).is_some_and(|age| age > grace)
 }
 
+fn apply_blocking_counts(
+    tick: &mut ArtifactReconcileTick,
+    result: Result<Result<(u64, u64, u64), ArtifactReconcilerError>, tokio::task::JoinError>,
+    writer: &ArtifactWriter,
+) {
+    match result {
+        Ok(Ok((examined, deleted, errors))) => {
+            tick.examined = tick.examined.saturating_add(examined);
+            tick.deleted = tick.deleted.saturating_add(deleted);
+            tick.errors = tick.errors.saturating_add(errors);
+        }
+        Ok(Err(error)) => {
+            record_reconciler_error(writer, &error);
+            tick.errors = tick.errors.saturating_add(1);
+        }
+        Err(_) => tick.errors = tick.errors.saturating_add(1),
+    }
+}
+
+fn record_reconciler_error(writer: &ArtifactWriter, error: &ArtifactReconcilerError) {
+    if let ArtifactReconcilerError::Scan(error) = error
+        && let Some(error) = error.object_store_error()
+    {
+        writer.record_backend_error(error);
+    }
+}
+
 fn now_millis() -> i64 {
     Utc::now().timestamp_millis()
 }
@@ -603,8 +622,6 @@ pub(crate) enum ArtifactReconcilerError {
     CursorPoisoned,
     #[error(transparent)]
     Scan(#[from] ArtifactObjectScanError),
-    #[error("Artifact reconciler/backend pairing is invalid")]
-    BackendMismatch,
 }
 
 #[cfg(test)]

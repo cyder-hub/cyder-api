@@ -1,44 +1,31 @@
 use std::{
     fmt,
-    future::Future,
-    io::{self, Write},
+    io::{self, Read, Write},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
 
-use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
+use cyder_object_store::{
+    CompletedPart, MultipartUpload, ObjectStoreError, ObjectStoreErrorKind, ObjectWriteOutcome,
+};
 use thiserror::Error;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use zeroize::Zeroizing;
 
-use super::super::{
-    ArtifactObjectOperation, ArtifactRuntimeErrorClass, ArtifactS3FailureKind,
-    ArtifactS3FailureObservation, ArtifactS3MultipartUploadId, ArtifactS3Namespace,
-    ArtifactS3ObjectKey, ArtifactS3RuntimeError, ArtifactS3ServiceCode,
-};
-use super::{
-    ARTIFACT_S3_CODEC_INPUT_SLICE_BYTES, ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES,
-    finite::{
-        ArtifactS3FiniteTransport, ArtifactS3FiniteWriteError, ArtifactS3PreparedObject,
-        publish_prepared_small, put_result_may_be_uncertain, verify_expected_existing,
-    },
-};
+use super::{ARTIFACT_S3_CODEC_INPUT_SLICE_BYTES, ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES};
 use crate::service::artifact::{
-    ArtifactCodecCompletion, ArtifactCodecError, ArtifactCodecWriter, ArtifactKindV4,
-    ArtifactObjectWriteSuccess, ArtifactStorageBackendV4,
+    ArtifactCodecCompletion, ArtifactCodecError, ArtifactCodecWriter, ArtifactHashingReader,
+    ArtifactObjectStoreSpec, ArtifactObjectWriteSuccess, ArtifactStorageBackendV4,
+    ArtifactTransportStore,
 };
-use cyder_domain::request_evidence::RequestRecordId;
 
-const ARTIFACT_S3_MAX_MULTIPART_PARTS: i32 = 10_000;
+const ARTIFACT_S3_MAX_MULTIPART_PARTS: u16 = 10_000;
+const READ_BUFFER_BYTES: usize = 64 * 1024;
 
 /// Shared compressed-byte budget used by every active S3 stream session.
-/// Implementations must make `try_reserve` and `release` one atomic accounting
-/// boundary so an unfilled part and an in-flight part cannot escape the same
-/// process-wide limit.
 pub(crate) trait ArtifactS3MemoryAccount: Send + Sync {
     fn try_reserve(&self, bytes: usize) -> bool;
     fn release(&self, bytes: usize);
@@ -86,17 +73,14 @@ impl Drop for ArtifactS3MemoryLease {
     }
 }
 
-pub(super) struct ArtifactS3PartBuffer {
-    pub(super) bytes: BytesMut,
+struct ArtifactS3PartBuffer {
+    bytes: BytesMut,
     lease: ArtifactS3MemoryLease,
     capacity_exhausted: Arc<AtomicBool>,
 }
 
 impl ArtifactS3PartBuffer {
-    pub(super) fn new(
-        account: Arc<dyn ArtifactS3MemoryAccount>,
-        capacity_exhausted: Arc<AtomicBool>,
-    ) -> Self {
+    fn new(account: Arc<dyn ArtifactS3MemoryAccount>, capacity_exhausted: Arc<AtomicBool>) -> Self {
         Self {
             bytes: BytesMut::new(),
             lease: ArtifactS3MemoryLease::empty(account),
@@ -104,15 +88,15 @@ impl ArtifactS3PartBuffer {
         }
     }
 
-    pub(super) fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.bytes.len()
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.bytes.is_empty()
     }
 
-    pub(super) fn take_prefix(&mut self, bytes: usize) -> ArtifactS3BufferedPart {
+    fn take_prefix(&mut self, bytes: usize) -> ArtifactS3BufferedPart {
         assert!(
             bytes <= self.bytes.len(),
             "Artifact S3 part buffer underflow"
@@ -123,11 +107,11 @@ impl ArtifactS3PartBuffer {
         }
     }
 
-    pub(super) fn take_all(&mut self) -> ArtifactS3BufferedPart {
+    fn take_all(&mut self) -> ArtifactS3BufferedPart {
         self.take_prefix(self.len())
     }
 
-    fn take_capacity_error(&mut self) -> bool {
+    fn take_capacity_error(&self) -> bool {
         self.capacity_exhausted.swap(false, Ordering::AcqRel)
     }
 }
@@ -149,131 +133,34 @@ impl Write for ArtifactS3PartBuffer {
     }
 }
 
-pub(super) struct ArtifactS3BufferedPart {
-    pub(super) bytes: Bytes,
+struct ArtifactS3BufferedPart {
+    bytes: Bytes,
     _lease: ArtifactS3MemoryLease,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct ArtifactS3PartEtag(Zeroizing<String>);
-
-impl ArtifactS3PartEtag {
-    pub(crate) fn new(value: impl Into<String>) -> Result<Self, ArtifactS3RuntimeError> {
-        let value = value.into();
-        if value.is_empty() {
-            Err(protocol_runtime_error(ArtifactObjectOperation::UploadPart))
-        } else {
-            Ok(Self(Zeroizing::new(value)))
-        }
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl fmt::Debug for ArtifactS3PartEtag {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ArtifactS3PartEtag(<redacted>)")
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct ArtifactS3CompletedPart {
-    part_number: i32,
-    etag: ArtifactS3PartEtag,
-}
-
-impl ArtifactS3CompletedPart {
-    pub(crate) const fn new(part_number: i32, etag: ArtifactS3PartEtag) -> Self {
-        Self { part_number, etag }
-    }
-
-    pub(crate) const fn part_number(&self) -> i32 {
-        self.part_number
-    }
-
-    pub(crate) fn etag(&self) -> &str {
-        self.etag.as_str()
-    }
-}
-
-impl fmt::Debug for ArtifactS3CompletedPart {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ArtifactS3CompletedPart")
-            .field("part_number", &self.part_number)
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-pub(crate) trait ArtifactS3MultipartTransport: ArtifactS3FiniteTransport {
-    async fn create_multipart(
-        &self,
-        key: &ArtifactS3ObjectKey,
-    ) -> Result<ArtifactS3MultipartUploadId, ArtifactS3RuntimeError>;
-
-    async fn upload_part(
-        &self,
-        key: &ArtifactS3ObjectKey,
-        upload_id: &ArtifactS3MultipartUploadId,
-        part_number: i32,
-        body: Bytes,
-    ) -> Result<ArtifactS3PartEtag, ArtifactS3RuntimeError>;
-
-    async fn complete_multipart_if_absent(
-        &self,
-        key: &ArtifactS3ObjectKey,
-        upload_id: &ArtifactS3MultipartUploadId,
-        parts: &[ArtifactS3CompletedPart],
-    ) -> Result<(), ArtifactS3RuntimeError>;
-
-    async fn abort_multipart(
-        &self,
-        key: &ArtifactS3ObjectKey,
-        upload_id: &ArtifactS3MultipartUploadId,
-    ) -> Result<(), ArtifactS3RuntimeError>;
-}
-
 pub(crate) struct ArtifactS3StreamWriter {
-    namespace: ArtifactS3Namespace,
-    request_id: RequestRecordId,
-    artifact_kind: ArtifactKindV4,
-    logical_key: cyder_domain::request_evidence::ArtifactObjectKeyV1,
-    physical_key: ArtifactS3ObjectKey,
+    spec: ArtifactObjectStoreSpec,
     codec: Option<ArtifactCodecWriter<ArtifactS3PartBuffer>>,
     capacity_exhausted: Arc<AtomicBool>,
-    upload_id: Option<ArtifactS3MultipartUploadId>,
-    completed_parts: Vec<ArtifactS3CompletedPart>,
+    upload: Option<MultipartUpload>,
+    completed_parts: Vec<CompletedPart>,
     terminal: bool,
 }
 
 impl ArtifactS3StreamWriter {
     pub(crate) fn new(
-        namespace: &ArtifactS3Namespace,
-        request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV4,
+        spec: ArtifactObjectStoreSpec,
         memory_account: Arc<dyn ArtifactS3MemoryAccount>,
     ) -> Self {
-        let logical_key = cyder_domain::request_evidence::ArtifactObjectKeyV1::for_request(
-            &request_id,
-            artifact_kind,
-        );
-        let physical_key = namespace.final_key(&logical_key);
         let capacity_exhausted = Arc::new(AtomicBool::new(false));
         Self {
-            namespace: namespace.clone(),
-            request_id,
-            artifact_kind,
-            logical_key,
-            physical_key,
+            spec,
             codec: Some(ArtifactCodecWriter::new(ArtifactS3PartBuffer::new(
                 memory_account,
                 Arc::clone(&capacity_exhausted),
             ))),
             capacity_exhausted,
-            upload_id: None,
+            upload: None,
             completed_parts: Vec::new(),
             terminal: false,
         }
@@ -285,34 +172,34 @@ impl ArtifactS3StreamWriter {
             .map_or(0, ArtifactCodecWriter::original_size_bytes)
     }
 
-    pub(crate) async fn append<T: ArtifactS3MultipartTransport>(
+    pub(crate) fn append(
         &mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         bytes: &Bytes,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), ArtifactS3StreamWriteError> {
+        self.ensure_active(deadline, cancellation)?;
         if self.terminal {
             return Err(ArtifactS3StreamWriteError::Terminal);
         }
-        let result = self
-            .append_inner(transport, bytes, deadline, cancellation)
-            .await;
+        let result = self.append_inner(store, bytes, deadline, cancellation);
         if let Err(error) = result {
             self.terminal = true;
-            return Err(self.cleanup_error(transport, deadline, error).await);
+            return Err(self.cleanup_error(store, deadline, error));
         }
         Ok(())
     }
 
-    async fn append_inner<T: ArtifactS3MultipartTransport>(
+    fn append_inner(
         &mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         bytes: &Bytes,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), ArtifactS3StreamWriteError> {
         for slice in bytes.chunks(ARTIFACT_S3_CODEC_INPUT_SLICE_BYTES) {
+            self.ensure_active(deadline, cancellation)?;
             let codec = self
                 .codec
                 .as_mut()
@@ -324,18 +211,18 @@ impl ArtifactS3StreamWriter {
                     Err(ArtifactS3StreamWriteError::Codec(error))
                 };
             }
-            self.upload_ready_codec_parts(transport, deadline, cancellation)
-                .await?;
+            self.upload_ready_codec_parts(store, deadline, cancellation)?;
         }
         Ok(())
     }
 
-    pub(crate) async fn finish<T: ArtifactS3MultipartTransport>(
+    pub(crate) fn finish(
         mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<ArtifactObjectWriteSuccess, ArtifactS3StreamWriteError> {
+        self.ensure_active(deadline, cancellation)?;
         if self.terminal {
             return Err(ArtifactS3StreamWriteError::Terminal);
         }
@@ -352,118 +239,67 @@ impl ArtifactS3StreamWriter {
                 } else {
                     ArtifactS3StreamWriteError::Codec(error)
                 };
-                return Err(self.cleanup_error(transport, deadline, error).await);
+                return Err(self.cleanup_error(store, deadline, error));
             }
         };
 
-        if self.upload_id.is_none() && buffer.len() < ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES {
-            let ArtifactS3BufferedPart {
-                bytes,
-                _lease: memory_lease,
-            } = buffer.take_all();
-            let prepared = ArtifactS3PreparedObject { bytes, completion };
-            let result = bounded_operation(
-                publish_prepared_small(
-                    transport,
-                    &self.namespace,
-                    self.request_id.clone(),
-                    self.artifact_kind,
-                    prepared,
-                ),
-                ArtifactObjectOperation::Put,
+        if self.upload.is_none() && buffer.len() < ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES {
+            let part = buffer.take_all();
+            return publish_small(
+                store,
+                &self.spec,
+                part.bytes,
+                completion,
                 deadline,
                 cancellation,
-            )
-            .await;
-            drop(memory_lease);
-            return result
-                .map_err(ArtifactS3StreamWriteError::Runtime)?
-                .map_err(ArtifactS3StreamWriteError::from_finite);
+            );
         }
 
-        if let Err(error) = self
-            .upload_ready_buffer_parts(transport, &mut buffer, true, deadline, cancellation)
-            .await
+        if let Err(error) =
+            self.upload_ready_buffer_parts(store, &mut buffer, true, deadline, cancellation)
         {
-            return Err(self.cleanup_error(transport, deadline, error).await);
+            return Err(self.cleanup_error(store, deadline, error));
         }
-        let upload_id = self
-            .upload_id
+        let upload = self
+            .upload
             .as_ref()
-            .expect("multipart finish must have an upload id");
-        let complete = match bounded_operation(
-            transport.complete_multipart_if_absent(
-                &self.physical_key,
-                upload_id,
-                &self.completed_parts,
-            ),
-            ArtifactObjectOperation::CompleteMultipart,
-            deadline,
-            cancellation,
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(error) => Err(error),
-        };
-        match complete {
-            Ok(()) => {
-                self.upload_id = None;
-                Ok(success_from_completion(self.logical_key, completion, false))
+            .expect("multipart finish must retain an upload handle");
+        let completed = store.complete_multipart_blocking(upload, self.completed_parts.clone());
+        self.ensure_active(deadline, cancellation)
+            .map_err(|error| self.cleanup_error(store, deadline, error))?;
+        match completed {
+            Ok(outcome) => {
+                validate_published_size(&outcome, &completion)?;
+                self.upload = None;
+                Ok(success_from_completion(&self.spec, completion, false))
             }
             Err(original_error) => {
-                if let Err(abort_error) = self.abort_active(transport, deadline).await {
-                    return Err(ArtifactS3StreamWriteError::AbortFailed(abort_error));
-                }
-                if original_error.class == ArtifactRuntimeErrorClass::Conflict
-                    || original_error.class == ArtifactRuntimeErrorClass::NotFound
-                    || put_result_may_be_uncertain(original_error.class)
-                {
-                    let expected_size =
-                        u64::try_from(completion.stored_size_bytes).map_err(|_| {
-                            ArtifactS3StreamWriteError::Codec(ArtifactCodecError::SizeOverflow)
-                        })?;
-                    let reused = bounded_operation_without_cancellation(
-                        verify_expected_existing(
-                            transport,
-                            &self.physical_key,
-                            expected_size,
-                            &completion.object_sha256,
-                            original_error,
-                        ),
-                        ArtifactObjectOperation::Get,
-                        deadline,
-                    )
-                    .await
-                    .map_err(ArtifactS3StreamWriteError::Runtime)?
-                    .map_err(ArtifactS3StreamWriteError::from_finite)?;
-                    Ok(success_from_completion(
-                        self.logical_key,
-                        completion,
-                        reused,
-                    ))
+                self.abort_active(store, deadline)
+                    .map_err(ArtifactS3StreamWriteError::AbortFailed)?;
+                if should_verify_existing(&original_error) {
+                    verify_expected_existing(store, &self.spec, &completion, original_error)?;
+                    Ok(success_from_completion(&self.spec, completion, true))
                 } else {
-                    Err(ArtifactS3StreamWriteError::Runtime(original_error))
+                    Err(ArtifactS3StreamWriteError::Store(original_error))
                 }
             }
         }
     }
 
-    pub(crate) async fn abort<T: ArtifactS3MultipartTransport>(
+    pub(crate) fn abort(
         mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         deadline: Instant,
     ) -> Result<(), ArtifactS3StreamWriteError> {
         self.terminal = true;
         self.codec.take();
-        self.abort_active(transport, deadline)
-            .await
+        self.abort_active(store, deadline)
             .map_err(ArtifactS3StreamWriteError::AbortFailed)
     }
 
-    async fn upload_ready_codec_parts<T: ArtifactS3MultipartTransport>(
+    fn upload_ready_codec_parts(
         &mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), ArtifactS3StreamWriteError> {
@@ -474,137 +310,136 @@ impl ArtifactS3StreamWriter {
             if !ready {
                 return Ok(());
             }
-            self.ensure_multipart(transport, deadline, cancellation)
-                .await?;
+            self.ensure_multipart(store, deadline, cancellation)?;
             let part = self
                 .codec
                 .as_mut()
                 .expect("active S3 stream must retain its codec")
                 .output_mut()
                 .take_prefix(ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES);
-            self.upload_one_part(transport, part, deadline, cancellation)
-                .await?;
+            self.upload_one_part(store, part, deadline, cancellation)?;
         }
     }
 
-    async fn upload_ready_buffer_parts<T: ArtifactS3MultipartTransport>(
+    fn upload_ready_buffer_parts(
         &mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         buffer: &mut ArtifactS3PartBuffer,
         include_final: bool,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), ArtifactS3StreamWriteError> {
         while buffer.len() >= ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES {
-            self.ensure_multipart(transport, deadline, cancellation)
-                .await?;
+            self.ensure_multipart(store, deadline, cancellation)?;
             let part = buffer.take_prefix(ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES);
-            self.upload_one_part(transport, part, deadline, cancellation)
-                .await?;
+            self.upload_one_part(store, part, deadline, cancellation)?;
         }
         if include_final && !buffer.is_empty() {
-            self.ensure_multipart(transport, deadline, cancellation)
-                .await?;
-            let part = buffer.take_prefix(buffer.len());
-            self.upload_one_part(transport, part, deadline, cancellation)
-                .await?;
+            self.ensure_multipart(store, deadline, cancellation)?;
+            let part = buffer.take_all();
+            self.upload_one_part(store, part, deadline, cancellation)?;
         }
         Ok(())
     }
 
-    pub(super) async fn ensure_multipart<T: ArtifactS3MultipartTransport>(
+    fn ensure_multipart(
         &mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), ArtifactS3StreamWriteError> {
-        if self.upload_id.is_some() {
+        if self.upload.is_some() {
             return Ok(());
         }
-        self.upload_id = Some(
-            bounded_operation(
-                transport.create_multipart(&self.physical_key),
-                ArtifactObjectOperation::CreateMultipart,
-                deadline,
-                cancellation,
-            )
-            .await
-            .map_err(ArtifactS3StreamWriteError::Runtime)??,
+        self.ensure_active(deadline, cancellation)?;
+        self.upload = Some(
+            store
+                .create_multipart_blocking(self.spec.write_spec().clone())
+                .map_err(ArtifactS3StreamWriteError::Store)?,
         );
-        Ok(())
+        self.ensure_active(deadline, cancellation)
     }
 
-    async fn upload_one_part<T: ArtifactS3MultipartTransport>(
+    fn upload_one_part(
         &mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         part: ArtifactS3BufferedPart,
         deadline: Instant,
         cancellation: &CancellationToken,
     ) -> Result<(), ArtifactS3StreamWriteError> {
-        let part_number = i32::try_from(self.completed_parts.len() + 1)
+        self.ensure_active(deadline, cancellation)?;
+        let part_number = u16::try_from(self.completed_parts.len() + 1)
             .ok()
             .filter(|number| *number <= ARTIFACT_S3_MAX_MULTIPART_PARTS)
-            .ok_or_else(|| {
-                ArtifactS3StreamWriteError::Runtime(protocol_runtime_error(
-                    ArtifactObjectOperation::UploadPart,
-                ))
-            })?;
-        let upload_id = self
-            .upload_id
+            .ok_or(ArtifactS3StreamWriteError::MultipartLimit)?;
+        let upload = self
+            .upload
             .as_ref()
             .expect("upload part must follow multipart creation");
-        let etag = bounded_operation(
-            transport.upload_part(
-                &self.physical_key,
-                upload_id,
-                part_number,
-                part.bytes.clone(),
-            ),
-            ArtifactObjectOperation::UploadPart,
-            deadline,
-            cancellation,
-        )
-        .await
-        .map_err(ArtifactS3StreamWriteError::Runtime)??;
-        self.completed_parts
-            .push(ArtifactS3CompletedPart::new(part_number, etag));
+        let uploaded = store
+            .upload_part_blocking(upload, part_number, part.bytes)
+            .map_err(ArtifactS3StreamWriteError::Store)?;
+        self.ensure_active(deadline, cancellation)?;
+        self.completed_parts.push(CompletedPart {
+            part_number: uploaded.part_number,
+            size_bytes: uploaded.size_bytes,
+            entity_tag: uploaded.entity_tag,
+        });
         Ok(())
     }
 
-    async fn cleanup_error<T: ArtifactS3MultipartTransport>(
+    fn cleanup_error(
         &mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         deadline: Instant,
         original: ArtifactS3StreamWriteError,
     ) -> ArtifactS3StreamWriteError {
-        match self.abort_active(transport, deadline).await {
+        match self.abort_active(store, deadline) {
             Ok(()) => original,
             Err(error) => ArtifactS3StreamWriteError::AbortFailed(error),
         }
     }
 
-    async fn abort_active<T: ArtifactS3MultipartTransport>(
+    fn abort_active(
         &mut self,
-        transport: &T,
+        store: &ArtifactTransportStore,
         deadline: Instant,
-    ) -> Result<(), ArtifactS3RuntimeError> {
-        let Some(upload_id) = self.upload_id.as_ref() else {
+    ) -> Result<(), ObjectStoreError> {
+        let Some(upload) = self.upload.take() else {
             return Ok(());
         };
-        let abort = bounded_operation_without_cancellation(
-            transport.abort_multipart(&self.physical_key, upload_id),
-            ArtifactObjectOperation::AbortMultipart,
-            deadline,
-        )
-        .await?;
-        if let Err(error) = abort
-            && error.class != ArtifactRuntimeErrorClass::NotFound
-        {
-            return Err(error);
+        if Instant::now() >= deadline {
+            self.upload = Some(upload);
+            return Err(deadline_store_error());
         }
-        self.upload_id = None;
-        self.completed_parts.clear();
-        Ok(())
+        match store.abort_multipart_blocking(upload.clone()) {
+            Ok(()) => {
+                self.completed_parts.clear();
+                Ok(())
+            }
+            Err(error) if error.kind() == ObjectStoreErrorKind::NotFound => {
+                self.completed_parts.clear();
+                Ok(())
+            }
+            Err(error) => {
+                self.upload = Some(upload);
+                Err(error)
+            }
+        }
+    }
+
+    fn ensure_active(
+        &self,
+        deadline: Instant,
+        cancellation: &CancellationToken,
+    ) -> Result<(), ArtifactS3StreamWriteError> {
+        if cancellation.is_cancelled() {
+            Err(ArtifactS3StreamWriteError::Cancelled)
+        } else if Instant::now() >= deadline {
+            Err(ArtifactS3StreamWriteError::DeadlineExceeded)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -612,42 +447,121 @@ impl fmt::Debug for ArtifactS3StreamWriter {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ArtifactS3StreamWriter")
-            .field("multipart_started", &self.upload_id.is_some())
+            .field("multipart_started", &self.upload.is_some())
             .field("completed_part_count", &self.completed_parts.len())
             .field("terminal", &self.terminal)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub(crate) enum ArtifactS3StreamWriteError {
-    #[error("Artifact S3 stream encoding failed")]
-    Codec(#[source] ArtifactCodecError),
-    #[error("Artifact S3 compressed-byte budget is exhausted")]
-    CapacityExhausted,
-    #[error("Artifact S3 stream operation failed")]
-    Runtime(#[from] ArtifactS3RuntimeError),
-    #[error("Artifact S3 stream abort was not confirmed")]
-    AbortFailed(#[source] ArtifactS3RuntimeError),
-    #[error("Artifact S3 stream is already terminal")]
-    Terminal,
+fn publish_small(
+    store: &ArtifactTransportStore,
+    spec: &ArtifactObjectStoreSpec,
+    bytes: Bytes,
+    completion: ArtifactCodecCompletion,
+    deadline: Instant,
+    cancellation: &CancellationToken,
+) -> Result<ArtifactObjectWriteSuccess, ArtifactS3StreamWriteError> {
+    ensure_operation_active(deadline, cancellation)?;
+    let mut writer = store
+        .begin_write_blocking(spec.write_spec().clone())
+        .map_err(ArtifactS3StreamWriteError::Store)?;
+    if let Err(error) = store.append_write_blocking(&mut writer, &bytes) {
+        return match store.abort_write_blocking(writer) {
+            Ok(()) => Err(ArtifactS3StreamWriteError::Store(error)),
+            Err(abort) => Err(ArtifactS3StreamWriteError::AbortFailed(abort)),
+        };
+    }
+    let outcome = store.finish_write_blocking(writer);
+    ensure_operation_active(deadline, cancellation)?;
+    match outcome {
+        Ok(outcome) => {
+            validate_published_size(&outcome, &completion)?;
+            Ok(success_from_completion(spec, completion, false))
+        }
+        Err(original_error) if should_verify_existing(&original_error) => {
+            verify_expected_existing(store, spec, &completion, original_error)?;
+            Ok(success_from_completion(spec, completion, true))
+        }
+        Err(error) => Err(ArtifactS3StreamWriteError::Store(error)),
+    }
 }
 
-impl ArtifactS3StreamWriteError {
-    fn from_finite(error: ArtifactS3FiniteWriteError) -> Self {
-        match error {
-            ArtifactS3FiniteWriteError::Codec(error) => Self::Codec(error),
-            ArtifactS3FiniteWriteError::RequiresMultipart => {
-                Self::Runtime(protocol_runtime_error(ArtifactObjectOperation::Put))
-            }
-            ArtifactS3FiniteWriteError::Runtime(error)
-            | ArtifactS3FiniteWriteError::ObjectConflict(error) => Self::Runtime(error),
+fn verify_expected_existing(
+    store: &ArtifactTransportStore,
+    spec: &ArtifactObjectStoreSpec,
+    completion: &ArtifactCodecCompletion,
+    original_error: ObjectStoreError,
+) -> Result<(), ArtifactS3StreamWriteError> {
+    let expected_size = u64::try_from(completion.stored_size_bytes)
+        .map_err(|_| ArtifactS3StreamWriteError::Codec(ArtifactCodecError::SizeOverflow))?;
+    let metadata = match store.head_blocking(spec.object_key()) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ObjectStoreErrorKind::NotFound => {
+            return Err(ArtifactS3StreamWriteError::Store(original_error));
         }
+        Err(error) => return Err(ArtifactS3StreamWriteError::Store(error)),
+    };
+    if metadata.size_bytes != expected_size {
+        return Err(ArtifactS3StreamWriteError::ObjectConflict(original_error));
+    }
+    let reader = store
+        .open_reader_blocking(spec.object_key())
+        .map_err(ArtifactS3StreamWriteError::Store)?;
+    let mut reader = ArtifactHashingReader::new(reader);
+    let mut buffer = [0_u8; READ_BUFFER_BYTES];
+    loop {
+        let count = reader.read(&mut buffer).map_err(|error| {
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<ObjectStoreError>())
+                .copied()
+                .map_or(
+                    ArtifactS3StreamWriteError::ExistingRead,
+                    ArtifactS3StreamWriteError::Store,
+                )
+        })?;
+        if count == 0 {
+            break;
+        }
+    }
+    let (observed_size, object_sha256) = reader.finish();
+    if observed_size != expected_size || object_sha256 != completion.object_sha256 {
+        return Err(ArtifactS3StreamWriteError::ObjectConflict(original_error));
+    }
+    Ok(())
+}
+
+fn should_verify_existing(error: &ObjectStoreError) -> bool {
+    matches!(
+        error.kind(),
+        ObjectStoreErrorKind::AlreadyExists
+            | ObjectStoreErrorKind::NotFound
+            | ObjectStoreErrorKind::Cancelled
+            | ObjectStoreErrorKind::Timeout
+            | ObjectStoreErrorKind::Throttled
+            | ObjectStoreErrorKind::Transport
+            | ObjectStoreErrorKind::Tls
+            | ObjectStoreErrorKind::ServiceUnavailable
+            | ObjectStoreErrorKind::Unknown
+    )
+}
+
+fn validate_published_size(
+    outcome: &ObjectWriteOutcome,
+    completion: &ArtifactCodecCompletion,
+) -> Result<(), ArtifactS3StreamWriteError> {
+    if outcome.metadata.size_bytes
+        == u64::try_from(completion.stored_size_bytes).unwrap_or(u64::MAX)
+    {
+        Ok(())
+    } else {
+        Err(ArtifactS3StreamWriteError::PublishedSizeMismatch)
     }
 }
 
 fn success_from_completion(
-    logical_key: cyder_domain::request_evidence::ArtifactObjectKeyV1,
+    spec: &ArtifactObjectStoreSpec,
     completion: ArtifactCodecCompletion,
     reused_existing: bool,
 ) -> ArtifactObjectWriteSuccess {
@@ -656,76 +570,54 @@ fn success_from_completion(
         content_sha256: completion.content_sha256,
         object_sha256: completion.object_sha256,
         storage_backend: ArtifactStorageBackendV4::S3,
-        object_key: logical_key,
+        object_key: spec.artifact_key().clone(),
         reused_existing,
     }
 }
 
-async fn bounded_operation<T, E, F>(
-    future: F,
-    operation: ArtifactObjectOperation,
+fn ensure_operation_active(
     deadline: Instant,
     cancellation: &CancellationToken,
-) -> Result<Result<T, E>, ArtifactS3RuntimeError>
-where
-    F: Future<Output = Result<T, E>>,
-{
-    tokio::pin!(future);
-    tokio::select! {
-        biased;
-        () = cancellation.cancelled() => Err(cancelled_runtime_error(operation)),
-        () = tokio::time::sleep_until(deadline) => Err(timeout_runtime_error(operation)),
-        result = &mut future => Ok(result),
+) -> Result<(), ArtifactS3StreamWriteError> {
+    if cancellation.is_cancelled() {
+        Err(ArtifactS3StreamWriteError::Cancelled)
+    } else if Instant::now() >= deadline {
+        Err(ArtifactS3StreamWriteError::DeadlineExceeded)
+    } else {
+        Ok(())
     }
 }
 
-async fn bounded_operation_without_cancellation<T, E, F>(
-    future: F,
-    operation: ArtifactObjectOperation,
-    deadline: Instant,
-) -> Result<Result<T, E>, ArtifactS3RuntimeError>
-where
-    F: Future<Output = Result<T, E>>,
-{
-    tokio::time::timeout_at(deadline, future)
-        .await
-        .map_err(|_| timeout_runtime_error(operation))
-}
-
-fn timeout_runtime_error(operation: ArtifactObjectOperation) -> ArtifactS3RuntimeError {
-    ArtifactS3RuntimeError::classify(
-        operation,
-        1,
-        ArtifactS3FailureObservation {
-            kind: ArtifactS3FailureKind::Timeout,
-            http_status: None,
-            service_code: ArtifactS3ServiceCode::Unknown,
-        },
+fn deadline_store_error() -> ObjectStoreError {
+    ObjectStoreError::new(
+        cyder_object_store::BackendKind::S3,
+        cyder_object_store::ObjectStoreOperation::AbortMultipart,
+        ObjectStoreErrorKind::Timeout,
     )
 }
 
-pub(crate) fn cancelled_runtime_error(
-    operation: ArtifactObjectOperation,
-) -> ArtifactS3RuntimeError {
-    ArtifactS3RuntimeError::classify(
-        operation,
-        1,
-        ArtifactS3FailureObservation {
-            kind: ArtifactS3FailureKind::Cancelled,
-            http_status: None,
-            service_code: ArtifactS3ServiceCode::Unknown,
-        },
-    )
-}
-
-fn protocol_runtime_error(operation: ArtifactObjectOperation) -> ArtifactS3RuntimeError {
-    ArtifactS3RuntimeError::classify(
-        operation,
-        1,
-        ArtifactS3FailureObservation {
-            kind: ArtifactS3FailureKind::Protocol,
-            http_status: None,
-            service_code: ArtifactS3ServiceCode::Unknown,
-        },
-    )
+#[derive(Debug, Error)]
+pub(crate) enum ArtifactS3StreamWriteError {
+    #[error("Artifact S3 object encoding failed")]
+    Codec(#[source] ArtifactCodecError),
+    #[error("Artifact S3 compressed-byte capacity is exhausted")]
+    CapacityExhausted,
+    #[error("Artifact S3 object transport operation failed")]
+    Store(#[source] ObjectStoreError),
+    #[error("Artifact S3 existing object conflicts with encoded bytes")]
+    ObjectConflict(#[source] ObjectStoreError),
+    #[error("Artifact S3 existing object read failed")]
+    ExistingRead,
+    #[error("Artifact S3 published size differs from encoded bytes")]
+    PublishedSizeMismatch,
+    #[error("Artifact S3 multipart abort failed")]
+    AbortFailed(#[source] ObjectStoreError),
+    #[error("Artifact S3 multipart part limit was exceeded")]
+    MultipartLimit,
+    #[error("Artifact S3 operation deadline elapsed")]
+    DeadlineExceeded,
+    #[error("Artifact S3 operation was cancelled")]
+    Cancelled,
+    #[error("Artifact S3 writer is terminal")]
+    Terminal,
 }

@@ -2,16 +2,21 @@
 members = [
     "crates/database",
     "crates/domain",
+    "crates/object-store",
+    "crates/transform",
     "server",
 ]
 resolver = "2"
 
 [workspace.dependencies]
 bincode = "2.0.1"
+bytes = { version = "1.11.0", features = ["serde"] }
 chrono = "0.4.43"
 chrono-tz = "0.10.4"
 cyder-database = { path = "crates/database" }
 cyder-domain = { path = "crates/domain" }
+cyder-object-store = { path = "crates/object-store" }
+cyder-transform = { path = "crates/transform" }
 mime = "0.3.17"
 rand = "0.9.2"
 serde = { version = "1.0.228", features = ["derive"] }

@@ -10,6 +10,11 @@ use axum::{
 };
 
 use super::*;
+use std::sync::Arc;
+
+fn transform_context() -> TransformContext {
+    TransformContext::new(Arc::new(cyder_domain::id::IdGenerator::new(0)))
+}
 
 fn responses_body(status: &str, incomplete_reason: Option<&str>, usage: Option<Value>) -> Bytes {
     let mut body = serde_json::json!({
@@ -98,14 +103,14 @@ fn materialized_openai_response_counts_images_and_text_only_zero_exactly() {
     };
 
     assert_eq!(
-        crate::transform::response::materialized_response_output_image_count(
+        cyder_transform::materialized_response_output_image_count(
             &response(serde_json::json!("text only")),
             UpstreamProtocol::Openai,
         ),
         Some(0),
     );
     assert_eq!(
-        crate::transform::response::materialized_response_output_image_count(
+        cyder_transform::materialized_response_output_image_count(
             &response(serde_json::json!([
                 {"type": "text", "text": "two images"},
                 {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
@@ -128,7 +133,7 @@ fn materialized_openai_response_counts_images_and_text_only_zero_exactly() {
         ]
     });
     assert_eq!(
-        crate::transform::response::materialized_response_output_image_count(
+        cyder_transform::materialized_response_output_image_count(
             &responses,
             UpstreamProtocol::Responses,
         ),
@@ -207,14 +212,18 @@ fn same_wire_observation_preserves_exact_bytes() {
 }"#,
     );
 
-    let (output, outcome, summary) =
-        process_success_response_body(&body, DownstreamProtocol::Openai, UpstreamProtocol::Openai)
-            .expect("same-wire observation must not affect success");
+    let (output, outcome, summary) = process_success_response_body(
+        &transform_context(),
+        &body,
+        DownstreamProtocol::Openai,
+        UpstreamProtocol::Openai,
+    )
+    .expect("same-wire observation must not affect success");
 
     assert_eq!(output, body);
     assert_eq!(
         outcome,
-        crate::transform::ResponseApplicationOutcome::Success
+        cyder_transform::ResponseApplicationOutcome::Success
     );
     assert!(
         summary
@@ -230,6 +239,7 @@ fn same_wire_observation_failures_preserve_valid_and_invalid_json_bytes() {
         Bytes::from_static(b"{not-json}"),
     ] {
         let (output, outcome, summary) = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Openai,
@@ -239,7 +249,7 @@ fn same_wire_observation_failures_preserve_valid_and_invalid_json_bytes() {
         assert_eq!(output, body);
         assert_eq!(
             outcome,
-            crate::transform::ResponseApplicationOutcome::Success
+            cyder_transform::ResponseApplicationOutcome::Success
         );
         assert!(summary.facts.iter().any(|fact| {
             fact.outcome == TransformOutcomeKind::ObservationDegraded
@@ -256,6 +266,7 @@ fn cross_wire_invalid_upstream_body_is_a_typed_failure_without_passthrough() {
         Bytes::from_static(b"upstream-secret-not-json"),
     ] {
         let failure = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Responses,
             UpstreamProtocol::Openai,
@@ -283,21 +294,22 @@ fn responses_same_wire_observes_terminal_and_usage_without_rewriting_bytes() {
         (
             "completed",
             None,
-            crate::transform::ResponseApplicationOutcome::Success,
+            cyder_transform::ResponseApplicationOutcome::Success,
         ),
         (
             "incomplete",
             Some("private_same_wire_reason"),
-            crate::transform::ResponseApplicationOutcome::Success,
+            cyder_transform::ResponseApplicationOutcome::Success,
         ),
         (
             "failed",
             None,
-            crate::transform::ResponseApplicationOutcome::Failed,
+            cyder_transform::ResponseApplicationOutcome::Failed,
         ),
     ] {
         let body = responses_body(status, reason, Some(usage.clone()));
         let (output, outcome, _) = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Responses,
             UpstreamProtocol::Responses,
@@ -314,11 +326,11 @@ fn responses_same_wire_unknown_output_degrades_observation_without_masking_core_
     for (status, expected_outcome) in [
         (
             "completed",
-            crate::transform::ResponseApplicationOutcome::Success,
+            cyder_transform::ResponseApplicationOutcome::Success,
         ),
         (
             "failed",
-            crate::transform::ResponseApplicationOutcome::Failed,
+            cyder_transform::ResponseApplicationOutcome::Failed,
         ),
     ] {
         let body = Bytes::from(format!(
@@ -337,6 +349,7 @@ fn responses_same_wire_unknown_output_degrades_observation_without_masking_core_
         ));
 
         let (output, outcome, summary) = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Responses,
             UpstreamProtocol::Responses,
@@ -383,12 +396,16 @@ fn responses_cross_wire_maps_closed_incomplete_reasons_for_each_target() {
                 gemini_reason,
             ),
         ] {
-            let (output, outcome, _) =
-                process_success_response_body(&body, protocol, UpstreamProtocol::Responses)
-                    .expect("known incomplete reason should transform");
+            let (output, outcome, _) = process_success_response_body(
+                &transform_context(),
+                &body,
+                protocol,
+                UpstreamProtocol::Responses,
+            )
+            .expect("known incomplete reason should transform");
             assert_eq!(
                 outcome,
-                crate::transform::ResponseApplicationOutcome::Success
+                cyder_transform::ResponseApplicationOutcome::Success
             );
             let output: Value = serde_json::from_slice(&output).expect("target JSON");
             assert_eq!(
@@ -404,6 +421,7 @@ fn responses_cross_wire_maps_closed_incomplete_reasons_for_each_target() {
 fn responses_cross_wire_unknown_or_failed_and_illegal_finals_fail_closed() {
     let unknown = responses_body("incomplete", Some("vendor_private_reason"), None);
     let failure = process_success_response_body(
+        &transform_context(),
         &unknown,
         DownstreamProtocol::Openai,
         UpstreamProtocol::Responses,
@@ -416,6 +434,7 @@ fn responses_cross_wire_unknown_or_failed_and_illegal_finals_fail_closed() {
 
     let failed = responses_body("failed", None, None);
     let failure = process_success_response_body(
+        &transform_context(),
         &failed,
         DownstreamProtocol::Anthropic,
         UpstreamProtocol::Responses,
@@ -429,6 +448,7 @@ fn responses_cross_wire_unknown_or_failed_and_illegal_finals_fail_closed() {
     for status in ["queued", "in_progress", "cancelled"] {
         let body = responses_body(status, None, None);
         let failure = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Responses,
             UpstreamProtocol::Responses,
@@ -495,12 +515,16 @@ fn anthropic_cross_wire_maps_every_closed_non_stream_terminal() {
                 gemini_reason,
             ),
         ] {
-            let (output, outcome, _) =
-                process_success_response_body(&body, protocol, UpstreamProtocol::Anthropic)
-                    .expect("known Anthropic terminal should transform");
+            let (output, outcome, _) = process_success_response_body(
+                &transform_context(),
+                &body,
+                protocol,
+                UpstreamProtocol::Anthropic,
+            )
+            .expect("known Anthropic terminal should transform");
             assert_eq!(
                 outcome,
-                crate::transform::ResponseApplicationOutcome::Success
+                cyder_transform::ResponseApplicationOutcome::Success
             );
             let output: Value = serde_json::from_slice(&output).expect("target JSON");
             assert_eq!(
@@ -569,6 +593,7 @@ fn anthropic_same_wire_preserves_known_and_degraded_terminal_bytes() {
 
     for (case, body, degraded) in cases {
         let (output, outcome, summary) = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Anthropic,
             UpstreamProtocol::Anthropic,
@@ -578,7 +603,7 @@ fn anthropic_same_wire_preserves_known_and_degraded_terminal_bytes() {
         assert_eq!(output, body, "{case}: exact bytes");
         assert_eq!(
             outcome,
-            crate::transform::ResponseApplicationOutcome::Success,
+            cyder_transform::ResponseApplicationOutcome::Success,
             "{case}"
         );
         assert_eq!(
@@ -637,6 +662,7 @@ fn anthropic_cross_wire_rejects_pause_unknown_null_unknown_block_and_bad_json() 
 
     for (case, body, expected_reason) in cases {
         let failure = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Anthropic,
@@ -677,6 +703,7 @@ fn anthropic_usage_overflow_degrades_same_wire_and_fails_cross_wire() {
     );
 
     let (output, outcome, summary) = process_success_response_body(
+        &transform_context(),
         &body,
         DownstreamProtocol::Anthropic,
         UpstreamProtocol::Anthropic,
@@ -685,7 +712,7 @@ fn anthropic_usage_overflow_degrades_same_wire_and_fails_cross_wire() {
     assert_eq!(output, body);
     assert_eq!(
         outcome,
-        crate::transform::ResponseApplicationOutcome::Success
+        cyder_transform::ResponseApplicationOutcome::Success
     );
     assert!(summary.facts.iter().any(|fact| {
         fact.outcome == TransformOutcomeKind::ObservationDegraded
@@ -693,6 +720,7 @@ fn anthropic_usage_overflow_degrades_same_wire_and_fails_cross_wire() {
     }));
 
     let (output, outcome, summary) = process_success_response_body(
+        &transform_context(),
         &body,
         DownstreamProtocol::Openai,
         UpstreamProtocol::Anthropic,
@@ -700,7 +728,7 @@ fn anthropic_usage_overflow_degrades_same_wire_and_fails_cross_wire() {
     .expect("cross-wire response should omit only unrepresentable usage");
     assert_eq!(
         outcome,
-        crate::transform::ResponseApplicationOutcome::Success
+        cyder_transform::ResponseApplicationOutcome::Success
     );
     let output: Value = serde_json::from_slice(&output).expect("OpenAI response JSON");
     assert!(output.get("usage").is_none());
@@ -738,12 +766,16 @@ fn gemini_cross_wire_maps_stop_max_safety_and_prompt_block_terminals() {
             (DownstreamProtocol::Responses, "/status", responses_status),
             (DownstreamProtocol::Anthropic, "/stop_reason", anthropic),
         ] {
-            let (output, outcome, _) =
-                process_success_response_body(&body, target, UpstreamProtocol::Gemini)
-                    .expect("confirmed Gemini terminal should transform");
+            let (output, outcome, _) = process_success_response_body(
+                &transform_context(),
+                &body,
+                target,
+                UpstreamProtocol::Gemini,
+            )
+            .expect("confirmed Gemini terminal should transform");
             assert_eq!(
                 outcome,
-                crate::transform::ResponseApplicationOutcome::Success
+                cyder_transform::ResponseApplicationOutcome::Success
             );
             let output: Value = serde_json::from_slice(&output).expect("target JSON");
             assert_eq!(
@@ -786,12 +818,16 @@ fn gemini_cross_wire_maps_stop_max_safety_and_prompt_block_terminals() {
             (DownstreamProtocol::Responses, "/status", "incomplete"),
             (DownstreamProtocol::Anthropic, "/stop_reason", "refusal"),
         ] {
-            let (output, outcome, _) =
-                process_success_response_body(&body, target, UpstreamProtocol::Gemini)
-                    .expect("Gemini safety terminal should transform");
+            let (output, outcome, _) = process_success_response_body(
+                &transform_context(),
+                &body,
+                target,
+                UpstreamProtocol::Gemini,
+            )
+            .expect("Gemini safety terminal should transform");
             assert_eq!(
                 outcome,
-                crate::transform::ResponseApplicationOutcome::Success
+                cyder_transform::ResponseApplicationOutcome::Success
             );
             let output: Value = serde_json::from_slice(&output).expect("target JSON");
             assert_eq!(
@@ -831,12 +867,16 @@ fn gemini_cross_wire_maps_stop_max_safety_and_prompt_block_terminals() {
             (DownstreamProtocol::Responses, "/status", "incomplete"),
             (DownstreamProtocol::Anthropic, "/stop_reason", "refusal"),
         ] {
-            let (output, outcome, _) =
-                process_success_response_body(&body, target, UpstreamProtocol::Gemini)
-                    .expect("Gemini prompt block should transform");
+            let (output, outcome, _) = process_success_response_body(
+                &transform_context(),
+                &body,
+                target,
+                UpstreamProtocol::Gemini,
+            )
+            .expect("Gemini prompt block should transform");
             assert_eq!(
                 outcome,
-                crate::transform::ResponseApplicationOutcome::Success
+                cyder_transform::ResponseApplicationOutcome::Success
             );
             let output: Value = serde_json::from_slice(&output).expect("target JSON");
             assert_eq!(
@@ -861,12 +901,16 @@ fn gemini_stop_with_reasoning_and_tool_call_preserves_association() {
             ]
         })),
     );
-    let (output, outcome, _) =
-        process_success_response_body(&body, DownstreamProtocol::Openai, UpstreamProtocol::Gemini)
-            .expect("STOP tool call should transform");
+    let (output, outcome, _) = process_success_response_body(
+        &transform_context(),
+        &body,
+        DownstreamProtocol::Openai,
+        UpstreamProtocol::Gemini,
+    )
+    .expect("STOP tool call should transform");
     assert_eq!(
         outcome,
-        crate::transform::ResponseApplicationOutcome::Success
+        cyder_transform::ResponseApplicationOutcome::Success
     );
     let output: Value = serde_json::from_slice(&output).expect("OpenAI JSON");
     assert_eq!(
@@ -898,31 +942,31 @@ fn gemini_same_wire_preserves_bytes_and_withholds_usage_for_unconfirmed_terminal
                 "STOP",
                 Some(serde_json::json!({"role":"model","parts":[{"text":"ok"}]})),
             ),
-            crate::transform::ResponseApplicationOutcome::Success,
+            cyder_transform::ResponseApplicationOutcome::Success,
             false,
         ),
         (
             "application-failure",
             gemini_candidate_body("MALFORMED_FUNCTION_CALL", None),
-            crate::transform::ResponseApplicationOutcome::Failed,
+            cyder_transform::ResponseApplicationOutcome::Failed,
             true,
         ),
         (
             "unknown",
             gemini_candidate_body("FUTURE_REASON", None),
-            crate::transform::ResponseApplicationOutcome::Indeterminate,
+            cyder_transform::ResponseApplicationOutcome::Indeterminate,
             true,
         ),
         (
             "unspecified",
             gemini_candidate_body("FINISH_REASON_UNSPECIFIED", None),
-            crate::transform::ResponseApplicationOutcome::Indeterminate,
+            cyder_transform::ResponseApplicationOutcome::Indeterminate,
             true,
         ),
         (
             "missing",
             Bytes::from_static(br#"{"candidates":[{"index":0}]}"#),
-            crate::transform::ResponseApplicationOutcome::Indeterminate,
+            cyder_transform::ResponseApplicationOutcome::Indeterminate,
             true,
         ),
         (
@@ -930,7 +974,7 @@ fn gemini_same_wire_preserves_bytes_and_withholds_usage_for_unconfirmed_terminal
             Bytes::from_static(
                 br#"{"candidates":[{"index":0,"finishReason":"STOP"},{"index":1,"finishReason":"STOP"}]}"#,
             ),
-            crate::transform::ResponseApplicationOutcome::Indeterminate,
+            cyder_transform::ResponseApplicationOutcome::Indeterminate,
             true,
         ),
         (
@@ -938,19 +982,20 @@ fn gemini_same_wire_preserves_bytes_and_withholds_usage_for_unconfirmed_terminal
             Bytes::from_static(
                 br#"{"candidates":[{"index":9,"finishReason":"STOP"}]}"#,
             ),
-            crate::transform::ResponseApplicationOutcome::Indeterminate,
+            cyder_transform::ResponseApplicationOutcome::Indeterminate,
             true,
         ),
         (
             "bad-json",
             Bytes::from_static(b"{private-not-json}"),
-            crate::transform::ResponseApplicationOutcome::Indeterminate,
+            cyder_transform::ResponseApplicationOutcome::Indeterminate,
             true,
         ),
     ];
 
     for (case, body, expected_outcome, degraded) in cases {
         let (output, outcome, summary) = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Gemini,
             UpstreamProtocol::Gemini,
@@ -1020,8 +1065,13 @@ fn gemini_cross_wire_rejects_failed_unconfirmed_and_malformed_terminals() {
             DownstreamProtocol::Responses,
             DownstreamProtocol::Anthropic,
         ] {
-            let failure = process_success_response_body(&body, target, UpstreamProtocol::Gemini)
-                .expect_err("cross-wire Gemini terminal should fail before headers");
+            let failure = process_success_response_body(
+                &transform_context(),
+                &body,
+                target,
+                UpstreamProtocol::Gemini,
+            )
+            .expect_err("cross-wire Gemini terminal should fail before headers");
             assert_eq!(failure.reason_code, expected_reason, "{case} -> {target:?}");
             assert_eq!(failure.origin, TransformFailureOrigin::UpstreamPayload);
         }
@@ -1066,19 +1116,28 @@ fn gemini_nonstream_usage_uses_inclusive_formula_and_nonduplicated_meters() {
         DownstreamProtocol::Responses,
         DownstreamProtocol::Anthropic,
     ] {
-        let (_, outcome, _) =
-            process_success_response_body(&body, target, UpstreamProtocol::Gemini)
-                .expect("valid Gemini usage should transform");
+        let (_, outcome, _) = process_success_response_body(
+            &transform_context(),
+            &body,
+            target,
+            UpstreamProtocol::Gemini,
+        )
+        .expect("valid Gemini usage should transform");
         assert_eq!(
             outcome,
-            crate::transform::ResponseApplicationOutcome::Success
+            cyder_transform::ResponseApplicationOutcome::Success
         );
         let source: Value = serde_json::from_slice(&body).expect("source JSON");
-        let usage = crate::transform::transform_result(source, UpstreamProtocol::Gemini, target)
-            .expect("valid Gemini usage should project")
-            .value
-            .1
-            .expect("projection usage");
+        let usage = cyder_transform::transform_result(
+            &transform_context(),
+            source,
+            UpstreamProtocol::Gemini,
+            target,
+        )
+        .expect("valid Gemini usage should project")
+        .value
+        .1
+        .expect("projection usage");
         assert_eq!(usage.input_tokens, 12, "{target:?}");
         assert_eq!(usage.output_tokens, 9, "{target:?}");
         assert_eq!(usage.total_tokens, 21, "{target:?}");
@@ -1094,13 +1153,17 @@ fn gemini_total_mismatch_warns_without_failure_or_provider_rewrite() {
     let body = Bytes::from_static(
         br#"{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7,"thoughtsTokenCount":2,"toolUsePromptTokenCount":1,"totalTokenCount":999}}"#,
     );
-    let (output, outcome, _) =
-        process_success_response_body(&body, DownstreamProtocol::Gemini, UpstreamProtocol::Gemini)
-            .expect("reported total mismatch should not fail");
+    let (output, outcome, _) = process_success_response_body(
+        &transform_context(),
+        &body,
+        DownstreamProtocol::Gemini,
+        UpstreamProtocol::Gemini,
+    )
+    .expect("reported total mismatch should not fail");
     assert_eq!(output, body);
     assert_eq!(
         outcome,
-        crate::transform::ResponseApplicationOutcome::Success
+        cyder_transform::ResponseApplicationOutcome::Success
     );
 }
 
@@ -1143,6 +1206,7 @@ fn gemini_invalid_usage_is_same_wire_degraded_and_cross_wire_failed() {
             .expect("invalid usage fixture serializes"),
         );
         let (output, outcome, summary) = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Gemini,
             UpstreamProtocol::Gemini,
@@ -1151,7 +1215,7 @@ fn gemini_invalid_usage_is_same_wire_degraded_and_cross_wire_failed() {
         assert_eq!(output, body, "{case}");
         assert_eq!(
             outcome,
-            crate::transform::ResponseApplicationOutcome::Success,
+            cyder_transform::ResponseApplicationOutcome::Success,
             "{case}"
         );
         let projection_reason = match cross_wire_reason {
@@ -1168,6 +1232,7 @@ fn gemini_invalid_usage_is_same_wire_degraded_and_cross_wire_failed() {
         );
 
         let (output, outcome, summary) = process_success_response_body(
+            &transform_context(),
             &body,
             DownstreamProtocol::Openai,
             UpstreamProtocol::Gemini,
@@ -1175,7 +1240,7 @@ fn gemini_invalid_usage_is_same_wire_degraded_and_cross_wire_failed() {
         .expect("cross-wire response should omit only invalid usage metadata");
         assert_eq!(
             outcome,
-            crate::transform::ResponseApplicationOutcome::Success,
+            cyder_transform::ResponseApplicationOutcome::Success,
             "{case}"
         );
         let output: Value = serde_json::from_slice(&output).expect("OpenAI response JSON");

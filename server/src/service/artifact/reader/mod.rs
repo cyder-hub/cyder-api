@@ -2,22 +2,17 @@ use std::{fmt, io::Read, sync::Arc};
 
 use bytes::Bytes;
 use chrono::Utc;
+use cyder_object_store::ObjectStoreError;
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use tokio::{
-    sync::{mpsc, oneshot},
-    time::Instant,
-};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::{mpsc, oneshot};
 
 use super::{
     ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
     ArtifactFailureCodeV4, ArtifactHashingReader, ArtifactKindV4, ArtifactObjectBackend,
     ArtifactObjectKeyV1, ArtifactObjectReadOpenError, ArtifactObjectStateV4,
-    ArtifactRuntimeLifecycle, ArtifactS3ReadCompletion, ArtifactS3ReadOpenError,
-    ArtifactS3ReadPumpOutcome, ArtifactS3ReadTransport, ArtifactS3SequentialReader,
-    ArtifactStorageBackendV4, ArtifactWriter, lower_digest,
+    ArtifactRuntimeLifecycle, ArtifactStorageBackendV4, ArtifactWriter, lower_digest,
 };
 use {
     cyder_database::{
@@ -131,21 +126,6 @@ impl ArtifactReader {
         artifact: PersistedRequestArtifactV4,
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
-        if let Some(client) = self.backend.s3_client() {
-            let reader = client.sequential_reader();
-            let cancellation = CancellationToken::new();
-            return self
-                .open_s3_persisted_with(
-                    &reader,
-                    client.as_ref(),
-                    request_id,
-                    artifact,
-                    encoding,
-                    client.operation_deadline(),
-                    &cancellation,
-                )
-                .await;
-        }
         let prepared =
             self.prepare_persisted(&request_id, &artifact, self.backend.storage_backend())?;
         let permit = self
@@ -186,8 +166,8 @@ impl ArtifactReader {
                     .await?;
                 return Err(ArtifactReadOpenError::Corrupt);
             }
-            Err(_) => {
-                self.writer.mark_storage_degraded();
+            Err(ArtifactObjectReadOpenError::Storage(error)) => {
+                self.writer.record_backend_error(error);
                 return Err(ArtifactReadOpenError::StorageUnavailable);
             }
         };
@@ -198,67 +178,6 @@ impl ArtifactReader {
             encoding,
             fd,
             observed_stored_size,
-            ArtifactReadSourceCompletion::Local,
-            permit,
-        ))
-    }
-
-    pub(crate) async fn open_s3_persisted_with<T: ArtifactS3ReadTransport + ?Sized>(
-        &self,
-        s3_reader: &ArtifactS3SequentialReader,
-        transport: &T,
-        request_id: RequestRecordId,
-        artifact: PersistedRequestArtifactV4,
-        encoding: ArtifactReadEncoding,
-        deadline: Instant,
-        cancellation: &CancellationToken,
-    ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
-        let prepared =
-            self.prepare_persisted(&request_id, &artifact, ArtifactStorageBackendV4::S3)?;
-        let permit = self
-            .writer
-            .acquire_blocking_permit()
-            .await
-            .ok_or(ArtifactReadOpenError::StorageUnavailable)?;
-        let opened = s3_reader
-            .open(
-                transport,
-                request_id.clone(),
-                prepared.artifact_kind,
-                &prepared.object_key,
-                prepared.expected_stored_size,
-                deadline,
-                cancellation,
-            )
-            .await;
-        let opened = match opened {
-            Ok(opened) => opened,
-            Err(ArtifactS3ReadOpenError::Missing) => {
-                self.record_missing(&request_id, prepared.artifact_kind, prepared.previous_state)
-                    .await?;
-                return Err(ArtifactReadOpenError::Missing);
-            }
-            Err(ArtifactS3ReadOpenError::KeyInvalid | ArtifactS3ReadOpenError::Corrupt) => {
-                self.record_corrupt(&request_id, prepared.artifact_kind, prepared.previous_state)
-                    .await?;
-                return Err(ArtifactReadOpenError::Corrupt);
-            }
-            Err(ArtifactS3ReadOpenError::Runtime(error)) => {
-                if error.class.degrades_storage() {
-                    self.writer.record_backend_error(error);
-                }
-                return Err(ArtifactReadOpenError::StorageUnavailable);
-            }
-        };
-        let (bridge, completion) = opened.into_parts();
-        let observed_stored_size = prepared.expected_stored_size;
-        Ok(self.start_verified_read(
-            request_id,
-            prepared,
-            encoding,
-            bridge,
-            observed_stored_size,
-            ArtifactReadSourceCompletion::S3(completion),
             permit,
         ))
     }
@@ -380,7 +299,6 @@ impl ArtifactReader {
         encoding: ArtifactReadEncoding,
         reader: R,
         observed_stored_size: u64,
-        source_completion: ArtifactReadSourceCompletion,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> ArtifactReadStream {
         let database = Arc::clone(&self.database);
@@ -418,14 +336,7 @@ impl ArtifactReader {
                 }
             })
             .await
-            .unwrap_or(BlockingReadOutcome::StorageFailed);
-
-            let source_runtime_error = source_completion.wait().await;
-            if let Some(error) = source_runtime_error
-                && error.class.degrades_storage()
-            {
-                writer.record_backend_error(error);
-            }
+            .unwrap_or(BlockingReadOutcome::StorageFailed(None));
 
             let at = now_millis();
             let (lifecycle_result, terminal) = match outcome {
@@ -453,8 +364,10 @@ impl ArtifactReader {
                     Some(Err(ArtifactReadStreamError::Corrupt)),
                 ),
                 BlockingReadOutcome::Cancelled => (Ok(false), None),
-                BlockingReadOutcome::StorageFailed => {
-                    if source_runtime_error.is_none() {
+                BlockingReadOutcome::StorageFailed(error) => {
+                    if let Some(error) = error {
+                        writer.record_backend_error(error);
+                    } else {
                         writer.mark_storage_degraded();
                     }
                     (
@@ -504,24 +417,6 @@ struct ArtifactPreparedRead {
     source_content_encoding: ArtifactContentEncodingV4,
 }
 
-enum ArtifactReadSourceCompletion {
-    Local,
-    S3(ArtifactS3ReadCompletion),
-}
-
-impl ArtifactReadSourceCompletion {
-    async fn wait(self) -> Option<super::ArtifactS3RuntimeError> {
-        match self {
-            Self::Local => None,
-            Self::S3(completion) => match completion.wait().await {
-                ArtifactS3ReadPumpOutcome::Runtime(error) => Some(error),
-                ArtifactS3ReadPumpOutcome::Complete
-                | ArtifactS3ReadPumpOutcome::ConsumerCancelled => None,
-            },
-        }
-    }
-}
-
 pub(crate) fn stream_gzip_object<R: Read>(
     reader: R,
     expected_size: u64,
@@ -534,7 +429,7 @@ pub(crate) fn stream_gzip_object<R: Read>(
     loop {
         let count = match reader.read(&mut buffer) {
             Ok(count) => count,
-            Err(_) => return BlockingReadOutcome::StorageFailed,
+            Err(error) => return BlockingReadOutcome::StorageFailed(object_store_io_error(&error)),
         };
         if count == 0 {
             break;
@@ -568,7 +463,7 @@ pub(crate) fn stream_identity_object<R: Read>(
         let count = match decoder.read(&mut buffer) {
             Ok(count) => count,
             Err(error) if gzip_error_is_corrupt(&error) => return BlockingReadOutcome::Corrupt,
-            Err(_) => return BlockingReadOutcome::StorageFailed,
+            Err(error) => return BlockingReadOutcome::StorageFailed(object_store_io_error(&error)),
         };
         if count == 0 {
             break;
@@ -604,6 +499,13 @@ fn gzip_error_is_corrupt(error: &std::io::Error) -> bool {
     )
 }
 
+fn object_store_io_error(error: &std::io::Error) -> Option<ObjectStoreError> {
+    error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<ObjectStoreError>())
+        .copied()
+}
+
 fn push_tail(
     sender: &mpsc::Sender<Result<Bytes, ArtifactReadStreamError>>,
     tail: &mut Option<Bytes>,
@@ -626,7 +528,7 @@ pub(crate) enum BlockingReadOutcome {
     Verified(Option<Bytes>),
     Corrupt,
     Cancelled,
-    StorageFailed,
+    StorageFailed(Option<ObjectStoreError>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

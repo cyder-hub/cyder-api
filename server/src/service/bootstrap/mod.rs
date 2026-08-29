@@ -1,5 +1,11 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
+#[cfg(not(test))]
+use std::path::Path;
+
+use cyder_object_store::{
+    LocalStoreOptions, LocalStoreOptionsInput, ObjectStore, ObjectStoreError, OptionsError,
+};
 use thiserror::Error;
 
 #[cfg(not(test))]
@@ -9,14 +15,9 @@ use crate::service::admin::AdminServices;
 use crate::service::app_state::{
     AppState, PersistenceContext, RequestSettings, RuntimeContext, ServiceContext,
 };
-use crate::service::artifact::local::{
-    LocalArtifactRoot, LocalArtifactRootError, LocalArtifactRootPolicy,
-};
 use crate::service::artifact::{
-    ArtifactObjectBackend, ArtifactObjectBackendInitializationError, ArtifactReader,
-    ArtifactReconciler, ArtifactReconcilerError, ArtifactS3Client, ArtifactS3ClientOptions,
-    ArtifactS3ClientOptionsError, ArtifactS3ClientOptionsInput, ArtifactS3Secret,
-    ArtifactS3StartupError, ArtifactWriter,
+    ArtifactObjectBackend, ArtifactObjectStoreAdapterError, ArtifactReader, ArtifactReconciler,
+    ArtifactReconcilerError, ArtifactWriter, artifact_namespace_marker,
 };
 use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::{
@@ -36,6 +37,7 @@ use crate::service::runtime::{
 use crate::service::secret_encryption::SecretEncryptionService;
 use cyder_database::request_record::RequestRecordRepository;
 use cyder_database::runtime::DatabaseRuntime;
+use cyder_transform::TransformContext;
 
 #[cfg(test)]
 use crate::service::app_state::TestContext;
@@ -48,16 +50,14 @@ use cyder_database::test_support::TestDatabase;
 pub(crate) enum AppStateInitializationError {
     #[error("runtime state backend initialization failed")]
     RuntimeState(#[from] RuntimeStateBackendError),
-    #[error("Local Artifact Root initialization failed")]
-    LocalArtifactRoot(#[from] LocalArtifactRootError),
+    #[error("Artifact object-store configuration is invalid")]
+    ObjectStoreOptions(#[from] OptionsError),
+    #[error("Artifact object-store initialization failed")]
+    ObjectStore(#[from] ObjectStoreError),
+    #[error("Artifact object-store adapter initialization failed")]
+    ArtifactObjectStoreAdapter(#[from] ArtifactObjectStoreAdapterError),
     #[error("Local Artifact reconciler initialization failed")]
     ArtifactReconciler(#[from] ArtifactReconcilerError),
-    #[error("Artifact S3 configuration is invalid")]
-    ArtifactS3Config(#[from] ArtifactS3ClientOptionsError),
-    #[error("Artifact S3 startup gate failed")]
-    ArtifactS3Startup(#[from] ArtifactS3StartupError),
-    #[error("Artifact backend initialization failed")]
-    ArtifactBackend(#[from] ArtifactObjectBackendInitializationError),
     #[error("database contains request Artifact rows for a different backend")]
     ArtifactBackendMismatch,
     #[error("request Artifact backend consistency query failed")]
@@ -128,6 +128,7 @@ impl AppStateBuilder {
             artifact_temp_dir,
         } = self;
         let force_memory_runtime_state = force_memory_cache;
+        let transform_context = TransformContext::new(Arc::clone(&id_generator));
         let cost_analysis_timezone =
             CostAnalysisTimezone::from_server_config(config.timezone.as_deref())?;
 
@@ -138,52 +139,55 @@ impl AppStateBuilder {
                     .clone()
                     .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?;
                 #[cfg(test)]
-                let local_root_policy = LocalArtifactRootPolicy::new(
-                    local_root_path,
+                let protected_roots = vec![
                     artifact_temp_dir.path().join("data"),
                     artifact_temp_dir.path().join("config"),
                     artifact_temp_dir.path().join("db"),
                     artifact_temp_dir.path().join("repo"),
-                    Some(artifact_temp_dir.path().join("home")),
-                );
+                    artifact_temp_dir.path().join("home"),
+                ];
                 #[cfg(not(test))]
-                let local_root_policy = LocalArtifactRootPolicy::for_current_process(
-                    local_root_path,
-                    CONFIG_PATHS
-                        .persistence
-                        .data_dir
-                        .clone()
-                        .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?,
-                    CONFIG_PATHS.persistence.config_dir.clone(),
-                    CONFIG_PATHS.persistence.db_dir.clone(),
-                );
-                let local_artifact_root =
-                    Arc::new(LocalArtifactRoot::bootstrap(&local_root_policy)?);
-                Arc::new(ArtifactObjectBackend::local(local_artifact_root))
+                let protected_roots = {
+                    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+                    let repository_root =
+                        manifest_dir.parent().unwrap_or(manifest_dir).to_path_buf();
+                    let mut roots = vec![
+                        CONFIG_PATHS
+                            .persistence
+                            .data_dir
+                            .clone()
+                            .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?,
+                        CONFIG_PATHS.persistence.config_dir.clone(),
+                        CONFIG_PATHS.persistence.db_dir.clone(),
+                        repository_root,
+                    ];
+                    if let Some(home) = std::env::var_os("HOME") {
+                        roots.push(home.into());
+                    }
+                    roots
+                };
+                let options = LocalStoreOptions::try_new(LocalStoreOptionsInput {
+                    root: local_root_path,
+                    protected_roots,
+                })?;
+                let store = Arc::new(ObjectStore::construct_local(options).await?);
+                let health = store.startup(&artifact_namespace_marker()?).await?;
+                Arc::new(ArtifactObjectBackend::local(
+                    store,
+                    usize::try_from(health.unknown_objects).unwrap_or(usize::MAX),
+                ))
             }
             RequestArtifactBackendConfig::S3(s3) => {
-                let options = ArtifactS3ClientOptions::try_new(ArtifactS3ClientOptionsInput {
-                    endpoint_url: s3.endpoint_url.expose().to_string(),
-                    region: s3.region.expose().to_string(),
-                    bucket: s3.bucket.expose().to_string(),
-                    key_prefix: s3
-                        .key_prefix
-                        .as_ref()
-                        .map_or_else(String::new, |prefix| prefix.expose().to_string()),
-                    access_key_id: ArtifactS3Secret::new(s3.access_key_id.expose()),
-                    secret_access_key: ArtifactS3Secret::new(s3.secret_access_key.expose()),
-                    connect_timeout_seconds: s3.connect_timeout_seconds,
-                    operation_attempt_timeout_seconds: s3.operation_attempt_timeout_seconds,
-                    operation_timeout_seconds: s3.operation_timeout_seconds,
-                    stream_idle_timeout_seconds: s3.stream_idle_timeout_seconds,
-                    completion_timeout_seconds: config.request_artifact.completion_timeout_seconds,
-                })?;
-                let client = Arc::new(ArtifactS3Client::new(options));
-                let startup = client.startup_gate().await?;
+                let options = s3.object_store_options()?;
+                let store = Arc::new(
+                    ObjectStore::construct_s3(options, tokio::runtime::Handle::current()).await?,
+                );
+                let health = store.startup(&artifact_namespace_marker()?).await?;
                 Arc::new(ArtifactObjectBackend::s3(
-                    client,
-                    usize::try_from(startup.namespace.unknown_objects).unwrap_or(usize::MAX),
-                )?)
+                    store,
+                    Duration::from_secs(s3.operation_timeout_seconds),
+                    usize::try_from(health.unknown_objects).unwrap_or(usize::MAX),
+                ))
             }
         };
         if RequestRecordRepository::artifact_backend_mismatch_exists(
@@ -358,6 +362,7 @@ impl AppStateBuilder {
 
         Ok(AppState::from_bootstrap(
             persistence,
+            transform_context,
             services,
             runtime,
             settings,

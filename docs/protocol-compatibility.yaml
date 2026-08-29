@@ -213,7 +213,7 @@ evidence:
     summary: "Pins the current Evidence V11, Diagnostic V3, UsageFact, CostFact, reported-cost evidence, and Artifact V4 envelope to one PostgreSQL atomic, canonical, idempotent, first-writer-wins transaction while retaining the historical request Artifact guarantees."
   - id: r4-5-local-path-safety
     kind: test
-    reference: "service::artifact::local::root::tests::production_local_adapter_uses_only_safe_rustix_path_primitives"
+    reference: "local::store::tests::production_local_backend_uses_only_nofollow_dirfd_primitives"
     summary: "Pins the Linux Local adapter to dirfd-relative nofollow, create-new, no-replace rename, fsync, exact permissions, managed-root marker, and fail-closed path primitives."
   - id: r4-5-writer-resource-boundary
     kind: test
@@ -389,20 +389,24 @@ evidence:
     summary: "Pins startup backend changes to an evidence-empty boundary by rejecting readable Artifact rows owned by a different selected backend while allowing FAILED rows with no backend claim."
   - id: r4-8-s3-startup-gate
     kind: test
-    reference: "service::artifact::s3::probe::tests::successful_gate_runs_every_operation_in_order_and_leaves_no_probe_resource"
-    summary: "Pins strict HeadBucket, Versioning, Object Lock, Lifecycle, namespace, conditional ordinary-object, and multipart capability checks to fixed order and zero probe resources."
+    reference: "cyder_object_store::s3::startup::tests::startup_gate_runs_all_probes_in_order_and_cleans_temporary_resources"
+    summary: "Pins strict HeadBucket, Versioning, Object Lock, Lifecycle, namespace, conditional ordinary-object, and multipart capability checks to fixed order and zero probe resources in the generic transport owner."
   - id: r4-8-local-s3-conformance
     kind: test
-    reference: "service::artifact::s3::conformance::local_and_s3_share_one_object_manifest_and_read_conformance_matrix"
-    summary: "Runs Local and deterministic S3 through one fixture/assertion matrix and proves identical gzip bytes, hashes, sizes, logical keys, manifests except backend, conflict semantics, reads, and released resources."
+    reference: "service::artifact::reader::tests::in_memory_test_support_covers_artifact_finite_stream_reader_integrity_evidence_and_reconcile"
+    summary: "Runs the application Artifact contract over the generic deterministic test-support facade, covering finite/stream bytes, hashes, manifests, reads, missing recovery, corruption, evidence, orphan reconciliation, and released resources."
   - id: r4-8-s3-reconciliation
     kind: test
-    reference: "service::artifact::s3::reconciler::tests::three_s3_cursors_are_independent_and_unknown_items_are_preserved"
-    summary: "Pins independent S3 probe/final/multipart cursors, successful-page advancement, canonical known-only classification, and preservation of unknown objects/uploads."
-  - id: r4-8-minio-conformance
+    reference: "service::artifact::reconciler::tests::s3_generic_scan_reconciles_probe_multipart_final_orphan_and_preserves_db_reference"
+    summary: "Pins generic S3 probe/final/multipart scanning, canonical known-only classification, orphan cleanup, and preservation of database-referenced objects."
+  - id: r4-8-minio-object-store-conformance
     kind: test
-    reference: "service::artifact::s3::minio_conformance::fixed_minio_s3_conformance"
-    summary: "Runs the ignored fixed-digest MinIO fixture across empty and nested prefixes with real conditional Put/Complete, multipart cancel/abort, conflict, concurrent read, corruption, timeout, pagination, orphan, foreign preservation, and recovery."
+    reference: "cyder_object_store::s3::minio_conformance::fixed_minio_object_store_conformance"
+    summary: "Runs the ignored fixed-digest MinIO transport fixture across empty and nested prefixes with exact bytes/hash, conditional Put/replace/conflict, multipart complete/abort, pagination, namespace unknown observations, opaque upload scan, and foreign preservation."
+  - id: r4-8-minio-artifact-end-to-end
+    kind: test
+    reference: "service::artifact::s3::minio_conformance::fixed_minio_artifact_end_to_end"
+    summary: "Runs the separate ignored application Artifact E2E on the same fixed MinIO transport, covering business key mapping, gzip/digests/manifests, finite/exact reuse/conflict, real multipart stream, verified reads, missing/corrupt database states, evidence, and probe/multipart/final orphan reconciliation."
   - id: r4-8-four-wire-backend-equivalence
     kind: test
     reference: "proxy::direct_execution_regression::request_record_generation_protocol_matrix_persists_one_typed_target_per_cell"
@@ -473,7 +477,7 @@ evidence:
     summary: "OpenAI and Gemini upstream materializers exist, but cells outside the representative suite lack complete direct-execution evidence."
   - id: advanced-transform-only
     kind: test
-    reference: "cargo run -p cyder-api --bin transform_quality_gate -- --quick"
+    reference: "cargo run -p cyder-transform --bin transform_quality_gate -- --quick"
     summary: "Transform quality evidence exists, but it does not satisfy the router-to-upstream direct-execution bar for advanced dimensions."
   - id: r3-17-fixture-scope
     kind: test

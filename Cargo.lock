@@ -967,7 +967,6 @@ dependencies = [
  "argon2",
  "async-stream",
  "async-trait",
- "aws-sdk-s3",
  "axum",
  "base64",
  "bb8",
@@ -982,7 +981,9 @@ dependencies = [
  "csv",
  "cyder-database",
  "cyder-domain",
+ "cyder-object-store",
  "cyder-tools",
+ "cyder-transform",
  "dashmap",
  "flate2",
  "futures",
@@ -997,7 +998,6 @@ dependencies = [
  "redis",
  "reqwest",
  "rfc7239",
- "rustix",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -1070,6 +1070,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyder-object-store"
+version = "0.1.0"
+dependencies = [
+ "aws-sdk-s3",
+ "bytes",
+ "rustix",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "cyder-tools"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1081,6 +1095,23 @@ dependencies = [
  "log",
  "serde",
  "uuid",
+]
+
+[[package]]
+name = "cyder-transform"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bytes",
+ "chrono",
+ "cyder-domain",
+ "cyder-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

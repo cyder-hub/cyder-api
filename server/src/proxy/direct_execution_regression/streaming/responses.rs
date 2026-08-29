@@ -43,8 +43,14 @@ fn responses_stream_completed_and_incomplete_close_upstream_once_for_all_downstr
                     }),
                 },
             );
-            let mut preflight =
-                StreamTransformer::new(UpstreamProtocol::Responses, fixture.protocol);
+            let transform_context = cyder_transform::TransformContext::new(Arc::new(
+                cyder_domain::id::IdGenerator::new(0),
+            ));
+            let mut preflight = StreamTransformer::new(
+                &transform_context,
+                UpstreamProtocol::Responses,
+                fixture.protocol,
+            );
             for event in &upstream_events {
                 preflight
                     .transform_event_with_observation(SseEvent {

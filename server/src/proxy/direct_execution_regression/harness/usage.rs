@@ -565,7 +565,8 @@ fn assert_responses_advanced_cell(
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let request = advanced_responses_cell_request(&fixture, capability);
 
-        let transformed = crate::transform::transform_request_data(
+        let transformed = cyder_transform::transform_request_data(
+            router.app_state.transform_context(),
             request.clone(),
             protocol,
             UpstreamProtocol::Responses,

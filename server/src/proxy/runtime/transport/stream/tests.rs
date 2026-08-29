@@ -19,21 +19,24 @@ use crate::proxy::{ExecutionStage, ProxyErrorCode, ResponseVisibility, ResponseV
 use crate::service::{
     artifact::{
         ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactPlaintextReservation,
-        ArtifactStore, ArtifactWriter,
-        local::{LocalArtifactRoot, LocalArtifactRootPolicy},
+        ArtifactStore, ArtifactWriter, local::test_object_store,
     },
     request_evidence::{
         EvidenceWriter, RequestEvidenceFinish, RequestEvidenceHandle, RequestEvidenceStart,
         project_transform_segment,
     },
 };
-use crate::transform::{FatalStreamEncodeError, StreamTransformer};
-use crate::utils::sse::SseEvent;
 use cyder_database::{TestDatabase, request_record::RequestRecordRepository};
 use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, RequestOperation, RequestStreamMode, UpstreamProtocol,
 };
+use cyder_transform::SseEvent;
+use cyder_transform::{FatalStreamEncodeError, StreamTransformer};
 use tokio::time::Instant;
+
+fn transform_context() -> cyder_transform::TransformContext {
+    cyder_transform::TransformContext::new(Arc::new(cyder_domain::id::IdGenerator::new(0)))
+}
 
 struct DefaultStreamArtifactStore;
 
@@ -144,17 +147,7 @@ async fn streaming_facts_are_committed_before_the_worker_is_released() {
 #[tokio::test]
 async fn builder_and_atomic_commit_failures_abort_unregistered_stream_sessions() {
     let temp = tempfile::tempdir().unwrap();
-    let root = Arc::new(
-        LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
-            temp.path().join("artifacts"),
-            temp.path().join("data"),
-            temp.path().join("config"),
-            temp.path().join("db"),
-            temp.path().join("repo"),
-            None,
-        ))
-        .unwrap(),
-    );
+    let root = test_object_store(&temp, temp.path().join("artifacts"));
     let artifact_writer = Arc::new(
         ArtifactWriter::start(
             root,
@@ -316,8 +309,11 @@ fn response_builder_failure_remains_not_visible() {
 
 #[test]
 fn source_meaningful_fact_sets_transport_ttft_once_before_downstream_encoding() {
-    let mut transformer =
-        StreamTransformer::new(UpstreamProtocol::Openai, DownstreamProtocol::Anthropic);
+    let mut transformer = StreamTransformer::new(
+        &transform_context(),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Anthropic,
+    );
     let timing = crate::proxy::runtime::transport::timing::TransportTimingState::default();
     let base = Instant::now();
     assert!(timing.mark_upstream_request_sent(1_000, base));
@@ -344,7 +340,11 @@ fn source_meaningful_fact_sets_transport_ttft_once_before_downstream_encoding() 
 
 #[test]
 fn terminal_failure_snapshot_adds_missing_control_once_and_never_double_counts_absorbed_control() {
-    let empty = StreamTransformer::new(UpstreamProtocol::Responses, DownstreamProtocol::Openai);
+    let empty = StreamTransformer::new(
+        &transform_context(),
+        UpstreamProtocol::Responses,
+        DownstreamProtocol::Openai,
+    );
     let validation_failure = empty
         .validate_source_termination()
         .expect_err("empty Responses stream must fail terminal validation");
@@ -373,8 +373,11 @@ fn terminal_failure_snapshot_adds_missing_control_once_and_never_double_counts_a
         .any(|detail| matches!(detail, DiagnosticDetailV3::TransformIssueGrouped(_)))
     );
 
-    let mut absorbed =
-        StreamTransformer::new(UpstreamProtocol::Openai, DownstreamProtocol::Anthropic);
+    let mut absorbed = StreamTransformer::new(
+        &transform_context(),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Anthropic,
+    );
     let failure = absorbed
         .transform_event(SseEvent {
             data: "{not-json}".to_string(),
@@ -395,8 +398,11 @@ fn terminal_failure_snapshot_adds_missing_control_once_and_never_double_counts_a
 
 #[test]
 fn late_stream_control_fact_survives_internal_fact_limit_without_recount() {
-    let mut transformer =
-        StreamTransformer::new(UpstreamProtocol::Openai, DownstreamProtocol::Anthropic);
+    let mut transformer = StreamTransformer::new(
+        &transform_context(),
+        UpstreamProtocol::Openai,
+        DownstreamProtocol::Anthropic,
+    );
     for _ in 0..40 {
         transformer
             .transform_event(SseEvent::default())

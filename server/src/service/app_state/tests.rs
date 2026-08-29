@@ -82,6 +82,11 @@ async fn app_state_exposes_target_module_handles() {
         app_state.id_generator(),
         app_state.database().id_generator(),
     ));
+    assert!(
+        app_state
+            .transform_context()
+            .shares_id_generator(app_state.id_generator())
+    );
 }
 
 #[tokio::test]

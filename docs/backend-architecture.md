@@ -10,14 +10,15 @@ and runtime health. The backend is not a tenant, workspace, or end-user portal.
 Cargo and source dependencies point inward toward stable contracts:
 
 ```text
-cyder-api ───────────────→ cyder-domain
-    │
-    └→ cyder-database ───→ cyder-domain
+cyder-api
+├──→ cyder-domain
+├──→ cyder-database ─────→ cyder-domain
+├──→ cyder-transform ────→ cyder-domain
+└──→ cyder-object-store
 
 Inside cyder-api:
-controller → service → cyder-database + cyder-domain
-proxy      → service + cyder-database + cyder-domain + transform
-transform  → cyder-domain
+controller → service → cyder-database + cyder-domain + cyder-object-store
+proxy      → service + cyder-database + cyder-domain + cyder-transform
 config + ingress + logging + utils support the owning application layers
 main composes DatabaseRuntime, AppState, routers, and graceful shutdown
 ```
@@ -31,12 +32,19 @@ main composes DatabaseRuntime, AppState, routers, and graceful shutdown
   and startup DB access. Its optional `test-support` feature is never enabled
   by production dependencies. It must not contain service orchestration or
   depend on application configuration, controller, proxy, or transform code.
+- `cyder-transform` owns protocol decode, unified IR, encode, streaming
+  projection, loss audit, reported-cost wire observation, and quality tooling.
+  It may depend on `cyder-domain`, but is independent of application config,
+  controller, database, service, and proxy orchestration.
+- `cyder-object-store` owns byte-transparent Local/S3 transport, generic keys,
+  conditional writes, multipart operations, scans, startup probes, and
+  redacted transport errors. It does not own Artifact encoding, business keys,
+  persistence, reconciliation policy, workers, or logging, and it has no
+  dependency on the other workspace crates.
 - `service` coordinates domain and persistence work and owns application
-  services, runtime state, background workers, evidence, and artifacts. It must
-  not depend on controller or proxy code.
-- `transform` owns protocol decode, unified IR, encode, streaming projection,
-  loss audit, and quality gates. It is independent of controller, database,
-  service, and proxy orchestration.
+  services, runtime state, background workers, evidence, and Artifact policy,
+  codec, adapters, and lifecycle. It must not depend on controller or proxy
+  code.
 - `controller` adapts Manager/System HTTP contracts. Manager business workflows
   belong in `service/admin`; controllers may map persistence errors/read models.
   The Provider Source Check endpoint also reuses proxy transport and transform
@@ -63,15 +71,17 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
 | `crates/database/migrations` | Four embedded SQLite/PostgreSQL clean/upgrade migration histories owned by `cyder-database` |
 | `crates/database/tests` | Focused R7.2—R7.6 clean/populated migration integration contracts; PostgreSQL cases use dedicated test databases |
+| `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, reported-cost wire observation, and transform quality contracts |
+| `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
+| `crates/object-store/src` | `cyder-object-store`: generic byte-transparent Local/S3 transport facade, safe Local implementation, S3 conditional/multipart/scan/probe behavior, and redacted errors |
 | `server/src/config` | Startup-only configuration loading, defaults, environment allowlist, and validation |
 | `server/src/service/admin` | Manager use cases; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Periodic-worker registry and ordered graceful shutdown |
 | `server/src/service/runtime` | Provider-key selection, API-key governance, credit admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
-| `server/src/service/artifact` | Local/S3 object capture, read, reconciliation, and lifecycle |
+| `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
 | `server/src/service/catalog`, `fx_rate`, `rating_context`, `reported_cost`, `cost_analysis`, `credit_replenishment` | Active R7 Rate Card, FX, rating, reported-cost, analysis, and credit application workflows |
-| `server/src/transform` | Four-protocol request/response/stream transforms, controlled-loss audit, and transform quality evidence |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
 | `server/src/proxy/runtime/route_resolver` | One frozen direct-execution plan; no retry/fallback candidate graph |
@@ -112,6 +122,11 @@ digest covers the RequestRecord; optional UsageFact, billing/rating context,
 CostFact, credit settlement/transaction/projection, and reported-cost evidence;
 the ordered Diagnostic Event V3 set; and up to four initial Artifact V4
 manifests. Receipt schema v11 and all relational facts commit atomically.
+
+`ArtifactObjectKeyV1` remains a Request Artifact business contract in
+`cyder-domain::request_evidence`. The application validates and maps it to the
+generic `cyder_object_store::ObjectKey`; the transport crate neither derives nor
+interprets RequestRecord or Artifact semantics.
 
 R7.1 permanently removed the legacy Cost Catalog, pricing/ledger, request-cost,
 and monetary-budget contracts. R7.2—R7.6 created new UsageFact, Rate Card,
@@ -160,8 +175,11 @@ cargo check --locked --workspace --all-targets
 cargo test --locked --workspace
 cargo test --locked -p cyder-domain
 cargo test --locked -p cyder-database
+cargo test --locked -p cyder-transform
+cargo test --locked -p cyder-object-store
 cargo run --locked -p cyder-api --bin log_lint
 cargo run --locked -p cyder-api --bin persistence_boundary_lint
-cargo run --locked -p cyder-api --bin transform_quality_gate -- --quick
+cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick
+cargo bench --locked -p cyder-transform --bench transform_benchmark
 cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
 ```

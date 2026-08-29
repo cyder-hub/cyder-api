@@ -17,7 +17,6 @@ pub mod provider_credential;
 pub(crate) mod provider_http;
 pub(crate) mod rating_context;
 pub mod redis;
-pub(crate) mod reported_cost;
 pub(crate) mod request_evidence;
 pub mod request_patch;
 pub mod runtime;

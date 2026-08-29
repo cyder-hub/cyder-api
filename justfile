@@ -141,8 +141,8 @@ i18n-check:
 
 # Run the quick transform quality gate.
 transform-gate:
-	cargo run -p cyder-api --bin transform_quality_gate -- --quick
+	cargo run -p cyder-transform --bin transform_quality_gate -- --quick
 
 # Run the quick transform quality gate and write a JSON report.
 transform-gate-report report="/tmp/transform-quality-report.json":
-	cargo run -p cyder-api --bin transform_quality_gate -- --quick --report-out "{{report}}"
+	cargo run -p cyder-transform --bin transform_quality_gate -- --quick --report-out "{{report}}"

@@ -74,8 +74,7 @@ use {
         upstream_profile::upstream_runtime_profile,
         vertex::{cache_vertex_token_for_test, vertex_token_is_cached_for_test},
     },
-    crate::transform::StreamTransformer,
-    crate::utils::sse::{SseEvent, SseFrame, SseParser},
+    crate::utils::sse::{SseFrame, SseParser},
     cyder_database::{
         TestDatabase,
         api_key::CreateApiKeyPayload,
@@ -111,6 +110,8 @@ use {
         UsageBillability, UsageDetail, UsageEvidenceSource, UsageFinality, UsageMeter,
         UsageProducerProfile, UsageValue,
     },
+    cyder_transform::SseEvent,
+    cyder_transform::StreamTransformer,
 };
 
 const DOWNSTREAM_SECRET_MARKER: &str = "cyder-";
@@ -122,28 +123,27 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const FIXTURE_SOURCES: [(&str, &str); 4] = [
     (
         "openai",
-        include_str!("../transform/testdata/direct_execution/openai.json"),
+        include_str!("testdata/direct_execution/openai.json"),
     ),
     (
         "responses",
-        include_str!("../transform/testdata/direct_execution/responses.json"),
+        include_str!("testdata/direct_execution/responses.json"),
     ),
     (
         "anthropic",
-        include_str!("../transform/testdata/direct_execution/anthropic.json"),
+        include_str!("testdata/direct_execution/anthropic.json"),
     ),
     (
         "gemini",
-        include_str!("../transform/testdata/direct_execution/gemini.json"),
+        include_str!("testdata/direct_execution/gemini.json"),
     ),
 ];
 
 const RESPONSES_TARGET_SOURCE: &str =
-    include_str!("../transform/testdata/direct_execution/responses_target.json");
+    include_str!("testdata/direct_execution/responses_target.json");
 const ANTHROPIC_TARGET_SOURCE: &str =
-    include_str!("../transform/testdata/direct_execution/anthropic_target.json");
-const GEMINI_TARGET_SOURCE: &str =
-    include_str!("../transform/testdata/direct_execution/gemini_target.json");
+    include_str!("testdata/direct_execution/anthropic_target.json");
+const GEMINI_TARGET_SOURCE: &str = include_str!("testdata/direct_execution/gemini_target.json");
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 struct GoldenEvent {

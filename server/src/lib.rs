@@ -6,5 +6,4 @@ pub mod ingress;
 pub mod logging;
 pub mod proxy;
 pub mod service;
-pub mod transform;
 pub mod utils;

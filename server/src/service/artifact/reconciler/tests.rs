@@ -1,7 +1,10 @@
-use std::{fs, os::fd::AsFd, sync::Arc, time::UNIX_EPOCH};
+use std::{fs, io::Write, sync::Arc, time::UNIX_EPOCH};
 
 use bytes::Bytes;
-use rustix::io::write;
+use cyder_object_store::{
+    ObjectKey, ObjectStore, ObjectStoreErrorKind, ObjectWriteCondition, ObjectWriteSpec,
+    ScanRequest, ScanSpace, StagingObjectKey, test_support::InMemoryObjectStore,
+};
 
 use super::*;
 use {
@@ -11,8 +14,7 @@ use {
             ArtifactContentTypeV4, ArtifactKindV4, ArtifactPartialReasonV4,
             ArtifactStreamCaptureRequestV4, ArtifactStreamFinalOutcomeV4,
             local::{
-                ArtifactStagingNonceV1, LocalArtifactRoot, LocalArtifactRootPolicy,
-                LocalStagingKeyV1,
+                ArtifactStagingNonceV1, LocalFinalObjectKeyV1, LocalStagingKeyV1, test_object_store,
             },
         },
         request_evidence::EvidenceSubmission,
@@ -24,7 +26,7 @@ use {
 struct ReconcilerFixture {
     _temp: tempfile::TempDir,
     root_path: std::path::PathBuf,
-    root: Arc<LocalArtifactRoot>,
+    root: Arc<ObjectStore>,
     database: TestDatabase,
     writer: Arc<ArtifactWriter>,
     reconciler: Arc<ArtifactReconciler>,
@@ -51,18 +53,8 @@ async fn fixture(name: &str) -> ReconcilerFixture {
     let database = TestDatabase::new_sqlite_default(name).await;
     let temp = tempfile::tempdir().unwrap();
     let root_path = temp.path().join("artifacts");
-    let root = Arc::new(
-        LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
-            root_path.clone(),
-            temp.path().join("data"),
-            temp.path().join("config"),
-            temp.path().join("db"),
-            temp.path().join("repo"),
-            None,
-        ))
-        .unwrap(),
-    );
-    let backend = Arc::new(ArtifactObjectBackend::local(Arc::clone(&root)));
+    let root = test_object_store(&temp, root_path.clone());
+    let backend = Arc::new(ArtifactObjectBackend::local(Arc::clone(&root), 0));
     let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config()).await);
     let reconciler = Arc::new(
         ArtifactReconciler::new(database.runtime(), Arc::clone(&writer), backend, &config())
@@ -145,8 +137,18 @@ async fn staging_grace_is_strict_and_unknown_content_is_preserved_and_degraded()
         ArtifactKindV4::DownstreamRequest,
         ArtifactStagingNonceV1::from_bytes([0x22; 16]),
     );
-    let file = fixture.root.create_staging_new(&staging_key).unwrap();
-    write(file.into_fd().as_fd(), b"stale").unwrap();
+    let final_key = LocalFinalObjectKeyV1::for_request(
+        staging_key.request_id().clone(),
+        staging_key.artifact_kind(),
+    );
+    let write_spec = ObjectWriteSpec::new(
+        ObjectKey::parse(final_key.object_key().as_str()).unwrap(),
+        ObjectWriteCondition::IfAbsent,
+    )
+    .with_staging_key(StagingObjectKey::parse(staging_key.relative_key()).unwrap());
+    let mut file = fixture.root.begin_write_blocking(write_spec).unwrap();
+    file.write_all(b"stale").unwrap();
+    drop(file);
     let path = fixture.root_path.join(staging_key.relative_key());
     let modified_at = i64::try_from(
         fs::metadata(&path)
@@ -397,4 +399,106 @@ async fn supervisor_runs_on_startup_and_each_five_minute_boundary() {
 
     fixture.reconciler.shutdown().await;
     fixture.writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn s3_generic_scan_reconciles_probe_multipart_final_orphan_and_preserves_db_reference() {
+    let database = TestDatabase::new_sqlite_default("artifact-reconcile-s3-generic.sqlite").await;
+    let memory = Arc::new(InMemoryObjectStore::default());
+    memory
+        .startup(&super::super::artifact_namespace_marker().unwrap())
+        .await
+        .unwrap();
+    let backend = Arc::new(ArtifactObjectBackend::in_memory_s3(
+        Arc::clone(&memory),
+        Duration::from_secs(30),
+        0,
+    ));
+    let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config()).await);
+    let reconciler = ArtifactReconciler::new(
+        database.runtime(),
+        Arc::clone(&writer),
+        Arc::clone(&backend),
+        &config(),
+    )
+    .unwrap();
+
+    let capture = |request_id: &'static str| {
+        let writer = Arc::clone(&writer);
+        async move {
+            writer
+                .capture(
+                    ArtifactCaptureRequestV4::try_new(
+                        request_id,
+                        ArtifactKindV4::DownstreamRequest,
+                        ArtifactContentTypeV4::Json,
+                        ArtifactContentEncodingV4::Identity,
+                        Bytes::from_static(b"generic S3 reconcile bytes"),
+                        1_700_000_000_030,
+                    )
+                    .unwrap(),
+                )
+                .resolve()
+                .await
+                .unwrap()
+        }
+    };
+    let orphan_id = "1f1cc9e5-12f7-45eb-a020-71a0b742fef1";
+    let retained_id = "2f1cc9e5-12f7-45eb-a020-71a0b742fef2";
+    let orphan = capture(orphan_id).await;
+    let retained = capture(retained_id).await;
+    let envelope = EvidenceEnvelopeV11::try_new(
+        RequestRecordId::parse(retained_id).unwrap(),
+        models_list_record_fixture(retained_id, 1_700_000_000_000),
+        Vec::new(),
+        vec![retained.clone()],
+    )
+    .unwrap();
+    RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
+        .await
+        .unwrap();
+
+    let probe_key =
+        ObjectKey::parse("staging/v1/probes/3f1cc9e5-12f7-45eb-a020-71a0b742fef3").unwrap();
+    let mut probe = memory
+        .begin_write_blocking(ObjectWriteSpec::new(
+            probe_key.clone(),
+            ObjectWriteCondition::Unconditional,
+        ))
+        .unwrap();
+    probe.write_all(b"stale probe").unwrap();
+    memory.finish_write_blocking(probe).unwrap();
+
+    let upload_request = RequestRecordId::parse("4f1cc9e5-12f7-45eb-a020-71a0b742fef4").unwrap();
+    let upload_spec = super::super::ArtifactObjectStoreSpec::try_for_request(
+        &upload_request,
+        ArtifactKindV4::UpstreamResponse,
+    )
+    .unwrap();
+    memory
+        .create_multipart_blocking(upload_spec.write_spec().clone())
+        .unwrap();
+
+    let tick = reconciler.tick(i64::MAX / 2).await;
+    assert_eq!(tick.deleted, 3);
+    for key in [
+        ObjectKey::parse(orphan.object_key().unwrap().as_str()).unwrap(),
+        probe_key,
+    ] {
+        assert_eq!(
+            memory.head_blocking(&key).unwrap_err().kind(),
+            ObjectStoreErrorKind::NotFound
+        );
+    }
+    memory
+        .head_blocking(&ObjectKey::parse(retained.object_key().unwrap().as_str()).unwrap())
+        .unwrap();
+    assert!(
+        memory
+            .scan_blocking(ScanRequest::try_new(ScanSpace::Multipart, None, None, 16).unwrap(),)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    writer.close_and_drain().await;
 }

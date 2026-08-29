@@ -571,7 +571,7 @@ const REQUIRED_R45_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
     ),
     (
         "r4-5-local-path-safety",
-        "service::artifact::local::root::tests::production_local_adapter_uses_only_safe_rustix_path_primitives",
+        "local::store::tests::production_local_backend_uses_only_nofollow_dirfd_primitives",
     ),
     (
         "r4-5-writer-resource-boundary",
@@ -779,7 +779,7 @@ fn validate_r47_executable_evidence(evidence: &HashMap<&str, &Evidence>) -> Resu
     Ok(())
 }
 
-const REQUIRED_R48_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
+const REQUIRED_R48_EXECUTABLE_EVIDENCE: [(&str, &str); 15] = [
     (
         "r4-8-artifact-config",
         "config::loader::tests::request_artifact_local_and_s3_yaml_are_discriminated_and_redacted",
@@ -798,19 +798,23 @@ const REQUIRED_R48_EXECUTABLE_EVIDENCE: [(&str, &str); 14] = [
     ),
     (
         "r4-8-s3-startup-gate",
-        "service::artifact::s3::probe::tests::successful_gate_runs_every_operation_in_order_and_leaves_no_probe_resource",
+        "cyder_object_store::s3::startup::tests::startup_gate_runs_all_probes_in_order_and_cleans_temporary_resources",
     ),
     (
         "r4-8-local-s3-conformance",
-        "service::artifact::s3::conformance::local_and_s3_share_one_object_manifest_and_read_conformance_matrix",
+        "service::artifact::reader::tests::in_memory_test_support_covers_artifact_finite_stream_reader_integrity_evidence_and_reconcile",
     ),
     (
         "r4-8-s3-reconciliation",
-        "service::artifact::s3::reconciler::tests::three_s3_cursors_are_independent_and_unknown_items_are_preserved",
+        "service::artifact::reconciler::tests::s3_generic_scan_reconciles_probe_multipart_final_orphan_and_preserves_db_reference",
     ),
     (
-        "r4-8-minio-conformance",
-        "service::artifact::s3::minio_conformance::fixed_minio_s3_conformance",
+        "r4-8-minio-object-store-conformance",
+        "cyder_object_store::s3::minio_conformance::fixed_minio_object_store_conformance",
+    ),
+    (
+        "r4-8-minio-artifact-end-to-end",
+        "service::artifact::s3::minio_conformance::fixed_minio_artifact_end_to_end",
     ),
     (
         "r4-8-four-wire-backend-equivalence",

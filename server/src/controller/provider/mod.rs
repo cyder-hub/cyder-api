@@ -60,11 +60,11 @@ use crate::service::upstream_response::{
     ResponseBodyReadTimeouts, apply_upstream_accept_encoding, normalize_content_type,
     read_complete_response_body_with_timeouts,
 };
-use crate::transform::{finalize_request_data, validate_final_generation_request};
 use cyder_domain::enums::{
     BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
     UpstreamProtocol,
 };
+use cyder_transform::{finalize_request_data, validate_final_generation_request};
 
 #[derive(Serialize)]
 struct ProviderModelDetailResponse {

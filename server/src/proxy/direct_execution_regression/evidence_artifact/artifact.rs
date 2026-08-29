@@ -231,7 +231,8 @@ fn r3_19_four_multimodal_cells_capture_only_native_gemini_inline_data_once() {
             let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_response).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
 
-            let transformed = crate::transform::transform_request_data(
+            let transformed = cyder_transform::transform_request_data(
+                router.app_state.transform_context(),
                 advanced.downstream_request.clone(),
                 fixture.protocol,
                 UpstreamProtocol::Gemini,
@@ -324,7 +325,8 @@ fn r3_19_four_structured_output_cells_capture_native_gemini_requests_once() {
             let upstream = TestUpstream::spawn_json(StatusCode::OK, upstream_response).await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
 
-            let transformed = crate::transform::transform_request_data(
+            let transformed = cyder_transform::transform_request_data(
+                router.app_state.transform_context(),
                 advanced.downstream_request.clone(),
                 fixture.protocol,
                 UpstreamProtocol::Gemini,

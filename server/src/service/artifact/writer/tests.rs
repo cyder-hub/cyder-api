@@ -8,15 +8,18 @@ use std::{
 };
 
 use bytes::Bytes;
+use cyder_object_store::{
+    BackendKind, ObjectKey, ObjectStoreError, ObjectStoreErrorKind, ObjectStoreOperation,
+    ScanRequest, ScanSpace,
+};
 use flate2::{Compression, GzBuilder, read::GzDecoder};
 
 use super::*;
 use crate::service::artifact::{
     ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
     ArtifactObjectCapacity, ArtifactPartialReasonV4, ArtifactRuntimeErrorClass,
-    ArtifactRuntimeLifecycle, ArtifactS3FiniteWriteError, ArtifactS3MemoryAccount,
-    ArtifactS3StreamWriteError,
-    local::{LocalArtifactRoot, LocalArtifactRootPolicy},
+    ArtifactRuntimeLifecycle, ArtifactS3MemoryAccount, ArtifactS3StreamWriteError,
+    local::test_object_store,
 };
 
 const REQUEST_IDS: [&str; 8] = [
@@ -29,6 +32,13 @@ const REQUEST_IDS: [&str; 8] = [
     "7f1cc9e5-12f7-45eb-a020-71a0b742fef5",
     "8f1cc9e5-12f7-45eb-a020-71a0b742fef5",
 ];
+
+fn object_store_error(
+    operation: ObjectStoreOperation,
+    kind: ObjectStoreErrorKind,
+) -> ObjectStoreError {
+    ObjectStoreError::new(BackendKind::S3, operation, kind)
+}
 
 fn config() -> RequestArtifactConfig {
     RequestArtifactConfig {
@@ -48,19 +58,9 @@ fn config() -> RequestArtifactConfig {
     }
 }
 
-fn root_fixture() -> (tempfile::TempDir, Arc<LocalArtifactRoot>) {
+fn root_fixture() -> (tempfile::TempDir, Arc<cyder_object_store::ObjectStore>) {
     let temp = tempfile::tempdir().unwrap();
-    let root = Arc::new(
-        LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
-            temp.path().join("artifacts"),
-            temp.path().join("data"),
-            temp.path().join("config"),
-            temp.path().join("db"),
-            temp.path().join("repo"),
-            None,
-        ))
-        .unwrap(),
-    );
+    let root = test_object_store(&temp, temp.path().join("artifacts"));
     (temp, root)
 }
 
@@ -237,7 +237,10 @@ async fn stream_batches_are_ordered_single_member_and_idle_session_releases_work
         RequestRecordId::parse(REQUEST_IDS[0]).unwrap(),
         ArtifactKindV4::UpstreamResponse,
     );
-    let mut decoder = GzDecoder::new(std::fs::File::from(root.open_final(&final_key).unwrap()));
+    let mut decoder = GzDecoder::new(
+        root.open_reader_blocking(&ObjectKey::parse(final_key.object_key().as_str()).unwrap())
+            .unwrap(),
+    );
     let mut decoded = Vec::new();
     decoder.read_to_end(&mut decoded).unwrap();
     assert_eq!(decoded, expected);
@@ -310,7 +313,10 @@ async fn two_workers_interleave_stream_batches_and_finite_capture_without_reorde
             RequestRecordId::parse(REQUEST_IDS[index]).unwrap(),
             ArtifactKindV4::UpstreamResponse,
         );
-        let mut decoder = GzDecoder::new(std::fs::File::from(root.open_final(&key).unwrap()));
+        let mut decoder = GzDecoder::new(
+            root.open_reader_blocking(&ObjectKey::parse(key.object_key().as_str()).unwrap())
+                .unwrap(),
+        );
         let mut decoded = Vec::new();
         decoder.read_to_end(&mut decoded).unwrap();
         assert_eq!(decoded, expected);
@@ -528,22 +534,19 @@ async fn stream_conflict_and_missing_staging_finalize_fail_typed_and_release_res
         snapshot.queue_depth == 0 && snapshot.in_flight == 0
     })
     .await;
-    let mut cursor = root.staging_scan_cursor().unwrap();
     let staging_key = root
-        .scan_batch(&mut cursor, 32)
+        .scan_blocking(ScanRequest::try_new(ScanSpace::Staging, None, None, 32).unwrap())
         .unwrap()
         .entries
         .into_iter()
-        .find_map(|entry| match entry {
-            super::super::local::LocalArtifactScannedEntry::Staging { key, .. }
-                if key.request_id().as_str() == REQUEST_IDS[1] =>
-            {
-                Some(key)
-            }
-            _ => None,
+        .find_map(|entry| {
+            entry
+                .staging_key()
+                .filter(|key| key.as_str().contains(REQUEST_IDS[1]))
+                .cloned()
         })
         .expect("active stream staging should be discoverable");
-    root.remove_staging(&staging_key).unwrap();
+    root.delete_staging_blocking(&staging_key).unwrap();
     missing.finish(ArtifactStreamFinalOutcomeV4::Complete);
     assert_eq!(
         missing_handle.resolve().await.unwrap().failure_code(),
@@ -1180,14 +1183,9 @@ fn unbounded_backend_probe_accepts_without_synthetic_disk_arithmetic() {
 async fn backend_error_counters_are_low_cardinality_and_degrade_only_storage_failures() {
     let (_temp, root) = root_fixture();
     let writer = ArtifactWriter::start(root, config()).await;
-    let timeout = crate::service::artifact::ArtifactS3RuntimeError::classify(
-        crate::service::artifact::ArtifactObjectOperation::Put,
-        2,
-        crate::service::artifact::ArtifactS3FailureObservation {
-            kind: crate::service::artifact::ArtifactS3FailureKind::Timeout,
-            http_status: None,
-            service_code: crate::service::artifact::ArtifactS3ServiceCode::Unknown,
-        },
+    let timeout = object_store_error(
+        ObjectStoreOperation::FinishWrite,
+        ObjectStoreErrorKind::Timeout,
     );
     writer.record_backend_error(timeout);
     let snapshot = writer.runtime_snapshot();
@@ -1205,14 +1203,9 @@ async fn backend_error_counters_are_low_cardinality_and_degrade_only_storage_fai
 
     let (_temp, root) = root_fixture();
     let writer = ArtifactWriter::start(root, config()).await;
-    let missing = crate::service::artifact::ArtifactS3RuntimeError::classify(
-        crate::service::artifact::ArtifactObjectOperation::Get,
-        1,
-        crate::service::artifact::ArtifactS3FailureObservation {
-            kind: crate::service::artifact::ArtifactS3FailureKind::Service,
-            http_status: Some(404),
-            service_code: crate::service::artifact::ArtifactS3ServiceCode::NoSuchKey,
-        },
+    let missing = object_store_error(
+        ObjectStoreOperation::OpenRead,
+        ObjectStoreErrorKind::NotFound,
     );
     writer.record_backend_error(missing);
     let snapshot = writer.runtime_snapshot();
@@ -1226,36 +1219,23 @@ async fn backend_error_counters_are_low_cardinality_and_degrade_only_storage_fai
 }
 
 #[tokio::test]
-async fn finite_s3_errors_map_to_backend_neutral_failure_codes_and_runtime_health() {
+async fn object_store_errors_map_to_backend_neutral_failure_codes_and_runtime_health() {
     let (_temp, root) = root_fixture();
     let writer = ArtifactWriter::start(root, config()).await;
-    let timeout = crate::service::artifact::ArtifactS3RuntimeError::classify(
-        crate::service::artifact::ArtifactObjectOperation::Put,
-        3,
-        crate::service::artifact::ArtifactS3FailureObservation {
-            kind: crate::service::artifact::ArtifactS3FailureKind::Timeout,
-            http_status: None,
-            service_code: crate::service::artifact::ArtifactS3ServiceCode::Unknown,
-        },
+    let timeout = object_store_error(
+        ObjectStoreOperation::FinishWrite,
+        ObjectStoreErrorKind::Timeout,
     );
     assert_eq!(
-        map_s3_finite_write_error(&writer.shared, ArtifactS3FiniteWriteError::Runtime(timeout),),
+        map_s3_stream_write_error(&writer.shared, ArtifactS3StreamWriteError::Store(timeout)),
         ArtifactFailureCodeV4::ObjectWriteFailed
     );
-    let conflict = crate::service::artifact::ArtifactS3RuntimeError::classify(
-        crate::service::artifact::ArtifactObjectOperation::Put,
-        1,
-        crate::service::artifact::ArtifactS3FailureObservation {
-            kind: crate::service::artifact::ArtifactS3FailureKind::Service,
-            http_status: Some(412),
-            service_code: crate::service::artifact::ArtifactS3ServiceCode::PreconditionFailed,
-        },
+    let conflict = object_store_error(
+        ObjectStoreOperation::FinishWrite,
+        ObjectStoreErrorKind::PreconditionFailed,
     );
     assert_eq!(
-        map_s3_finite_write_error(
-            &writer.shared,
-            ArtifactS3FiniteWriteError::ObjectConflict(conflict),
-        ),
+        map_s3_stream_write_error(&writer.shared, ArtifactS3StreamWriteError::Store(conflict),),
         ArtifactFailureCodeV4::ObjectConflict
     );
     let snapshot = writer.runtime_snapshot();
@@ -1295,30 +1275,17 @@ async fn s3_stream_errors_and_compressed_bytes_share_common_writer_health_and_me
         ),
         ArtifactFailureCodeV4::ByteCapacityExhausted
     );
-    let conflict = crate::service::artifact::ArtifactS3RuntimeError::classify(
-        crate::service::artifact::ArtifactObjectOperation::CompleteMultipart,
-        1,
-        crate::service::artifact::ArtifactS3FailureObservation {
-            kind: crate::service::artifact::ArtifactS3FailureKind::Service,
-            http_status: Some(412),
-            service_code: crate::service::artifact::ArtifactS3ServiceCode::PreconditionFailed,
-        },
+    let conflict = object_store_error(
+        ObjectStoreOperation::CompleteMultipart,
+        ObjectStoreErrorKind::PreconditionFailed,
     );
     assert_eq!(
-        map_s3_stream_write_error(
-            &writer.shared,
-            ArtifactS3StreamWriteError::Runtime(conflict),
-        ),
+        map_s3_stream_write_error(&writer.shared, ArtifactS3StreamWriteError::Store(conflict),),
         ArtifactFailureCodeV4::ObjectConflict
     );
-    let abort = crate::service::artifact::ArtifactS3RuntimeError::classify(
-        crate::service::artifact::ArtifactObjectOperation::AbortMultipart,
-        1,
-        crate::service::artifact::ArtifactS3FailureObservation {
-            kind: crate::service::artifact::ArtifactS3FailureKind::Transport,
-            http_status: None,
-            service_code: crate::service::artifact::ArtifactS3ServiceCode::Unknown,
-        },
+    let abort = object_store_error(
+        ObjectStoreOperation::AbortMultipart,
+        ObjectStoreErrorKind::Transport,
     );
     assert_eq!(
         map_s3_stream_write_error(

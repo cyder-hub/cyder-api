@@ -288,7 +288,7 @@ fn r3_19_gemini_vertex_profile_evidence_registry_covers_all_four_operations() {
     assert!(
         registry
             .values()
-            .all(|reference| reference.contains("::") && !reference.contains("crate::transform::"))
+            .all(|reference| reference.contains("::") && !reference.contains("cyder_transform::"))
     );
 }
 

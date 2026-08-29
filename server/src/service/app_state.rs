@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::Router;
 use chrono::Utc;
 use cyder_domain::id::IdGenerator;
+use cyder_transform::TransformContext;
 use thiserror::Error;
 
 use crate::service::admin::AdminServices;
@@ -87,6 +88,7 @@ pub(super) struct TestContext {
 #[derive(Clone)]
 pub struct AppState {
     persistence: PersistenceContext,
+    transform: TransformContext,
     services: ServiceContext,
     runtime: RuntimeContext,
     settings: RequestSettings,
@@ -132,6 +134,7 @@ impl AppState {
 
     pub(super) fn from_bootstrap(
         persistence: PersistenceContext,
+        transform: TransformContext,
         services: ServiceContext,
         runtime: RuntimeContext,
         settings: RequestSettings,
@@ -140,6 +143,7 @@ impl AppState {
     ) -> Self {
         Self {
             persistence,
+            transform,
             services,
             runtime,
             settings,
@@ -155,6 +159,10 @@ impl AppState {
 
     pub(crate) fn id_generator(&self) -> &Arc<IdGenerator> {
         &self.persistence.id_generator
+    }
+
+    pub(crate) fn transform_context(&self) -> &TransformContext {
+        &self.transform
     }
 
     pub(crate) fn infra(&self) -> &Arc<AppInfra> {
@@ -406,6 +414,11 @@ pub async fn create_app_state(
         app_state.id_generator(),
         app_state.database().id_generator(),
     ));
+    debug_assert!(
+        app_state
+            .transform_context()
+            .shares_id_generator(app_state.id_generator())
+    );
     #[cfg(not(test))]
     app_state.start_background_workers();
     app_state

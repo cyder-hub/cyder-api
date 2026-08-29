@@ -1,7 +1,7 @@
-use crate::transform::{TransformFailure, TransformOutcomeSummary};
 use cyder_domain::request_evidence::{
     TransformAction, TransformFailureOrigin, TransformOutcomeKind,
 };
+use cyder_transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
     DiagnosticDetailV3, DiagnosticValidationError, TransformIssueDetailV3,
@@ -165,13 +165,22 @@ fn invalid(field: &'static str, reason: &'static str) -> DiagnosticValidationErr
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use cyder_domain::request_evidence::{
         TransformPhase, TransformReasonCode, TransformSemanticUnit,
     };
+    use serde_json::json;
     use {
         crate::service::request_evidence::{DiagnosticCollectorV3, RequestRecordId},
-        crate::transform::{TransformDiagnosticCollector, TransformDiagnosticFact},
-        cyder_domain::enums::ExecutionStage,
+        cyder_domain::{
+            enums::{DownstreamProtocol, ExecutionStage, UpstreamProtocol},
+            id::IdGenerator,
+        },
+        cyder_transform::{
+            TransformContext, TransformDiagnosticCollector, TransformDiagnosticFact,
+            transform_request_data,
+        },
     };
 
     use super::*;
@@ -196,6 +205,39 @@ mod tests {
             });
         }
         collector.into_summary()
+    }
+
+    #[test]
+    fn transform_failure_from_package_projects_to_application_details() {
+        let context = TransformContext::new(Arc::new(IdGenerator::new(0)));
+        let failure = transform_request_data(
+            &context,
+            json!({
+                "model": "gpt-4.1",
+                "messages": [{"role": "alien", "content": "hello"}]
+            }),
+            DownstreamProtocol::Openai,
+            UpstreamProtocol::Gemini,
+            false,
+        )
+        .expect_err("unknown downstream role must fail in the transform package");
+
+        let details = project_transform_segment(
+            TransformSegmentV3::Request,
+            false,
+            &failure.summary,
+            Some(&failure),
+        )
+        .expect("application projection must accept the transform failure facts");
+
+        let DiagnosticDetailV3::TransformIssueGrouped(issue) = &details[0] else {
+            panic!("transform failure must project an Issue first")
+        };
+        assert_eq!(issue.failure_origin, Some(failure.origin));
+        assert!(matches!(
+            details.last(),
+            Some(DiagnosticDetailV3::TransformSegmentSummarized(_))
+        ));
     }
 
     #[test]

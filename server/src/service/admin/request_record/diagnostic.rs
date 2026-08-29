@@ -5,7 +5,6 @@ use cyder_domain::request_evidence::{
 use serde::{Serialize, Serializer};
 
 use {
-    crate::transform::protocols_share_wire_format,
     cyder_database::request_diagnostic::{
         ReconstructedRequestDiagnosticEvent, RequestDiagnosticRecordContext,
         RequestDiagnosticTimeline,
@@ -13,6 +12,7 @@ use {
     cyder_domain::enums::{
         ActualResponseMode, DownstreamProtocol, ExecutionStage, UpstreamProtocol,
     },
+    cyder_transform::protocols_share_wire_format,
 };
 
 use super::RequestRecordReadError;

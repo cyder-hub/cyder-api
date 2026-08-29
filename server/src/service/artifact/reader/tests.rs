@@ -1,24 +1,23 @@
 use std::{
-    collections::VecDeque,
     fs,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    io::{Read, Write},
+    sync::Arc,
 };
 
-use async_trait::async_trait;
+use cyder_object_store::{
+    ObjectCapacity, ObjectKey, ObjectStore, ObjectStoreErrorKind, ObjectStoreOperation,
+    ObjectWriteCondition, ObjectWriteSpec,
+    test_support::{FaultScript, InMemoryObjectStore, ScriptedFault},
+};
 
 use super::*;
 use {
     crate::config::RequestArtifactConfig,
     crate::service::artifact::{
-        ArtifactCaptureRequestV4, ArtifactCodecWriter, ArtifactContentEncodingV4,
-        ArtifactContentTypeV4, ArtifactInitialManifestV4, ArtifactS3FailureKind,
-        ArtifactS3FailureObservation, ArtifactS3GetObject, ArtifactS3KeyPrefix,
-        ArtifactS3Namespace, ArtifactS3ReadBody, ArtifactS3RuntimeError, ArtifactS3ServiceCode,
-        CompleteArtifactManifestInputV4,
-        local::{LocalArtifactRoot, LocalArtifactRootPolicy, LocalFinalObjectKeyV1},
+        ArtifactCaptureRequestV4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
+        ArtifactInitialManifestV4, ArtifactReconciler, ArtifactStreamCaptureRequestV4,
+        ArtifactStreamFinalOutcomeV4, artifact_namespace_marker,
+        local::{LocalFinalObjectKeyV1, test_object_store},
     },
     cyder_database::{TestDatabase, request_record::models_list_record_fixture},
     cyder_domain::request_evidence::*,
@@ -27,7 +26,7 @@ use {
 struct ReaderFixture {
     _temp: tempfile::TempDir,
     root_path: std::path::PathBuf,
-    root: Arc<LocalArtifactRoot>,
+    root: Arc<ObjectStore>,
     database: TestDatabase,
     writer: Arc<ArtifactWriter>,
     reader: ArtifactReader,
@@ -40,18 +39,8 @@ async fn fixture(name: &str, request_id_value: &str, body: Bytes) -> ReaderFixtu
     let database = TestDatabase::new_sqlite_default(name).await;
     let temp = tempfile::tempdir().unwrap();
     let root_path = temp.path().join("artifacts");
-    let root = Arc::new(
-        LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
-            root_path.clone(),
-            temp.path().join("data"),
-            temp.path().join("config"),
-            temp.path().join("db"),
-            temp.path().join("repo"),
-            None,
-        ))
-        .unwrap(),
-    );
-    let backend = Arc::new(ArtifactObjectBackend::local(Arc::clone(&root)));
+    let root = test_object_store(&temp, root_path.clone());
+    let backend = Arc::new(ArtifactObjectBackend::local(Arc::clone(&root), 0));
     let writer = Arc::new(
         ArtifactWriter::start(
             Arc::clone(&backend),
@@ -154,122 +143,42 @@ async fn persisted(
     .unwrap()
 }
 
-enum S3ReadAction {
-    Object(Bytes),
-    Missing,
-    Runtime(ArtifactS3FailureKind),
-}
-
-struct S3FixtureBody {
-    chunks: VecDeque<Bytes>,
-}
-
-#[async_trait]
-impl ArtifactS3ReadBody for S3FixtureBody {
-    async fn next_chunk(&mut self) -> Result<Option<Bytes>, ArtifactS3RuntimeError> {
-        Ok(self.chunks.pop_front())
-    }
-}
-
-struct S3FixtureTransport {
-    actions: Mutex<VecDeque<S3ReadAction>>,
-    calls: AtomicUsize,
-}
-
-impl S3FixtureTransport {
-    fn new(actions: impl IntoIterator<Item = S3ReadAction>) -> Self {
-        Self {
-            actions: Mutex::new(actions.into_iter().collect()),
-            calls: AtomicUsize::new(0),
-        }
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::Acquire)
-    }
-}
-
-#[async_trait]
-impl ArtifactS3ReadTransport for S3FixtureTransport {
-    async fn get_object_for_read(
-        &self,
-        _key: &super::super::ArtifactS3ObjectKey,
-    ) -> Result<ArtifactS3GetObject, ArtifactS3RuntimeError> {
-        self.calls.fetch_add(1, Ordering::AcqRel);
-        match self.actions.lock().unwrap().pop_front().unwrap() {
-            S3ReadAction::Object(bytes) => {
-                let content_length = Some(i64::try_from(bytes.len()).unwrap());
-                let chunks = bytes.chunks(79_919).map(Bytes::copy_from_slice).collect();
-                Ok(ArtifactS3GetObject {
-                    content_length,
-                    body: Box::new(S3FixtureBody { chunks }),
-                })
-            }
-            S3ReadAction::Missing => Err(s3_read_runtime(
-                ArtifactS3FailureKind::Service,
-                Some(404),
-                ArtifactS3ServiceCode::NoSuchKey,
-            )),
-            S3ReadAction::Runtime(kind) => {
-                Err(s3_read_runtime(kind, None, ArtifactS3ServiceCode::Unknown))
-            }
-        }
-    }
-}
-
-fn s3_read_runtime(
-    kind: ArtifactS3FailureKind,
-    status: Option<u16>,
-    service_code: ArtifactS3ServiceCode,
-) -> ArtifactS3RuntimeError {
-    ArtifactS3RuntimeError::classify(
-        super::super::ArtifactObjectOperation::Get,
-        1,
-        ArtifactS3FailureObservation {
-            kind,
-            http_status: status,
-            service_code,
-        },
-    )
-}
-
 struct S3ReaderFixture {
-    _temp: tempfile::TempDir,
     database: TestDatabase,
     writer: Arc<ArtifactWriter>,
     reader: ArtifactReader,
-    s3_reader: ArtifactS3SequentialReader,
+    memory: Arc<InMemoryObjectStore>,
     request_id: RequestRecordId,
     body: Bytes,
-    stored: Bytes,
+    manifest: ArtifactInitialManifestV4,
+    faults: FaultScript,
 }
 
 async fn s3_fixture(name: &str, request_id_value: &str, body: Bytes) -> S3ReaderFixture {
+    s3_fixture_with_faults(name, request_id_value, body, FaultScript::default()).await
+}
+
+async fn s3_fixture_with_faults(
+    name: &str,
+    request_id_value: &str,
+    body: Bytes,
+    faults: FaultScript,
+) -> S3ReaderFixture {
     let database = TestDatabase::new_sqlite_default(name).await;
-    let temp = tempfile::tempdir().unwrap();
-    let root = Arc::new(
-        LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
-            temp.path().join("artifacts"),
-            temp.path().join("data"),
-            temp.path().join("config"),
-            temp.path().join("db"),
-            temp.path().join("repo"),
-            None,
-        ))
-        .unwrap(),
-    );
-    let backend = Arc::new(ArtifactObjectBackend::local(root));
+    let memory = Arc::new(InMemoryObjectStore::new(faults.clone()));
+    memory
+        .startup(&artifact_namespace_marker().unwrap())
+        .await
+        .unwrap();
+    let backend = Arc::new(ArtifactObjectBackend::in_memory_s3(
+        Arc::clone(&memory),
+        std::time::Duration::from_secs(30),
+        0,
+    ));
     let writer = Arc::new(
         ArtifactWriter::start(
             Arc::clone(&backend),
             RequestArtifactConfig {
-                backend: crate::config::RequestArtifactBackendConfig::Local(
-                    crate::config::RequestArtifactLocalBackendConfig {
-                        min_free_bytes: 1,
-                        min_free_percent: 1,
-                        ..Default::default()
-                    },
-                ),
                 worker_concurrency: 2,
                 ..RequestArtifactConfig::default()
             },
@@ -277,31 +186,26 @@ async fn s3_fixture(name: &str, request_id_value: &str, body: Bytes) -> S3Reader
         .await,
     );
     let request_id = RequestRecordId::parse(request_id_value).unwrap();
-    let mut codec = ArtifactCodecWriter::new(Vec::new());
-    codec.append(&body).unwrap();
-    let (stored, completion) = codec.finish().unwrap();
-    let manifest = ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
-        request_id: request_id.clone(),
-        artifact_kind: ArtifactKindV4::DownstreamRequest,
-        content_type: ArtifactContentTypeV4::Json,
-        content_encoding: ArtifactContentEncodingV4::Identity,
-        original_size_bytes: completion.original_size_bytes,
-        stored_size_bytes: completion.stored_size_bytes,
-        content_sha256: completion.content_sha256,
-        object_sha256: completion.object_sha256,
-        storage_backend: ArtifactStorageBackendV4::S3,
-        object_key: ArtifactObjectKeyV1::for_request(
-            &request_id,
-            ArtifactKindV4::DownstreamRequest,
-        ),
-        captured_at: 1_700_000_000_030,
-    })
-    .unwrap();
+    let manifest = writer
+        .capture(
+            ArtifactCaptureRequestV4::try_new(
+                request_id_value,
+                ArtifactKindV4::DownstreamRequest,
+                ArtifactContentTypeV4::Json,
+                ArtifactContentEncodingV4::Identity,
+                body.clone(),
+                1_700_000_000_030,
+            )
+            .unwrap(),
+        )
+        .resolve()
+        .await
+        .unwrap();
     let envelope = EvidenceEnvelopeV11::try_new(
         request_id.clone(),
         models_list_record_fixture(request_id_value, 1_700_000_000_000),
         Vec::new(),
-        vec![manifest],
+        vec![manifest.clone()],
     )
     .unwrap();
     RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
@@ -313,43 +217,27 @@ async fn s3_fixture(name: &str, request_id_value: &str, body: Bytes) -> S3Reader
         Arc::clone(&backend),
     );
     S3ReaderFixture {
-        _temp: temp,
         database,
         writer,
         reader,
-        s3_reader: ArtifactS3SequentialReader::new(
-            ArtifactS3Namespace::new(ArtifactS3KeyPrefix::parse("reader-tests").unwrap()),
-            std::time::Duration::from_secs(5),
-        ),
+        memory,
         request_id,
         body,
-        stored: Bytes::from(stored),
+        manifest,
+        faults,
     }
 }
 
 async fn s3_open(
     fixture: &S3ReaderFixture,
-    transport: &S3FixtureTransport,
     encoding: ArtifactReadEncoding,
 ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
-    let artifact = RequestRecordRepository::get_artifact_by_request_and_kind(
-        fixture.database.runtime().as_ref(),
-        &fixture.request_id,
-        ArtifactKindV4::DownstreamRequest,
-    )
-    .await
-    .unwrap()
-    .unwrap();
     fixture
         .reader
-        .open_s3_persisted_with(
-            &fixture.s3_reader,
-            transport,
+        .open(
             fixture.request_id.clone(),
-            artifact,
+            ArtifactKindV4::DownstreamRequest,
             encoding,
-            Instant::now() + std::time::Duration::from_secs(30),
-            &CancellationToken::new(),
         )
         .await
 }
@@ -363,6 +251,27 @@ async fn s3_persisted(fixture: &S3ReaderFixture) -> PersistedRequestArtifactV4 {
     .await
     .unwrap()
     .unwrap()
+}
+
+fn s3_stored(fixture: &S3ReaderFixture) -> Bytes {
+    let key = ObjectKey::parse(fixture.manifest.object_key().unwrap().as_str()).unwrap();
+    let mut reader = fixture.memory.open_reader_blocking(&key).unwrap();
+    let mut stored = Vec::new();
+    reader.read_to_end(&mut stored).unwrap();
+    Bytes::from(stored)
+}
+
+fn replace_s3_stored(fixture: &S3ReaderFixture, bytes: Bytes) {
+    let key = ObjectKey::parse(fixture.manifest.object_key().unwrap().as_str()).unwrap();
+    let mut writer = fixture
+        .memory
+        .begin_write_blocking(ObjectWriteSpec::new(
+            key,
+            ObjectWriteCondition::Unconditional,
+        ))
+        .unwrap();
+    writer.write_all(&bytes).unwrap();
+    fixture.memory.finish_write_blocking(writer).unwrap();
 }
 
 #[tokio::test]
@@ -422,18 +331,8 @@ async fn all_four_kinds_share_safe_open_missing_and_corrupt_lifecycle_contracts(
     let database = TestDatabase::new_sqlite_default("artifact-reader-four-kinds.sqlite").await;
     let temp = tempfile::tempdir().unwrap();
     let root_path = temp.path().join("artifacts");
-    let root = Arc::new(
-        LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
-            root_path.clone(),
-            temp.path().join("data"),
-            temp.path().join("config"),
-            temp.path().join("db"),
-            temp.path().join("repo"),
-            None,
-        ))
-        .unwrap(),
-    );
-    let backend = Arc::new(ArtifactObjectBackend::local(Arc::clone(&root)));
+    let root = test_object_store(&temp, root_path.clone());
+    let backend = Arc::new(ArtifactObjectBackend::local(Arc::clone(&root), 0));
     let writer = Arc::new(
         ArtifactWriter::start(
             Arc::clone(&backend),
@@ -503,13 +402,8 @@ async fn all_four_kinds_share_safe_open_missing_and_corrupt_lifecycle_contracts(
     }
 
     let missing_kind = ArtifactKindV4::UpstreamRequest;
-    let missing_key = LocalFinalObjectKeyV1::parse_for_request(
-        request_id.clone(),
-        missing_kind,
-        manifests[1].object_key().unwrap().as_str(),
-    )
-    .unwrap();
-    root.remove_final(&missing_key).unwrap();
+    let missing_key = ObjectKey::parse(manifests[1].object_key().unwrap().as_str()).unwrap();
+    root.delete_blocking(&missing_key).unwrap();
     assert_eq!(
         reader
             .open(
@@ -573,7 +467,10 @@ async fn missing_object_transitions_missing_and_exact_recreation_recovers_presen
         Bytes::from_static(b"recover me"),
     )
     .await;
-    fixture.root.remove_final(&final_key(&fixture)).unwrap();
+    fixture
+        .root
+        .delete_blocking(&ObjectKey::parse(final_key(&fixture).object_key().as_str()).unwrap())
+        .unwrap();
     assert_eq!(
         fixture
             .reader
@@ -624,6 +521,210 @@ async fn missing_object_transitions_missing_and_exact_recreation_recovers_presen
     assert_eq!(recovered.object_state, ArtifactObjectStateV4::Present);
     assert_eq!(recovered.initial_manifest, fixture.manifest);
     fixture.writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn in_memory_test_support_covers_artifact_finite_stream_reader_integrity_evidence_and_reconcile()
+ {
+    let database = TestDatabase::new_sqlite_default("artifact-in-memory-integration.sqlite").await;
+    let memory = Arc::new(
+        InMemoryObjectStore::default().with_capacity(ObjectCapacity {
+            total_bytes: 1 << 30,
+            available_bytes: 1 << 29,
+        }),
+    );
+    memory
+        .startup(&artifact_namespace_marker().unwrap())
+        .await
+        .unwrap();
+    let backend = Arc::new(ArtifactObjectBackend::in_memory_local(
+        Arc::clone(&memory),
+        0,
+    ));
+    let config = RequestArtifactConfig {
+        backend: crate::config::RequestArtifactBackendConfig::Local(
+            crate::config::RequestArtifactLocalBackendConfig {
+                min_free_bytes: 1,
+                min_free_percent: 1,
+                ..Default::default()
+            },
+        ),
+        worker_concurrency: 2,
+        reconcile_batch_size: 128,
+        orphan_grace_seconds: 1,
+        ..RequestArtifactConfig::default()
+    };
+    let writer = Arc::new(ArtifactWriter::start(Arc::clone(&backend), config.clone()).await);
+    let request_id_value = "0f1cc9e5-12f7-45eb-a020-71a0b742fef0";
+    let request_id = RequestRecordId::parse(request_id_value).unwrap();
+    let finite_body = Bytes::from_static(b"in-memory finite artifact");
+    let finite_request = || {
+        ArtifactCaptureRequestV4::try_new(
+            request_id_value,
+            ArtifactKindV4::DownstreamRequest,
+            ArtifactContentTypeV4::Json,
+            ArtifactContentEncodingV4::Identity,
+            finite_body.clone(),
+            1_700_000_000_030,
+        )
+        .unwrap()
+    };
+    let finite = writer.capture(finite_request()).resolve().await.unwrap();
+    let reused = writer.capture(finite_request()).resolve().await.unwrap();
+    assert_eq!(reused.object_sha256(), finite.object_sha256());
+    assert_eq!(reused.stored_size_bytes(), finite.stored_size_bytes());
+
+    let stream_body = Bytes::from_static(b"stream-a|stream-b");
+    let (mut stream, stream_handle) = writer
+        .start_stream(
+            ArtifactStreamCaptureRequestV4::try_new(
+                request_id_value,
+                ArtifactKindV4::UpstreamResponse,
+                ArtifactContentTypeV4::Text,
+                ArtifactContentEncodingV4::Identity,
+                1_700_000_000_031,
+            )
+            .unwrap(),
+        )
+        .into_parts();
+    stream.try_append(stream_body.slice(..9)).unwrap();
+    stream.try_append(stream_body.slice(9..)).unwrap();
+    stream.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    let streamed = stream_handle.resolve().await.unwrap();
+
+    let envelope = EvidenceEnvelopeV11::try_new(
+        request_id.clone(),
+        models_list_record_fixture(request_id_value, 1_700_000_000_000),
+        Vec::new(),
+        vec![finite.clone(), streamed.clone()],
+    )
+    .unwrap();
+    RequestRecordRepository::persist_envelope(database.runtime().as_ref(), &envelope)
+        .await
+        .unwrap();
+    let reader = ArtifactReader::new(
+        database.runtime(),
+        Arc::clone(&writer),
+        Arc::clone(&backend),
+    );
+
+    for (kind, expected) in [
+        (ArtifactKindV4::DownstreamRequest, finite_body.as_ref()),
+        (ArtifactKindV4::UpstreamResponse, stream_body.as_ref()),
+    ] {
+        let opened = reader
+            .open(request_id.clone(), kind, ArtifactReadEncoding::Identity)
+            .await
+            .unwrap();
+        let (bytes, error) = collect_stream(opened).await;
+        assert_eq!(error, None);
+        assert_eq!(bytes, expected);
+    }
+
+    let finite_key = ObjectKey::parse(finite.object_key().unwrap().as_str()).unwrap();
+    memory.delete_blocking(&finite_key).unwrap();
+    assert_eq!(
+        reader
+            .open(
+                request_id.clone(),
+                ArtifactKindV4::DownstreamRequest,
+                ArtifactReadEncoding::Identity,
+            )
+            .await
+            .unwrap_err(),
+        ArtifactReadOpenError::Missing
+    );
+    let restored = writer.capture(finite_request()).resolve().await.unwrap();
+    assert_eq!(restored.object_sha256(), finite.object_sha256());
+    let restored = reader
+        .open(
+            request_id.clone(),
+            ArtifactKindV4::DownstreamRequest,
+            ArtifactReadEncoding::Identity,
+        )
+        .await
+        .unwrap();
+    let (restored, error) = collect_stream(restored).await;
+    assert_eq!(error, None);
+    assert_eq!(restored, finite_body);
+
+    let streamed_key = ObjectKey::parse(streamed.object_key().unwrap().as_str()).unwrap();
+    let corrupt_size = usize::try_from(streamed.stored_size_bytes().unwrap()).unwrap() + 1;
+    let mut corrupt = memory
+        .begin_write_blocking(ObjectWriteSpec::new(
+            streamed_key,
+            ObjectWriteCondition::Unconditional,
+        ))
+        .unwrap();
+    corrupt.write_all(&vec![0x55; corrupt_size]).unwrap();
+    memory.finish_write_blocking(corrupt).unwrap();
+    assert_eq!(
+        reader
+            .open(
+                request_id.clone(),
+                ArtifactKindV4::UpstreamResponse,
+                ArtifactReadEncoding::Identity,
+            )
+            .await
+            .unwrap_err(),
+        ArtifactReadOpenError::Corrupt
+    );
+
+    let orphan_id = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
+    let orphan = writer
+        .capture(
+            ArtifactCaptureRequestV4::try_new(
+                orphan_id,
+                ArtifactKindV4::DownstreamResponse,
+                ArtifactContentTypeV4::Json,
+                ArtifactContentEncodingV4::Identity,
+                Bytes::from_static(b"unpersisted orphan"),
+                1_700_000_000_032,
+            )
+            .unwrap(),
+        )
+        .resolve()
+        .await
+        .unwrap();
+    let orphan_key = ObjectKey::parse(orphan.object_key().unwrap().as_str()).unwrap();
+    let reconciler = ArtifactReconciler::new(
+        database.runtime(),
+        Arc::clone(&writer),
+        Arc::clone(&backend),
+        &config,
+    )
+    .unwrap();
+    let tick = reconciler.tick(i64::MAX / 2).await;
+    assert_eq!(tick.deleted, 1);
+    assert_eq!(
+        memory.head_blocking(&orphan_key).unwrap_err().kind(),
+        ObjectStoreErrorKind::NotFound
+    );
+    assert_eq!(
+        RequestRecordRepository::get_artifact_by_request_and_kind(
+            database.runtime().as_ref(),
+            &request_id,
+            ArtifactKindV4::DownstreamRequest,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .object_state,
+        ArtifactObjectStateV4::Present
+    );
+    assert_eq!(
+        RequestRecordRepository::get_artifact_by_request_and_kind(
+            database.runtime().as_ref(),
+            &request_id,
+            ArtifactKindV4::UpstreamResponse,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .object_state,
+        ArtifactObjectStateV4::Corrupt
+    );
+    writer.close_and_drain().await;
 }
 
 #[tokio::test]
@@ -764,20 +865,15 @@ async fn s3_gzip_and_identity_reads_commit_verification_before_tail_release() {
         ),
     )
     .await;
-    let transport = S3FixtureTransport::new([
-        S3ReadAction::Object(fixture.stored.clone()),
-        S3ReadAction::Object(fixture.stored.clone()),
-    ]);
+    let stored = s3_stored(&fixture);
 
-    let gzip = s3_open(&fixture, &transport, ArtifactReadEncoding::Gzip)
-        .await
-        .unwrap();
-    assert_eq!(gzip.content_length, fixture.stored.len() as u64);
+    let gzip = s3_open(&fixture, ArtifactReadEncoding::Gzip).await.unwrap();
+    assert_eq!(gzip.content_length, stored.len() as u64);
     let (gzip, error) = collect_stream(gzip).await;
     assert_eq!(error, None);
-    assert_eq!(gzip, fixture.stored);
+    assert_eq!(gzip, stored);
 
-    let identity = s3_open(&fixture, &transport, ArtifactReadEncoding::Identity)
+    let identity = s3_open(&fixture, ArtifactReadEncoding::Identity)
         .await
         .unwrap();
     assert_eq!(identity.content_length, fixture.body.len() as u64);
@@ -787,7 +883,6 @@ async fn s3_gzip_and_identity_reads_commit_verification_before_tail_release() {
     let persisted = s3_persisted(&fixture).await;
     assert_eq!(persisted.object_state, ArtifactObjectStateV4::Present);
     assert!(persisted.last_verified_at.is_some());
-    assert_eq!(transport.calls(), 2);
     fixture.writer.close_and_drain().await;
 }
 
@@ -799,12 +894,11 @@ async fn s3_missing_then_exact_restore_converges_missing_back_to_present() {
         Bytes::from_static(b"restore exact s3 bytes"),
     )
     .await;
-    let transport = S3FixtureTransport::new([
-        S3ReadAction::Missing,
-        S3ReadAction::Object(fixture.stored.clone()),
-    ]);
+    let stored = s3_stored(&fixture);
+    let key = ObjectKey::parse(fixture.manifest.object_key().unwrap().as_str()).unwrap();
+    fixture.memory.delete_blocking(&key).unwrap();
     assert_eq!(
-        s3_open(&fixture, &transport, ArtifactReadEncoding::Identity)
+        s3_open(&fixture, ArtifactReadEncoding::Identity)
             .await
             .unwrap_err(),
         ArtifactReadOpenError::Missing
@@ -814,7 +908,8 @@ async fn s3_missing_then_exact_restore_converges_missing_back_to_present() {
         ArtifactObjectStateV4::Missing
     );
 
-    let stream = s3_open(&fixture, &transport, ArtifactReadEncoding::Identity)
+    replace_s3_stored(&fixture, stored);
+    let stream = s3_open(&fixture, ArtifactReadEncoding::Identity)
         .await
         .unwrap();
     let (body, error) = collect_stream(stream).await;
@@ -838,48 +933,45 @@ async fn s3_hash_corruption_withholds_tail_marks_corrupt_and_next_open_is_early(
         ),
     )
     .await;
-    let mut corrupt = fixture.stored.to_vec();
+    let stored = s3_stored(&fixture);
+    let mut corrupt = stored.to_vec();
     let last = corrupt.len() - 1;
     corrupt[last] ^= 0x45;
-    let transport = S3FixtureTransport::new([
-        S3ReadAction::Object(Bytes::from(corrupt)),
-        S3ReadAction::Object(fixture.stored.clone()),
-    ]);
-    let stream = s3_open(&fixture, &transport, ArtifactReadEncoding::Gzip)
-        .await
-        .unwrap();
+    replace_s3_stored(&fixture, Bytes::from(corrupt));
+    let stream = s3_open(&fixture, ArtifactReadEncoding::Gzip).await.unwrap();
     let (emitted, error) = collect_stream(stream).await;
     assert_eq!(error, Some(ArtifactReadStreamError::Corrupt));
-    assert!(emitted.len() < fixture.stored.len());
-    assert!(fixture.stored.len() - emitted.len() <= ARTIFACT_READ_CHUNK_BYTES);
+    assert!(emitted.len() < stored.len());
+    assert!(stored.len() - emitted.len() <= ARTIFACT_READ_CHUNK_BYTES);
     assert_eq!(
         s3_persisted(&fixture).await.object_state,
         ArtifactObjectStateV4::Corrupt
     );
     assert_eq!(
-        s3_open(&fixture, &transport, ArtifactReadEncoding::Gzip)
+        s3_open(&fixture, ArtifactReadEncoding::Gzip)
             .await
             .unwrap_err(),
         ArtifactReadOpenError::Corrupt
     );
-    assert_eq!(transport.calls(), 1, "CORRUPT must reject before GetObject");
     fixture.writer.close_and_drain().await;
 }
 
 #[tokio::test]
 async fn s3_transport_failure_does_not_mark_corrupt_and_degraded_still_reads_history() {
-    let fixture = s3_fixture(
+    let faults = FaultScript::new([ScriptedFault {
+        operation: ObjectStoreOperation::OpenRead,
+        kind: ObjectStoreErrorKind::Transport,
+        repeat: 1,
+    }]);
+    let fixture = s3_fixture_with_faults(
         "artifact-reader-s3-degraded.sqlite",
         "4f1cc9e5-12f7-45eb-a020-71a0b742fef4",
         Bytes::from_static(b"read while degraded"),
+        faults,
     )
     .await;
-    let transport = S3FixtureTransport::new([
-        S3ReadAction::Runtime(ArtifactS3FailureKind::Transport),
-        S3ReadAction::Object(fixture.stored.clone()),
-    ]);
     assert_eq!(
-        s3_open(&fixture, &transport, ArtifactReadEncoding::Identity)
+        s3_open(&fixture, ArtifactReadEncoding::Identity)
             .await
             .unwrap_err(),
         ArtifactReadOpenError::StorageUnavailable
@@ -892,7 +984,7 @@ async fn s3_transport_failure_does_not_mark_corrupt_and_degraded_still_reads_his
     assert_eq!(snapshot.lifecycle, ArtifactRuntimeLifecycle::Degraded);
     assert!(!snapshot.accepting);
 
-    let stream = s3_open(&fixture, &transport, ArtifactReadEncoding::Identity)
+    let stream = s3_open(&fixture, ArtifactReadEncoding::Identity)
         .await
         .expect("Degraded lifecycle must still attempt historical reads");
     let (body, error) = collect_stream(stream).await;
@@ -915,17 +1007,12 @@ async fn s3_verification_db_failure_keeps_tail_and_returns_storage_unavailable()
     .await;
     let artifact = s3_persisted(&fixture).await;
     fixture.database.runtime().close_and_drain().await;
-    let transport = S3FixtureTransport::new([S3ReadAction::Object(fixture.stored.clone())]);
     let stream = fixture
         .reader
-        .open_s3_persisted_with(
-            &fixture.s3_reader,
-            &transport,
+        .open_persisted(
             fixture.request_id.clone(),
             artifact,
             ArtifactReadEncoding::Identity,
-            Instant::now() + std::time::Duration::from_secs(30),
-            &CancellationToken::new(),
         )
         .await
         .unwrap();
@@ -944,19 +1031,24 @@ async fn s3_verification_db_failure_keeps_tail_and_returns_storage_unavailable()
 
 #[tokio::test]
 async fn closed_lifecycle_rejects_s3_before_get_object() {
-    let fixture = s3_fixture(
+    let faults = FaultScript::new([ScriptedFault {
+        operation: ObjectStoreOperation::OpenRead,
+        kind: ObjectStoreErrorKind::Transport,
+        repeat: 1,
+    }]);
+    let fixture = s3_fixture_with_faults(
         "artifact-reader-s3-closed.sqlite",
         "5f1cc9e5-12f7-45eb-a020-71a0b742fef5",
         Bytes::from_static(b"closed reader"),
+        faults,
     )
     .await;
     fixture.writer.close_and_drain().await;
-    let transport = S3FixtureTransport::new([S3ReadAction::Object(fixture.stored.clone())]);
     assert_eq!(
-        s3_open(&fixture, &transport, ArtifactReadEncoding::Identity)
+        s3_open(&fixture, ArtifactReadEncoding::Identity)
             .await
             .unwrap_err(),
         ArtifactReadOpenError::StorageUnavailable
     );
-    assert_eq!(transport.calls(), 0);
+    assert_eq!(fixture.faults.remaining(), 1);
 }

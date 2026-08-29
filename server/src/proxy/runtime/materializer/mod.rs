@@ -37,14 +37,14 @@ use {
         },
         upstream_response::apply_upstream_accept_encoding,
     },
-    crate::transform::{
+    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
+    cyder_domain::request_patch::RuntimeResolvedRequestPatch,
+    cyder_domain::usage::UsageProducerProfile,
+    cyder_transform::{
         TransformFailure, TransformSuccess, finalize_request_data, merge_transform_summaries,
         transform_failure, transform_request_data,
         validate_final_generation_request_for_downstream,
     },
-    cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
-    cyder_domain::request_patch::RuntimeResolvedRequestPatch,
-    cyder_domain::usage::UsageProducerProfile,
 };
 
 #[cfg(test)]
@@ -436,12 +436,14 @@ pub(in crate::proxy) async fn materialize_generation_request(
 }
 
 pub(in crate::proxy) fn preflight_generation_request(
+    transform_context: &cyder_transform::TransformContext,
     target: &ExecutionTarget,
     data: Value,
     downstream_protocol: DownstreamProtocol,
     is_stream: bool,
 ) -> Result<TransformSuccess<Value>, PreflightGenerationFailure> {
     let mut transformed = transform_request_data(
+        transform_context,
         data,
         downstream_protocol,
         target.upstream_protocol,

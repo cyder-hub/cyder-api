@@ -11,8 +11,8 @@ use {
         cache::types::CacheApiKey, provider_http::normalize_provider_base_url,
         request_evidence::RequestEvidenceHandle,
     },
-    crate::transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
     cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
+    cyder_transform::{TransformFailure, TransformOutcomeSummary, TransformSeverity},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -325,7 +325,7 @@ mod tests {
     use cyder_domain::request_evidence::*;
     use {
         crate::logging::StructuredEventLevel,
-        crate::transform::{
+        cyder_transform::{
             TransformDiagnosticCollector, TransformDiagnosticFact, TransformSafeSummary,
             transform_failure,
         },

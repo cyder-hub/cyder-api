@@ -13,7 +13,6 @@ use super::{
         ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4, ArtifactInitialManifestV4,
         ArtifactObjectCapacity, ArtifactPartialReasonV4, ArtifactRuntimeErrorClass,
         ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot, ArtifactS3MemoryAccount,
-        ArtifactS3RuntimeError,
     },
     admission::{ArtifactDiskReservation, ArtifactPlaintextReservation},
 };
@@ -660,19 +659,16 @@ impl ArtifactWriterShared {
         state.reconcile_errors = state.reconcile_errors.saturating_add(tick.errors);
     }
 
-    pub(super) fn record_backend_error(&self, error: ArtifactS3RuntimeError) {
+    pub(super) fn record_backend_error(&self, class: ArtifactRuntimeErrorClass) {
         let mut state = self
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
-        let count = state
-            .backend_errors_by_class
-            .entry(error.class)
-            .or_default();
+        let count = state.backend_errors_by_class.entry(class).or_default();
         *count = count.saturating_add(1);
-        state.last_backend_error_class = Some(error.class);
+        state.last_backend_error_class = Some(class);
         state.last_error_at = Some(now_millis());
-        if error.class.degrades_storage()
+        if class.degrades_storage()
             && !matches!(
                 state.lifecycle,
                 ArtifactRuntimeLifecycle::Draining | ArtifactRuntimeLifecycle::Closed

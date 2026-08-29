@@ -79,7 +79,8 @@ fn retained_cross_wire_minor_loss_succeeds_once_and_drops_only_audited_metadata(
             .as_object_mut()
             .expect("Anthropic request fixture must be an object")
             .insert("metadata".to_string(), json!({"user_id": PRIVATE_MARKER}));
-        let transformed = crate::transform::transform_request_data(
+        let transformed = cyder_transform::transform_request_data(
+            router.app_state.transform_context(),
             request.clone(),
             fixture.protocol,
             UpstreamProtocol::Openai,

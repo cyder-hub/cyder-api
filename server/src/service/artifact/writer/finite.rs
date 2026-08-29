@@ -4,14 +4,14 @@ use bytes::Bytes;
 use rand::Rng;
 use tokio_util::sync::CancellationToken;
 
-#[cfg(test)]
-use super::super::ArtifactS3FiniteWriteError;
 use super::super::{
     ArtifactCodecError, ArtifactFailureCodeV4, ArtifactManifestMetadata, ArtifactObjectBackend,
     ArtifactObjectWriteError, ArtifactObjectWriteSuccess, ArtifactRuntimeErrorClass,
     ArtifactS3MemoryAccount, ArtifactS3StreamWriteError, ArtifactStagingNonceV1,
+    classify_object_store_error, log_object_store_error,
 };
 use super::state::ArtifactWriterShared;
+use cyder_object_store::ObjectStoreError;
 
 pub(super) fn execute_blocking_write(
     backend: Arc<ArtifactObjectBackend>,
@@ -21,8 +21,9 @@ pub(super) fn execute_blocking_write(
     deadline: tokio::time::Instant,
     cancellation: CancellationToken,
 ) -> Result<ArtifactObjectWriteSuccess, ArtifactFailureCodeV4> {
-    let capacity = backend.capacity().map_err(|_| {
-        shared.mark_degraded();
+    let capacity = backend.capacity().map_err(|error| {
+        let super::super::ArtifactObjectCapacityError::Transport(error) = error;
+        record_object_store_error(&shared, error);
         ArtifactFailureCodeV4::WriterUnavailable
     })?;
     shared.validate_worker_probe(capacity)?;
@@ -45,38 +46,23 @@ pub(super) fn map_backend_write_error(
     error: ArtifactObjectWriteError,
 ) -> ArtifactFailureCodeV4 {
     match error {
+        ArtifactObjectWriteError::KeyMapping(_) => ArtifactFailureCodeV4::WriterUnavailable,
         ArtifactObjectWriteError::Compression => ArtifactFailureCodeV4::CompressionFailed,
         ArtifactObjectWriteError::ObjectConflict => ArtifactFailureCodeV4::ObjectConflict,
-        ArtifactObjectWriteError::ObjectFinalize(_) => ArtifactFailureCodeV4::ObjectFinalizeFailed,
-        ArtifactObjectWriteError::ObjectWrite(_) => ArtifactFailureCodeV4::ObjectWriteFailed,
-        ArtifactObjectWriteError::S3Stream(error) => map_s3_stream_write_error(shared, error),
-        ArtifactObjectWriteError::BackendMismatch => ArtifactFailureCodeV4::WriterUnavailable,
-    }
-}
-
-#[cfg(test)]
-pub(super) fn map_s3_finite_write_error(
-    shared: &ArtifactWriterShared,
-    error: ArtifactS3FiniteWriteError,
-) -> ArtifactFailureCodeV4 {
-    match error {
-        ArtifactS3FiniteWriteError::Codec(ArtifactCodecError::Compression) => {
-            ArtifactFailureCodeV4::CompressionFailed
+        ArtifactObjectWriteError::ObjectFinalize(error) => {
+            if let Some(error) = error.object_store_error() {
+                record_object_store_error(shared, error);
+            }
+            ArtifactFailureCodeV4::ObjectFinalizeFailed
         }
-        ArtifactS3FiniteWriteError::Codec(
-            ArtifactCodecError::Write | ArtifactCodecError::SizeOverflow,
-        )
-        | ArtifactS3FiniteWriteError::RequiresMultipart => ArtifactFailureCodeV4::ObjectWriteFailed,
-        ArtifactS3FiniteWriteError::Runtime(error) => {
-            error.emit_log();
-            shared.record_backend_error(error);
+        ArtifactObjectWriteError::ObjectWrite(error) => {
+            if let Some(error) = error.object_store_error() {
+                record_object_store_error(shared, error);
+            }
             ArtifactFailureCodeV4::ObjectWriteFailed
         }
-        ArtifactS3FiniteWriteError::ObjectConflict(error) => {
-            error.emit_log();
-            shared.record_backend_error(error);
-            ArtifactFailureCodeV4::ObjectConflict
-        }
+        ArtifactObjectWriteError::S3Stream(error) => map_s3_stream_write_error(shared, error),
+        ArtifactObjectWriteError::BackendMismatch => ArtifactFailureCodeV4::WriterUnavailable,
     }
 }
 
@@ -94,20 +80,37 @@ pub(super) fn map_s3_stream_write_error(
         ArtifactS3StreamWriteError::CapacityExhausted => {
             ArtifactFailureCodeV4::ByteCapacityExhausted
         }
-        ArtifactS3StreamWriteError::Runtime(error) => {
-            error.emit_log();
-            shared.record_backend_error(error);
-            if error.class == ArtifactRuntimeErrorClass::Conflict {
+        ArtifactS3StreamWriteError::Store(error) => {
+            let class = record_object_store_error(shared, error);
+            if class == ArtifactRuntimeErrorClass::Conflict {
                 ArtifactFailureCodeV4::ObjectConflict
             } else {
                 ArtifactFailureCodeV4::ObjectWriteFailed
             }
         }
         ArtifactS3StreamWriteError::AbortFailed(error) => {
-            error.emit_log();
-            shared.record_backend_error(error);
+            record_object_store_error(shared, error);
             ArtifactFailureCodeV4::ObjectFinalizeFailed
         }
+        ArtifactS3StreamWriteError::ObjectConflict(error) => {
+            record_object_store_error(shared, error);
+            ArtifactFailureCodeV4::ObjectConflict
+        }
+        ArtifactS3StreamWriteError::ExistingRead
+        | ArtifactS3StreamWriteError::PublishedSizeMismatch
+        | ArtifactS3StreamWriteError::MultipartLimit => ArtifactFailureCodeV4::ObjectFinalizeFailed,
+        ArtifactS3StreamWriteError::DeadlineExceeded => ArtifactFailureCodeV4::ObjectWriteFailed,
+        ArtifactS3StreamWriteError::Cancelled => ArtifactFailureCodeV4::ShutdownInterrupted,
         ArtifactS3StreamWriteError::Terminal => ArtifactFailureCodeV4::WriterUnavailable,
     }
+}
+
+fn record_object_store_error(
+    shared: &ArtifactWriterShared,
+    error: ObjectStoreError,
+) -> ArtifactRuntimeErrorClass {
+    let class = classify_object_store_error(&error);
+    log_object_store_error(error);
+    shared.record_backend_error(class);
+    class
 }

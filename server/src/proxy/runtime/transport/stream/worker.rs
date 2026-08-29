@@ -46,7 +46,11 @@ pub(super) async fn run_guarded_stream_worker(
     );
 
     let mut stream = response.bytes_stream();
-    let mut transformer = StreamTransformer::new(upstream_protocol, downstream_protocol);
+    let mut transformer = StreamTransformer::new(
+        app_state.transform_context(),
+        upstream_protocol,
+        downstream_protocol,
+    );
     if !transformer.enable_reported_cost_observation(reported_cost_profile) {
         crate::warn_event!(
             "cost.reported_stream_observer_not_enabled",

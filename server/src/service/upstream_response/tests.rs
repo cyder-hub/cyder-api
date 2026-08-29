@@ -17,10 +17,7 @@ use tokio::{
 use super::*;
 use crate::{
     config::RequestArtifactConfig,
-    service::artifact::{
-        ArtifactCaptureRequestV4, ArtifactWriter,
-        local::{LocalArtifactRoot, LocalArtifactRootPolicy},
-    },
+    service::artifact::{ArtifactCaptureRequestV4, ArtifactWriter, local::test_object_store},
 };
 
 #[derive(Default)]
@@ -173,19 +170,9 @@ fn artifact_writer_config(max_buffered_plaintext_bytes: usize) -> RequestArtifac
     }
 }
 
-fn artifact_root_fixture() -> (tempfile::TempDir, Arc<LocalArtifactRoot>) {
+fn artifact_root_fixture() -> (tempfile::TempDir, Arc<cyder_object_store::ObjectStore>) {
     let temp = tempfile::tempdir().unwrap();
-    let root = Arc::new(
-        LocalArtifactRoot::bootstrap(&LocalArtifactRootPolicy::new(
-            temp.path().join("artifacts"),
-            temp.path().join("data"),
-            temp.path().join("config"),
-            temp.path().join("db"),
-            temp.path().join("repo"),
-            None,
-        ))
-        .unwrap(),
-    );
+    let root = test_object_store(&temp, temp.path().join("artifacts"));
     (temp, root)
 }
 

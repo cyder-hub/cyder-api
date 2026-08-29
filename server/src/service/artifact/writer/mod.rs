@@ -14,10 +14,11 @@ use tokio_util::sync::CancellationToken;
 use super::ArtifactStreamFinalOutcomeV4;
 use super::{
     ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactFailureCodeV4,
-    ArtifactManifestMetadata, ArtifactObjectBackend, ArtifactRuntimeSnapshot,
-    ArtifactS3RuntimeError, ArtifactStore, ArtifactStreamCapture, ArtifactStreamCaptureRequestV4,
-    ArtifactStreamSession,
+    ArtifactManifestMetadata, ArtifactObjectBackend, ArtifactRuntimeSnapshot, ArtifactStore,
+    ArtifactStreamCapture, ArtifactStreamCaptureRequestV4, ArtifactStreamSession,
+    classify_object_store_error, log_object_store_error,
 };
+use cyder_object_store::ObjectStoreError;
 use {crate::config::RequestArtifactConfig, cyder_domain::request_evidence::RequestRecordId};
 
 mod admission;
@@ -32,7 +33,7 @@ pub(crate) use admission::{
 };
 use dispatcher::{ArtifactBlockingExecutor, run_capacity_probe, run_dispatcher};
 #[cfg(test)]
-use finite::{map_s3_finite_write_error, map_s3_stream_write_error};
+use finite::map_s3_stream_write_error;
 pub(crate) use state::{ArtifactReconcileTick, gzip_worst_case_reservation};
 #[cfg(test)]
 use state::{ArtifactWorkerHook, NoopArtifactWorkerHook, free_threshold};
@@ -69,9 +70,9 @@ impl ArtifactWriterBackendInput for Arc<ArtifactObjectBackend> {
 }
 
 #[cfg(test)]
-impl ArtifactWriterBackendInput for Arc<super::local::LocalArtifactRoot> {
+impl ArtifactWriterBackendInput for Arc<cyder_object_store::ObjectStore> {
     fn into_backend(self) -> Arc<ArtifactObjectBackend> {
-        Arc::new(ArtifactObjectBackend::local(self))
+        Arc::new(ArtifactObjectBackend::local(self, 0))
     }
 }
 
@@ -142,9 +143,11 @@ impl ArtifactWriter {
                         self.shared.mark_observation_degraded();
                     }
                 }
-                Err(_) => self
-                    .shared
-                    .apply_probe(Err(CapacityProbeFailure::Storage), false),
+                Err(error) => {
+                    self.record_backend_error(error);
+                    self.shared
+                        .apply_probe(Err(CapacityProbeFailure::Storage), false);
+                }
             }
             return;
         }
@@ -221,9 +224,10 @@ impl ArtifactWriter {
         self.shared.record_reconcile_tick(tick);
     }
 
-    pub(crate) fn record_backend_error(&self, error: ArtifactS3RuntimeError) {
-        error.emit_log();
-        self.shared.record_backend_error(error);
+    pub(crate) fn record_backend_error(&self, error: ObjectStoreError) {
+        let class = classify_object_store_error(&error);
+        log_object_store_error(error);
+        self.shared.record_backend_error(class);
     }
 
     #[cfg(test)]

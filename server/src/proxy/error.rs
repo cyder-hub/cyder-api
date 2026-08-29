@@ -4,7 +4,7 @@ use reqwest::{Error as ReqwestError, StatusCode};
 use std::fmt;
 
 use crate::service::upstream_response::UpstreamHttpErrorKind;
-use crate::transform::TransformFailure;
+use cyder_transform::TransformFailure;
 
 pub(crate) mod fact;
 pub(crate) mod response;
@@ -281,8 +281,8 @@ mod tests {
     use reqwest::StatusCode;
     use tokio::net::TcpListener;
     use {
-        crate::proxy::request_context::RequestId, crate::transform::diagnostics::transform_failure,
-        cyder_domain::enums::DownstreamProtocol,
+        crate::proxy::request_context::RequestId, cyder_domain::enums::DownstreamProtocol,
+        cyder_transform::transform_failure,
     };
 
     #[test]

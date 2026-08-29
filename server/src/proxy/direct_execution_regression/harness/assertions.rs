@@ -652,7 +652,8 @@ fn assert_gemini_advanced_cell(
             .secret_encryption()
             .reset_decrypt_call_count();
 
-        let transformed = crate::transform::transform_request_data(
+        let transformed = cyder_transform::transform_request_data(
+            router.app_state.transform_context(),
             advanced.downstream_request.clone(),
             protocol,
             UpstreamProtocol::Gemini,

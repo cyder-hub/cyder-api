@@ -1,7 +1,7 @@
 use super::*;
-use crate::transform::validate_final_generation_request_for_downstream;
 use cyder_domain::enums::{DownstreamProtocol, UpstreamProfileType, UpstreamProtocol};
 use cyder_domain::request_patch::{RequestPatchVariantOrigin, RuntimeResolvedRequestPatch};
+use cyder_transform::validate_final_generation_request_for_downstream;
 
 fn runtime_rule(
     operation: RequestPatchOperation,

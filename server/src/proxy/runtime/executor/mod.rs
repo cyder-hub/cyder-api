@@ -51,8 +51,8 @@ use {
         runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
         upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
     },
-    crate::transform::{TransformFailure, TransformOutcomeSummary, protocols_share_wire_format},
     cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
+    cyder_transform::{TransformFailure, TransformOutcomeSummary, protocols_share_wire_format},
 };
 
 fn capture_upstream_request_artifact(
@@ -391,6 +391,7 @@ pub(in crate::proxy) async fn execute_request(
     {
         cancellation.set_stage(ExecutionStage::Transform);
         match preflight_generation_request(
+            app_state.transform_context(),
             &target,
             std::mem::take(data),
             *downstream_protocol,

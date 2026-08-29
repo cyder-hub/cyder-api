@@ -80,12 +80,13 @@ domain contracts; none reads, adapts, or exposes a legacy cost fact.
 
 - `crates/domain`: `cyder-domain` business contracts, invariants, and shared IDs
 - `crates/database`: `cyder-database` persistence models, repositories, runtime, and Diesel schema
+- `crates/transform`: `cyder-transform` protocol decoding/encoding, unified IR, streaming projection, diagnostics, and quality tooling
+- `crates/object-store`: `cyder-object-store` byte-transparent Local/S3 transport contracts and implementations
 - `crates/database/migrations`: SQLite and PostgreSQL migrations
 - `crates/database/tests`: focused migration integration contracts
 - `server/src/controller`: management API endpoints
 - `server/src/proxy`: gateway request path, routing, auth, proxy execution, logging
-- `server/src/service`: application services, app composition, runtime state, evidence, artifacts, and request patch resolution
-- `server/src/transform`: protocol decoding, unified IR, encoding, audit, and quality contracts
+- `server/src/service`: application services, app composition, runtime state, evidence, Artifact policy/adapters, and request patch resolution
 
 See [Backend Architecture](docs/backend-architecture.md) for dependency direction, module ownership, request-path entry points, approved structural exceptions, and retired capabilities.
 
@@ -443,6 +444,10 @@ Human local shortcuts are available through `just` from the repository root:
 | `just transform-gate` | Run transform quality gate |
 | `just transform-gate-report` | Run transform quality gate and write a JSON report |
 
+The transform targets now belong to `cyder-transform`. Their native commands are
+`cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick`
+and `cargo bench --locked -p cyder-transform --bench transform_benchmark`.
+
 ## Main Routes
 
 Assuming `base_path: /ai`:
@@ -492,6 +497,7 @@ Primary backend verification:
 - `cargo fmt --all -- --check`
 - `cargo check --locked --workspace --all-targets`
 - `cargo test --locked --workspace`
+- `cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick`
 
 The human `just check` shortcut includes the full backend workspace test suite
 plus the frontend checks. Agent-driven work uses the native commands above.
@@ -516,24 +522,34 @@ Based on the current codebase, the most valuable next steps are:
 
 ## Docker
 
-Build the image from the repository root:
+Build the standard image from the repository root. It contains SQLite,
+PostgreSQL, Local, and S3 support in one binary:
 
 ```bash
 docker build -t cyder-api:latest .
 ```
 
-Run it with the built-in zero-config defaults:
-
-```bash
-docker run --rm -p 8000:8000 cyder-api:latest
-```
-
-For persistent local state, mount one host directory to `/data/cyder`:
+Mount a host directory for the startup-generated configuration and mutable
+state:
 
 ```bash
 mkdir -p cyder-data
 docker run --rm -p 8000:8000 -v ./cyder-data:/data/cyder cyder-api:latest
 ```
+
+The unconfigured first start bootstraps `cyder-data/config/config.yaml` and then
+fails closed. Set the required `secret_encryption.encryption_key` in that file
+as described above, then rerun the same command.
+
+On the measured Linux build host, a genuine zero-cache Buildx build succeeded
+with a 10.49 GiB peak and produced a 102,975,606-byte `linux/amd64` image. Plan
+at least 13 GiB for one equivalent cold build. The application compiler reached
+85,588 VMAs: the host default `vm.max_map_count=65530` caused an LLVM allocation
+abort even though memory remained available and no cgroup OOM occurred, while a
+temporary value of `1048576` allowed the build to complete. This is a build-host
+constraint, not a runtime-container requirement. Because the setting is global,
+evaluate other workloads and prefer a temporary, automatically reverted change
+or a dedicated builder over changing a shared host persistently.
 
 The runtime image keeps application artifacts under `/opt/cyder`:
 

@@ -12,7 +12,6 @@ use std::{
 
 use crate::service::artifact::ArtifactCaptureHandle;
 use crate::service::runtime::credit::CreditRuntimeLease;
-use crate::transform::{TransformFailure, TransformOutcomeSummary};
 use cyder_domain::cost::rating::{
     OPENROUTER_REPORTED_COST_JSON_PATH, RatingContextSnapshot, ReportedCostEvidence,
     ReportedCostProfile, ReportedCostState, ReportedCostValidationError,
@@ -25,6 +24,7 @@ use cyder_domain::usage::{
     UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField, UsageFinality,
     UsageIssueReason, UsageMeter, UsageObservation, UsageProducerProfile, UsageValue,
 };
+use cyder_transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
     ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV3,

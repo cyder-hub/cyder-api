@@ -84,11 +84,12 @@ When deciding what to build next, bias toward those areas.
 
 - `crates/domain`: the `cyder-domain` crate with pure business contracts, invariants, and shared IDs
 - `crates/database`: the `cyder-database` crate with DB models, persistence logic, Diesel schema, migrations, and focused migration tests
+- `crates/transform`: the `cyder-transform` crate with protocol decode/encode, unified IR, streaming projection, diagnostics, and transform quality tooling
+- `crates/object-store`: the `cyder-object-store` crate with byte-transparent Local/S3 transport contracts and implementations
 - `crates/database/migrations`: SQL migrations for SQLite and PostgreSQL
 - `server/src/controller`: management API handlers
 - `server/src/proxy`: gateway runtime path, auth, routing, execution, and logging
-- `server/src/service`: application services, composition, cache, runtime state, evidence, artifacts, and request patch logic
-- `server/src/transform`: protocol transformation, audit, and quality contracts
+- `server/src/service`: application services, composition, cache, runtime state, evidence, Artifact policy/adapters, and request patch logic
 - `server/src/utils`: shared support utilities
 
 ## Routing And Product Guidance
@@ -216,7 +217,10 @@ For Codex/AI agent execution, keep `rtk` as the outer command runner and do not 
 | `cargo test --locked --workspace` | Run all backend workspace tests |
 | `cargo test --locked -p cyder-domain` | Run domain tests |
 | `cargo test --locked -p cyder-database` | Run database tests |
-| `cargo run -p cyder-api --bin transform_quality_gate -- --quick` | Run transform quality gate |
+| `cargo test --locked -p cyder-transform` | Run transform tests |
+| `cargo test --locked -p cyder-object-store` | Run object-store tests |
+| `cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick` | Run transform quality gate |
+| `cargo bench --locked -p cyder-transform --bench transform_benchmark` | Run the development-only transform benchmark |
 | `npm --prefix front install` | Install frontend dependencies for development |
 | `npm --prefix front ci` | Install locked frontend dependencies for CI/release builds |
 | `npm --prefix front run dev` | Start frontend dev server |

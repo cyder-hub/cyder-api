@@ -364,6 +364,29 @@ pub struct ProviderDeleteResult {
     pub affected_rate_card_ids: Vec<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LogicalModelTargetReference {
+    pub logical_model_id: i64,
+    pub target_model_id: i64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderDeleteError {
+    #[error("Provider {provider_id} owns Models referenced by active Logical Models")]
+    LogicalModelReferences {
+        provider_id: i64,
+        references: Vec<LogicalModelTargetReference>,
+    },
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+}
+
+impl From<diesel::result::Error> for ProviderDeleteError {
+    fn from(error: diesel::result::Error) -> Self {
+        Self::Persistence(error.into())
+    }
+}
+
 macro_rules! provider_async_transaction {
     ($connection:ident as $conn:ident, $block:block) => {{
         match $connection {
@@ -872,10 +895,10 @@ impl ProviderRepository {
     pub async fn delete_with_dependents(
         database: &DatabaseRuntime,
         target_id_value: i64,
-    ) -> DbResult<ProviderDeleteResult> {
+    ) -> Result<ProviderDeleteResult, ProviderDeleteError> {
         let current_time = Utc::now().timestamp_millis();
         database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     provider_async_transaction!(connection as conn, {
                         let query = diesel::update(provider::table.find(target_id_value)).set((
@@ -931,6 +954,48 @@ impl ProviderRepository {
                             .iter()
                             .map(|(id, _)| *id)
                             .collect::<Vec<_>>();
+                        let references = if affected_model_ids.is_empty() {
+                            Vec::new()
+                        } else {
+                            diesel_async::RunQueryDsl::load::<(i64, i64)>(
+                                logical_model::table
+                                    .filter(
+                                        logical_model::dsl::target_model_id
+                                            .eq_any(&affected_model_ids),
+                                    )
+                                    .filter(logical_model::dsl::deleted_at.is_null())
+                                    .select((
+                                        logical_model::dsl::id,
+                                        logical_model::dsl::target_model_id,
+                                    ))
+                                    .order((
+                                        logical_model::dsl::id.asc(),
+                                        logical_model::dsl::target_model_id.asc(),
+                                    )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "Failed to load active Logical Model references for Provider {}: {}",
+                                    target_id_value, error
+                                )))
+                            })?
+                            .into_iter()
+                            .map(|(logical_model_id, target_model_id)| {
+                                LogicalModelTargetReference {
+                                    logical_model_id,
+                                    target_model_id,
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                        };
+                        if !references.is_empty() {
+                            return Err(ProviderDeleteError::LogicalModelReferences {
+                                provider_id: target_id_value,
+                                references,
+                            });
+                        }
                         let mut affected_rate_card_ids = if affected_model_ids.is_empty() {
                             Vec::new()
                         } else {
@@ -1098,7 +1163,10 @@ impl ProviderRepository {
     }
 
     /// Soft deletes a provider record by setting `deleted_at` to the current time and `is_enabled` to false.
-    pub async fn delete(database: &DatabaseRuntime, target_id_value: i64) -> DbResult<usize> {
+    pub async fn delete(
+        database: &DatabaseRuntime,
+        target_id_value: i64,
+    ) -> Result<usize, ProviderDeleteError> {
         Ok(Self::delete_with_dependents(database, target_id_value)
             .await?
             .updated)

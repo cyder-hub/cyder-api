@@ -14,6 +14,7 @@ use cyder_domain::cost::rate_card::{
 use cyder_domain::enums::{
     ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
 };
+use cyder_domain::logical_model::CreateLogicalModelInput;
 use cyder_domain::model::{ModelSourceBindingInput, ModelSourceConfig};
 use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 
@@ -462,6 +463,65 @@ async fn rate_card_binding_cleanup_model_admin_refreshes_exact_cache_snapshots()
             .state,
         "ARCHIVED"
     );
+}
+
+#[tokio::test]
+async fn logical_model_reference_rejects_model_delete_and_keeps_catalog_reloadable() {
+    let db = TestDatabase::new_sqlite_default("admin-model-logical-reference.sqlite").await;
+    let database = db.runtime();
+    let model = seed_admin_model_rate_card_binding(&db, 82_501, 82_601).await;
+    let logical = cyder_database::logical_model::LogicalModelRepository::create(
+        &database,
+        CreateLogicalModelInput {
+            name: "protected-model".to_string(),
+            description: None,
+            target_model_id: model.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .expect("Logical Model should bind the physical Model");
+    let catalog = Arc::new(CatalogService::new(Arc::clone(&database), true).await);
+    let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+    let service = ModelAdminService::new(runner);
+
+    assert!(matches!(
+        service.delete_model(model.id).await,
+        Err(ModelAdminError::LogicalModelReferences {
+            model_id,
+            logical_model_ids,
+        }) if model_id == model.id
+            && logical_model_ids == vec![logical.detail.logical_model.id]
+    ));
+    assert!(
+        cyder_database::model::ModelRepository::get_by_id(&database, model.id)
+            .await
+            .is_ok(),
+        "the rejected transaction must preserve the physical Model"
+    );
+    assert_eq!(
+        RateCardRepository::load_bindings_for_models(&database, &[model.id])
+            .await
+            .unwrap()[&model.id]
+            .rate_card_id,
+        82_501,
+        "dependent cleanup must also roll back"
+    );
+
+    catalog.invalidate_models_catalog().await.unwrap();
+    let reloaded = catalog
+        .get_models_catalog()
+        .await
+        .expect("rejected delete must not poison catalog reload");
+    assert!(
+        reloaded
+            .models
+            .iter()
+            .any(|candidate| candidate.id == model.id)
+    );
+    assert!(reloaded.logical_models.iter().any(|candidate| {
+        candidate.id == logical.detail.logical_model.id && candidate.target_model_id == model.id
+    }));
 }
 
 #[tokio::test]

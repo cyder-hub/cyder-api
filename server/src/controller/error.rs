@@ -22,10 +22,21 @@ pub enum ManagerApiError {
         expected_revision: i64,
         actual_revision: i64,
     },
+    LogicalModelTargetInUse {
+        resource_type: &'static str,
+        resource_id: i64,
+        references: Vec<ManagerLogicalModelTargetReference>,
+    },
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
     Unauthorized(Option<String>),
     StoreError(Option<String>), // For AppStoreError
     InternalServerError(Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ManagerLogicalModelTargetReference {
+    pub logical_model_id: i64,
+    pub target_model_id: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +143,20 @@ impl From<crate::service::admin::model::ModelAdminError> for ManagerApiError {
 
         match error {
             ModelAdminError::Persistence(error) => error.into(),
+            ModelAdminError::LogicalModelReferences {
+                model_id,
+                logical_model_ids,
+            } => Self::LogicalModelTargetInUse {
+                resource_type: "MODEL",
+                resource_id: model_id,
+                references: logical_model_ids
+                    .into_iter()
+                    .map(|logical_model_id| ManagerLogicalModelTargetReference {
+                        logical_model_id,
+                        target_model_id: model_id,
+                    })
+                    .collect(),
+            },
             ModelAdminError::Invariant(message) => Self::DatabaseFatal(message),
         }
     }
@@ -143,6 +168,20 @@ impl From<crate::service::admin::provider::ProviderAdminError> for ManagerApiErr
 
         match error {
             ProviderAdminError::Persistence(error) => error.into(),
+            ProviderAdminError::LogicalModelReferences {
+                provider_id,
+                references,
+            } => Self::LogicalModelTargetInUse {
+                resource_type: "PROVIDER",
+                resource_id: provider_id,
+                references: references
+                    .into_iter()
+                    .map(|reference| ManagerLogicalModelTargetReference {
+                        logical_model_id: reference.logical_model_id,
+                        target_model_id: reference.target_model_id,
+                    })
+                    .collect(),
+            },
             ProviderAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             ProviderAdminError::NotFound(message) => Self::NotFound(message),
             ProviderAdminError::CredentialUnavailable => Self::ProviderApiKeySecretUnavailable,
@@ -247,6 +286,26 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
+            ManagerApiError::LogicalModelTargetInUse {
+                resource_type,
+                resource_id,
+                references,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1212,
+                        "symbol": "LOGICAL_MODEL_TARGET_IN_USE",
+                        "msg": "resource cannot be deleted while active Logical Models reference its physical Models",
+                        "resource": {
+                            "type": resource_type,
+                            "id": resource_id,
+                        },
+                        "references": references,
+                    })),
+                )
+                    .into_response();
+            }
             ManagerApiError::RuntimeSyncFailed(resource) => {
                 let resource = match resource {
                     ManagerRuntimeSyncResource::LogicalModel { id, revision } => json!({
@@ -324,6 +383,7 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             ),
             ManagerApiError::LogicalModelNameConflict { .. }
             | ManagerApiError::LogicalModelRevisionConflict { .. }
+            | ManagerApiError::LogicalModelTargetInUse { .. }
             | ManagerApiError::RuntimeSyncFailed(_) => {
                 unreachable!("structured Manager errors are handled before simple errors")
             }
@@ -354,7 +414,7 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
 mod tests {
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
 
-    use super::{ManagerApiError, ManagerRuntimeSyncResource};
+    use super::{ManagerApiError, ManagerLogicalModelTargetReference, ManagerRuntimeSyncResource};
     use cyder_database::error::PersistenceError;
 
     #[tokio::test]
@@ -519,6 +579,79 @@ mod tests {
         assert_eq!(body["logical_model_id"], 41);
         assert_eq!(body["expected_revision"], 3);
         assert_eq!(body["actual_revision"], 4);
+
+        let response = ManagerApiError::LogicalModelTargetInUse {
+            resource_type: "PROVIDER",
+            resource_id: 71,
+            references: vec![
+                ManagerLogicalModelTargetReference {
+                    logical_model_id: 81,
+                    target_model_id: 91,
+                },
+                ManagerLogicalModelTargetReference {
+                    logical_model_id: 82,
+                    target_model_id: 92,
+                },
+            ],
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1212);
+        assert_eq!(body["symbol"], "LOGICAL_MODEL_TARGET_IN_USE");
+        assert_eq!(
+            body["resource"],
+            serde_json::json!({"type": "PROVIDER", "id": 71})
+        );
+        assert_eq!(
+            body["references"],
+            serde_json::json!([
+                {"logical_model_id": 81, "target_model_id": 91},
+                {"logical_model_id": 82, "target_model_id": 92}
+            ])
+        );
+
+        let response = ManagerApiError::from(
+            crate::service::admin::model::ModelAdminError::LogicalModelReferences {
+                model_id: 93,
+                logical_model_ids: vec![83],
+            },
+        )
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["resource"],
+            serde_json::json!({"type": "MODEL", "id": 93})
+        );
+        assert_eq!(
+            body["references"],
+            serde_json::json!([{"logical_model_id": 83, "target_model_id": 93}])
+        );
+
+        let response = ManagerApiError::from(
+            crate::service::admin::provider::ProviderAdminError::LogicalModelReferences {
+                provider_id: 74,
+                references: vec![cyder_database::provider::LogicalModelTargetReference {
+                    logical_model_id: 84,
+                    target_model_id: 94,
+                }],
+            },
+        )
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["resource"],
+            serde_json::json!({"type": "PROVIDER", "id": 74})
+        );
+        assert_eq!(
+            body["references"],
+            serde_json::json!([{"logical_model_id": 84, "target_model_id": 94}])
+        );
 
         for (resource, expected_type, version_field, version) in [
             (

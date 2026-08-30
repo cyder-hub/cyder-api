@@ -42,6 +42,11 @@ use super::mutation::{
 pub enum ProviderAdminError {
     #[error("Provider persistence operation failed")]
     Persistence(#[from] PersistenceError),
+    #[error("Provider {provider_id} owns Models referenced by active Logical Models")]
+    LogicalModelReferences {
+        provider_id: i64,
+        references: Vec<cyder_database::provider::LogicalModelTargetReference>,
+    },
     #[error("Provider input is invalid")]
     InvalidInput(Option<String>),
     #[error("Provider resource was not found")]
@@ -58,6 +63,12 @@ impl From<ModelAdminError> for ProviderAdminError {
     fn from(error: ModelAdminError) -> Self {
         match error {
             ModelAdminError::Persistence(error) => Self::Persistence(error),
+            ModelAdminError::LogicalModelReferences {
+                model_id,
+                logical_model_ids,
+            } => Self::Invariant(Some(format!(
+                "Model {model_id} is referenced by active Logical Models {logical_model_ids:?}"
+            ))),
             ModelAdminError::Invariant(message) => Self::Invariant(message),
         }
     }
@@ -977,7 +988,19 @@ impl ProviderAdminService {
                 .collect::<Vec<_>>();
         let delete_result =
             cyder_database::provider::ProviderRepository::delete_with_dependents(&database, id)
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    cyder_database::provider::ProviderDeleteError::LogicalModelReferences {
+                        provider_id,
+                        references,
+                    } => ProviderAdminError::LogicalModelReferences {
+                        provider_id,
+                        references,
+                    },
+                    cyder_database::provider::ProviderDeleteError::Persistence(error) => {
+                        ProviderAdminError::Persistence(error)
+                    }
+                })?;
 
         if delete_result.updated == 0 {
             return Ok(());

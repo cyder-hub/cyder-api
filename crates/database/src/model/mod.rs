@@ -151,6 +151,23 @@ pub struct ModelDeleteResult {
     pub affected_rate_card_ids: Vec<i64>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ModelDeleteError {
+    #[error("Model {model_id} is still referenced by active Logical Models")]
+    LogicalModelReferences {
+        model_id: i64,
+        logical_model_ids: Vec<i64>,
+    },
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+}
+
+impl From<diesel::result::Error> for ModelDeleteError {
+    fn from(error: diesel::result::Error) -> Self {
+        Self::Persistence(error.into())
+    }
+}
+
 pub struct ModelRepository;
 
 impl ModelRepository {
@@ -320,10 +337,10 @@ impl ModelRepository {
     pub async fn delete_with_dependents(
         database: &DatabaseRuntime,
         id_value: i64,
-    ) -> DbResult<ModelDeleteResult> {
+    ) -> Result<ModelDeleteResult, ModelDeleteError> {
         let current_time = Utc::now().timestamp_millis();
         database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         use diesel_async::AsyncConnection;
@@ -350,6 +367,30 @@ impl ModelRepository {
                                 return Ok(ModelDeleteResult {
                                     updated,
                                     affected_rate_card_ids: Vec::new(),
+                                });
+                            }
+                            let logical_model_ids =
+                                diesel_async::RunQueryDsl::load::<i64>(
+                                    logical_model::table
+                                        .filter(
+                                            logical_model::dsl::target_model_id.eq(id_value),
+                                        )
+                                        .filter(logical_model::dsl::deleted_at.is_null())
+                                        .select(logical_model::dsl::id)
+                                        .order(logical_model::dsl::id.asc()),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|error| {
+                                    PersistenceError::DatabaseFatal(Some(format!(
+                                        "Failed to load active Logical Model references for Model {}: {}",
+                                        id_value, error
+                                    )))
+                                })?;
+                            if !logical_model_ids.is_empty() {
+                                return Err(ModelDeleteError::LogicalModelReferences {
+                                    model_id: id_value,
+                                    logical_model_ids,
                                 });
                             }
                             let affected_rate_card_ids = diesel_async::RunQueryDsl::load::<i64>(

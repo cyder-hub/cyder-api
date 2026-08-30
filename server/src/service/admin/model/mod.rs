@@ -44,6 +44,11 @@ use super::rate_card::{
 pub enum ModelAdminError {
     #[error("Model persistence operation failed")]
     Persistence(#[from] PersistenceError),
+    #[error("Model {model_id} is still referenced by active Logical Models")]
+    LogicalModelReferences {
+        model_id: i64,
+        logical_model_ids: Vec<i64>,
+    },
     #[error("Model administration invariant failed")]
     Invariant(Option<String>),
 }
@@ -577,7 +582,20 @@ impl ModelAdminService {
             cyder_database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
                 .await?;
         let delete_result =
-            cyder_database::model::ModelRepository::delete_with_dependents(&database, id).await?;
+            cyder_database::model::ModelRepository::delete_with_dependents(&database, id)
+                .await
+                .map_err(|error| match error {
+                    cyder_database::model::ModelDeleteError::LogicalModelReferences {
+                        model_id,
+                        logical_model_ids,
+                    } => ModelAdminError::LogicalModelReferences {
+                        model_id,
+                        logical_model_ids,
+                    },
+                    cyder_database::model::ModelDeleteError::Persistence(error) => {
+                        ModelAdminError::Persistence(error)
+                    }
+                })?;
 
         if delete_result.updated == 0 {
             return Ok(());

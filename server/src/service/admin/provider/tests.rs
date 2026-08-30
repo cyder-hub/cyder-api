@@ -17,6 +17,7 @@ use cyder_domain::cost::rate_card::{CurrencyCode, validate_card_metadata};
 use cyder_domain::enums::{
     ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
 };
+use cyder_domain::logical_model::CreateLogicalModelInput;
 use cyder_domain::model::Model;
 use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 use serde_json::json;
@@ -486,6 +487,93 @@ async fn rate_card_binding_cleanup_provider_admin_refreshes_only_affected_snapsh
             .iter()
             .all(|model| model.provider_id != 93_001)
     );
+}
+
+#[tokio::test]
+async fn logical_model_reference_rejects_provider_delete_and_keeps_catalog_reloadable() {
+    let database =
+        TestDatabase::new_sqlite_default("admin-provider-logical-reference.sqlite").await;
+    let runtime = database.runtime();
+    let models = seed_provider_rate_card_cleanup_fixture(
+        &database,
+        93_501,
+        93_601,
+        93_701,
+        93_801,
+        "protected-provider",
+    )
+    .await;
+    let logical = cyder_database::logical_model::LogicalModelRepository::create(
+        &runtime,
+        CreateLogicalModelInput {
+            name: "protected-provider-model".to_string(),
+            description: None,
+            target_model_id: models[1].id,
+            is_enabled: false,
+        },
+    )
+    .await
+    .expect("disabled but active Logical Model should bind the physical Model");
+    let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
+    let (_runner, service) = provider_admin_service(Arc::clone(&catalog));
+
+    let error = service
+        .delete_provider(93_501)
+        .await
+        .expect_err("an active Logical Model must protect the target Provider");
+    let ProviderAdminError::LogicalModelReferences {
+        provider_id,
+        references,
+    } = error
+    else {
+        panic!("unexpected Provider delete error: {error:?}");
+    };
+    assert_eq!(provider_id, 93_501);
+    assert_eq!(
+        references,
+        vec![cyder_database::provider::LogicalModelTargetReference {
+            logical_model_id: logical.detail.logical_model.id,
+            target_model_id: models[1].id,
+        }]
+    );
+    let provider = cyder_database::provider::ProviderRepository::get_by_id(&runtime, 93_501)
+        .await
+        .expect("rejected transaction must preserve the Provider");
+    assert_eq!(provider.upstream_sources.len(), 1);
+    for model in &models {
+        assert!(
+            cyder_database::model::ModelRepository::get_by_id(&runtime, model.id)
+                .await
+                .is_ok(),
+            "rejected transaction must preserve every Provider Model"
+        );
+    }
+    assert_eq!(
+        RateCardRepository::load_bindings_for_models(
+            &runtime,
+            &models.iter().map(|model| model.id).collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap()
+        .len(),
+        models.len(),
+        "dependent cleanup must also roll back"
+    );
+
+    catalog.invalidate_models_catalog().await.unwrap();
+    let reloaded = catalog
+        .get_models_catalog()
+        .await
+        .expect("rejected delete must not poison catalog reload");
+    assert!(
+        reloaded
+            .providers
+            .iter()
+            .any(|candidate| candidate.id == 93_501)
+    );
+    assert!(reloaded.logical_models.iter().any(|candidate| {
+        candidate.id == logical.detail.logical_model.id && candidate.target_model_id == models[1].id
+    }));
 }
 
 #[tokio::test]

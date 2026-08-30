@@ -52,8 +52,14 @@ paths:
         "422": { $ref: "#/components/responses/ManagerError" }
     delete:
       operationId: deleteModel
+      description: Soft-deletes the Model and its ordinary dependents. Returns 1212 without committing any deletion when an active (non-deleted, enabled or disabled) Logical Model still references this physical target.
+      x-cyder-error-codes: [1002, 1100, 1212, 1431, 1432, 1433, 1434, 1435, 1436]
       responses:
         "200": { $ref: "#/components/responses/Empty" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LogicalModelTargetInUse" }
+        "500": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/model/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ModelId"
@@ -303,8 +309,14 @@ paths:
         "422": { $ref: "#/components/responses/ManagerError" }
     delete:
       operationId: deleteProvider
+      description: Soft-deletes the Provider and its ordinary dependents. Returns 1212 without committing any deletion when any active (non-deleted, enabled or disabled) Logical Model references one of the Provider's physical Models.
+      x-cyder-error-codes: [1002, 1100, 1212, 1431, 1432, 1433, 1434, 1435, 1436]
       responses:
         "200": { $ref: "#/components/responses/Empty" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LogicalModelTargetInUse" }
+        "500": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/provider/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -1635,6 +1647,33 @@ components:
       properties:
         code: { type: integer }
         msg: { type: string }
+    LogicalModelTargetReference:
+      type: object
+      additionalProperties: false
+      required: [logical_model_id, target_model_id]
+      properties:
+        logical_model_id: { type: integer, format: int64 }
+        target_model_id: { type: integer, format: int64 }
+    LogicalModelTargetResource:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type: { type: string, enum: [MODEL, PROVIDER] }
+        id: { type: integer, format: int64 }
+    LogicalModelTargetInUseError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, resource, references]
+      properties:
+        code: { type: integer, const: 1212 }
+        symbol: { type: string, const: LOGICAL_MODEL_TARGET_IN_USE }
+        msg: { type: string }
+        resource: { $ref: "#/components/schemas/LogicalModelTargetResource" }
+        references:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/LogicalModelTargetReference" }
   responses:
     Model:
       description: Model core and batched Source Config summary.
@@ -1829,6 +1868,13 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    LogicalModelTargetInUse:
+      description: Nothing was committed because active Logical Models still reference the Model or Provider-owned Models. Remove those references through an explicitly supported lifecycle flow before retrying deletion.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LogicalModelTargetInUseError" }
     ProviderRevealConflict:
       description: Either the stored provider credential is unavailable or the current secret-governance reauthentication grant is stale or replayed.
       headers:

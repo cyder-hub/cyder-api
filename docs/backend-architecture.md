@@ -137,6 +137,10 @@ rename/description/enable updates, a fixed physical target, four-protocol base
 name directory/execution, and independent `LOGICAL_MODEL` API Key ACL. Target
 switch, delete, physical-direct disable, inherited suffix variants, Availability
 Explain, retry, fallback, and multi-target routing are not part of this boundary.
+The current safety boundary does reject ordinary physical Model or Provider
+soft deletion transactionally when any non-deleted Logical Model references an
+affected target. It does not yet provide Logical Model deletion, impact preview,
+or confirmed combination deletion.
 
 `ArtifactObjectKeyV1` remains a Request Artifact business contract in
 `cyder-domain::request_evidence`. The application validates and maps it to the

@@ -155,6 +155,67 @@ async fn exercise_repository_contract(database: &TestDatabase) {
         "exact public names must remain case-sensitive"
     );
 
+    let model_delete =
+        crate::model::ModelRepository::delete_with_dependents(database.runtime().as_ref(), 21)
+            .await
+            .expect_err("an active Logical Model must protect its physical Model target");
+    assert!(matches!(
+        model_delete,
+        crate::model::ModelDeleteError::LogicalModelReferences {
+            model_id: 21,
+            logical_model_ids,
+        } if logical_model_ids == vec![alpha.detail.logical_model.id]
+    ));
+    assert!(
+        crate::model::ModelRepository::get_by_id(database.runtime().as_ref(), 21)
+            .await
+            .is_ok(),
+        "rejected Model delete must roll back its soft-delete write"
+    );
+
+    let provider_delete = crate::provider::ProviderRepository::delete_with_dependents(
+        database.runtime().as_ref(),
+        10,
+    )
+    .await
+    .expect_err("active Logical Models must protect their physical target Provider");
+    let crate::provider::ProviderDeleteError::LogicalModelReferences {
+        provider_id,
+        references,
+    } = provider_delete
+    else {
+        panic!("unexpected Provider delete error: {provider_delete:?}");
+    };
+    assert_eq!(provider_id, 10);
+    let mut actual_references = references
+        .into_iter()
+        .map(|reference| (reference.logical_model_id, reference.target_model_id))
+        .collect::<Vec<_>>();
+    actual_references.sort_unstable();
+    let mut expected_references = vec![
+        (zeta.detail.logical_model.id, 20),
+        (alpha.detail.logical_model.id, 21),
+        (lower_alpha.detail.logical_model.id, 20),
+    ];
+    expected_references.sort_unstable();
+    assert_eq!(actual_references, expected_references);
+    assert!(
+        crate::provider::ProviderRepository::get_by_id(database.runtime().as_ref(), 10)
+            .await
+            .is_ok(),
+        "rejected Provider delete must roll back the whole dependent soft-delete transaction"
+    );
+    assert_eq!(
+        LogicalModelRepository::list(
+            database.runtime().as_ref(),
+            LogicalModelListFilter::default(),
+        )
+        .await
+        .expect("rejected target deletes must leave the Logical catalog loadable")
+        .len(),
+        3
+    );
+
     let zeta_id = zeta.detail.logical_model.id;
     let unchanged = LogicalModelRepository::update_at(
         database.runtime().as_ref(),

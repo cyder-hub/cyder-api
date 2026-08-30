@@ -179,6 +179,11 @@ R5.1, its own `LOGICAL_MODEL` API-key ACL scope, and a monotonic revision for
 rename, description, and enable-state updates. The four public protocols expose
 and execute the same base Logical names, while upstream requests, UsageFact,
 CostFact, credit settlement, and upstream Artifacts retain the physical Model.
+Ordinary Model and Provider deletion is transactionally rejected with Manager
+error `1212 / LOGICAL_MODEL_TARGET_IN_USE` while any non-deleted Logical Model
+still references an affected target, including when that Logical Model is
+disabled. The full impact-preview and confirmed combination-delete lifecycle
+remains a later-stage contract.
 
 The Manager UI route is `/ai/manager/ui/logical-model`. Its current API supports
 create, list/search, detail, and revision-checked update under

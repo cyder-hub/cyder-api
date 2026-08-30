@@ -309,6 +309,36 @@ async fn manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
             Some("#/components/headers/NoStore")
         );
     }
+    for path in [
+        "/ai/manager/api/model/{id}",
+        "/ai/manager/api/provider/{id}",
+    ] {
+        let operation = &document["paths"][path]["delete"];
+        assert!(
+            operation["x-cyder-error-codes"]
+                .as_sequence()
+                .expect("target delete error codes must be explicit")
+                .contains(&serde_yaml::Value::from(1212))
+        );
+        assert_eq!(
+            operation["responses"]["409"]["$ref"].as_str(),
+            Some("#/components/responses/LogicalModelTargetInUse")
+        );
+        for status in ["200", "401", "404", "409", "500"] {
+            assert!(
+                operation["responses"][status].is_mapping(),
+                "missing {status} response for DELETE {path}"
+            );
+        }
+    }
+    let target_in_use = &document["components"]["schemas"]["LogicalModelTargetInUseError"];
+    assert_eq!(target_in_use["additionalProperties"].as_bool(), Some(false));
+    assert_eq!(target_in_use["properties"]["code"]["const"], 1212);
+    assert_eq!(
+        target_in_use["properties"]["symbol"]["const"].as_str(),
+        Some("LOGICAL_MODEL_TARGET_IN_USE")
+    );
+    assert_eq!(target_in_use["properties"]["references"]["minItems"], 1);
 
     let aggregate_properties = document["components"]["schemas"]["ProviderAggregate"]["properties"]
         .as_mapping()

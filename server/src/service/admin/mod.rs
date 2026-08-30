@@ -11,6 +11,7 @@ use self::auth::ManagerAuthService;
 use self::cost_fact::CostFactAdminService;
 use self::credit_account::CreditAccountAdminService;
 use self::fx_rate::FxRateAdminService;
+use self::logical_model::LogicalModelAdminService;
 use self::model::ModelAdminService;
 use self::mutation::AdminMutationRunner;
 use self::promotion::PromotionAdminService;
@@ -25,6 +26,7 @@ pub mod auth;
 pub mod cost_fact;
 pub mod credit_account;
 pub mod fx_rate;
+pub mod logical_model;
 pub mod model;
 pub mod mutation;
 pub mod promotion;
@@ -52,6 +54,7 @@ pub struct AdminServices {
     pub credit_account: Arc<CreditAccountAdminService>,
     pub promotion: Arc<PromotionAdminService>,
     pub api_key: Arc<ApiKeyAdminService>,
+    pub logical_model: Arc<LogicalModelAdminService>,
     pub model: Arc<ModelAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
     pub request_record: Arc<RequestRecordReadService>,
@@ -117,6 +120,7 @@ impl AdminServices {
                 timezone.timezone(),
                 credit_runtime,
             )),
+            logical_model: Arc::new(LogicalModelAdminService::new(Arc::clone(&mutation_runner))),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
             request_record: Arc::new(RequestRecordReadService::new(database)),
@@ -180,6 +184,10 @@ mod tests {
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
             services.model.mutation_runner(),
+        ));
+        assert!(Arc::ptr_eq(
+            services.provider.mutation_runner(),
+            services.logical_model.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),

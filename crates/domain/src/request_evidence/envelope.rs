@@ -24,6 +24,7 @@ use crate::{
 use super::*;
 
 pub const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V11: u32 = 11;
+pub const EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12: u32 = 12;
 pub(crate) const MAX_ARTIFACT_INITIAL_MANIFESTS_V4: usize = 4;
 
 /// Immutable, process-local payload admitted by the reliable evidence writer.
@@ -132,6 +133,9 @@ impl EvidenceEnvelopeV11 {
         diagnostic_events: Vec<DiagnosticEventV3>,
         artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
     ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        if request_record.logical_model.is_some() {
+            return Err(EvidenceEnvelopeValidationError::LogicalModelSnapshotUnsupportedByV11);
+        }
         let terminal_credit =
             build_terminal_credit_settlement(billing_context.as_ref(), initial_cost_fact.as_ref())?;
         let (credit_settlement, credit_transaction, credit_balance_projection) = terminal_credit
@@ -325,12 +329,515 @@ impl EvidenceEnvelopeV11 {
     }
 }
 
+/// Immutable envelope for all newly produced request evidence.
+///
+/// V12 changes only the envelope/request-record projection: nested Artifact,
+/// Diagnostic, Usage, Cost, and Billing contracts retain their frozen versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceEnvelopeV12 {
+    request_id: RequestRecordId,
+    request_record: RequestRecord,
+    usage_fact: Option<UsageFact>,
+    billing_context: Option<BillingContextSnapshot>,
+    rating_context: Option<RatingContextSnapshot>,
+    initial_cost_fact: Option<CostFactDraft>,
+    credit_settlement: Option<CreditSettlementDraft>,
+    credit_transaction: Option<CreditTransactionDraft>,
+    credit_balance_projection: Option<CreditProjectionMutationDraft>,
+    reported_cost_evidence: Option<ReportedCostEvidence>,
+    diagnostic_events: Vec<DiagnosticEventV3>,
+    artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    canonical_size_bytes: usize,
+    content_sha256: String,
+    _sealed: (),
+}
+
+impl EvidenceEnvelopeV12 {
+    pub fn validate_request_parts(
+        request_id: &RequestRecordId,
+        request_record: &RequestRecord,
+        usage_fact: Option<&UsageFact>,
+        diagnostic_events: &[DiagnosticEventV3],
+    ) -> Result<(), EvidenceEnvelopeValidationError> {
+        EvidenceEnvelopeV11::validate_request_parts(
+            request_id,
+            request_record,
+            usage_fact,
+            diagnostic_events,
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn try_new(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        let usage_fact = test_usage_fact_for_record(&request_record)?;
+        Self::try_new_with_usage_fact(
+            request_id,
+            request_record,
+            usage_fact,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn try_new_with_usage_fact(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        usage_fact: Option<UsageFact>,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        EvidenceEnvelopeV11::validate_request_parts(
+            &request_id,
+            &request_record,
+            usage_fact.as_ref(),
+            &diagnostic_events,
+        )?;
+        let (rating_context, initial_cost_fact, reported_cost_evidence) =
+            test_cost_evidence_for_record(&request_record, usage_fact.as_ref())?;
+        Self::try_new_with_cost_evidence(
+            request_id,
+            request_record,
+            usage_fact,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn try_new_with_cost_evidence(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        usage_fact: Option<UsageFact>,
+        rating_context: Option<RatingContextSnapshot>,
+        initial_cost_fact: Option<CostFactDraft>,
+        reported_cost_evidence: Option<ReportedCostEvidence>,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        Self::try_new_with_billing_evidence(
+            request_id,
+            request_record,
+            usage_fact,
+            None,
+            rating_context,
+            initial_cost_fact,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new_with_billing_evidence(
+        request_id: RequestRecordId,
+        request_record: RequestRecord,
+        usage_fact: Option<UsageFact>,
+        billing_context: Option<BillingContextSnapshot>,
+        rating_context: Option<RatingContextSnapshot>,
+        initial_cost_fact: Option<CostFactDraft>,
+        reported_cost_evidence: Option<ReportedCostEvidence>,
+        diagnostic_events: Vec<DiagnosticEventV3>,
+        artifact_initial_manifests: Vec<ArtifactInitialManifestV4>,
+    ) -> Result<Self, EvidenceEnvelopeValidationError> {
+        if request_record
+            .logical_model
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.validate().is_err())
+        {
+            return Err(EvidenceEnvelopeValidationError::LogicalModelSnapshotInvalid);
+        }
+        let terminal_credit =
+            build_terminal_credit_settlement(billing_context.as_ref(), initial_cost_fact.as_ref())?;
+        let (credit_settlement, credit_transaction, credit_balance_projection) = terminal_credit
+            .map_or((None, None, None), |draft| {
+                (
+                    Some(draft.settlement),
+                    draft.transaction,
+                    Some(draft.projection),
+                )
+            });
+        EvidenceEnvelopeV11::validate_frozen_parts(
+            &request_id,
+            &request_record,
+            usage_fact.as_ref(),
+            billing_context.as_ref(),
+            rating_context.as_ref(),
+            initial_cost_fact.as_ref(),
+            credit_settlement.as_ref(),
+            credit_transaction.as_ref(),
+            credit_balance_projection.as_ref(),
+            reported_cost_evidence.as_ref(),
+            &diagnostic_events,
+        )?;
+        validate_artifact_initial_manifests(&request_id, &artifact_initial_manifests)?;
+
+        let canonical = CanonicalEnvelopeV12::new(
+            &request_id,
+            &request_record,
+            usage_fact.as_ref(),
+            billing_context.as_ref(),
+            rating_context.as_ref(),
+            initial_cost_fact.as_ref(),
+            credit_settlement.as_ref(),
+            credit_transaction.as_ref(),
+            credit_balance_projection.as_ref(),
+            reported_cost_evidence.as_ref(),
+            &diagnostic_events,
+            &artifact_initial_manifests,
+        );
+        let mut writer = DigestCountingWriter::default();
+        serde_json::to_writer(&mut writer, &canonical)
+            .map_err(|_| EvidenceEnvelopeValidationError::CanonicalEncodingFailed)?;
+        let (canonical_size_bytes, content_sha256) = writer.finish();
+
+        Ok(Self {
+            request_id,
+            request_record,
+            usage_fact,
+            billing_context,
+            rating_context,
+            initial_cost_fact,
+            credit_settlement,
+            credit_transaction,
+            credit_balance_projection,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+            canonical_size_bytes,
+            content_sha256,
+            _sealed: (),
+        })
+    }
+
+    pub fn request_id(&self) -> &RequestRecordId {
+        &self.request_id
+    }
+
+    pub const fn schema_version(&self) -> u32 {
+        EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12
+    }
+
+    pub fn request_record(&self) -> &RequestRecord {
+        &self.request_record
+    }
+
+    pub fn usage_fact(&self) -> Option<&UsageFact> {
+        self.usage_fact.as_ref()
+    }
+
+    pub fn billing_context(&self) -> Option<&BillingContextSnapshot> {
+        self.billing_context.as_ref()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rating_context(&self) -> Option<&RatingContextSnapshot> {
+        self.rating_context.as_ref()
+    }
+
+    pub fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
+        self.initial_cost_fact.as_ref()
+    }
+
+    pub fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
+        self.credit_settlement.as_ref()
+    }
+
+    pub fn credit_transaction(&self) -> Option<&CreditTransactionDraft> {
+        self.credit_transaction.as_ref()
+    }
+
+    pub fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
+        self.credit_balance_projection.as_ref()
+    }
+
+    pub fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
+        self.reported_cost_evidence.as_ref()
+    }
+
+    pub fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
+        &self.diagnostic_events
+    }
+
+    pub fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
+        &self.artifact_initial_manifests
+    }
+
+    pub const fn canonical_size_bytes(&self) -> usize {
+        self.canonical_size_bytes
+    }
+
+    pub fn content_sha256(&self) -> &str {
+        &self.content_sha256
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(&CanonicalEnvelopeV12::new(
+            &self.request_id,
+            &self.request_record,
+            self.usage_fact.as_ref(),
+            self.billing_context.as_ref(),
+            self.rating_context.as_ref(),
+            self.initial_cost_fact.as_ref(),
+            self.credit_settlement.as_ref(),
+            self.credit_transaction.as_ref(),
+            self.credit_balance_projection.as_ref(),
+            self.reported_cost_evidence.as_ref(),
+            &self.diagnostic_events,
+            &self.artifact_initial_manifests,
+        ))
+        .expect("canonical V12 test encoding should succeed")
+    }
+}
+
+mod sealed {
+    pub trait EvidenceEnvelopePayloadSealed {}
+}
+
+/// Common read-only persistence surface for the closed V11/V12 envelope set.
+pub trait EvidenceEnvelopePayload: sealed::EvidenceEnvelopePayloadSealed {
+    fn request_id(&self) -> &RequestRecordId;
+    fn schema_version(&self) -> u32;
+    fn request_record(&self) -> &RequestRecord;
+    fn usage_fact(&self) -> Option<&UsageFact>;
+    fn billing_context(&self) -> Option<&BillingContextSnapshot>;
+    fn initial_cost_fact(&self) -> Option<&CostFactDraft>;
+    fn credit_settlement(&self) -> Option<&CreditSettlementDraft>;
+    fn credit_transaction(&self) -> Option<&CreditTransactionDraft>;
+    fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft>;
+    fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence>;
+    fn diagnostic_events(&self) -> &[DiagnosticEventV3];
+    fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4];
+    fn canonical_size_bytes(&self) -> usize;
+    fn content_sha256(&self) -> &str;
+}
+
+macro_rules! impl_envelope_payload {
+    ($type:ty) => {
+        impl sealed::EvidenceEnvelopePayloadSealed for $type {}
+
+        impl EvidenceEnvelopePayload for $type {
+            fn request_id(&self) -> &RequestRecordId {
+                self.request_id()
+            }
+            fn schema_version(&self) -> u32 {
+                self.schema_version()
+            }
+            fn request_record(&self) -> &RequestRecord {
+                self.request_record()
+            }
+            fn usage_fact(&self) -> Option<&UsageFact> {
+                self.usage_fact()
+            }
+            fn billing_context(&self) -> Option<&BillingContextSnapshot> {
+                self.billing_context()
+            }
+            fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
+                self.initial_cost_fact()
+            }
+            fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
+                self.credit_settlement()
+            }
+            fn credit_transaction(&self) -> Option<&CreditTransactionDraft> {
+                self.credit_transaction()
+            }
+            fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
+                self.credit_balance_projection()
+            }
+            fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
+                self.reported_cost_evidence()
+            }
+            fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
+                self.diagnostic_events()
+            }
+            fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
+                self.artifact_initial_manifests()
+            }
+            fn canonical_size_bytes(&self) -> usize {
+                self.canonical_size_bytes()
+            }
+            fn content_sha256(&self) -> &str {
+                self.content_sha256()
+            }
+        }
+    };
+}
+
+impl_envelope_payload!(EvidenceEnvelopeV11);
+impl_envelope_payload!(EvidenceEnvelopeV12);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionedEvidenceEnvelope {
+    V11(EvidenceEnvelopeV11),
+    V12(EvidenceEnvelopeV12),
+}
+
+impl From<EvidenceEnvelopeV11> for VersionedEvidenceEnvelope {
+    fn from(value: EvidenceEnvelopeV11) -> Self {
+        Self::V11(value)
+    }
+}
+
+impl From<EvidenceEnvelopeV12> for VersionedEvidenceEnvelope {
+    fn from(value: EvidenceEnvelopeV12) -> Self {
+        Self::V12(value)
+    }
+}
+
+impl sealed::EvidenceEnvelopePayloadSealed for VersionedEvidenceEnvelope {}
+
+impl EvidenceEnvelopePayload for VersionedEvidenceEnvelope {
+    fn request_id(&self) -> &RequestRecordId {
+        match self {
+            Self::V11(v) => v.request_id(),
+            Self::V12(v) => v.request_id(),
+        }
+    }
+    fn schema_version(&self) -> u32 {
+        match self {
+            Self::V11(v) => v.schema_version(),
+            Self::V12(v) => v.schema_version(),
+        }
+    }
+    fn request_record(&self) -> &RequestRecord {
+        match self {
+            Self::V11(v) => v.request_record(),
+            Self::V12(v) => v.request_record(),
+        }
+    }
+    fn usage_fact(&self) -> Option<&UsageFact> {
+        match self {
+            Self::V11(v) => v.usage_fact(),
+            Self::V12(v) => v.usage_fact(),
+        }
+    }
+    fn billing_context(&self) -> Option<&BillingContextSnapshot> {
+        match self {
+            Self::V11(v) => v.billing_context(),
+            Self::V12(v) => v.billing_context(),
+        }
+    }
+    fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
+        match self {
+            Self::V11(v) => v.initial_cost_fact(),
+            Self::V12(v) => v.initial_cost_fact(),
+        }
+    }
+    fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
+        match self {
+            Self::V11(v) => v.credit_settlement(),
+            Self::V12(v) => v.credit_settlement(),
+        }
+    }
+    fn credit_transaction(&self) -> Option<&CreditTransactionDraft> {
+        match self {
+            Self::V11(v) => v.credit_transaction(),
+            Self::V12(v) => v.credit_transaction(),
+        }
+    }
+    fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
+        match self {
+            Self::V11(v) => v.credit_balance_projection(),
+            Self::V12(v) => v.credit_balance_projection(),
+        }
+    }
+    fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
+        match self {
+            Self::V11(v) => v.reported_cost_evidence(),
+            Self::V12(v) => v.reported_cost_evidence(),
+        }
+    }
+    fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
+        match self {
+            Self::V11(v) => v.diagnostic_events(),
+            Self::V12(v) => v.diagnostic_events(),
+        }
+    }
+    fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
+        match self {
+            Self::V11(v) => v.artifact_initial_manifests(),
+            Self::V12(v) => v.artifact_initial_manifests(),
+        }
+    }
+    fn canonical_size_bytes(&self) -> usize {
+        match self {
+            Self::V11(v) => v.canonical_size_bytes(),
+            Self::V12(v) => v.canonical_size_bytes(),
+        }
+    }
+    fn content_sha256(&self) -> &str {
+        match self {
+            Self::V11(v) => v.content_sha256(),
+            Self::V12(v) => v.content_sha256(),
+        }
+    }
+}
+
+impl VersionedEvidenceEnvelope {
+    pub fn request_id(&self) -> &RequestRecordId {
+        EvidenceEnvelopePayload::request_id(self)
+    }
+    pub fn schema_version(&self) -> u32 {
+        EvidenceEnvelopePayload::schema_version(self)
+    }
+    pub fn request_record(&self) -> &RequestRecord {
+        EvidenceEnvelopePayload::request_record(self)
+    }
+    pub fn usage_fact(&self) -> Option<&UsageFact> {
+        EvidenceEnvelopePayload::usage_fact(self)
+    }
+    pub fn billing_context(&self) -> Option<&BillingContextSnapshot> {
+        EvidenceEnvelopePayload::billing_context(self)
+    }
+    pub fn initial_cost_fact(&self) -> Option<&CostFactDraft> {
+        EvidenceEnvelopePayload::initial_cost_fact(self)
+    }
+    pub fn credit_settlement(&self) -> Option<&CreditSettlementDraft> {
+        EvidenceEnvelopePayload::credit_settlement(self)
+    }
+    pub fn credit_transaction(&self) -> Option<&CreditTransactionDraft> {
+        EvidenceEnvelopePayload::credit_transaction(self)
+    }
+    pub fn credit_balance_projection(&self) -> Option<&CreditProjectionMutationDraft> {
+        EvidenceEnvelopePayload::credit_balance_projection(self)
+    }
+    pub fn reported_cost_evidence(&self) -> Option<&ReportedCostEvidence> {
+        EvidenceEnvelopePayload::reported_cost_evidence(self)
+    }
+    pub fn diagnostic_events(&self) -> &[DiagnosticEventV3] {
+        EvidenceEnvelopePayload::diagnostic_events(self)
+    }
+    pub fn artifact_initial_manifests(&self) -> &[ArtifactInitialManifestV4] {
+        EvidenceEnvelopePayload::artifact_initial_manifests(self)
+    }
+    pub fn canonical_size_bytes(&self) -> usize {
+        EvidenceEnvelopePayload::canonical_size_bytes(self)
+    }
+    pub fn content_sha256(&self) -> &str {
+        EvidenceEnvelopePayload::content_sha256(self)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum EvidenceEnvelopeValidationError {
     #[error("evidence envelope request_id does not match RequestRecord")]
     RequestIdMismatch,
     #[error("evidence envelope RequestRecord actual response facts are invalid")]
     ActualResponseFactsInvalid,
+    #[error("evidence envelope V11 cannot contain a Logical Model snapshot")]
+    LogicalModelSnapshotUnsupportedByV11,
+    #[error("evidence envelope V12 Logical Model snapshot is invalid")]
+    LogicalModelSnapshotInvalid,
     #[error("evidence envelope UsageFact is incompatible with the immutable request facts")]
     UsageFactInvalid,
     #[error("evidence envelope BillingContext is incompatible with the immutable request facts")]
@@ -874,6 +1381,120 @@ impl<'a> CanonicalEnvelopeV11<'a> {
             reported_cost_evidence,
             diagnostic_events,
             artifact_initial_manifests,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalEnvelopeV12<'a> {
+    schema_version: u32,
+    request_id: &'a str,
+    request_record: CanonicalRequestRecordV12<'a>,
+    usage_fact: Option<&'a UsageFact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    billing_context: Option<&'a BillingContextSnapshot>,
+    rating_context: Option<&'a RatingContextSnapshot>,
+    cost_fact: Option<&'a CostFactDraft>,
+    credit_settlement: Option<&'a CreditSettlementDraft>,
+    credit_transaction: Option<&'a CreditTransactionDraft>,
+    credit_balance_projection: Option<&'a CreditProjectionMutationDraft>,
+    reported_cost_evidence: Option<&'a ReportedCostEvidence>,
+    diagnostic_events: &'a [DiagnosticEventV3],
+    artifact_initial_manifests: &'a [ArtifactInitialManifestV4],
+}
+
+impl<'a> CanonicalEnvelopeV12<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        request_id: &'a RequestRecordId,
+        record: &'a RequestRecord,
+        usage_fact: Option<&'a UsageFact>,
+        billing_context: Option<&'a BillingContextSnapshot>,
+        rating_context: Option<&'a RatingContextSnapshot>,
+        initial_cost_fact: Option<&'a CostFactDraft>,
+        credit_settlement: Option<&'a CreditSettlementDraft>,
+        credit_transaction: Option<&'a CreditTransactionDraft>,
+        credit_balance_projection: Option<&'a CreditProjectionMutationDraft>,
+        reported_cost_evidence: Option<&'a ReportedCostEvidence>,
+        diagnostic_events: &'a [DiagnosticEventV3],
+        artifact_initial_manifests: &'a [ArtifactInitialManifestV4],
+    ) -> Self {
+        Self {
+            schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12,
+            request_id: request_id.as_str(),
+            request_record: CanonicalRequestRecordV12::from(record),
+            usage_fact,
+            billing_context,
+            rating_context,
+            cost_fact: initial_cost_fact,
+            credit_settlement,
+            credit_transaction,
+            credit_balance_projection,
+            reported_cost_evidence,
+            diagnostic_events,
+            artifact_initial_manifests,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalRequestRecordV12<'a> {
+    identity: CanonicalIdentityV11<'a>,
+    request: CanonicalRequestV11<'a>,
+    logical_model: Option<CanonicalLogicalModelV12<'a>>,
+    target: Option<CanonicalTargetV11<'a>>,
+    upstream: Option<CanonicalUpstreamV11<'a>>,
+    outcome: CanonicalOutcomeV11<'a>,
+    timing: CanonicalTimingV11,
+}
+
+impl<'a> From<&'a RequestRecord> for CanonicalRequestRecordV12<'a> {
+    fn from(record: &'a RequestRecord) -> Self {
+        Self {
+            identity: CanonicalIdentityV11 {
+                request_id: record.request_id.as_str(),
+                client_request_id: record.client_request_id.as_deref(),
+                api_key: CanonicalApiKeyV11::from(&record.api_key),
+                client_ip: record.client_ip.as_deref(),
+            },
+            request: CanonicalRequestV11 {
+                operation: record.operation,
+                downstream_protocol: record.downstream_protocol,
+                stream_mode: record.stream_mode,
+                downstream_method: &record.downstream_method,
+                downstream_request_url: record
+                    .downstream_request_url
+                    .as_ref()
+                    .map(CanonicalUrlV11::from),
+                requested_model_name: record.requested_model_name.as_deref(),
+                base_requested_model_name: record.base_requested_model_name.as_deref(),
+                resolved_patch_suffix: record.resolved_patch_suffix.as_deref(),
+            },
+            logical_model: record
+                .logical_model
+                .as_ref()
+                .map(CanonicalLogicalModelV12::from),
+            target: record.target.as_ref().map(CanonicalTargetV11::from),
+            upstream: record.upstream.as_ref().map(CanonicalUpstreamV11::from),
+            outcome: CanonicalOutcomeV11::from(record),
+            timing: CanonicalTimingV11::from(&record.timing),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CanonicalLogicalModelV12<'a> {
+    id: i64,
+    name: &'a str,
+    revision: i64,
+}
+
+impl<'a> From<&'a LogicalModelSnapshot> for CanonicalLogicalModelV12<'a> {
+    fn from(value: &'a LogicalModelSnapshot) -> Self {
+        Self {
+            id: value.id,
+            name: &value.name,
+            revision: value.revision,
         }
     }
 }

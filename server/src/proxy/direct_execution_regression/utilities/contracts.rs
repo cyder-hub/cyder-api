@@ -46,7 +46,7 @@ fn r3_19_valid_reasoning_model_capability_error_is_one_upstream_call() {
 }
 
 #[test]
-fn model_resolution_preserves_parse_and_capability_error_codes() {
+fn model_resolution_preserves_logical_miss_and_direct_capability_error_codes() {
     let (name, fixture) = fixtures()
         .into_iter()
         .find(|(name, _)| *name == "openai")
@@ -60,7 +60,11 @@ fn model_resolution_preserves_parse_and_capability_error_codes() {
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
 
         for (requested_model, expected_code, expected_stage) in [
-            ("gpt-4o", "invalid_request_error", ExecutionStage::Parse),
+            (
+                "gpt-4o",
+                "unsupported_capability_error",
+                ExecutionStage::Capability,
+            ),
             (
                 "missing-provider/gpt-4o",
                 "unsupported_capability_error",

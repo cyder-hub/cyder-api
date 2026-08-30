@@ -33,11 +33,42 @@ pub(super) enum CursorCodecError {
 
 impl RequestRecordRepository {
     #[cfg(any(test, feature = "test-support"))]
+    pub async fn receipt_schema_version_for_test(
+        database: &DatabaseRuntime,
+        request_id: &str,
+    ) -> DbResult<i32> {
+        let request_id = request_id.to_string();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::first::<i32>(
+                            request_evidence_envelope_receipt::table
+                                .filter(
+                                    request_evidence_envelope_receipt::dsl::request_id
+                                        .eq(&request_id),
+                                )
+                                .select(request_evidence_envelope_receipt::dsl::schema_version),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(|error| {
+                            PersistenceError::DatabaseFatal(Some(format!(
+                                "Failed to read evidence receipt schema version: {error}"
+                            )))
+                        })
+                    })
+                })
+            })
+            .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert(
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
-        let envelope = EvidenceEnvelopeV11::try_new(
+        let envelope = cyder_domain::request_evidence::EvidenceEnvelopeV11::try_new(
             record.request_id.clone(),
             record.clone(),
             Vec::new(),

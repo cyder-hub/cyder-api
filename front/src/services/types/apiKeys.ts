@@ -6,7 +6,7 @@ import type {
 
 // ========== API Key Types ==========
 export type ApiKeyAction = "ALLOW" | "DENY";
-export type ApiKeyAclRuleScope = "PROVIDER" | "MODEL";
+export type ApiKeyAclRuleScope = "PROVIDER" | "MODEL" | "LOGICAL_MODEL";
 
 export interface ApiKeyAclRule {
   id: number;
@@ -15,6 +15,7 @@ export interface ApiKeyAclRule {
   scope: ApiKeyAclRuleScope;
   provider_id: number | null;
   model_id: number | null;
+  logical_model_id: number | null;
   is_enabled: boolean;
   description: string | null;
 }
@@ -81,6 +82,7 @@ export interface ApiKeyAclRulePayload {
   scope: ApiKeyAclRuleScope;
   provider_id: number | null;
   model_id: number | null;
+  logical_model_id: number | null;
   is_enabled?: boolean;
   description?: string | null;
 }

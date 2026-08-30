@@ -419,6 +419,7 @@ pub enum RuleScope {
     #[default]
     Provider,
     Model,
+    LogicalModel,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, Encode, Decode)]

@@ -675,6 +675,7 @@ pub(in crate::proxy) async fn execute_request(
         materialized.final_body,
         materialized.final_headers,
         materialized.model_str,
+        execution_plan.public_model_identity.clone(),
         target.upstream_source.use_proxy,
         request_lease,
         materialized.response_mode,

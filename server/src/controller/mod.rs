@@ -16,6 +16,7 @@ use axum::{
 use cost_analysis::create_cost_analysis_router;
 use credit_account::create_credit_account_router;
 use fx_rate::create_fx_rate_router;
+use logical_model::create_logical_model_router;
 use metrics::create_metrics_router;
 use model::create_model_controller_router;
 use promotion::create_promotion_router;
@@ -41,6 +42,7 @@ mod api_key;
 mod cost_analysis;
 mod credit_account;
 mod fx_rate;
+mod logical_model;
 mod model;
 mod promotion;
 mod provider;
@@ -87,6 +89,7 @@ fn create_manager_router_with_public_dir(
             .merge(create_provider_runtime_router())
             .merge(create_promotion_router())
             .merge(create_api_key_management_router())
+            .merge(create_logical_model_router())
             .merge(create_model_controller_router())
             .merge(create_rate_card_router())
             .merge(create_request_patch_router())

@@ -90,7 +90,7 @@ use {
     cyder_domain::{
         request_evidence::{
             ArtifactCaptureOutcomeV4, ArtifactKindV4, ArtifactObjectStateV4,
-            ArtifactStorageBackendV4, BillingContextSnapshot, EvidenceEnvelopeV11,
+            ArtifactStorageBackendV4, BillingContextSnapshot, EvidenceEnvelopePayload,
             EvidenceErrorCategory, RequestRecord as DomainRequestRecord, RequestRecordId,
             UrlSnapshot,
         },
@@ -138,6 +138,9 @@ db_object_no_default! {
         pub requested_model_name: Option<String>,
         pub base_requested_model_name: Option<String>,
         pub resolved_patch_suffix: Option<String>,
+        pub logical_model_id: Option<i64>,
+        pub logical_model_name_snapshot: Option<String>,
+        pub logical_model_revision: Option<i64>,
         pub provider_id: Option<i64>,
         pub provider_key: Option<String>,
         pub provider_name: Option<String>,
@@ -229,6 +232,9 @@ db_object_no_default! {
         pub(crate) requested_model_name: Option<String>,
         pub(crate) base_requested_model_name: Option<String>,
         pub(crate) resolved_patch_suffix: Option<String>,
+        pub(crate) logical_model_id: Option<i64>,
+        pub(crate) logical_model_name_snapshot: Option<String>,
+        pub(crate) logical_model_revision: Option<i64>,
         pub(crate) provider_id: Option<i64>,
         pub(crate) provider_key: Option<String>,
         pub(crate) provider_name: Option<String>,

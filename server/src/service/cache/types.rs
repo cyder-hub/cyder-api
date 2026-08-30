@@ -72,6 +72,18 @@ pub struct CacheModel {
     pub is_enabled: bool,
 }
 
+/// Runtime Logical Model identity. Physical execution facts remain owned by
+/// `CacheModel` and are resolved through `target_model_id`.
+#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub struct CacheLogicalModel {
+    pub id: i64,
+    pub name: String,
+    pub model_kind: ModelKind,
+    pub target_model_id: i64,
+    pub is_enabled: bool,
+    pub revision: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CachePublishedVersionRef {
     pub version_id: i64,
@@ -423,6 +435,7 @@ impl From<cyder_domain::provider::UpstreamSource> for CacheUpstreamSource {
 pub struct CacheModelsCatalog {
     pub providers: Vec<CacheProvider>,
     pub models: Vec<CacheModel>,
+    pub logical_models: Vec<CacheLogicalModel>,
     pub request_patch_variants: Vec<CatalogRequestPatchVariant>,
 }
 
@@ -474,6 +487,7 @@ pub struct CacheApiKeyAclRule {
     pub scope: RuleScope,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
+    pub logical_model_id: Option<i64>,
     pub is_enabled: bool,
     pub description: Option<String>,
 }
@@ -567,6 +581,19 @@ impl CacheModel {
                 revision: binding.revision.get(),
             }),
             is_enabled: db.is_enabled,
+        }
+    }
+}
+
+impl From<cyder_database::logical_model::StoredLogicalModelDetail> for CacheLogicalModel {
+    fn from(detail: cyder_database::logical_model::StoredLogicalModelDetail) -> Self {
+        Self {
+            id: detail.logical_model.id,
+            name: detail.logical_model.name,
+            model_kind: detail.logical_model.model_kind,
+            target_model_id: detail.logical_model.target_model_id,
+            is_enabled: detail.logical_model.is_enabled,
+            revision: detail.logical_model.revision,
         }
     }
 }
@@ -776,6 +803,7 @@ impl From<ApiKeyAclRule> for CacheApiKeyAclRule {
             scope: db.scope,
             provider_id: db.provider_id,
             model_id: db.model_id,
+            logical_model_id: db.logical_model_id,
             is_enabled: db.is_enabled,
             description: db.description,
         }

@@ -18,7 +18,7 @@ use {
     cyder_transform::{
         TransformContext, TransformDiagnosticCollector, TransformDiagnosticFact, TransformFailure,
         TransformOutcomeSummary, TransformSafeSummary, transform_failure,
-        transform_result_with_usage,
+        transform_result_with_usage_and_public_model_identity,
     },
 };
 
@@ -51,6 +51,7 @@ pub(super) fn build_response_headers(response_headers: &HeaderMap) -> HeaderMap 
     headers
 }
 
+#[cfg(test)]
 pub(crate) fn process_success_response_body(
     transform_context: &TransformContext,
     decompressed_body: &Bytes,
@@ -64,22 +65,47 @@ pub(crate) fn process_success_response_body(
     ),
     TransformFailure,
 > {
+    process_success_response_body_with_public_model_identity(
+        transform_context,
+        decompressed_body,
+        downstream_protocol,
+        upstream_protocol,
+        None,
+    )
+}
+
+pub(crate) fn process_success_response_body_with_public_model_identity(
+    transform_context: &TransformContext,
+    decompressed_body: &Bytes,
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    public_model_identity: Option<&str>,
+) -> Result<
+    (
+        Bytes,
+        cyder_transform::ResponseApplicationOutcome,
+        TransformOutcomeSummary,
+    ),
+    TransformFailure,
+> {
     match serde_json::from_slice::<Value>(decompressed_body) {
         Ok(original_value) => {
-            let output = transform_result_with_usage(
+            let output = transform_result_with_usage_and_public_model_identity(
                 transform_context,
-                original_value,
+                original_value.clone(),
                 upstream_protocol,
                 downstream_protocol,
+                public_model_identity,
             )?;
 
-            let body_bytes = if matches!(
+            let same_wire = matches!(
                 (upstream_protocol, downstream_protocol),
                 (UpstreamProtocol::Openai, DownstreamProtocol::Openai)
                     | (UpstreamProtocol::Responses, DownstreamProtocol::Responses)
                     | (UpstreamProtocol::Anthropic, DownstreamProtocol::Anthropic)
                     | (UpstreamProtocol::Gemini, DownstreamProtocol::Gemini)
-            ) {
+            );
+            let body_bytes = if same_wire && output.value.value == original_value {
                 decompressed_body.clone()
             } else {
                 Bytes::from(

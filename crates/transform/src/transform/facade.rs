@@ -61,6 +61,22 @@ pub fn transform_result(
     response::transform_result(context, data, upstream_protocol, downstream_protocol)
 }
 
+pub fn transform_result_with_public_model_identity(
+    context: &crate::TransformContext,
+    data: Value,
+    upstream_protocol: UpstreamProtocol,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
+) -> TransformResult<(Value, Option<super::unified::UnifiedUsage>)> {
+    response::transform_result_with_public_model_identity(
+        context,
+        data,
+        upstream_protocol,
+        downstream_protocol,
+        public_model_identity,
+    )
+}
+
 pub fn transform_result_with_usage(
     context: &crate::TransformContext,
     data: Value,
@@ -68,6 +84,22 @@ pub fn transform_result_with_usage(
     downstream_protocol: DownstreamProtocol,
 ) -> TransformResult<ResponseTransformValue> {
     response::transform_result_with_usage(context, data, upstream_protocol, downstream_protocol)
+}
+
+pub fn transform_result_with_usage_and_public_model_identity(
+    context: &crate::TransformContext,
+    data: Value,
+    upstream_protocol: UpstreamProtocol,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
+) -> TransformResult<ResponseTransformValue> {
+    response::transform_result_with_usage_and_public_model_identity(
+        context,
+        data,
+        upstream_protocol,
+        downstream_protocol,
+        public_model_identity,
+    )
 }
 
 #[cfg(test)]

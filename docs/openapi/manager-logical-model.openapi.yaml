@@ -1,0 +1,334 @@
+openapi: 3.1.0
+info:
+  title: Cyder Manager Logical Model Living Contract
+  version: 1.0.0-pre.5
+  description: Single-target Logical Model management contract for the single-manager gateway control plane.
+servers:
+  - url: /
+security:
+  - managerAccessToken: []
+x-cyder-default-cache-control: no-store
+x-cyder-web-security-client-identity-contract: ../web-security-client-identity.md
+x-cyder-access-guard-error-codes: [1431, 1432, 1433, 1434, 1435, 1436]
+paths:
+  /ai/manager/api/logical_model:
+    post:
+      operationId: createLogicalModel
+      description: Creates one Logical Model bound permanently to one existing physical Model. A 1202 response means the database mutation committed and must not be replayed automatically.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLogicalModelRequest"
+      responses:
+        "200":
+          description: Created Logical Model detail after its runtime Catalog snapshot is published.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogicalModelDetailEnvelope"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "404":
+          $ref: "#/components/responses/ManagerError"
+        "409":
+          $ref: "#/components/responses/LogicalModelConflict"
+        "500":
+          $ref: "#/components/responses/ManagerError"
+        "503":
+          $ref: "#/components/responses/RuntimeSyncFailed"
+  /ai/manager/api/logical_model/list:
+    get:
+      operationId: listLogicalModels
+      description: Lists non-deleted Logical Models in stable name-then-ID order. q is the server-owned case-insensitive operator search across Logical, physical Model, and Provider facts.
+      x-cyder-error-codes: [1001, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: is_enabled
+          in: query
+          schema:
+            type: boolean
+        - name: model_kind
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModelKind"
+        - name: target_model_id
+          in: query
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200":
+          description: Stable Logical Model detail list.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogicalModelListEnvelope"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "500":
+          $ref: "#/components/responses/ManagerError"
+        "503":
+          $ref: "#/components/responses/ManagerError"
+  /ai/manager/api/logical_model/{id}:
+    parameters:
+      - $ref: "#/components/parameters/LogicalModelId"
+    get:
+      operationId: getLogicalModel
+      x-cyder-error-codes: [1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200":
+          description: Logical Model and factual physical target detail.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogicalModelDetailEnvelope"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "404":
+          $ref: "#/components/responses/ManagerError"
+        "500":
+          $ref: "#/components/responses/ManagerError"
+        "503":
+          $ref: "#/components/responses/ManagerError"
+    put:
+      operationId: updateLogicalModel
+      description: Renames, edits the Manager-only description, or enables/disables the Logical Model with optimistic revision control. The physical target and Model kind cannot change. A 1202 response means the database mutation committed and must not be replayed automatically.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1211, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateLogicalModelRequest"
+      responses:
+        "200":
+          description: Current detail after a no-op, or updated detail after the new runtime snapshot is published.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogicalModelDetailEnvelope"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "404":
+          $ref: "#/components/responses/ManagerError"
+        "409":
+          $ref: "#/components/responses/LogicalModelConflict"
+        "500":
+          $ref: "#/components/responses/ManagerError"
+        "503":
+          $ref: "#/components/responses/RuntimeSyncFailed"
+components:
+  securitySchemes:
+    managerAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT access token with required session_version
+  parameters:
+    LogicalModelId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+  headers:
+    NoStore:
+      required: true
+      schema:
+        type: string
+        const: no-store
+  schemas:
+    ModelKind:
+      type: string
+      enum: [CHAT, EMBEDDING, RERANK]
+    LogicalModelName:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$"
+    CreateLogicalModelRequest:
+      type: object
+      additionalProperties: false
+      required: [name, description, target_model_id, is_enabled]
+      properties:
+        name:
+          $ref: "#/components/schemas/LogicalModelName"
+        description:
+          type: [string, "null"]
+          maxLength: 500
+        target_model_id:
+          type: integer
+          format: int64
+        is_enabled:
+          type: boolean
+    UpdateLogicalModelRequest:
+      type: object
+      additionalProperties: false
+      required: [name, description, is_enabled, expected_revision]
+      properties:
+        name:
+          $ref: "#/components/schemas/LogicalModelName"
+        description:
+          type: [string, "null"]
+          maxLength: 500
+        is_enabled:
+          type: boolean
+        expected_revision:
+          type: integer
+          format: int64
+          minimum: 0
+    LogicalModel:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, model_kind, target_model_id, is_enabled, revision, deleted_at, created_at, updated_at]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { $ref: "#/components/schemas/LogicalModelName" }
+        description: { type: [string, "null"], maxLength: 500 }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        target_model_id: { type: integer, format: int64 }
+        is_enabled: { type: boolean }
+        revision: { type: integer, format: int64, minimum: 0 }
+        deleted_at: { type: [integer, "null"], format: int64 }
+        created_at: { type: integer, format: int64, minimum: 0 }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+    LogicalTargetProvider:
+      type: object
+      additionalProperties: false
+      required: [id, provider_key, name, is_enabled]
+      properties:
+        id: { type: integer, format: int64 }
+        provider_key: { type: string }
+        name: { type: string }
+        is_enabled: { type: boolean }
+    LogicalTargetModel:
+      type: object
+      additionalProperties: false
+      required: [id, provider_id, model_name, real_model_name, model_kind, is_enabled, provider]
+      properties:
+        id: { type: integer, format: int64 }
+        provider_id: { type: integer, format: int64 }
+        model_name: { type: string }
+        real_model_name: { type: [string, "null"] }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        is_enabled: { type: boolean }
+        provider: { $ref: "#/components/schemas/LogicalTargetProvider" }
+    LogicalModelDetail:
+      type: object
+      additionalProperties: false
+      required: [logical_model, target]
+      properties:
+        logical_model: { $ref: "#/components/schemas/LogicalModel" }
+        target: { $ref: "#/components/schemas/LogicalTargetModel" }
+    LogicalModelDetailEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/LogicalModelDetail" }
+    LogicalModelListEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/LogicalModelDetail" }
+    ManagerError:
+      type: object
+      required: [code, msg]
+      properties:
+        code: { type: integer }
+        msg: { type: string }
+    LogicalModelNameConflictError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, name]
+      properties:
+        code: { type: integer, const: 1210 }
+        symbol: { type: string, const: LOGICAL_MODEL_NAME_CONFLICT }
+        msg: { type: string, const: Logical Model name is already in use }
+        name: { $ref: "#/components/schemas/LogicalModelName" }
+    LogicalModelRevisionConflictError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, logical_model_id, expected_revision, actual_revision]
+      properties:
+        code: { type: integer, const: 1211 }
+        symbol: { type: string, const: LOGICAL_MODEL_REVISION_CONFLICT }
+        msg: { type: string, const: Logical Model revision is stale }
+        logical_model_id: { type: integer, format: int64 }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        actual_revision: { type: integer, format: int64, minimum: 0 }
+    LogicalModelRuntimeSyncResource:
+      type: object
+      additionalProperties: false
+      required: [type, id, revision]
+      properties:
+        type: { type: string, const: LOGICAL_MODEL }
+        id: { type: integer, format: int64 }
+        revision: { type: integer, format: int64, minimum: 0 }
+    RuntimeSyncFailedError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, committed, resource]
+      properties:
+        code: { type: integer, const: 1202 }
+        symbol: { type: string, const: RUNTIME_SYNC_FAILED }
+        msg: { type: string, const: "database mutation committed, but the runtime snapshot is fail-closed" }
+        committed: { type: boolean, const: true }
+        resource: { $ref: "#/components/schemas/LogicalModelRuntimeSyncResource" }
+  responses:
+    ManagerError:
+      description: Stable Manager API error.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ManagerError" }
+    LogicalModelConflict:
+      description: Active name or optimistic revision conflict.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - { $ref: "#/components/schemas/LogicalModelNameConflictError" }
+              - { $ref: "#/components/schemas/LogicalModelRevisionConflictError" }
+    RuntimeSyncFailed:
+      description: The database mutation committed, but the Logical Model Catalog is fail-closed because the authoritative snapshot could not be published. Do not replay automatically.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/RuntimeSyncFailedError" }

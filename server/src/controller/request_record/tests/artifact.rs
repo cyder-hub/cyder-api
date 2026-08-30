@@ -294,7 +294,7 @@ async fn evidence_runtime_projection_is_bounded_low_cardinality_and_rejects_quer
             "worker_panics",
         ]
     );
-    assert_eq!(data["evidence_schema_version"], 11);
+    assert_eq!(data["evidence_schema_version"], 12);
     assert_eq!(data["lifecycle"], "OPEN");
     assert_eq!(data["accepting"], true);
     assert_eq!(data["degraded"], true);

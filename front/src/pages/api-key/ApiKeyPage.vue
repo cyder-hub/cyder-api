@@ -43,6 +43,7 @@ const {
   summaryCards,
   providerStore,
   modelStore,
+  logicalModels,
 } = apiKeyList;
 const {
   detailLoading,
@@ -264,6 +265,7 @@ watch(
       :secret-reveal="secretReveal"
       :provider-name-by-id="providerStore.providerNameById"
       :model-name-by-id="modelStore.modelNameById"
+      :logical-models="logicalModels"
       @reveal="openSensitiveAction('reveal', $event)"
       @rotate="openSensitiveAction('rotate', $event)"
       @edit="handleStartEditing"
@@ -281,6 +283,7 @@ watch(
         :initial-data="editingDetail"
         :providers="providerStore.providers"
         :models="modelStore.models"
+        :logical-models="logicalModels"
         @save-success="handleSaveSuccess"
       />
       <ApiKeySensitiveActionDialog

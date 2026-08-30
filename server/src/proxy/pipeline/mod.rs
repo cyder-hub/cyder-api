@@ -519,11 +519,7 @@ async fn execute_generation_operation(
     )
     .await
     .map_err(|error| {
-        crate::debug_event!(
-            "proxy.execution_plan_build_failed",
-            requested_model = &requested_model,
-            error = &error,
-        );
+        log_execution_plan_build_failure(&requested_model, &error);
         execution_plan_build_error(error)
     })?;
     log_execution_plan(&requested_model, &execution_plan);
@@ -574,11 +570,7 @@ async fn execute_utility_operation(
     )
     .await
     .map_err(|error| {
-        crate::debug_event!(
-            "proxy.execution_plan_build_failed",
-            requested_model = &requested_model,
-            error = &error,
-        );
+        log_execution_plan_build_failure(&requested_model, &error);
         execution_plan_build_error(error)
     })?;
     log_execution_plan(&requested_model, &execution_plan);
@@ -625,9 +617,21 @@ async fn parse_downstream_request(
 
 fn log_execution_plan(requested_model: &str, execution_plan: &ExecutionPlan) {
     let target = &execution_plan.target;
+    let logical_model_id = execution_plan
+        .logical_model
+        .as_ref()
+        .map(|logical_model| logical_model.id);
+    let logical_model_revision = execution_plan
+        .logical_model
+        .as_ref()
+        .map(|logical_model| logical_model.revision);
     crate::debug_event!(
         "proxy.execution_plan_selected",
         requested_model = requested_model,
+        resolution_namespace = execution_plan.resolution_namespace.as_str(),
+        logical_model_id = logical_model_id,
+        logical_model_revision = logical_model_revision,
+        public_model_identity = execution_plan.public_model_identity.as_deref(),
         provider_id = target.provider.id,
         provider_key = &target.provider.provider_key,
         model_id = target.model.id,
@@ -637,6 +641,23 @@ fn log_execution_plan(requested_model: &str, execution_plan: &ExecutionPlan) {
         upstream_protocol = format!("{:?}", target.upstream_protocol),
         selection_reason = target.selection_reason.as_key(),
     );
+}
+
+fn log_execution_plan_build_failure(requested_model: &str, error: &ExecutionPlanBuildError) {
+    if matches!(error, ExecutionPlanBuildError::TargetInvariant(_)) {
+        crate::error_event!(
+            "proxy.execution_plan_build_failed",
+            requested_model = requested_model,
+            failure_kind = "logical_target_invariant",
+            error = error,
+        );
+    } else {
+        crate::debug_event!(
+            "proxy.execution_plan_build_failed",
+            requested_model = requested_model,
+            error = error,
+        );
+    }
 }
 
 fn resolve_model_source(
@@ -671,6 +692,11 @@ fn execution_plan_build_error(error: ExecutionPlanBuildError) -> ProxyError {
             ProxyErrorCode::UnsupportedCapabilityError,
             ExecutionStage::Capability,
             Some(message.clone()),
+        ),
+        ExecutionPlanBuildError::TargetInvariant(_) => (
+            ProxyErrorCode::ServerError,
+            ExecutionStage::Capability,
+            None,
         ),
         ExecutionPlanBuildError::ProviderConfiguration(_) => (
             ProxyErrorCode::ProviderConfigurationError,

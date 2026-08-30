@@ -7,6 +7,7 @@ pub(super) async fn run_guarded_stream_worker(
     coordinator: ProxyTerminationCoordinator,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     model_str: String,
+    public_model_identity: Option<String>,
     response: reqwest::Response,
     url: String,
     status_code: StatusCode,
@@ -46,10 +47,11 @@ pub(super) async fn run_guarded_stream_worker(
     );
 
     let mut stream = response.bytes_stream();
-    let mut transformer = StreamTransformer::new(
+    let mut transformer = StreamTransformer::new_with_public_model_identity(
         app_state.transform_context(),
         upstream_protocol,
         downstream_protocol,
+        public_model_identity.as_deref(),
     );
     if !transformer.enable_reported_cost_observation(reported_cost_profile) {
         crate::warn_event!(

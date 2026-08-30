@@ -300,6 +300,7 @@ async fn r3_22_postgres_async_boundary() {
         requested_model_name: Some("r3-22-model".to_string()),
         base_requested_model_name: Some("r3-22-model".to_string()),
         resolved_patch_suffix: None,
+        logical_model: None,
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
                 id: cached_provider.id,

@@ -42,6 +42,7 @@ use {
     cyder_domain::request_evidence::{
         BILLING_CONTEXT_SCHEMA_VERSION, BillingContextSnapshot, BillingCreditFacts,
         BillingCreditRevision, BillingCreditSnapshot, BillingFxSnapshot, EvidenceEnvelopeV11,
+        EvidenceEnvelopeV12, LogicalModelSnapshot, VersionedEvidenceEnvelope,
     },
     cyder_domain::usage::{
         UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
@@ -107,6 +108,11 @@ fn success_record(request_id: &str, received_at: i64) -> RequestRecord {
 fn envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
     EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
         .expect("test RequestRecord should form a valid Envelope")
+}
+
+fn envelope_v12(record: RequestRecord) -> EvidenceEnvelopeV12 {
+    EvidenceEnvelopeV12::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+        .expect("test RequestRecord should form a valid V12 Envelope")
 }
 
 async fn create_rollup_api_key(database: &TestDatabase) -> i64 {

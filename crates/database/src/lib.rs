@@ -35,6 +35,7 @@ pub mod credit_replenishment;
 pub mod error;
 pub mod fx;
 pub mod fx_rate;
+pub mod logical_model;
 pub mod manager_auth;
 pub mod metrics;
 pub mod model;
@@ -73,6 +74,8 @@ mod r4_6_migration_tests;
 mod r4_7_migration_tests;
 #[cfg(test)]
 mod r4_8_migration_tests;
+#[cfg(test)]
+mod r5_1_migration_tests;
 #[cfg(test)]
 mod r7_1_migration_tests;
 

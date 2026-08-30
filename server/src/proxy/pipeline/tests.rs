@@ -82,6 +82,11 @@ fn execution_plan_errors_preserve_stable_error_classification() {
             ExecutionStage::Capability,
         ),
         (
+            ExecutionPlanBuildError::TargetInvariant("corrupt binding".to_string()),
+            ProxyErrorCode::ServerError,
+            ExecutionStage::Capability,
+        ),
+        (
             ExecutionPlanBuildError::CatalogUnavailable("catalog offline".to_string()),
             ProxyErrorCode::ServerError,
             ExecutionStage::Capability,

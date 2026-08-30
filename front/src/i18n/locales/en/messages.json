@@ -236,6 +236,7 @@
   "sidebar": {
     "dashboard": "Dashboard",
     "model": "Model Library",
+    "logicalModel": "Logical Models",
     "record": "Record",
     "provider": "Provider",
     "providerRuntime": "Provider Runtime",
@@ -1887,6 +1888,8 @@
     "unknownError": "An unknown error occurred.",
     "loading": "Loading...",
     "basicInfo": "Basic Information",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
     "yes": "Yes",
     "no": "No",
     "edit": "Edit",
@@ -2170,6 +2173,67 @@
       "enabled": "Enabled"
     },
     "sourceWarnings": "{count} warning(s)"
+  },
+  "logicalModelPage": {
+    "title": "Logical Models",
+    "description": "Expose stable public model names while each entry keeps one immutable physical target.",
+    "help": "Logical names use an independent API Key ACL namespace. Renaming or disabling an entry does not change its physical target, and target switching or deletion is not part of this stage.",
+    "helpLabel": "Logical Model behavior",
+    "loading": "Loading Logical Models...",
+    "loadFailed": "Failed to load Logical Models: {error}",
+    "noData": "No Logical Models have been configured yet.",
+    "noSearchResults": "No Logical Models match this search.",
+    "noDescription": "No operator description",
+    "searchPlaceholder": "Search logical name, target model, or provider",
+    "targetInactive": "Target inactive",
+    "actions": {
+      "create": "Create Logical Model"
+    },
+    "table": {
+      "logical": "Logical name",
+      "target": "Physical target",
+      "targetState": "Target state",
+      "kind": "Kind",
+      "status": "Status",
+      "revision": "Revision"
+    },
+    "form": {
+      "createTitle": "Create Logical Model",
+      "editTitle": "Edit Logical Model",
+      "description": "Configure the public name and operator metadata. The physical target is immutable in R5.1.",
+      "name": "Logical name",
+      "nameHelp": "Use 1–128 ASCII letters, digits, dots, underscores, or hyphens. The first and last character must be a letter or digit.",
+      "descriptionLabel": "Operator description",
+      "target": "Physical target",
+      "targetPlaceholder": "Select a physical model",
+      "targetHelp": "All non-deleted models are selectable, including currently disabled targets.",
+      "boundTarget": "Bound physical target",
+      "physicalModel": "Model",
+      "provider": "Provider",
+      "targetReadonly": "The target and model kind are read-only in this stage.",
+      "inactiveTargetWarning": "This model or its provider is currently disabled. Saving is allowed, but the logical name will not be executable until the physical target is enabled.",
+      "enabled": "Enable Logical Model",
+      "enabledHelp": "Disabled logical names remain configured but are hidden from execution and model directories.",
+      "saving": "Saving..."
+    },
+    "validation": {
+      "required": "This field is required.",
+      "invalidName": "Enter a canonical Logical Model name without spaces or slashes.",
+      "tooLong": "This value exceeds the allowed length.",
+      "controlCharacter": "Control characters are not allowed.",
+      "invalidTarget": "Select a valid physical model."
+    },
+    "messages": {
+      "created": "Logical Model created.",
+      "updated": "Logical Model updated.",
+      "saveFailed": "Failed to save the Logical Model.",
+      "loadDetailFailed": "Failed to load the latest Logical Model detail.",
+      "reloadFailed": "The change conflicted and the latest detail could not be reloaded.",
+      "nameConflict": "The logical name ‘{name}’ is already in use.",
+      "revisionConflict": "This entry changed while you were editing it (expected v{expected}, current v{actual}). Your stale values were discarded and the latest detail has been loaded.",
+      "committedTitle": "Saved, runtime temporarily unavailable",
+      "committedDescription": "The database saved Logical Model #{id} at revision {revision}, but the runtime catalog is fail-closed. The page was reloaded and the mutation was not replayed."
+    }
   },
   "modelRateCard": {
     "title": "Rate Card binding",
@@ -2551,7 +2615,12 @@
     "rule": {
       "enabled": "Enabled",
       "disabled": "Disabled",
-      "priority": "Priority {value}"
+      "priority": "Priority {value}",
+      "logicalTarget": "{name} (Logical Model #{id})",
+      "logicalMissing": "Logical Model #{id} is unavailable",
+      "logicalSummary": "Physical target {target} · {status}",
+      "logicalEnabled": "logical name enabled",
+      "logicalDisabled": "logical name disabled"
     },
     "secret": {
       "title": "Current Secret",
@@ -2712,7 +2781,12 @@
     },
     "scope": {
       "PROVIDER": "Provider",
-      "MODEL": "Model"
+      "MODEL": "Model",
+      "LOGICAL_MODEL": "Logical Model"
+    },
+    "defaultActionHelp": {
+      "ALLOW": "When no enabled rule matches, requests are allowed by default, including requests to newly created Logical Models.",
+      "DENY": "When no enabled rule matches, requests are denied by default; each permitted Logical Model needs an explicit Logical Allow rule."
     },
     "labelName": "Name",
     "labelDescription": "Description",
@@ -2740,20 +2814,29 @@
     "labelRulePriority": "Priority",
     "labelRuleProvider": "Provider",
     "labelRuleModel": "Model",
+    "labelRuleLogicalModel": "Logical Model",
     "labelRuleDescription": "Description",
     "labelRuleEnabled": "Rule Enabled",
     "placeholderProvider": "Select provider",
     "placeholderModel": "Select model",
+    "placeholderLogicalModel": "Select Logical Model",
     "allProviders": "All providers in current catalog",
     "selectModel": "Select a model",
+    "selectLogicalModel": "Select a Logical Model",
+    "logicalModelSummary": "Logical Model #{id} currently resolves to {target}. Rules remain bound by stable ID after a rename.",
+    "logicalModelInactiveWarning": "This Logical Model, its target model, or its provider is disabled. The ACL rule remains saved, but the logical request is not currently executable.",
     "alert": {
       "nameRequired": "Name cannot be empty.",
       "invalidNumber": "One or more numeric governance fields are invalid.",
       "rulePriorityRequired": "Rule {index} requires a numeric priority.",
       "ruleProviderRequired": "Rule {index} requires a provider selection.",
       "ruleModelRequired": "Rule {index} requires a model selection.",
+      "ruleLogicalModelRequired": "Rule {index} requires a Logical Model selection.",
       "saveSuccess": "Saved successfully.",
-      "saveFailed": "Save failed: {error}"
+      "saveFailed": "Save failed: {error}",
+      "committedTitle": "Saved, ACL runtime temporarily unavailable",
+      "committedDescription": "The database saved API Key #{id} at updated_at {updatedAt}. The detail was reloaded and the mutation was not replayed.",
+      "committedReloadFailed": "The database saved API Key #{id} at updated_at {updatedAt}, but reloading detail failed: {error}. The mutation was not replayed; refresh before editing again."
     }
   },
   "accessControlPage": {

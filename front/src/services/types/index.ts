@@ -7,6 +7,7 @@ export * from "./creditAccounts";
 export * from "./fxRates";
 export * from "./providers";
 export * from "./models";
+export * from "./logicalModels";
 export * from "./providerRuntime";
 export * from "./requestPatch";
 export * from "./records";

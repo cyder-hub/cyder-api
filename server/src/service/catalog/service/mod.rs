@@ -15,12 +15,13 @@ use crate::service::cache::memory::MemoryCacheBackend;
 use crate::service::cache::redis::RedisCacheBackend;
 use crate::service::cache::repository::{CacheRepository, DynCacheRepo};
 use crate::service::cache::types::{
-    CacheApiKey, CacheEntry, CacheModel, CacheModelsCatalog, CachePromotionTimeline,
-    CachePromotionTimelineEntry, CacheProvider, CacheProviderKey, CachePublishedVersionRef,
-    CachePublishedVersionSnapshot, CacheRateCardTimeline,
+    CacheApiKey, CacheEntry, CacheLogicalModel, CacheModel, CacheModelsCatalog,
+    CachePromotionTimeline, CachePromotionTimelineEntry, CacheProvider, CacheProviderKey,
+    CachePublishedVersionRef, CachePublishedVersionSnapshot, CacheRateCardTimeline,
 };
 use crate::service::redis::{self, RedisPool};
 use cyder_database::error::PersistenceError;
+use cyder_database::logical_model::{LogicalModelListFilter, LogicalModelRepository};
 use cyder_database::model_source_binding::ModelSourceBindingRepository;
 use cyder_database::promotion::PromotionRepository;
 use cyder_database::provider::ProviderApiKeyRepository;
@@ -39,10 +40,11 @@ use super::reload::{
 mod entity;
 mod reload_runtime;
 mod timeline;
+mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r315:";
-const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r314:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r51:";
+const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r315:";
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
         + Send
@@ -53,6 +55,63 @@ type ProviderApiKeysInvalidationHook = Arc<
 enum ProviderApiKeyRuntimeSnapshot {
     Trusted(Arc<Vec<CacheProviderKey>>),
     FailClosed,
+}
+
+#[derive(Clone, Debug)]
+enum LogicalCatalogRuntimeState {
+    Trusted(Arc<Vec<CacheLogicalModel>>),
+    Mutating,
+    Stale {
+        committed_resource: Option<(i64, i64)>,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum ApiKeyAclRuntimeState {
+    Mutating {
+        api_key_id: i64,
+    },
+    Stale {
+        api_key_id: i64,
+        committed_updated_at: Option<i64>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogSyncStage {
+    Invalidate,
+    Load,
+    Publish,
+}
+
+impl CatalogSyncStage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Invalidate => "invalidate",
+            Self::Load => "load",
+            Self::Publish => "publish",
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("Catalog runtime sync failed during {stage:?}: {source}")]
+pub struct CatalogSyncError {
+    pub stage: CatalogSyncStage,
+    pub committed: bool,
+    #[source]
+    pub source: AppStoreError,
+}
+
+pub(crate) struct LogicalCatalogMutationFence {
+    previous_state: LogicalCatalogRuntimeState,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+pub(crate) struct ApiKeyAclMutationFence {
+    api_key_id: i64,
+    api_key_hash: String,
+    guard: tokio::sync::OwnedMutexGuard<()>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -105,6 +164,10 @@ pub struct CatalogService {
     provider_api_key_runtime_snapshots:
         tokio::sync::RwLock<HashMap<i64, ProviderApiKeyRuntimeSnapshot>>,
     provider_api_key_refresh_lock: tokio::sync::Mutex<()>,
+    logical_catalog_runtime_state: tokio::sync::RwLock<LogicalCatalogRuntimeState>,
+    logical_catalog_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    api_key_acl_runtime_states: tokio::sync::RwLock<HashMap<String, ApiKeyAclRuntimeState>>,
+    api_key_acl_refresh_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl CatalogService {
@@ -164,6 +227,14 @@ impl CatalogService {
             provider_api_keys_invalidation_hook: tokio::sync::RwLock::new(None),
             provider_api_key_runtime_snapshots: tokio::sync::RwLock::new(HashMap::new()),
             provider_api_key_refresh_lock: tokio::sync::Mutex::new(()),
+            logical_catalog_runtime_state: tokio::sync::RwLock::new(
+                LogicalCatalogRuntimeState::Stale {
+                    committed_resource: None,
+                },
+            ),
+            logical_catalog_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            api_key_acl_runtime_states: tokio::sync::RwLock::new(HashMap::new()),
+            api_key_acl_refresh_locks: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -189,6 +260,19 @@ impl CatalogService {
         cache: Arc<dyn DynCacheRepo<CachePromotionTimeline>>,
     ) {
         self.promotion_timeline_cache = cache;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_models_catalog_cache_for_test(
+        &mut self,
+        cache: Arc<dyn DynCacheRepo<CacheModelsCatalog>>,
+    ) {
+        self.models_catalog_cache = cache;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_api_key_cache_for_test(&mut self, cache: Arc<dyn DynCacheRepo<CacheApiKey>>) {
+        self.api_key_cache = cache;
     }
 
     #[cfg(test)]

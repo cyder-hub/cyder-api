@@ -50,27 +50,36 @@ fn fail_if(
 }
 
 impl RequestRecordRepository {
-    pub async fn persist_envelope(
+    pub async fn persist_envelope<E>(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV11,
-    ) -> Result<PersistOutcome, EvidencePersistenceError> {
+        envelope: &E,
+    ) -> Result<PersistOutcome, EvidencePersistenceError>
+    where
+        E: EvidenceEnvelopePayload + ?Sized,
+    {
         Self::persist_envelope_inner(database, envelope, PersistEnvelopeFailpoint::None).await
     }
 
     #[cfg(test)]
-    pub(super) async fn persist_envelope_with_failpoint(
+    pub(super) async fn persist_envelope_with_failpoint<E>(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV11,
+        envelope: &E,
         failpoint: PersistEnvelopeFailpoint,
-    ) -> Result<PersistOutcome, EvidencePersistenceError> {
+    ) -> Result<PersistOutcome, EvidencePersistenceError>
+    where
+        E: EvidenceEnvelopePayload + ?Sized,
+    {
         Self::persist_envelope_inner(database, envelope, failpoint).await
     }
 
-    async fn persist_envelope_inner(
+    async fn persist_envelope_inner<E>(
         database: &DatabaseRuntime,
-        envelope: &EvidenceEnvelopeV11,
+        envelope: &E,
         failpoint: PersistEnvelopeFailpoint,
-    ) -> Result<PersistOutcome, EvidencePersistenceError> {
+    ) -> Result<PersistOutcome, EvidencePersistenceError>
+    where
+        E: EvidenceEnvelopePayload + ?Sized,
+    {
         if failpoint == PersistEnvelopeFailpoint::BeforeTransactionTransient {
             return Err(EvidencePersistenceError::Transient {
                 category: EvidenceErrorCategory::Execution,

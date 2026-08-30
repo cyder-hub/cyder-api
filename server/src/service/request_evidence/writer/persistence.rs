@@ -4,7 +4,7 @@ use super::*;
 pub(super) trait EvidencePersister: Send + Sync {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV11,
+        envelope: &VersionedEvidenceEnvelope,
     ) -> Result<PersistOutcome, EvidencePersistenceError>;
 }
 
@@ -16,7 +16,7 @@ pub(super) struct RepositoryEvidencePersister {
 impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV11,
+        envelope: &VersionedEvidenceEnvelope,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         RequestRecordRepository::persist_envelope(self.database.as_ref(), envelope).await
     }

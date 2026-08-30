@@ -233,6 +233,35 @@ fn same_wire_observation_preserves_exact_bytes() {
 }
 
 #[test]
+fn same_wire_public_model_identity_rewrites_only_downstream_bytes() {
+    let body = Bytes::from_static(
+        br#"{
+  "id":"chatcmpl-observe","object":"chat.completion","created":1,"model":"physical-model",
+  "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+  "usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8},"future":true
+}"#,
+    );
+
+    let (output, outcome, _) = process_success_response_body_with_public_model_identity(
+        &transform_context(),
+        &body,
+        DownstreamProtocol::Openai,
+        UpstreamProtocol::Openai,
+        Some("public-model"),
+    )
+    .expect("same-wire public identity override");
+
+    assert_ne!(output, body);
+    let output: Value = serde_json::from_slice(&output).expect("rewritten response JSON");
+    assert_eq!(output["model"], "public-model");
+    assert_eq!(output["future"], true);
+    assert_eq!(
+        outcome,
+        cyder_transform::ResponseApplicationOutcome::Success
+    );
+}
+
+#[test]
 fn same_wire_observation_failures_preserve_valid_and_invalid_json_bytes() {
     for body in [
         Bytes::from_static(br#"{"choices":"not-an-array"}"#),

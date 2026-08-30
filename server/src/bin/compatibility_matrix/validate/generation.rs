@@ -32,7 +32,7 @@ fn validate_usage_fact_contract(
     ];
     if contract.owner != "R7.2"
         || contract.schema_version != 1
-        || contract.evidence_schema_version != 11
+        || contract.evidence_schema_version != 12
         || contract.diagnostic_schema_version != 3
         || contract.storage != "request_record_shared_primary_key_wide_row"
         || contract.fact_source != "upstream_wire_observation_only"
@@ -807,4 +807,3 @@ fn validate_assessment_evidence(
     }
     Ok(())
 }
-

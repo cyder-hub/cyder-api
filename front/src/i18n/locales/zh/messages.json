@@ -236,6 +236,7 @@
   "sidebar": {
     "dashboard": "仪表盘",
     "model": "模型库",
+    "logicalModel": "逻辑模型",
     "record": "记录",
     "provider": "渠道",
     "providerRuntime": "渠道 Runtime",
@@ -1882,6 +1883,8 @@
     "unknownError": "发生未知错误。",
     "loading": "加载中...",
     "basicInfo": "基础信息",
+    "enabled": "启用",
+    "disabled": "停用",
     "yes": "是",
     "no": "否",
     "edit": "编辑",
@@ -2165,6 +2168,67 @@
       "enabled": "启用"
     },
     "sourceWarnings": "{count} 个警告"
+  },
+  "logicalModelPage": {
+    "title": "逻辑模型",
+    "description": "以稳定的公开模型名称提供访问，每个逻辑模型始终绑定一个物理目标。",
+    "help": "逻辑名称使用独立的 API Key ACL 命名空间。改名或停用不会改变物理目标；本阶段不提供目标切换或删除。",
+    "helpLabel": "逻辑模型机制说明",
+    "loading": "正在加载逻辑模型...",
+    "loadFailed": "加载逻辑模型失败：{error}",
+    "noData": "当前还没有配置逻辑模型。",
+    "noSearchResults": "没有匹配的逻辑模型。",
+    "noDescription": "无管理员描述",
+    "searchPlaceholder": "搜索逻辑名称、目标模型或渠道",
+    "targetInactive": "目标未启用",
+    "actions": {
+      "create": "创建逻辑模型"
+    },
+    "table": {
+      "logical": "逻辑名称",
+      "target": "物理目标",
+      "targetState": "目标状态",
+      "kind": "类型",
+      "status": "状态",
+      "revision": "Revision"
+    },
+    "form": {
+      "createTitle": "创建逻辑模型",
+      "editTitle": "编辑逻辑模型",
+      "description": "配置公开名称和管理员元数据；R5.1 中物理目标不可变。",
+      "name": "逻辑名称",
+      "nameHelp": "使用 1–128 个 ASCII 字母、数字、点、下划线或连字符，首尾必须是字母或数字。",
+      "descriptionLabel": "管理员描述",
+      "target": "物理目标",
+      "targetPlaceholder": "选择物理模型",
+      "targetHelp": "可选择所有未删除模型，包括当前停用的目标。",
+      "boundTarget": "已绑定物理目标",
+      "physicalModel": "模型",
+      "provider": "渠道",
+      "targetReadonly": "本阶段目标和模型类型均为只读。",
+      "inactiveTargetWarning": "此模型或所属渠道当前已停用。仍可保存，但物理目标重新启用前，该逻辑名称不可执行。",
+      "enabled": "启用逻辑模型",
+      "enabledHelp": "停用后仍保留配置，但不会参与请求解析和模型目录。",
+      "saving": "正在保存..."
+    },
+    "validation": {
+      "required": "此字段必填。",
+      "invalidName": "请输入不含空格或斜杠的规范逻辑模型名称。",
+      "tooLong": "此值超过允许长度。",
+      "controlCharacter": "不允许使用控制字符。",
+      "invalidTarget": "请选择有效的物理模型。"
+    },
+    "messages": {
+      "created": "逻辑模型已创建。",
+      "updated": "逻辑模型已更新。",
+      "saveFailed": "保存逻辑模型失败。",
+      "loadDetailFailed": "加载最新逻辑模型详情失败。",
+      "reloadFailed": "本次修改发生冲突，且无法重新加载最新详情。",
+      "nameConflict": "逻辑名称“{name}”已被占用。",
+      "revisionConflict": "编辑期间该配置已发生变化（预期 v{expected}，当前 v{actual}）。陈旧输入已丢弃，并已加载最新详情。",
+      "committedTitle": "数据库已保存，Runtime 暂不可用",
+      "committedDescription": "数据库已保存逻辑模型 #{id} 的 revision {revision}，但 Runtime Catalog 当前 fail-closed。页面已重新加载，且未重放本次变更。"
+    }
   },
   "modelRateCard": {
     "title": "Rate Card 绑定",
@@ -2546,7 +2610,12 @@
     "rule": {
       "enabled": "已启用",
       "disabled": "已停用",
-      "priority": "优先级 {value}"
+      "priority": "优先级 {value}",
+      "logicalTarget": "{name}（逻辑模型 #{id}）",
+      "logicalMissing": "逻辑模型 #{id} 当前不可用",
+      "logicalSummary": "物理目标 {target} · {status}",
+      "logicalEnabled": "逻辑名称已启用",
+      "logicalDisabled": "逻辑名称已停用"
     },
     "secret": {
       "title": "当前密钥",
@@ -2707,7 +2776,12 @@
     },
     "scope": {
       "PROVIDER": "渠道",
-      "MODEL": "模型"
+      "MODEL": "模型",
+      "LOGICAL_MODEL": "逻辑模型"
+    },
+    "defaultActionHelp": {
+      "ALLOW": "没有命中已启用规则时默认允许请求，包括新创建逻辑模型的请求。",
+      "DENY": "没有命中已启用规则时默认拒绝请求；每个允许访问的逻辑模型都需要显式的 Logical Allow 规则。"
     },
     "labelName": "名称",
     "labelDescription": "描述",
@@ -2735,20 +2809,29 @@
     "labelRulePriority": "优先级",
     "labelRuleProvider": "渠道",
     "labelRuleModel": "模型",
+    "labelRuleLogicalModel": "逻辑模型",
     "labelRuleDescription": "描述",
     "labelRuleEnabled": "规则启用",
     "placeholderProvider": "选择渠道",
     "placeholderModel": "选择模型",
+    "placeholderLogicalModel": "选择逻辑模型",
     "allProviders": "当前目录中的所有渠道",
     "selectModel": "选择一个模型",
+    "selectLogicalModel": "选择一个逻辑模型",
+    "logicalModelSummary": "逻辑模型 #{id} 当前指向 {target}；改名后规则仍按稳定 ID 保持绑定。",
+    "logicalModelInactiveWarning": "该逻辑模型、物理目标或所属渠道当前已停用。ACL 规则仍会保存，但逻辑请求目前不可执行。",
     "alert": {
       "nameRequired": "名称 不能为空。",
       "invalidNumber": "一个或多个数值治理字段格式无效。",
       "rulePriorityRequired": "规则 {index} 需要填写数字优先级。",
       "ruleProviderRequired": "规则 {index} 需要选择渠道。",
       "ruleModelRequired": "规则 {index} 需要选择模型。",
+      "ruleLogicalModelRequired": "规则 {index} 需要选择逻辑模型。",
       "saveSuccess": "保存成功。",
-      "saveFailed": "保存失败: {error}"
+      "saveFailed": "保存失败: {error}",
+      "committedTitle": "数据库已保存，ACL Runtime 暂不可用",
+      "committedDescription": "数据库已保存 API Key #{id}（updated_at {updatedAt}）。详情已重新读取，且未重放本次变更。",
+      "committedReloadFailed": "数据库已保存 API Key #{id}（updated_at {updatedAt}），但重新读取详情失败：{error}。本次变更未重放；请刷新后再编辑。"
     }
   },
   "accessControlPage": {

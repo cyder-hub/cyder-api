@@ -664,6 +664,7 @@ pub(crate) struct StreamTransformContext<'a> {
     context: &'a TransformContext,
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: cyder_domain::enums::DownstreamProtocol,
+    public_model_identity: Option<&'a str>,
     session: &'a mut SessionContext,
 }
 
@@ -672,12 +673,14 @@ impl<'a> StreamTransformContext<'a> {
         context: &'a TransformContext,
         upstream_protocol: UpstreamProtocol,
         downstream_protocol: cyder_domain::enums::DownstreamProtocol,
+        public_model_identity: Option<&'a str>,
         session: &'a mut SessionContext,
     ) -> Self {
         Self {
             context,
             upstream_protocol,
             downstream_protocol,
+            public_model_identity,
             session,
         }
     }
@@ -715,6 +718,11 @@ impl<'a> StreamTransformContext<'a> {
     }
 
     pub(in crate::transform) fn get_or_default_stream_model(&self) -> String {
+        if self.downstream_protocol != cyder_domain::enums::DownstreamProtocol::Gemini
+            && let Some(identity) = self.public_model_identity
+        {
+            return identity.to_owned();
+        }
         self.session
             .get_or_default_stream_model(self.upstream_protocol)
     }

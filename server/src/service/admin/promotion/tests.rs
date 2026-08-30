@@ -56,6 +56,7 @@ fn promotion_list_projects_duplicate_and_expired_targets_from_one_catalog_snapsh
             rate_card_binding: None,
             is_enabled: true,
         }],
+        logical_models: vec![],
         request_patch_variants: vec![],
     };
     let responses = project_list_views(

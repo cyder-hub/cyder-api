@@ -1,0 +1,358 @@
+use std::{sync::Arc, time::Duration};
+
+use super::*;
+use crate::service::{
+    cache::{
+        repository::{InjectedCacheOperation, SwitchableCacheRepository},
+        types::CacheModelsCatalog,
+    },
+    catalog::CatalogService,
+};
+use cyder_database::{
+    TestDatabase,
+    provider::{NewProvider, NewUpstreamSource},
+};
+use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+
+struct Fixture {
+    database: TestDatabase,
+    catalog: Arc<CatalogService>,
+    service: Arc<LogicalModelAdminService>,
+    cache: Arc<SwitchableCacheRepository<CacheModelsCatalog>>,
+    target_model_id: i64,
+}
+
+async fn fixture(name: &str) -> Fixture {
+    let database = TestDatabase::new_sqlite_default(name).await;
+    let runtime = database.runtime();
+    let provider_id = 86_001;
+    cyder_database::provider::ProviderRepository::create(
+        &runtime,
+        &NewProvider {
+            id: provider_id,
+            provider_key: "logical-admin".to_string(),
+            name: "Logical Admin".to_string(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            provider_api_key_mode: ProviderApiKeyMode::Queue,
+        },
+        &NewUpstreamSource {
+            id: provider_id + 1,
+            provider_id,
+            profile_type: UpstreamProfileType::Openai,
+            base_url: "https://logical-admin.example/v1".to_string(),
+            use_proxy: false,
+            is_enabled: true,
+            is_default: true,
+            created_at: 1,
+            updated_at: 1,
+            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+        },
+    )
+    .await
+    .unwrap();
+    let target = cyder_database::model::ModelRepository::create(
+        &runtime,
+        provider_id,
+        "physical-chat",
+        Some("upstream-chat"),
+        ModelKind::Chat,
+        BillingMode::Free,
+        true,
+    )
+    .await
+    .unwrap();
+
+    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
+    let mut catalog = CatalogService::new(runtime, true).await;
+    catalog.set_models_catalog_cache_for_test(cache.clone());
+    catalog.reload().await;
+    let catalog = Arc::new(catalog);
+    let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+    let service = Arc::new(LogicalModelAdminService::new(runner));
+    Fixture {
+        database,
+        catalog,
+        service,
+        cache,
+        target_model_id: target.id,
+    }
+}
+
+fn create_input(target_model_id: i64, name: &str) -> CreateLogicalModelInput {
+    CreateLogicalModelInput {
+        name: name.to_string(),
+        description: Some("  public chat  ".to_string()),
+        target_model_id,
+        is_enabled: true,
+    }
+}
+
+#[tokio::test]
+async fn logical_admin_create_query_update_and_noop_preserve_contract() {
+    let fixture = fixture("logical-admin-contract.sqlite").await;
+    let created = fixture
+        .service
+        .create(create_input(fixture.target_model_id, "PublicChat"))
+        .await
+        .unwrap();
+    assert_eq!(created.logical_model.name, "PublicChat");
+    assert_eq!(
+        created.logical_model.description.as_deref(),
+        Some("public chat")
+    );
+    assert_eq!(created.logical_model.revision, 0);
+    assert_eq!(created.target.provider.provider_key, "logical-admin");
+    assert_eq!(
+        fixture
+            .catalog
+            .get_logical_model_by_name("PublicChat")
+            .await
+            .unwrap()
+            .unwrap()
+            .target_model_id,
+        fixture.target_model_id
+    );
+
+    let listed = fixture
+        .service
+        .list(LogicalModelListFilter {
+            q: Some("UPSTREAM".to_string()),
+            is_enabled: Some(true),
+            model_kind: Some(ModelKind::Chat),
+            target_model_id: Some(fixture.target_model_id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        fixture.service.get(created.logical_model.id).await.unwrap(),
+        created
+    );
+
+    let updated = fixture
+        .service
+        .update(
+            created.logical_model.id,
+            UpdateLogicalModelInput {
+                name: "RenamedChat".to_string(),
+                description: None,
+                is_enabled: false,
+                expected_revision: 0,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.logical_model.revision, 1);
+    assert!(
+        fixture
+            .catalog
+            .get_logical_model_by_name("PublicChat")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !fixture
+            .catalog
+            .get_logical_model_by_name("RenamedChat")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_enabled
+    );
+
+    fixture.service.mutation_runner().drain_audit_events();
+    let writes_before = fixture.cache.positive_write_count();
+    let noop = fixture
+        .service
+        .update(
+            updated.logical_model.id,
+            UpdateLogicalModelInput {
+                name: updated.logical_model.name.clone(),
+                description: updated.logical_model.description.clone(),
+                is_enabled: updated.logical_model.is_enabled,
+                expected_revision: updated.logical_model.revision,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(noop.logical_model.revision, 1);
+    assert_eq!(fixture.cache.positive_write_count(), writes_before);
+    assert!(
+        fixture
+            .service
+            .mutation_runner()
+            .drain_audit_events()
+            .is_empty(),
+        "matching no-op must not emit a management event"
+    );
+}
+
+#[tokio::test]
+async fn logical_admin_classifies_conflicts_and_committed_runtime_sync_failure() {
+    let fixture = fixture("logical-admin-failures.sqlite").await;
+    let first = fixture
+        .service
+        .create(create_input(fixture.target_model_id, "FirstLogical"))
+        .await
+        .unwrap();
+    fixture
+        .service
+        .create(create_input(fixture.target_model_id, "SecondLogical"))
+        .await
+        .unwrap();
+
+    let revision = fixture
+        .service
+        .update(
+            first.logical_model.id,
+            UpdateLogicalModelInput {
+                name: "FirstLogical".to_string(),
+                description: None,
+                is_enabled: false,
+                expected_revision: 99,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        revision,
+        LogicalModelAdminError::Repository(LogicalModelRepositoryError::RevisionConflict {
+            expected: 99,
+            actual: 0,
+            ..
+        })
+    ));
+
+    let duplicate = fixture
+        .service
+        .update(
+            first.logical_model.id,
+            UpdateLogicalModelInput {
+                name: "SecondLogical".to_string(),
+                description: None,
+                is_enabled: true,
+                expected_revision: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        duplicate,
+        LogicalModelAdminError::Repository(LogicalModelRepositoryError::NameConflict { .. })
+    ));
+
+    fixture.cache.fail(InjectedCacheOperation::Set);
+    let committed = fixture
+        .service
+        .update(
+            first.logical_model.id,
+            UpdateLogicalModelInput {
+                name: "CommittedLogical".to_string(),
+                description: None,
+                is_enabled: true,
+                expected_revision: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        committed,
+        LogicalModelAdminError::RuntimeSync {
+            id,
+            revision: 1,
+            ..
+        } if id == first.logical_model.id
+    ));
+    assert_eq!(
+        fixture
+            .service
+            .get(first.logical_model.id)
+            .await
+            .unwrap()
+            .logical_model
+            .name,
+        "CommittedLogical",
+        "503 fact must reflect a committed database mutation"
+    );
+    assert_eq!(
+        fixture.catalog.logical_trust_state_for_test().await,
+        "stale"
+    );
+    fixture.cache.fail(InjectedCacheOperation::None);
+    assert_eq!(
+        fixture
+            .catalog
+            .get_logical_model_by_name("CommittedLogical")
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+}
+
+#[tokio::test]
+async fn cancelled_logical_update_still_publishes_and_releases_the_fence() {
+    let fixture = fixture("logical-admin-cancelled.sqlite").await;
+    let created = fixture
+        .service
+        .create(create_input(fixture.target_model_id, "BeforeCancel"))
+        .await
+        .unwrap();
+    fixture.service.mutation_runner().drain_audit_events();
+
+    let gate = fixture
+        .service
+        .mutation_runner()
+        .pause_before_effects_for_test();
+    let service = Arc::clone(&fixture.service);
+    let id = created.logical_model.id;
+    let caller = tokio::spawn(async move {
+        service
+            .update(
+                id,
+                UpdateLogicalModelInput {
+                    name: "AfterCancel".to_string(),
+                    description: None,
+                    is_enabled: true,
+                    expected_revision: 0,
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), gate.wait_until_reached())
+        .await
+        .expect("owned mutation should reach its post-publish audit boundary");
+    caller.abort();
+    let _ = caller.await;
+    gate.resume();
+    tokio::time::timeout(Duration::from_secs(2), gate.wait_until_completed())
+        .await
+        .expect("owned mutation should complete after caller cancellation");
+
+    assert_eq!(
+        LogicalModelRepository::get_by_id(&fixture.database.runtime(), id)
+            .await
+            .unwrap()
+            .logical_model
+            .name,
+        "AfterCancel"
+    );
+    assert_eq!(
+        fixture
+            .catalog
+            .get_logical_model_by_name("AfterCancel")
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+    assert_eq!(
+        fixture.catalog.logical_trust_state_for_test().await,
+        "trusted"
+    );
+}

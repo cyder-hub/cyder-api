@@ -3,6 +3,7 @@ use super::*;
 impl CatalogService {
     pub async fn get_api_key(&self, key: &str) -> Result<Option<Arc<CacheApiKey>>, AppStoreError> {
         let hashed_key = Self::hash_api_key(key);
+        self.ensure_api_key_acl_trusted(&hashed_key).await?;
         let cache_key = CacheKey::ApiKeyHash(&hashed_key).to_compact_string();
         let now = chrono::Utc::now().timestamp_millis();
 
@@ -40,6 +41,7 @@ impl CatalogService {
         &self,
         api_key_hash: &str,
     ) -> Result<Option<Arc<CacheApiKey>>, AppStoreError> {
+        self.ensure_api_key_acl_trusted(api_key_hash).await?;
         let cache_key = CacheKey::ApiKeyHash(api_key_hash).to_compact_string();
         let now = chrono::Utc::now().timestamp_millis();
 
@@ -460,7 +462,7 @@ impl CatalogService {
         self.invalidate_models_catalog().await
     }
 
-    async fn load_models_catalog(&self) -> Result<CacheModelsCatalog, AppStoreError> {
+    pub(super) async fn load_models_catalog(&self) -> Result<CacheModelsCatalog, AppStoreError> {
         let providers: Vec<CacheProvider> =
             cyder_database::provider::ProviderRepository::list_all(&self.database)
                 .await
@@ -503,10 +505,22 @@ impl CatalogService {
             .chain(model_variants)
             .map(crate::service::cache::types::catalog_request_patch_variant)
             .collect();
+        let logical_models =
+            LogicalModelRepository::list(&self.database, LogicalModelListFilter::default())
+                .await
+                .map_err(|error| {
+                    AppStoreError::DatabaseError(format!(
+                        "failed to load Logical Model catalog: {error}"
+                    ))
+                })?
+                .into_iter()
+                .map(CacheLogicalModel::from)
+                .collect();
 
         Ok(CacheModelsCatalog {
             providers,
             models,
+            logical_models,
             request_patch_variants,
         })
     }

@@ -175,6 +175,8 @@ fn migrate_to_before_r76(connection: &mut SqliteConnection) -> Box<dyn Migration
     let mut pending = connection
         .pending_migrations(SQLITE_MIGRATIONS)
         .expect("SQLite migrations should load");
+    let r51 = pending.pop().expect("R5.1 SQLite migration should exist");
+    assert_eq!(r51.name().version().to_string(), "20260830090000");
     let r76 = pending.pop().expect("R7.6 SQLite migration should exist");
     assert_eq!(r76.name().version().to_string(), R76_VERSION);
     connection
@@ -196,6 +198,7 @@ fn migrate_postgres_to_before_r76(connection: &mut PgConnection) -> Box<dyn Migr
         .position(|migration| migration.name().version().to_string() == R76_VERSION)
         .expect("R7.6 PostgreSQL migration should exist");
     let r76 = pending.remove(r76_index);
+    pending.retain(|migration| migration.name().version().to_string().as_str() < R76_VERSION);
     connection
         .run_migrations(&pending)
         .expect("PostgreSQL migrations before R7.6 should run");
@@ -1256,8 +1259,16 @@ fn sqlite_r76_clean_and_populated_cutover_and_up_down_up_are_equivalent() {
         fs::read(&artifact_path).expect("down migration must not delete Local artifact bytes"),
         OBJECT_BYTES,
     );
+    let mut pending = populated
+        .pending_migrations(SQLITE_MIGRATIONS)
+        .expect("migrations after R7.6 down should load");
+    let r51 = pending.pop().expect("R5.1 SQLite migration should exist");
+    assert_eq!(r51.name().version().to_string(), "20260830090000");
+    let r76 = pending.pop().expect("R7.6 SQLite migration should exist");
+    assert_eq!(r76.name().version().to_string(), R76_VERSION);
+    assert!(pending.is_empty(), "only R7.6 and R5.1 should be pending");
     populated
-        .run_pending_migrations(SQLITE_MIGRATIONS)
+        .run_migration(r76.as_ref())
         .expect("R7.6 should apply again after down");
     assert_eq!(schema_inventory(&mut populated), final_schema);
     assert_eq!(

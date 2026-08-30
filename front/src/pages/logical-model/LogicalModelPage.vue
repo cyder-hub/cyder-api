@@ -1,0 +1,272 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { Boxes, Loader2, Plus, RefreshCcw, Search } from "lucide-vue-next";
+
+import CrudPageLayout from "@/components/CrudPageLayout.vue";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useAppI18n } from "@/i18n";
+import * as logicalModelService from "@/services/logicalModels";
+import type { LogicalModelDetail } from "@/services/types";
+import { toastController } from "@/services/uiFeedback";
+import LogicalModelCards from "./components/LogicalModelCards.vue";
+import LogicalModelFormDrawer from "./components/LogicalModelFormDrawer.vue";
+import LogicalModelTable from "./components/LogicalModelTable.vue";
+import { normalizeLogicalModelError } from "./composables/logicalModelErrors";
+import {
+  buildLogicalModelPayload,
+  createLogicalModelFormDraft,
+  validateLogicalModelForm,
+  type LogicalModelFormDraft,
+  type LogicalModelFormMode,
+} from "./composables/logicalModelForm";
+import { useLogicalModelList } from "./composables/useLogicalModelList";
+
+const { t } = useAppI18n();
+const {
+  logicalModelStore,
+  query,
+  pageState,
+  loadList,
+  loadTargets,
+  refresh,
+} = useLogicalModelList();
+
+const formOpen = ref(false);
+const formMode = ref<LogicalModelFormMode>("create");
+const formDraft = ref<LogicalModelFormDraft>(createLogicalModelFormDraft());
+const formDetail = ref<LogicalModelDetail | null>(null);
+const formSaving = ref(false);
+const formServerError = ref<string | null>(null);
+const busyId = ref<number | null>(null);
+const formErrors = computed(() =>
+  validateLogicalModelForm(formDraft.value, formMode.value),
+);
+
+function openCreate(): void {
+  formMode.value = "create";
+  formDraft.value = createLogicalModelFormDraft();
+  formDetail.value = null;
+  formServerError.value = null;
+  formOpen.value = true;
+  if (logicalModelStore.models.length === 0 && !logicalModelStore.targetsLoading) {
+    void loadTargets();
+  }
+}
+
+async function openEdit(id: number): Promise<void> {
+  busyId.value = id;
+  try {
+    const detail = await logicalModelService.getLogicalModel(id);
+    formMode.value = "edit";
+    formDetail.value = detail;
+    formDraft.value = createLogicalModelFormDraft(detail);
+    formServerError.value = null;
+    formOpen.value = true;
+  } catch (error) {
+    const normalized = normalizeLogicalModelError(
+      error,
+      t("logicalModelPage.messages.loadDetailFailed"),
+    );
+    toastController.error(t("logicalModelPage.messages.loadDetailFailed"), normalized.message);
+  } finally {
+    busyId.value = null;
+  }
+}
+
+function closeForm(): void {
+  if (formSaving.value) return;
+  formOpen.value = false;
+  formDetail.value = null;
+  formServerError.value = null;
+}
+
+async function handleRevisionConflict(
+  id: number,
+  expected: number,
+  actual: number,
+): Promise<void> {
+  const latest = await logicalModelService.getLogicalModel(id);
+  formDetail.value = latest;
+  formDraft.value = createLogicalModelFormDraft(latest);
+  formServerError.value = t("logicalModelPage.messages.revisionConflict", {
+    expected,
+    actual,
+  });
+  await loadList();
+}
+
+async function handleCommittedRuntimeFailure(id: number, revision: number): Promise<void> {
+  formOpen.value = false;
+  formDetail.value = null;
+  formServerError.value = null;
+  toastController.warn(
+    t("logicalModelPage.messages.committedTitle"),
+    t("logicalModelPage.messages.committedDescription", { id, revision }),
+  );
+  await Promise.all([loadList(), loadTargets()]);
+}
+
+async function submitForm(): Promise<void> {
+  if (Object.keys(formErrors.value).length > 0 || formSaving.value) return;
+  formSaving.value = true;
+  formServerError.value = null;
+  try {
+    if (formMode.value === "create") {
+      await logicalModelService.createLogicalModel(
+        buildLogicalModelPayload(formDraft.value, "create"),
+      );
+      toastController.success(t("logicalModelPage.messages.created"));
+    } else {
+      const id = formDetail.value?.logical_model.id;
+      if (!id) throw new Error("Logical Model detail is missing");
+      await logicalModelService.updateLogicalModel(
+        id,
+        buildLogicalModelPayload(formDraft.value, "edit"),
+      );
+      toastController.success(t("logicalModelPage.messages.updated"));
+    }
+    formOpen.value = false;
+    formDetail.value = null;
+    formServerError.value = null;
+    await loadList();
+  } catch (error) {
+    const normalized = normalizeLogicalModelError(
+      error,
+      t("logicalModelPage.messages.saveFailed"),
+    );
+    if (normalized.committedRuntimeFailure) {
+      await handleCommittedRuntimeFailure(
+        normalized.committedRuntimeFailure.id,
+        normalized.committedRuntimeFailure.revision,
+      );
+      return;
+    }
+    if (normalized.revisionConflict) {
+      try {
+        await handleRevisionConflict(
+          normalized.revisionConflict.logicalModelId,
+          normalized.revisionConflict.expected,
+          normalized.revisionConflict.actual,
+        );
+      } catch (reloadError) {
+        formServerError.value = normalizeLogicalModelError(
+          reloadError,
+          t("logicalModelPage.messages.reloadFailed"),
+        ).message;
+      }
+      return;
+    }
+    if (normalized.nameConflict) {
+      formServerError.value = t("logicalModelPage.messages.nameConflict", {
+        name: normalized.nameConflict,
+      });
+      return;
+    }
+    formServerError.value = normalized.message;
+  } finally {
+    formSaving.value = false;
+  }
+}
+</script>
+
+<template>
+  <CrudPageLayout
+    :title="$t('logicalModelPage.title')"
+    :description="$t('logicalModelPage.description')"
+    :help="$t('logicalModelPage.help')"
+    :help-label="$t('logicalModelPage.helpLabel')"
+    :loading="logicalModelStore.loading && logicalModelStore.items.length === 0"
+    :error="logicalModelStore.error"
+    :empty="pageState.isPageEmpty"
+    content-class="space-y-4"
+  >
+    <template #actions>
+      <Button variant="outline" class="w-full sm:w-auto" @click="refresh">
+        <RefreshCcw class="mr-1.5 h-4 w-4" />
+        {{ $t("common.refresh") }}
+      </Button>
+      <Button variant="outline" class="w-full sm:w-auto" @click="openCreate">
+        <Plus class="mr-1.5 h-4 w-4" />
+        {{ $t("logicalModelPage.actions.create") }}
+      </Button>
+    </template>
+
+    <template #loading>
+      <div class="flex items-center justify-center py-16 text-gray-400">
+        <Loader2 class="mr-2 h-5 w-5 animate-spin" />
+        <span class="text-sm">{{ $t("logicalModelPage.loading") }}</span>
+      </div>
+    </template>
+
+    <template #error="{ error: pageError }">
+      <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-4 text-sm text-red-700">
+        {{ $t("logicalModelPage.loadFailed", { error: pageError }) }}
+      </div>
+    </template>
+
+    <template #empty>
+      <div class="flex flex-col items-center justify-center py-20 text-center text-gray-500">
+        <Boxes class="mb-3 h-10 w-10 stroke-1 text-gray-400" />
+        <p class="text-sm font-medium">{{ $t("logicalModelPage.noData") }}</p>
+        <Button variant="outline" class="mt-4" @click="openCreate">
+          <Plus class="mr-1.5 h-4 w-4" />
+          {{ $t("logicalModelPage.actions.create") }}
+        </Button>
+      </div>
+    </template>
+
+    <div class="relative">
+      <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+      <Input
+        v-model="query"
+        :placeholder="$t('logicalModelPage.searchPlaceholder')"
+        class="pl-9"
+      />
+      <Loader2
+        v-if="logicalModelStore.loading"
+        class="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-gray-400"
+      />
+    </div>
+
+    <div
+      v-if="pageState.isSearchEmpty"
+      class="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center text-gray-500"
+    >
+      <Search class="mb-3 h-10 w-10 stroke-1 text-gray-400" />
+      <p class="text-sm font-medium">{{ $t("logicalModelPage.noSearchResults") }}</p>
+    </div>
+
+    <template v-else>
+      <LogicalModelCards
+        class="md:hidden"
+        :items="pageState.items"
+        :busy-id="busyId"
+        @edit="openEdit"
+      />
+      <LogicalModelTable
+        class="hidden md:block"
+        :items="pageState.items"
+        :busy-id="busyId"
+        @edit="openEdit"
+      />
+    </template>
+
+    <template #modals>
+      <LogicalModelFormDrawer
+        v-model:draft="formDraft"
+        :open="formOpen"
+        :mode="formMode"
+        :detail="formDetail"
+        :saving="formSaving"
+        :server-error="formServerError"
+        :target-error="logicalModelStore.targetError"
+        :errors="formErrors"
+        :models="logicalModelStore.models"
+        :providers="logicalModelStore.providers"
+        @close="closeForm"
+        @submit="submitForm"
+      />
+    </template>
+  </CrudPageLayout>
+</template>

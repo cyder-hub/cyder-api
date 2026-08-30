@@ -129,6 +129,39 @@ pub struct ModelSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogicalModelSnapshot {
+    pub id: i64,
+    pub name: String,
+    pub revision: i64,
+}
+
+impl LogicalModelSnapshot {
+    pub fn try_new(
+        id: i64,
+        name: String,
+        revision: i64,
+    ) -> Result<Self, RequestRecordValidationError> {
+        let snapshot = Self { id, name, revision };
+        snapshot.validate()?;
+        Ok(snapshot)
+    }
+
+    pub fn validate(&self) -> Result<(), RequestRecordValidationError> {
+        validate_positive("logical_model.id", self.id)?;
+        crate::logical_model::validate_logical_model_name(&self.name).map_err(|_| {
+            invalid(
+                "logical_model.name",
+                "must be a valid canonical Logical Model name",
+            )
+        })?;
+        if self.revision < 0 {
+            return Err(invalid("logical_model.revision", "must be non-negative"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderKeySnapshot {
     pub id: i64,
     pub key_prefix: String,
@@ -408,6 +441,7 @@ pub struct RequestRecordInput {
     pub requested_model_name: Option<String>,
     pub base_requested_model_name: Option<String>,
     pub resolved_patch_suffix: Option<String>,
+    pub logical_model: Option<LogicalModelSnapshot>,
     pub target: Option<TargetSnapshot>,
     pub upstream: Option<UpstreamSnapshot>,
     pub upstream_outcome: UpstreamOutcome,
@@ -431,6 +465,7 @@ pub struct RequestRecord {
     pub requested_model_name: Option<String>,
     pub base_requested_model_name: Option<String>,
     pub resolved_patch_suffix: Option<String>,
+    pub logical_model: Option<LogicalModelSnapshot>,
     pub target: Option<TargetSnapshot>,
     pub upstream: Option<UpstreamSnapshot>,
     pub upstream_outcome: UpstreamOutcome,
@@ -468,6 +503,7 @@ impl RequestRecord {
             "request.resolved_patch_suffix",
             input.resolved_patch_suffix.as_deref(),
         )?;
+        validate_logical_model(input.logical_model.as_ref())?;
 
         if input.operation != RequestOperation::Generation
             && input.stream_mode != RequestStreamMode::NonStreaming
@@ -594,6 +630,7 @@ impl RequestRecord {
             requested_model_name: input.requested_model_name,
             base_requested_model_name: input.base_requested_model_name,
             resolved_patch_suffix: input.resolved_patch_suffix,
+            logical_model: input.logical_model,
             target: input.target,
             upstream: input.upstream,
             upstream_outcome: input.upstream_outcome,
@@ -604,6 +641,15 @@ impl RequestRecord {
             _sealed: (),
         })
     }
+}
+
+fn validate_logical_model(
+    logical_model: Option<&LogicalModelSnapshot>,
+) -> Result<(), RequestRecordValidationError> {
+    let Some(logical_model) = logical_model else {
+        return Ok(());
+    };
+    logical_model.validate()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -840,6 +886,7 @@ mod tests {
             requested_model_name: Some("gpt".to_string()),
             base_requested_model_name: Some("gpt".to_string()),
             resolved_patch_suffix: None,
+            logical_model: None,
             target: Some(target()),
             upstream: Some(UpstreamSnapshot {
                 method: Some("post".to_string()),
@@ -863,6 +910,47 @@ mod tests {
     fn request_record_id_requires_canonical_uuid_text() {
         assert!(RequestRecordId::parse("2F1CC9E5-12F7-45EB-A020-71A0B742FEF2").is_err());
         assert!(RequestRecordId::parse("not-a-uuid").is_err());
+    }
+
+    #[test]
+    fn logical_model_snapshot_validates_identity_name_and_revision() {
+        let mut valid = success_input();
+        valid.logical_model = Some(LogicalModelSnapshot {
+            id: 41,
+            name: "public-model".to_string(),
+            revision: 0,
+        });
+        let record = RequestRecord::try_new(valid).expect("logical snapshot should be valid");
+        assert_eq!(
+            record.logical_model,
+            Some(LogicalModelSnapshot {
+                id: 41,
+                name: "public-model".to_string(),
+                revision: 0,
+            })
+        );
+
+        for snapshot in [
+            LogicalModelSnapshot {
+                id: 0,
+                name: "public-model".to_string(),
+                revision: 0,
+            },
+            LogicalModelSnapshot {
+                id: 41,
+                name: "bad/name".to_string(),
+                revision: 0,
+            },
+            LogicalModelSnapshot {
+                id: 41,
+                name: "public-model".to_string(),
+                revision: -1,
+            },
+        ] {
+            let mut invalid = success_input();
+            invalid.logical_model = Some(snapshot);
+            assert!(RequestRecord::try_new(invalid).is_err());
+        }
     }
 
     #[test]

@@ -14,9 +14,24 @@ pub enum ManagerApiError {
     ApiKeySecretUnavailable,
     ProviderApiKeySecretUnavailable,
     ProviderRuntimeRefreshFailed,
+    LogicalModelNameConflict {
+        name: String,
+    },
+    LogicalModelRevisionConflict {
+        logical_model_id: i64,
+        expected_revision: i64,
+        actual_revision: i64,
+    },
+    RuntimeSyncFailed(ManagerRuntimeSyncResource),
     Unauthorized(Option<String>),
     StoreError(Option<String>), // For AppStoreError
     InternalServerError(Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagerRuntimeSyncResource {
+    LogicalModel { id: i64, revision: i64 },
+    ApiKeyAcl { id: i64, updated_at: i64 },
 }
 
 impl From<crate::service::app_state::AppStoreError> for ManagerApiError {
@@ -64,6 +79,49 @@ impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError 
             ApiKeyAdminError::CreditRuntime(message) => Self::StoreError(message),
             ApiKeyAdminError::SecretUnavailable => Self::ApiKeySecretUnavailable,
             ApiKeyAdminError::Internal(message) => Self::InternalServerError(message),
+            ApiKeyAdminError::RuntimeSync { id, updated_at, .. } => {
+                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::ApiKeyAcl { id, updated_at })
+            }
+        }
+    }
+}
+
+impl From<crate::service::admin::logical_model::LogicalModelAdminError> for ManagerApiError {
+    fn from(error: crate::service::admin::logical_model::LogicalModelAdminError) -> Self {
+        use crate::service::admin::logical_model::LogicalModelAdminError;
+        use cyder_database::logical_model::LogicalModelRepositoryError;
+
+        match error {
+            LogicalModelAdminError::Repository(error) => match error {
+                LogicalModelRepositoryError::Validation(error) => {
+                    Self::ParamInvalid(Some(error.to_string()))
+                }
+                LogicalModelRepositoryError::NotFound { logical_model_id } => Self::NotFound(Some(
+                    format!("Logical Model {logical_model_id} was not found"),
+                )),
+                LogicalModelRepositoryError::TargetNotFound { target_model_id } => Self::NotFound(
+                    Some(format!("physical Model {target_model_id} was not found")),
+                ),
+                LogicalModelRepositoryError::NameConflict { name } => {
+                    Self::LogicalModelNameConflict { name }
+                }
+                LogicalModelRepositoryError::RevisionConflict {
+                    logical_model_id,
+                    expected,
+                    actual,
+                } => Self::LogicalModelRevisionConflict {
+                    logical_model_id,
+                    expected_revision: expected,
+                    actual_revision: actual,
+                },
+                LogicalModelRepositoryError::Invariant { .. }
+                | LogicalModelRepositoryError::Database { .. } => Self::DatabaseFatal(None),
+                LogicalModelRepositoryError::Persistence(error) => error.into(),
+            },
+            LogicalModelAdminError::RuntimeSync { id, revision, .. } => {
+                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::LogicalModel { id, revision })
+            }
+            LogicalModelAdminError::Internal => Self::InternalServerError(None),
         }
     }
 }
@@ -149,9 +207,85 @@ impl IntoResponse for ManagerApiError {
             ManagerApiError::StoreError(_) => {
                 crate::error_event!("manager.store_operation_failed");
             }
+            ManagerApiError::RuntimeSyncFailed(resource) => {
+                crate::error_event!(
+                    "manager.runtime_sync_failed",
+                    committed = true,
+                    resource = runtime_sync_resource_name(resource),
+                );
+            }
             _ => {}
         }
-        let (status, error_code, error_message) = match self {
+        match self {
+            ManagerApiError::LogicalModelNameConflict { name } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1210,
+                        "symbol": "LOGICAL_MODEL_NAME_CONFLICT",
+                        "msg": "Logical Model name is already in use",
+                        "name": name,
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::LogicalModelRevisionConflict {
+                logical_model_id,
+                expected_revision,
+                actual_revision,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1211,
+                        "symbol": "LOGICAL_MODEL_REVISION_CONFLICT",
+                        "msg": "Logical Model revision is stale",
+                        "logical_model_id": logical_model_id,
+                        "expected_revision": expected_revision,
+                        "actual_revision": actual_revision,
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::RuntimeSyncFailed(resource) => {
+                let resource = match resource {
+                    ManagerRuntimeSyncResource::LogicalModel { id, revision } => json!({
+                        "type": "LOGICAL_MODEL",
+                        "id": id,
+                        "revision": revision,
+                    }),
+                    ManagerRuntimeSyncResource::ApiKeyAcl { id, updated_at } => json!({
+                        "type": "API_KEY_ACL",
+                        "id": id,
+                        "updated_at": updated_at,
+                    }),
+                };
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "code": 1202,
+                        "symbol": "RUNTIME_SYNC_FAILED",
+                        "msg": "database mutation committed, but the runtime snapshot is fail-closed",
+                        "committed": true,
+                        "resource": resource,
+                    })),
+                )
+                    .into_response();
+            }
+            error => return simple_manager_error_response(error),
+        }
+    }
+}
+
+fn runtime_sync_resource_name(resource: &ManagerRuntimeSyncResource) -> &'static str {
+    match resource {
+        ManagerRuntimeSyncResource::LogicalModel { .. } => "logical_model",
+        ManagerRuntimeSyncResource::ApiKeyAcl { .. } => "api_key_acl",
+    }
+}
+
+fn simple_manager_error_response(error: ManagerApiError) -> Response {
+    let (status, error_code, error_message) = match error {
             ManagerApiError::ParamInvalid(msg) => (
                 StatusCode::BAD_REQUEST,
                 1001,
@@ -188,6 +322,11 @@ impl IntoResponse for ManagerApiError {
                 "provider configuration was committed, but runtime refresh failed; the provider is fail-closed"
                     .to_string(),
             ),
+            ManagerApiError::LogicalModelNameConflict { .. }
+            | ManagerApiError::LogicalModelRevisionConflict { .. }
+            | ManagerApiError::RuntimeSyncFailed(_) => {
+                unreachable!("structured Manager errors are handled before simple errors")
+            }
             ManagerApiError::Unauthorized(msg) => (
                 StatusCode::UNAUTHORIZED,
                 1003,
@@ -204,19 +343,18 @@ impl IntoResponse for ManagerApiError {
                 msg.unwrap_or("internal server error".to_string()),
             ),
         };
-        let body = Json(json!({
-            "code": error_code,
-            "msg": error_message,
-        }));
-        (status, body).into_response()
-    }
+    let body = Json(json!({
+        "code": error_code,
+        "msg": error_message,
+    }));
+    (status, body).into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
 
-    use super::ManagerApiError;
+    use super::{ManagerApiError, ManagerRuntimeSyncResource};
     use cyder_database::error::PersistenceError;
 
     #[tokio::test]
@@ -353,5 +491,84 @@ mod tests {
                     .contains("private SQL detail")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn logical_conflicts_and_runtime_sync_errors_expose_only_recovery_facts() {
+        let response = ManagerApiError::LogicalModelNameConflict {
+            name: "PublicChat".to_string(),
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1210);
+        assert_eq!(body["symbol"], "LOGICAL_MODEL_NAME_CONFLICT");
+        assert_eq!(body["name"], "PublicChat");
+
+        let response = ManagerApiError::LogicalModelRevisionConflict {
+            logical_model_id: 41,
+            expected_revision: 3,
+            actual_revision: 4,
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1211);
+        assert_eq!(body["logical_model_id"], 41);
+        assert_eq!(body["expected_revision"], 3);
+        assert_eq!(body["actual_revision"], 4);
+
+        for (resource, expected_type, version_field, version) in [
+            (
+                ManagerRuntimeSyncResource::LogicalModel {
+                    id: 51,
+                    revision: 6,
+                },
+                "LOGICAL_MODEL",
+                "revision",
+                6,
+            ),
+            (
+                ManagerRuntimeSyncResource::ApiKeyAcl {
+                    id: 61,
+                    updated_at: 7,
+                },
+                "API_KEY_ACL",
+                "updated_at",
+                7,
+            ),
+        ] {
+            let response = ManagerApiError::RuntimeSyncFailed(resource).into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], 1202);
+            assert_eq!(body["symbol"], "RUNTIME_SYNC_FAILED");
+            assert_eq!(body["committed"], true);
+            assert_eq!(body["resource"]["type"], expected_type);
+            assert_eq!(body["resource"][version_field], version);
+        }
+
+        let api_key_error = crate::service::admin::api_key::ApiKeyAdminError::RuntimeSync {
+            id: 71,
+            updated_at: 8,
+            source: crate::service::catalog::CatalogSyncError {
+                stage: crate::service::catalog::CatalogSyncStage::Publish,
+                committed: true,
+                source: crate::service::app_state::AppStoreError::CacheError(
+                    "redis://credential@private-cache.example".to_string(),
+                ),
+            },
+        };
+        let response = ManagerApiError::from(api_key_error).into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["resource"]["type"], "API_KEY_ACL");
+        assert_eq!(body["resource"]["id"], 71);
+        assert_eq!(body["resource"]["updated_at"], 8);
+        assert!(!serde_json::to_string(&body).unwrap().contains("credential"));
     }
 }

@@ -183,6 +183,7 @@ fn sqlite_to_r74(connection: &mut SqliteConnection) -> Box<dyn Migration<Sqlite>
         .position(|migration| migration.name().version().to_string() == R75_VERSION)
         .expect("R7.5 SQLite migration should exist");
     let r75 = pending.remove(index);
+    pending.retain(|migration| migration.name().version().to_string().as_str() < R75_VERSION);
     connection.run_migrations(&pending).unwrap();
     r75
 }
@@ -203,6 +204,7 @@ fn postgres_to_r74(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
         .position(|migration| migration.name().version().to_string() == R75_VERSION)
         .expect("R7.5 PostgreSQL migration should exist");
     let r75 = pending.remove(index);
+    pending.retain(|migration| migration.name().version().to_string().as_str() < R75_VERSION);
     connection.run_migrations(&pending).unwrap();
     r75
 }

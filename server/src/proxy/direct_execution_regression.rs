@@ -1013,6 +1013,8 @@ mod failure_contracts;
 mod generation;
 #[path = "direct_execution_regression/governance/mod.rs"]
 mod governance;
+#[path = "direct_execution_regression/logical_model.rs"]
+mod logical_model;
 #[path = "direct_execution_regression/streaming/mod.rs"]
 mod streaming;
 #[path = "direct_execution_regression/usage_cost_credit/mod.rs"]

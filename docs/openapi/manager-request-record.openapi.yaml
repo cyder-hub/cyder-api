@@ -598,7 +598,7 @@ components:
       additionalProperties: false
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
       properties:
-        evidence_schema_version: { type: integer, const: 11 }
+        evidence_schema_version: { type: integer, const: 12 }
         lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
         accepting: { type: boolean }
         degraded: { type: boolean }

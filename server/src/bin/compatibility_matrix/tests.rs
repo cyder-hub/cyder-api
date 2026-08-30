@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(matrix.usage_fact_contract.fields.len(), 10);
         assert_eq!(matrix.generation_usage_cells.len(), 32);
         assert_eq!(matrix.usage_fact_contract.schema_version, 1);
-        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 11);
+        assert_eq!(matrix.usage_fact_contract.evidence_schema_version, 12);
         assert_eq!(matrix.usage_fact_contract.diagnostic_schema_version, 3);
 
         let mut matrix = canonical_matrix();

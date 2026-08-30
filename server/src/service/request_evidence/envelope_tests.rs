@@ -22,6 +22,16 @@ fn envelope(record: RequestRecord) -> EvidenceEnvelopeV11 {
     envelope_with_events(record, Vec::new())
 }
 
+fn envelope_v12(record: RequestRecord) -> EvidenceEnvelopeV12 {
+    EvidenceEnvelopeV12::try_new(
+        RequestRecordId::parse(REQUEST_ID).expect("request id should parse"),
+        record,
+        Vec::new(),
+        Vec::new(),
+    )
+    .expect("fixture should produce a valid V12 envelope")
+}
+
 fn envelope_with_events(
     record: RequestRecord,
     diagnostic_events: Vec<DiagnosticEventV3>,
@@ -263,6 +273,69 @@ fn canonical_v11_zero_artifact_golden_bytes_and_digest_are_stable() {
     assert_eq!(envelope.schema_version(), 11);
     assert!(envelope.diagnostic_events().is_empty());
     assert_eq!(envelope.canonical_size_bytes(), bytes.len());
+}
+
+#[test]
+fn canonical_v12_direct_and_logical_snapshots_have_distinct_fixed_hashes() {
+    let direct = envelope_v12(models_list_record_fixture(REQUEST_ID, 1_700_000_000_000));
+    let direct_canonical = String::from_utf8(direct.canonical_bytes()).unwrap();
+    assert_eq!(direct.schema_version(), 12);
+    assert!(direct_canonical.starts_with(
+        r#"{"schema_version":12,"request_id":"5f1cc9e5-12f7-45eb-a020-71a0b742fef5""#
+    ));
+    assert!(direct_canonical.contains(r#""logical_model":null,"target":null"#));
+    assert_eq!(
+        direct.content_sha256(),
+        "8581ecc50fd70045a11672ca37da29c1091a6d583356a0e18ae2647898031b34"
+    );
+
+    let mut logical_record = success_record_fixture(REQUEST_ID, 1_700_000_000_000);
+    logical_record.logical_model = Some(LogicalModelSnapshot {
+        id: 601,
+        name: "public-model".to_string(),
+        revision: 7,
+    });
+    assert_eq!(
+        EvidenceEnvelopeV11::try_new(
+            logical_record.request_id.clone(),
+            logical_record.clone(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        Err(EvidenceEnvelopeValidationError::LogicalModelSnapshotUnsupportedByV11)
+    );
+
+    let logical = envelope_v12(logical_record);
+    let logical_canonical = String::from_utf8(logical.canonical_bytes()).unwrap();
+    let snapshot = r#""logical_model":{"id":601,"name":"public-model","revision":7}"#;
+    assert!(logical_canonical.contains(snapshot));
+    assert!(
+        logical_canonical.find(snapshot).unwrap() < logical_canonical.find("\"target\":").unwrap()
+    );
+    assert_eq!(
+        logical.content_sha256(),
+        "114fa5db3c396a7cc1d29b1c60d932520cac841d7a2b0833ca41d54e10c541d0"
+    );
+    assert_ne!(direct.content_sha256(), logical.content_sha256());
+    assert_eq!(ARTIFACT_SCHEMA_VERSION_V4, 4);
+    assert_eq!(DIAGNOSTIC_EVENT_SCHEMA_VERSION_V3, 3);
+    assert_eq!(BILLING_CONTEXT_SCHEMA_VERSION, 1);
+    assert_eq!(logical.usage_fact().unwrap().schema_version(), 1);
+    assert_eq!(
+        logical.initial_cost_fact().unwrap().schema_version(),
+        cyder_domain::cost::rating::COST_FACT_SCHEMA_VERSION
+    );
+
+    let mut invalid = models_list_record_fixture(REQUEST_ID, 1_700_000_000_000);
+    invalid.logical_model = Some(LogicalModelSnapshot {
+        id: 0,
+        name: "bad/name".to_string(),
+        revision: -1,
+    });
+    assert_eq!(
+        EvidenceEnvelopeV12::try_new(invalid.request_id.clone(), invalid, Vec::new(), Vec::new()),
+        Err(EvidenceEnvelopeValidationError::LogicalModelSnapshotInvalid)
+    );
 }
 
 #[test]

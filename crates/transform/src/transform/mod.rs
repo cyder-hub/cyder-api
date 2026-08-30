@@ -14,6 +14,7 @@ pub(crate) mod facade;
 pub(crate) mod media;
 pub(crate) mod policy;
 pub(crate) mod providers;
+pub(crate) mod public_identity;
 pub mod quality;
 pub(crate) mod request;
 mod request_conflict;

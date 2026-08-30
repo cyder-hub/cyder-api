@@ -96,6 +96,17 @@ const router = createRouter({
           },
         },
         {
+          path: "logical-model",
+          name: "LogicalModel",
+          component: () => import("@/pages/logical-model/LogicalModelPage.vue"),
+          meta: {
+            titleKey: "logicalModelPage.title",
+            navKey: "logicalModel",
+            navGroup: "resources",
+            operatorPriority: "secondary",
+          },
+        },
+        {
           path: "provider/runtime",
           name: "ProviderRuntime",
           component: () => import("@/pages/provider-runtime/ProviderRuntimePage.vue"),

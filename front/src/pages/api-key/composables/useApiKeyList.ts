@@ -4,6 +4,7 @@ import { normalizeError } from "@/utils/error";
 import { useApiKeyStore } from "@/store/apiKeyStore";
 import { useModelStore } from "@/store/modelStore";
 import { useProviderStore } from "@/store/providerStore";
+import { useLogicalModelStore } from "@/store/logicalModelStore";
 import type { ApiKeyRuntimeSnapshot } from "@/services/types";
 import { buildApiKeySummaryCards } from "./apiKeyViewModel";
 
@@ -13,12 +14,14 @@ export function useApiKeyList(t: TranslateFn) {
   const apiKeyStore = useApiKeyStore();
   const modelStore = useModelStore();
   const providerStore = useProviderStore();
+  const logicalModelStore = useLogicalModelStore();
 
   const loading = ref(true);
   const error = ref<string | null>(null);
 
   const apiKeys = computed(() => apiKeyStore.apiKeys);
   const runtimeSnapshots = computed(() => apiKeyStore.runtimeSnapshots);
+  const logicalModels = computed(() => logicalModelStore.items);
 
   const runtimeById = computed(() => {
     const map = new Map<number, ApiKeyRuntimeSnapshot>();
@@ -41,6 +44,7 @@ export function useApiKeyList(t: TranslateFn) {
         apiKeyStore.fetchRuntimeSnapshots(),
         providerStore.fetchProviders(),
         modelStore.fetchModels(),
+        logicalModelStore.fetchList(),
       ]);
 
       if (!apiKeys.value.length) {
@@ -63,6 +67,8 @@ export function useApiKeyList(t: TranslateFn) {
     apiKeyStore,
     modelStore,
     providerStore,
+    logicalModelStore,
+    logicalModels,
     apiKeys,
     runtimeSnapshots,
     runtimeById,

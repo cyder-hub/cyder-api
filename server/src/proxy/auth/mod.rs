@@ -212,6 +212,18 @@ pub(crate) fn evaluate_access_control(
     )
 }
 
+pub(crate) fn evaluate_logical_access_control(
+    api_key: &CacheApiKey,
+    logical_model_id: i64,
+) -> AclDecision {
+    ACL_EVALUATOR.evaluate_logical(
+        &api_key.name,
+        &api_key.default_action,
+        &api_key.acl_rules,
+        logical_model_id,
+    )
+}
+
 #[cfg(test)]
 pub async fn admit_api_key_request(
     app_state: &Arc<AppState>,

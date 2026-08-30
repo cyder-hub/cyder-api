@@ -422,6 +422,47 @@ impl RouterFixture {
         .await
     }
 
+    pub(super) async fn send_requested_model(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        requested_model: &str,
+    ) -> Response<Body> {
+        self.send_with_client_identity_for_model(
+            fixture,
+            stream,
+            body,
+            requested_model,
+            SocketAddr::from(([127, 0, 0, 1], 3010)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn send_requested_model_with_cancellation(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        requested_model: &str,
+        cancellation: ProxyCancellationContext,
+    ) -> Response<Body> {
+        self.send_with_client_identity_for_model(
+            fixture,
+            stream,
+            body,
+            requested_model,
+            SocketAddr::from(([127, 0, 0, 1], 3011)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            Some(cancellation),
+        )
+        .await
+    }
+
     async fn send_with_cancellation(
         &self,
         fixture: &DirectExecutionFixture,
@@ -451,12 +492,37 @@ impl RouterFixture {
         resolver: Arc<ClientIdentityResolver>,
         cancellation: Option<ProxyCancellationContext>,
     ) -> Response<Body> {
+        self.send_with_client_identity_for_model(
+            fixture,
+            stream,
+            body,
+            &self.requested_model(),
+            peer_addr,
+            forwarded,
+            resolver,
+            cancellation,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_client_identity_for_model(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        requested_model: &str,
+        peer_addr: SocketAddr,
+        forwarded: Option<&str>,
+        resolver: Arc<ClientIdentityResolver>,
+        cancellation: Option<ProxyCancellationContext>,
+    ) -> Response<Body> {
         let path_template = if stream {
             &fixture.downstream_stream_path
         } else {
             &fixture.downstream_path
         };
-        let mut uri = path_template.replace("$REQUESTED_MODEL", &self.requested_model());
+        let mut uri = path_template.replace("$REQUESTED_MODEL", requested_model);
         let mut builder = Request::builder()
             .method(Method::POST)
             .header(CONTENT_TYPE, "application/json")
@@ -477,7 +543,7 @@ impl RouterFixture {
         let mut request = builder
             .uri(uri)
             .body(Body::from(
-                serde_json::to_vec(&render_value(body, &self.requested_model())).unwrap(),
+                serde_json::to_vec(&render_value(body, requested_model)).unwrap(),
             ))
             .expect("downstream request should build");
         if let Some(forwarded) = forwarded {

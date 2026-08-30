@@ -41,6 +41,7 @@ diesel::table! {
         scope -> RuleScopeMapping,
         provider_id -> Nullable<Int8>,
         model_id -> Nullable<Int8>,
+        logical_model_id -> Nullable<Int8>,
         priority -> Int4,
         is_enabled -> Bool,
         description -> Nullable<Text>,
@@ -159,6 +160,24 @@ diesel::table! {
         source_selection_mode -> Text,
         billing_mode -> BillingModeMapping,
         is_enabled -> Bool,
+        deleted_at -> Nullable<Int8>,
+        created_at -> Int8,
+        updated_at -> Int8,
+    }
+}
+
+diesel::table! {
+    use crate::schema::db_enum::ModelKindMapping;
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
+
+    logical_model (id) {
+        id -> Int8,
+        name -> Text,
+        description -> Nullable<Text>,
+        model_kind -> ModelKindMapping,
+        target_model_id -> Int8,
+        is_enabled -> Bool,
+        revision -> Int8,
         deleted_at -> Nullable<Int8>,
         created_at -> Int8,
         updated_at -> Int8,
@@ -668,6 +687,9 @@ diesel::table! {
         requested_model_name -> Nullable<Text>,
         base_requested_model_name -> Nullable<Text>,
         resolved_patch_suffix -> Nullable<Text>,
+        logical_model_id -> Nullable<Int8>,
+        logical_model_name_snapshot -> Nullable<Text>,
+        logical_model_revision -> Nullable<Int8>,
         provider_id -> Nullable<Int8>,
         provider_key -> Nullable<Text>,
         provider_name -> Nullable<Text>,
@@ -1237,6 +1259,7 @@ diesel::table! {
 }
 
 diesel::joinable!(api_key_acl_rule -> api_key (api_key_id));
+diesel::joinable!(api_key_acl_rule -> logical_model (logical_model_id));
 diesel::joinable!(api_key_acl_rule -> model (model_id));
 diesel::joinable!(api_key_acl_rule -> provider (provider_id));
 diesel::joinable!(api_key_rollup_daily -> api_key (api_key_id));
@@ -1262,6 +1285,7 @@ diesel::joinable!(cost_fact -> request_record (request_record_id));
 diesel::joinable!(cost_fact_issue -> cost_fact (cost_fact_id));
 diesel::joinable!(cost_fact_line -> cost_fact (cost_fact_id));
 diesel::joinable!(fx_rate_fact -> fx_rate_observation (observation_id));
+diesel::joinable!(logical_model -> model (target_model_id));
 diesel::joinable!(model -> provider (provider_id));
 diesel::joinable!(model_rate_card_binding -> model (model_id));
 diesel::joinable!(model_rate_card_binding -> rate_card (rate_card_id));
@@ -1318,6 +1342,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     fx_rate_fact,
     fx_rate_observation,
     fx_rate_source_state,
+    logical_model,
     manager_auth_instance,
     manager_credential,
     manager_totp_recovery_code,

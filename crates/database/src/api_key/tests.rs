@@ -5,7 +5,7 @@ use {
         credit_replenishment::CreditReplenishmentRepository,
     },
     cyder_domain::credit::CreditReplenishmentPlanPayload,
-    cyder_domain::enums::{CreditReplenishmentInterval, CreditReplenishmentMode},
+    cyder_domain::enums::{CreditReplenishmentInterval, CreditReplenishmentMode, RuleScope},
 };
 
 fn aggregate_payload(
@@ -253,6 +253,134 @@ async fn api_key_aggregate_create_rotate_disable_and_delete_preserve_one_account
             .unwrap();
     assert!(!disabled_plan.enabled);
     assert_eq!(disabled_plan.current_version.version, 1);
+}
+
+#[tokio::test]
+async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
+    let database = TestDatabase::new_sqlite_default("r51-api-key-logical-acl.sqlite").await;
+    database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO provider (
+                id, provider_key, name, provider_api_key_mode,
+                is_enabled, deleted_at, created_at, updated_at
+             ) VALUES
+                (101, 'r51-acl-provider', 'R5.1 ACL Provider', 'QUEUE', TRUE, NULL, 1, 1);
+             INSERT INTO model (
+                id, provider_id, model_name, real_model_name, model_kind,
+                source_selection_mode, billing_mode, is_enabled, deleted_at,
+                created_at, updated_at
+             ) VALUES
+                (201, 101, 'r51-acl-model', NULL, 'CHAT',
+                 'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+             INSERT INTO logical_model (
+                id, name, description, model_kind, target_model_id,
+                is_enabled, revision, deleted_at, created_at, updated_at
+             ) VALUES
+                (301, 'r51-acl-logical', NULL, 'CHAT', 201,
+                 TRUE, 0, NULL, 1, 1);",
+        )
+        .await;
+
+    let rules = vec![
+        ApiKeyAclRuleInput {
+            id: None,
+            effect: Action::Allow,
+            scope: RuleScope::Provider,
+            provider_id: Some(101),
+            model_id: None,
+            logical_model_id: None,
+            priority: 10,
+            is_enabled: Some(true),
+            description: Some("provider".to_string()),
+        },
+        ApiKeyAclRuleInput {
+            id: None,
+            effect: Action::Deny,
+            scope: RuleScope::Model,
+            provider_id: Some(101),
+            model_id: Some(201),
+            logical_model_id: None,
+            priority: 20,
+            is_enabled: Some(true),
+            description: Some("physical".to_string()),
+        },
+        ApiKeyAclRuleInput {
+            id: None,
+            effect: Action::Allow,
+            scope: RuleScope::LogicalModel,
+            provider_id: None,
+            model_id: None,
+            logical_model_id: Some(301),
+            priority: 30,
+            is_enabled: Some(true),
+            description: Some("logical".to_string()),
+        },
+    ];
+    let mut payload = aggregate_payload("r51-acl-round-trip", 0, None);
+    payload.acl_rules = Some(rules);
+    let created = ApiKeyRepository::create_test_aggregate(database.runtime().as_ref(), &payload)
+        .await
+        .unwrap();
+    let api_key_id = created.detail.id;
+    assert_eq!(created.detail.acl_rules.len(), 3);
+    assert_eq!(created.detail.acl_rules[0].scope, RuleScope::Provider);
+    assert_eq!(created.detail.acl_rules[0].provider_id, Some(101));
+    assert_eq!(created.detail.acl_rules[1].scope, RuleScope::Model);
+    assert_eq!(created.detail.acl_rules[1].model_id, Some(201));
+    assert_eq!(created.detail.acl_rules[2].scope, RuleScope::LogicalModel);
+    assert_eq!(created.detail.acl_rules[2].logical_model_id, Some(301));
+
+    let loaded = ApiKeyRepository::get_detail(database.runtime().as_ref(), api_key_id)
+        .await
+        .unwrap();
+    assert_eq!(loaded.acl_rules.len(), 3);
+    assert_eq!(loaded.acl_rules[2].logical_model_id, Some(301));
+    assert_eq!(
+        crate::api_key_acl_rule::ApiKeyAclRuleRepository::list_by_api_key_id(
+            database.runtime().as_ref(),
+            api_key_id,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|rule| (
+            rule.scope,
+            rule.provider_id,
+            rule.model_id,
+            rule.logical_model_id
+        ))
+        .collect::<Vec<_>>(),
+        [
+            (RuleScope::Provider, Some(101), None, None),
+            (RuleScope::Model, Some(101), Some(201), None),
+            (RuleScope::LogicalModel, None, None, Some(301)),
+        ]
+    );
+
+    let updated = ApiKeyRepository::update_metadata(
+        database.runtime().as_ref(),
+        api_key_id,
+        &UpdateApiKeyMetadataPayload {
+            acl_rules: Some(vec![ApiKeyAclRuleInput {
+                id: None,
+                effect: Action::Deny,
+                scope: RuleScope::LogicalModel,
+                provider_id: None,
+                model_id: None,
+                logical_model_id: Some(301),
+                priority: 5,
+                is_enabled: Some(false),
+                description: Some("replacement".to_string()),
+            }]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.acl_rules.len(), 1);
+    assert_eq!(updated.acl_rules[0].scope, RuleScope::LogicalModel);
+    assert_eq!(updated.acl_rules[0].logical_model_id, Some(301));
+    assert!(!updated.acl_rules[0].is_enabled);
 }
 
 #[tokio::test]

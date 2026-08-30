@@ -26,6 +26,7 @@ import type {
   AccountCurrency,
   ApiKeyAction,
   ApiKeyDetail,
+  LogicalModelDetail,
   ModelSummaryItem,
   ProviderSummaryItem,
 } from "@/services/types";
@@ -39,6 +40,7 @@ interface ApiKeyEditDialogProps {
   initialData: ApiKeyDetail | null;
   providers: ProviderSummaryItem[];
   models: ModelSummaryItem[];
+  logicalModels: LogicalModelDetail[];
 }
 
 const props = defineProps<ApiKeyEditDialogProps>();
@@ -59,18 +61,21 @@ const {
   actionOptions,
   scopeOptions,
   providerOptions,
+  logicalModelOptions,
   clearQuotaLimits,
   addRule,
   removeRule,
   updateRuleScope,
   updateRuleProvider,
   modelOptionsForRule,
+  logicalModelOptionForRule,
   handleCommit,
 } = useApiKeyEditDialog({
   isOpen: toRef(props, "isOpen"),
   initialData: toRef(props, "initialData"),
   providers: toRef(props, "providers"),
   models: toRef(props, "models"),
+  logicalModels: toRef(props, "logicalModels"),
   t,
   close: () => emit("update:isOpen", false),
   emitSaveSuccess: (payload) => emit("saveSuccess", payload),
@@ -143,6 +148,13 @@ const {
                     </SelectItem>
                   </SelectContent>
                 </Select>
+                <p class="text-xs leading-5 text-gray-500">
+                  {{
+                    t(
+                      `apiKeyEditModal.defaultActionHelp.${editingData.default_action}`,
+                    )
+                  }}
+                </p>
               </div>
 
               <div class="space-y-1.5">
@@ -346,6 +358,14 @@ const {
               </template>
             </SectionHeader>
 
+            <p class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs leading-5 text-gray-600">
+              {{
+                t(
+                  `apiKeyEditModal.defaultActionHelp.${editingData.default_action}`,
+                )
+              }}
+            </p>
+
             <div
               v-if="!editingData.acl_rules.length"
               class="rounded-lg border border-dashed border-gray-200 px-4 py-6 text-sm text-gray-500"
@@ -435,7 +455,7 @@ const {
                     <Input v-model="rule.priority" type="number" />
                   </div>
 
-                  <div class="space-y-1.5">
+                  <div v-if="rule.scope !== 'LOGICAL_MODEL'" class="space-y-1.5">
                     <Label class="text-gray-700">
                       {{ t("apiKeyEditModal.labelRuleProvider") }}
                     </Label>
@@ -491,6 +511,69 @@ const {
                         </SelectItem>
                       </SelectContent>
                     </Select>
+                  </div>
+
+                  <div
+                    v-if="rule.scope === 'LOGICAL_MODEL'"
+                    class="space-y-1.5 sm:col-span-2"
+                  >
+                    <Label class="text-gray-700">
+                      {{ t("apiKeyEditModal.labelRuleLogicalModel") }}
+                    </Label>
+                    <Select
+                      :model-value="
+                        rule.logical_model_id == null
+                          ? 'none'
+                          : String(rule.logical_model_id)
+                      "
+                      @update:model-value="
+                        (value) =>
+                          (rule.logical_model_id =
+                            value === 'none' ? null : Number(value))
+                      "
+                    >
+                      <SelectTrigger class="w-full">
+                        <SelectValue
+                          :placeholder="t('apiKeyEditModal.placeholderLogicalModel')"
+                        />
+                      </SelectTrigger>
+                      <SelectContent :body-lock="false">
+                        <SelectItem value="none">
+                          {{ t("apiKeyEditModal.selectLogicalModel") }}
+                        </SelectItem>
+                        <SelectItem
+                          v-for="logicalModel in logicalModelOptions"
+                          :key="logicalModel.value"
+                          :value="String(logicalModel.value)"
+                        >
+                          {{ logicalModel.label }} → {{ logicalModel.targetLabel }}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <template v-if="rule.logical_model_id != null">
+                      <p
+                        v-if="logicalModelOptionForRule(rule)"
+                        class="text-xs leading-5 text-gray-500"
+                      >
+                        {{
+                          t("apiKeyEditModal.logicalModelSummary", {
+                            id: rule.logical_model_id,
+                            target: logicalModelOptionForRule(rule)?.targetLabel,
+                          })
+                        }}
+                      </p>
+                      <p
+                        v-if="
+                          logicalModelOptionForRule(rule) &&
+                          (!logicalModelOptionForRule(rule)?.isEnabled ||
+                            !logicalModelOptionForRule(rule)?.targetEnabled ||
+                            !logicalModelOptionForRule(rule)?.providerEnabled)
+                        "
+                        class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800"
+                      >
+                        {{ t("apiKeyEditModal.logicalModelInactiveWarning") }}
+                      </p>
+                    </template>
                   </div>
 
                   <div class="space-y-1.5 sm:col-span-2">

@@ -11,29 +11,35 @@ pub(crate) enum EvidenceAdmissionResult {
 
 pub(crate) struct EvidenceSubmission {
     pub(super) sequence: SubmissionSequence,
-    pub(super) envelope: EvidenceEnvelopeV11,
+    pub(super) envelope: VersionedEvidenceEnvelope,
     pub(super) resources: SubmissionResources,
 }
 
 impl EvidenceSubmission {
     #[cfg(test)]
-    pub(crate) fn new(sequence: SubmissionSequence, envelope: EvidenceEnvelopeV11) -> Self {
+    pub(crate) fn new<E>(sequence: SubmissionSequence, envelope: E) -> Self
+    where
+        E: Into<VersionedEvidenceEnvelope>,
+    {
         Self {
             sequence,
-            envelope,
+            envelope: envelope.into(),
             resources: SubmissionResources::default(),
         }
     }
 
-    pub(crate) fn with_resources(
+    pub(crate) fn with_resources<E>(
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV11,
+        envelope: E,
         artifact_ownership: Vec<ArtifactOwnershipGuard>,
         credit_lease: Option<CreditRuntimeLease>,
-    ) -> Self {
+    ) -> Self
+    where
+        E: Into<VersionedEvidenceEnvelope>,
+    {
         Self {
             sequence,
-            envelope,
+            envelope: envelope.into(),
             resources: SubmissionResources {
                 _artifact_ownership: artifact_ownership,
                 credit_lease,
@@ -100,7 +106,7 @@ impl Drop for AdmissionWaiterGuard {
 pub(super) struct PendingAdmission {
     pub(super) sequence: SubmissionSequence,
     pub(super) request_id: RequestRecordId,
-    pub(super) envelope: Option<EvidenceEnvelopeV11>,
+    pub(super) envelope: Option<VersionedEvidenceEnvelope>,
     pub(super) resources: Option<SubmissionResources>,
     pub(super) reservation: Option<ByteReservation>,
     pub(super) shared: Arc<WriterShared>,
@@ -110,7 +116,7 @@ pub(super) struct PendingAdmission {
 impl PendingAdmission {
     pub(super) fn new(
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV11,
+        envelope: VersionedEvidenceEnvelope,
         resources: SubmissionResources,
         reservation: ByteReservation,
         shared: Arc<WriterShared>,

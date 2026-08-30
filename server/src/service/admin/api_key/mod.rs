@@ -3,6 +3,7 @@ use std::sync::Arc;
 use cyder_tools::log::{info, warn};
 
 use crate::logging::event_message_with_fields;
+use crate::service::catalog::CatalogSyncError;
 use crate::service::runtime::credit::CreditRuntimeService;
 use crate::service::secret_encryption::{
     EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
@@ -28,6 +29,13 @@ pub enum ApiKeyAdminError {
     SecretUnavailable,
     #[error("API key administration invariant failed")]
     Internal(Option<String>),
+    #[error("API key ACL was committed, but its runtime snapshot could not be synchronized")]
+    RuntimeSync {
+        id: i64,
+        updated_at: i64,
+        #[source]
+        source: CatalogSyncError,
+    },
 }
 
 #[derive(Clone)]
@@ -177,9 +185,65 @@ impl ApiKeyAdminService {
         payload: UpdateApiKeyMetadataPayload,
     ) -> Result<ApiKeyDetail, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
-        let mut updated =
+        let acl_fence = if payload.acl_rules.is_some() {
+            let existing =
+                cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
+            Some(
+                self.mutation_runner
+                    .catalog()
+                    .begin_api_key_acl_mutation(id, &existing.api_key_hash)
+                    .await,
+            )
+        } else {
+            None
+        };
+        let update_result =
             cyder_database::api_key::ApiKeyRepository::update_metadata(&database, id, &payload)
-                .await?;
+                .await;
+        let mut updated = match update_result {
+            Ok(updated) => updated,
+            Err(error) => {
+                if let Some(fence) = acl_fence {
+                    if let Err(sync_error) = self
+                        .mutation_runner
+                        .catalog()
+                        .finish_api_key_acl_mutation_uncommitted(fence)
+                        .await
+                    {
+                        crate::warn_event!(
+                            "cache.api_key_acl_uncommitted_recovery_failed",
+                            api_key_id = id,
+                            failure_stage = sync_error.stage.as_str(),
+                            error = sync_error.source.to_string(),
+                        );
+                    }
+                }
+                return Err(error.into());
+            }
+        };
+        if let Some(fence) = acl_fence {
+            let sync_result = self
+                .mutation_runner
+                .catalog()
+                .finish_api_key_acl_mutation_committed(fence, updated.updated_at)
+                .await;
+            self.run_post_commit_effects(vec![AdminMutationEffect::audit(api_key_audit_event(
+                "update",
+                updated.id,
+                &updated.name,
+                Some(updated.is_enabled),
+            ))])
+            .await;
+            if let Err(source) = sync_result {
+                return Err(ApiKeyAdminError::RuntimeSync {
+                    id: updated.id,
+                    updated_at: updated.updated_at,
+                    source,
+                });
+            }
+            self.apply_can_reveal(&mut updated).await?;
+            return Ok(updated);
+        }
         self.apply_can_reveal(&mut updated).await?;
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId { id }),

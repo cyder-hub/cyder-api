@@ -292,7 +292,7 @@ async fn manager_api_key_openapi_matches_routes_safe_dtos_and_errors() {
     ))
     .expect("manager API key OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.4"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.5"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
@@ -370,6 +370,34 @@ async fn manager_api_key_openapi_matches_routes_safe_dtos_and_errors() {
         document["paths"]["/ai/manager/api/api_key/{id}/reveal"]["post"]["requestBody"].is_null(),
         "Reveal must have no request body"
     );
+    let scopes = document["components"]["schemas"]["ApiKeyAclScope"]["enum"]
+        .as_sequence()
+        .expect("API key ACL scopes should be closed")
+        .iter()
+        .filter_map(serde_yaml::Value::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(scopes, vec!["PROVIDER", "MODEL", "LOGICAL_MODEL"]);
+    let acl_required = document["components"]["schemas"]["ApiKeyAclRuleInput"]["required"]
+        .as_sequence()
+        .expect("API key ACL input required fields")
+        .iter()
+        .filter_map(serde_yaml::Value::as_str)
+        .collect::<Vec<_>>();
+    assert!(acl_required.contains(&"logical_model_id"));
+    assert_eq!(
+        document["components"]["schemas"]["RuntimeSyncFailedError"]["properties"]
+            ["committed"]["const"]
+            .as_bool(),
+        Some(true)
+    );
+    let update_error_codes =
+        document["paths"]["/ai/manager/api/api_key/{id}"]["put"]["x-cyder-error-codes"]
+            .as_sequence()
+            .expect("API key update error codes")
+            .iter()
+            .filter_map(serde_yaml::Value::as_u64)
+            .collect::<Vec<_>>();
+    assert!(update_error_codes.contains(&1202));
 
     let summary_required = document["components"]["schemas"]["ApiKeySummary"]["required"]
         .as_sequence()

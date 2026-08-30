@@ -3,11 +3,13 @@ use super::{
     select_catalog_cache_backend_status,
 };
 use crate::config::{CacheBackendType, DatabaseIoConfig};
-use crate::service::cache::repository::FailingCacheRepository;
+use crate::service::cache::repository::{
+    FailingCacheRepository, InjectedCacheOperation, SwitchableCacheRepository,
+};
 use crate::service::cache::types::{
-    CacheApiKey, CacheEntry, CacheModel, CacheModelRateCardBinding, CacheModelSourceBinding,
-    CacheModelsCatalog, CachePromotionTimeline, CachePromotionTimelineEntry,
-    CachePublishedVersionSnapshot, CacheRateCardTimeline,
+    CacheApiKey, CacheEntry, CacheLogicalModel, CacheModel, CacheModelRateCardBinding,
+    CacheModelSourceBinding, CacheModelsCatalog, CachePromotionTimeline,
+    CachePromotionTimelineEntry, CachePublishedVersionSnapshot, CacheRateCardTimeline,
 };
 use crate::service::catalog::keys::CacheKey;
 use chrono::Utc;
@@ -16,8 +18,10 @@ use cyder_database::provider::NewProvider;
 use cyder_database::provider::NewUpstreamSource;
 use cyder_database::request_patch::RequestPatchVariantRepository;
 use cyder_domain::enums::{
-    Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
+    Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope,
+    UpstreamProfileType,
 };
+use cyder_domain::logical_model::{CreateLogicalModelInput, UpdateLogicalModelInput};
 use cyder_domain::provider::ProviderAggregate;
 use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 use std::{sync::Arc, time::Duration};
@@ -198,12 +202,441 @@ fn catalog_cache_backend_status_exposes_test_isolation() {
 }
 
 #[test]
-fn catalog_cache_schema_uses_r315_and_retires_r314() {
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r315:");
-    assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIX, "r314:");
+fn catalog_cache_schema_uses_r51_and_retires_only_r315() {
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r51:");
+    assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIX, "r315:");
     assert_ne!(
         CATALOG_CACHE_SCHEMA_PREFIX,
         RETIRED_CATALOG_CACHE_SCHEMA_PREFIX
+    );
+}
+
+#[tokio::test]
+async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recovers_rollback() {
+    let database = TestDatabase::new_sqlite_default("r51-logical-catalog-memory.sqlite").await;
+    let runtime = database.runtime();
+    let provider = seed_provider(&runtime, 81_001, "r51-logical-memory-provider").await;
+    let target = seed_model(&runtime, provider.id, "r51-logical-memory-target").await;
+    let catalog = CatalogService::new(Arc::clone(&runtime), true).await;
+
+    assert!(catalog.get_logical_models().await.unwrap().is_empty());
+    let create_fence = catalog.begin_logical_catalog_mutation().await;
+    assert_eq!(catalog.logical_trust_state_for_test().await, "mutating");
+    assert!(catalog.get_logical_models().await.is_err());
+    assert!(
+        catalog
+            .get_models_catalog()
+            .await
+            .expect("direct physical catalog must not depend on Logical trust")
+            .models
+            .iter()
+            .any(|model| model.id == target.id)
+    );
+    let created = cyder_database::logical_model::LogicalModelRepository::create(
+        &runtime,
+        CreateLogicalModelInput {
+            name: "public-chat".to_string(),
+            description: None,
+            target_model_id: target.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    catalog
+        .finish_logical_catalog_mutation_committed(
+            create_fence,
+            created.detail.logical_model.id,
+            created.detail.logical_model.revision,
+        )
+        .await
+        .unwrap();
+    assert!(
+        catalog
+            .get_logical_model_by_name("public-chat")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let rename_fence = catalog.begin_logical_catalog_mutation().await;
+    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
+        &runtime,
+        created.detail.logical_model.id,
+        UpdateLogicalModelInput {
+            name: "renamed-chat".to_string(),
+            description: None,
+            is_enabled: true,
+            expected_revision: 0,
+        },
+    )
+    .await
+    .unwrap();
+    catalog
+        .finish_logical_catalog_mutation_committed(
+            rename_fence,
+            renamed.detail.logical_model.id,
+            renamed.detail.logical_model.revision,
+        )
+        .await
+        .unwrap();
+    assert!(
+        catalog
+            .get_logical_model_by_name("public-chat")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        catalog
+            .get_logical_model_by_name("renamed-chat")
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+
+    let disable_fence = catalog.begin_logical_catalog_mutation().await;
+    let disabled = cyder_database::logical_model::LogicalModelRepository::update(
+        &runtime,
+        created.detail.logical_model.id,
+        UpdateLogicalModelInput {
+            name: "renamed-chat".to_string(),
+            description: None,
+            is_enabled: false,
+            expected_revision: 1,
+        },
+    )
+    .await
+    .unwrap();
+    catalog
+        .finish_logical_catalog_mutation_committed(
+            disable_fence,
+            disabled.detail.logical_model.id,
+            disabled.detail.logical_model.revision,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !catalog
+            .get_logical_model_by_name("renamed-chat")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_enabled
+    );
+
+    let rollback_fence = catalog.begin_logical_catalog_mutation().await;
+    assert!(
+        cyder_database::logical_model::LogicalModelRepository::create(
+            &runtime,
+            CreateLogicalModelInput {
+                name: "renamed-chat".to_string(),
+                description: None,
+                target_model_id: target.id,
+                is_enabled: true,
+            },
+        )
+        .await
+        .is_err()
+    );
+    catalog
+        .finish_logical_catalog_mutation_uncommitted(rollback_fence)
+        .await
+        .unwrap();
+    assert_eq!(catalog.logical_trust_state_for_test().await, "trusted");
+    assert!(
+        !catalog
+            .get_logical_model_by_name("renamed-chat")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_enabled
+    );
+}
+
+#[tokio::test]
+async fn logical_catalog_failures_stay_closed_and_concurrent_reads_singleflight_self_heal() {
+    let database = TestDatabase::new_sqlite_default("r51-logical-catalog-failures.sqlite").await;
+    let runtime = database.runtime();
+    let provider = seed_provider(&runtime, 82_001, "r51-logical-failure-provider").await;
+    let target = seed_model(&runtime, provider.id, "r51-logical-failure-target").await;
+    let created = cyder_database::logical_model::LogicalModelRepository::create(
+        &runtime,
+        CreateLogicalModelInput {
+            name: "fault-one".to_string(),
+            description: None,
+            target_model_id: target.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
+    let mut catalog = CatalogService::new(Arc::clone(&runtime), true).await;
+    catalog.set_models_catalog_cache_for_test(cache.clone());
+    let catalog = Arc::new(catalog);
+    assert!(
+        catalog
+            .get_logical_model_by_name("fault-one")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let invalidate_fence = catalog.begin_logical_catalog_mutation().await;
+    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
+        &runtime,
+        created.detail.logical_model.id,
+        UpdateLogicalModelInput {
+            name: "fault-two".to_string(),
+            description: None,
+            is_enabled: true,
+            expected_revision: 0,
+        },
+    )
+    .await
+    .unwrap();
+    cache.fail(InjectedCacheOperation::Delete);
+    let error = catalog
+        .finish_logical_catalog_mutation_committed(
+            invalidate_fence,
+            renamed.detail.logical_model.id,
+            renamed.detail.logical_model.revision,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.stage, super::CatalogSyncStage::Invalidate);
+    assert_eq!(catalog.logical_trust_state_for_test().await, "stale");
+    assert!(catalog.get_logical_models().await.is_err());
+
+    cache.fail(InjectedCacheOperation::None);
+    let writes_before_heal = cache.positive_write_count();
+    let reads = (0..12).map(|_| {
+        let catalog = Arc::clone(&catalog);
+        tokio::spawn(async move {
+            catalog
+                .get_logical_model_by_name("fault-two")
+                .await
+                .unwrap()
+                .unwrap()
+        })
+    });
+    for read in futures::future::join_all(reads).await {
+        assert_eq!(read.unwrap().revision, 1);
+    }
+    assert_eq!(cache.positive_write_count(), writes_before_heal + 1);
+
+    let publish_fence = catalog.begin_logical_catalog_mutation().await;
+    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
+        &runtime,
+        created.detail.logical_model.id,
+        UpdateLogicalModelInput {
+            name: "fault-three".to_string(),
+            description: None,
+            is_enabled: true,
+            expected_revision: 1,
+        },
+    )
+    .await
+    .unwrap();
+    cache.fail(InjectedCacheOperation::Set);
+    let error = catalog
+        .finish_logical_catalog_mutation_committed(
+            publish_fence,
+            renamed.detail.logical_model.id,
+            renamed.detail.logical_model.revision,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.stage, super::CatalogSyncStage::Publish);
+    assert!(catalog.get_logical_models().await.is_err());
+    cache.fail(InjectedCacheOperation::None);
+    assert_eq!(
+        catalog
+            .get_logical_model_by_name("fault-three")
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        2
+    );
+
+    let load_fence = catalog.begin_logical_catalog_mutation().await;
+    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
+        &runtime,
+        created.detail.logical_model.id,
+        UpdateLogicalModelInput {
+            name: "fault-four".to_string(),
+            description: None,
+            is_enabled: true,
+            expected_revision: 2,
+        },
+    )
+    .await
+    .unwrap();
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "UPDATE logical_model SET model_kind = 'EMBEDDING' WHERE id = {};",
+            created.detail.logical_model.id
+        ))
+        .await;
+    let error = catalog
+        .finish_logical_catalog_mutation_committed(
+            load_fence,
+            renamed.detail.logical_model.id,
+            renamed.detail.logical_model.revision,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.stage, super::CatalogSyncStage::Load);
+    assert!(catalog.get_logical_models().await.is_err());
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "UPDATE logical_model SET model_kind = 'CHAT' WHERE id = {};",
+            created.detail.logical_model.id
+        ))
+        .await;
+    assert_eq!(
+        catalog
+            .get_logical_model_by_name("fault-four")
+            .await
+            .unwrap()
+            .unwrap()
+            .revision,
+        3
+    );
+}
+
+#[tokio::test]
+async fn api_key_acl_fence_is_per_key_and_committed_deny_singleflight_replaces_old_allow() {
+    let database = TestDatabase::new_sqlite_default("r51-api-key-acl-fence.sqlite").await;
+    let runtime = database.runtime();
+    let provider = seed_provider(&runtime, 83_001, "r51-acl-fence-provider").await;
+    let target = seed_model(&runtime, provider.id, "r51-acl-fence-target").await;
+    let logical = cyder_database::logical_model::LogicalModelRepository::create(
+        &runtime,
+        CreateLogicalModelInput {
+            name: "acl-fence-logical".to_string(),
+            description: None,
+            target_model_id: target.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let first_hash = CatalogService::hash_api_key("first-secret");
+    let second_hash = CatalogService::hash_api_key("second-secret");
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "INSERT INTO api_key (
+                id, api_key_hash, key_prefix, key_last4, name, default_action,
+                is_enabled, created_at, updated_at
+             ) VALUES
+                (83011, '{first_hash}', 'first', '1111', 'first-key', 'DENY', TRUE, 1, 1),
+                (83012, '{second_hash}', 'second', '2222', 'second-key', 'ALLOW', TRUE, 1, 1);
+             INSERT INTO api_key_acl_rule (
+                id, api_key_id, effect, scope, provider_id, model_id, logical_model_id,
+                priority, is_enabled, description, created_at, updated_at, deleted_at
+             ) VALUES
+                (83101, 83011, 'ALLOW', 'LOGICAL_MODEL', NULL, NULL, {},
+                 1, TRUE, NULL, 1, 1, NULL);",
+            logical.detail.logical_model.id
+        ))
+        .await;
+    let cache = Arc::new(SwitchableCacheRepository::<CacheApiKey>::new());
+    let mut catalog = CatalogService::new(Arc::clone(&runtime), true).await;
+    catalog.set_api_key_cache_for_test(cache.clone());
+    let catalog = Arc::new(catalog);
+    let first = catalog
+        .get_api_key_by_hash(&first_hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.acl_rules[0].effect, Action::Allow);
+    assert_eq!(first.acl_rules[0].scope, RuleScope::LogicalModel);
+    assert!(
+        catalog
+            .get_api_key_by_hash(&second_hash)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let fence = catalog
+        .begin_api_key_acl_mutation(83_011, &first_hash)
+        .await;
+    assert!(catalog.get_api_key_by_hash(&first_hash).await.is_err());
+    assert!(
+        catalog
+            .get_api_key_by_hash(&second_hash)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "DELETE FROM api_key_acl_rule WHERE api_key_id = 83011;
+             INSERT INTO api_key_acl_rule (
+                id, api_key_id, effect, scope, provider_id, model_id, logical_model_id,
+                priority, is_enabled, description, created_at, updated_at, deleted_at
+             ) VALUES
+                (83102, 83011, 'DENY', 'LOGICAL_MODEL', NULL, NULL, {},
+                 1, TRUE, NULL, 2, 2, NULL);
+             UPDATE api_key SET updated_at = 2 WHERE id = 83011;",
+            logical.detail.logical_model.id
+        ))
+        .await;
+    cache.fail(InjectedCacheOperation::Delete);
+    let error = catalog
+        .finish_api_key_acl_mutation_committed(fence, 2)
+        .await
+        .unwrap_err();
+    assert_eq!(error.stage, super::CatalogSyncStage::Invalidate);
+    assert_eq!(
+        catalog.api_key_acl_trust_state_for_test(&first_hash).await,
+        "stale"
+    );
+    assert!(
+        catalog.get_api_key_by_hash(&first_hash).await.is_err(),
+        "the cached old Allow must remain unreachable after committed Deny"
+    );
+    assert!(
+        catalog
+            .get_api_key_by_hash(&second_hash)
+            .await
+            .unwrap()
+            .is_some(),
+        "an unrelated API key must not inherit the target key fence"
+    );
+
+    cache.fail(InjectedCacheOperation::None);
+    let writes_before_heal = cache.positive_write_count();
+    let reads = (0..12).map(|_| {
+        let catalog = Arc::clone(&catalog);
+        let first_hash = first_hash.clone();
+        tokio::spawn(async move {
+            catalog
+                .get_api_key_by_hash(&first_hash)
+                .await
+                .unwrap()
+                .unwrap()
+        })
+    });
+    for read in futures::future::join_all(reads).await {
+        let key = read.unwrap();
+        assert_eq!(key.acl_rules.len(), 1);
+        assert_eq!(key.acl_rules[0].effect, Action::Deny);
+        assert_eq!(
+            key.acl_rules[0].logical_model_id,
+            Some(logical.detail.logical_model.id)
+        );
+    }
+    assert_eq!(cache.positive_write_count(), writes_before_heal + 1);
+    assert_eq!(
+        catalog.api_key_acl_trust_state_for_test(&first_hash).await,
+        "trusted"
     );
 }
 
@@ -598,7 +1031,7 @@ async fn rate_card_cache_reload_and_model_invalidation_refresh_binding_snapshot(
 
 #[tokio::test]
 #[ignore = "requires CYDER_TEST_REDIS_URL"]
-async fn r7_4_redis_external() {
+async fn r5_1_redis_external() {
     use crate::service::cache::{
         memory::MemoryCacheBackend, redis::RedisCacheBackend, repository::CacheRepository,
     };
@@ -642,6 +1075,10 @@ async fn r7_4_redis_external() {
     );
     let memory_model: CacheRepository<CacheModel, _> =
         CacheRepository::new(MemoryCacheBackend::new(), None);
+    let redis_catalog = Arc::new(CacheRepository::<CacheModelsCatalog, _>::new(
+        RedisCacheBackend::new(pool.clone(), current_prefix.clone()),
+        None,
+    ));
     let retired: CacheRepository<CacheRateCardTimeline, _> =
         CacheRepository::new(RedisCacheBackend::new(pool.clone(), retired_prefix), None);
     let unrelated: CacheRepository<CacheRateCardTimeline, _> =
@@ -792,6 +1229,97 @@ async fn r7_4_redis_external() {
     assert!(redis.get("kept").await.unwrap().is_some());
     assert!(unrelated.get("kept").await.unwrap().is_some());
 
+    let database = TestDatabase::new_sqlite_default("r51-logical-catalog-redis.sqlite").await;
+    let runtime = database.runtime();
+    let provider = seed_provider(&runtime, 84_001, "r51-logical-redis-provider").await;
+    let target = seed_model(&runtime, provider.id, "r51-logical-redis-target").await;
+    let mut catalog = CatalogService::new(Arc::clone(&runtime), true).await;
+    catalog.set_models_catalog_cache_for_test(redis_catalog.clone());
+    let catalog = Arc::new(catalog);
+    assert!(catalog.get_logical_models().await.unwrap().is_empty());
+
+    let create_fence = catalog.begin_logical_catalog_mutation().await;
+    let created = cyder_database::logical_model::LogicalModelRepository::create(
+        &runtime,
+        CreateLogicalModelInput {
+            name: "redis-public".to_string(),
+            description: None,
+            target_model_id: target.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    catalog
+        .finish_logical_catalog_mutation_committed(create_fence, created.detail.logical_model.id, 0)
+        .await
+        .unwrap();
+    assert!(
+        redis_catalog
+            .get(&CacheKey::ModelsCatalog.to_compact_string())
+            .await
+            .unwrap()
+            .unwrap()
+            .logical_models
+            .iter()
+            .any(|logical| logical.name == "redis-public")
+    );
+
+    let rename_fence = catalog.begin_logical_catalog_mutation().await;
+    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
+        &runtime,
+        created.detail.logical_model.id,
+        UpdateLogicalModelInput {
+            name: "redis-renamed".to_string(),
+            description: None,
+            is_enabled: true,
+            expected_revision: 0,
+        },
+    )
+    .await
+    .unwrap();
+    catalog
+        .finish_logical_catalog_mutation_committed(rename_fence, renamed.detail.logical_model.id, 1)
+        .await
+        .unwrap();
+    assert!(
+        catalog
+            .get_logical_model_by_name("redis-public")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let disable_fence = catalog.begin_logical_catalog_mutation().await;
+    let disabled = cyder_database::logical_model::LogicalModelRepository::update(
+        &runtime,
+        created.detail.logical_model.id,
+        UpdateLogicalModelInput {
+            name: "redis-renamed".to_string(),
+            description: None,
+            is_enabled: false,
+            expected_revision: 1,
+        },
+    )
+    .await
+    .unwrap();
+    catalog
+        .finish_logical_catalog_mutation_committed(
+            disable_fence,
+            disabled.detail.logical_model.id,
+            2,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !catalog
+            .get_logical_model_by_name("redis-renamed")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_enabled
+    );
+
     redis.clear().await.unwrap();
     unrelated.clear().await.unwrap();
 }
@@ -804,6 +1332,17 @@ async fn reload_preheats_source_bound_request_patch_variants_and_roundtrips_cata
     (async {
         let provider = seed_provider(&runtime, 301, "catalog-provider").await;
         let model = seed_model(&runtime, provider.id, "catalog-model").await;
+        let logical = cyder_database::logical_model::LogicalModelRepository::create(
+            &runtime,
+            CreateLogicalModelInput {
+                name: "catalog-logical".to_string(),
+                description: None,
+                target_model_id: model.id,
+                is_enabled: true,
+            },
+        )
+        .await
+        .expect("Logical Model should be persisted");
         let source_id = provider.upstream_sources[0].id;
         let variant = RequestPatchVariantRepository::create(
             &runtime,
@@ -860,6 +1399,17 @@ async fn reload_preheats_source_bound_request_patch_variants_and_roundtrips_cata
         assert_eq!(cached.suffix.as_deref(), Some("fast"));
         assert_eq!(cached.rules.len(), 1);
         assert!(snapshot.models.iter().any(|item| item.id == model.id));
+        assert_eq!(
+            snapshot.logical_models,
+            vec![CacheLogicalModel {
+                id: logical.detail.logical_model.id,
+                name: "catalog-logical".to_string(),
+                model_kind: cyder_domain::enums::ModelKind::Chat,
+                target_model_id: model.id,
+                is_enabled: true,
+                revision: 0,
+            }]
+        );
         assert_eq!(snapshot.request_patch_variants.len(), 2);
         assert!(
             snapshot
@@ -877,6 +1427,7 @@ async fn reload_preheats_source_bound_request_patch_variants_and_roundtrips_cata
             decoded.request_patch_variants,
             snapshot.request_patch_variants
         );
+        assert_eq!(decoded.logical_models, snapshot.logical_models);
     })
     .await;
 }

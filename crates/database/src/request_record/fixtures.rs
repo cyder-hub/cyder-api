@@ -36,6 +36,7 @@ pub fn success_record_fixture(request_id: &str, received_at: i64) -> DomainReque
         requested_model_name: Some("gateway-model".to_string()),
         base_requested_model_name: Some("gateway-model".to_string()),
         resolved_patch_suffix: None,
+        logical_model: None,
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
                 id: 201,
@@ -97,6 +98,7 @@ pub fn models_list_record_fixture(request_id: &str, received_at: i64) -> DomainR
         requested_model_name: None,
         base_requested_model_name: None,
         resolved_patch_suffix: None,
+        logical_model: None,
         target: None,
         upstream: None,
         upstream_outcome: UpstreamOutcome::NotDispatched,
@@ -138,6 +140,7 @@ pub fn parse_error_record_fixture(request_id: &str, received_at: i64) -> DomainR
         requested_model_name: None,
         base_requested_model_name: None,
         resolved_patch_suffix: None,
+        logical_model: None,
         target: None,
         upstream: None,
         upstream_outcome: UpstreamOutcome::NotDispatched,

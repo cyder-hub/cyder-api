@@ -11,7 +11,12 @@ import {
 } from "lucide-vue-next";
 
 import { Button } from "@/components/ui/button";
-import type { ApiKeyDetail, ApiKeyReveal, ApiKeyRuntimeSnapshot } from "@/services/types";
+import type {
+  ApiKeyDetail,
+  ApiKeyReveal,
+  ApiKeyRuntimeSnapshot,
+  LogicalModelDetail,
+} from "@/services/types";
 import { maskedApiKey } from "../composables/useApiKeyDetail";
 import ApiKeyGovernancePanel from "./ApiKeyGovernancePanel.vue";
 import ApiKeyCreditPanel from "./ApiKeyCreditPanel.vue";
@@ -25,6 +30,7 @@ defineProps<{
   secretReveal: ApiKeyReveal | null;
   providerNameById: Map<number, string>;
   modelNameById: Map<number, string>;
+  logicalModels: LogicalModelDetail[];
 }>();
 
 defineEmits<{
@@ -163,6 +169,7 @@ const { t } = useI18n();
           :runtime="runtime"
           :provider-name-by-id="providerNameById"
           :model-name-by-id="modelNameById"
+          :logical-models="logicalModels"
         />
       </div>
       </div>

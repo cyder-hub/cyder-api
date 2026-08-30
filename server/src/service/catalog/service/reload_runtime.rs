@@ -2,10 +2,12 @@ use super::*;
 
 impl CatalogService {
     pub async fn reload(&self) {
+        let _logical_refresh_guard = self.logical_catalog_refresh_lock.lock().await;
         crate::info_event!("cache.reload_started");
         let mut failure_counts: HashMap<&'static str, usize> = HashMap::new();
         let mut catalog_providers = Vec::new();
         let mut catalog_models = Vec::new();
+        let mut catalog_logical_models = Vec::new();
         let mut catalog_request_patch_variants = Vec::new();
         let mut api_key_count = 0usize;
         let mut provider_count = 0usize;
@@ -13,6 +15,7 @@ impl CatalogService {
         let mut provider_api_key_count = 0usize;
         let mut provider_api_key_group_count = 0usize;
         let mut request_patch_variant_count = 0usize;
+        let mut logical_model_load_succeeded = false;
 
         match cyder_database::api_key::ApiKeyRepository::list_all_active(&self.database).await {
             Ok(keys) => {
@@ -139,18 +142,45 @@ impl CatalogService {
             }
         }
 
+        match LogicalModelRepository::list(&self.database, LogicalModelListFilter::default()).await
+        {
+            Ok(logical_models) => {
+                logical_model_load_succeeded = true;
+                catalog_logical_models = logical_models
+                    .into_iter()
+                    .map(CacheLogicalModel::from)
+                    .collect();
+            }
+            Err(_) => {
+                increment_failure_counter(&mut failure_counts, "logical_model_list");
+            }
+        }
+
         let models_catalog = CacheModelsCatalog {
             providers: catalog_providers.clone(),
             models: catalog_models.clone(),
+            logical_models: catalog_logical_models.clone(),
             request_patch_variants: catalog_request_patch_variants.clone(),
         };
-        let _ = self
+        let catalog_publish_succeeded = self
             .models_catalog_cache
             .set_positive(
                 &CacheKey::ModelsCatalog.to_compact_string(),
                 &models_catalog,
             )
-            .await;
+            .await
+            .is_ok();
+        if !catalog_publish_succeeded {
+            increment_failure_counter(&mut failure_counts, "models_catalog_publish");
+        }
+        *self.logical_catalog_runtime_state.write().await =
+            if logical_model_load_succeeded && catalog_publish_succeeded {
+                LogicalCatalogRuntimeState::Trusted(Arc::new(catalog_logical_models))
+            } else {
+                LogicalCatalogRuntimeState::Stale {
+                    committed_resource: None,
+                }
+            };
 
         match ProviderApiKeyRepository::list_all_selections(&self.database).await {
             Ok(keys) => {
@@ -226,7 +256,12 @@ impl CatalogService {
     }
 
     pub async fn clear_cache(&self) {
+        let _logical_refresh_guard = self.logical_catalog_refresh_lock.lock().await;
         crate::info_event!("cache.clear_started");
+
+        *self.logical_catalog_runtime_state.write().await = LogicalCatalogRuntimeState::Stale {
+            committed_resource: None,
+        };
 
         self.provider_api_key_runtime_snapshots
             .write()

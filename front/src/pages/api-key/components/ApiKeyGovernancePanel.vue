@@ -5,9 +5,12 @@ import { Activity, Gauge, Shield } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { formatTimestamp } from "@/utils/datetime";
-import type { ApiKeyDetail, ApiKeyRuntimeSnapshot } from "@/services/types";
+import type {
+  ApiKeyDetail,
+  ApiKeyRuntimeSnapshot,
+  LogicalModelDetail,
+} from "@/services/types";
 import {
-  aclRuleTarget,
   actionLabel,
   buildApiKeyGovernanceItems,
   buildRuntimeRejectionView,
@@ -15,12 +18,18 @@ import {
   runtimeRejectionBadgeClass,
   scopeLabel,
 } from "../composables/useApiKeyDetail";
+import {
+  aclRuleTarget,
+  defaultActionExplanation,
+  logicalAclRuleSummary,
+} from "../composables/apiKeyAclViewModel";
 
 const props = defineProps<{
   detail: ApiKeyDetail;
   runtime: ApiKeyRuntimeSnapshot;
   providerNameById: Map<number, string>;
   modelNameById: Map<number, string>;
+  logicalModels: LogicalModelDetail[];
 }>();
 
 const { t } = useI18n();
@@ -28,6 +37,12 @@ const { t } = useI18n();
 const governanceItems = computed(() => buildApiKeyGovernanceItems(props.detail, t));
 const runtimeRejection = computed(() =>
   buildRuntimeRejectionView(props.detail, props.runtime, t),
+);
+const logicalModelById = computed(
+  () =>
+    new Map(
+      props.logicalModels.map((item) => [item.logical_model.id, item] as const),
+    ),
 );
 </script>
 
@@ -56,6 +71,9 @@ const runtimeRejection = computed(() =>
           <dd class="mt-1 text-sm font-medium text-gray-900">
             {{ actionLabel(detail.default_action, t) }}
           </dd>
+          <p class="mt-1 text-xs leading-5 text-gray-500">
+            {{ defaultActionExplanation(detail.default_action, t) }}
+          </p>
         </div>
         <div class="bg-white px-3 py-3">
           <dt class="text-xs uppercase tracking-wide text-gray-500">
@@ -91,6 +109,7 @@ const runtimeRejection = computed(() =>
           {{ t("apiKeyPage.sections.governanceTitle") }}
         </h3>
       </div>
+
       <dl class="grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-gray-200 bg-gray-100 sm:grid-cols-2">
         <div
           v-for="item in governanceItems"
@@ -114,6 +133,10 @@ const runtimeRejection = computed(() =>
           {{ t("apiKeyPage.sections.aclTitle") }}
         </h3>
       </div>
+
+      <p class="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs leading-5 text-gray-600">
+        {{ defaultActionExplanation(detail.default_action, t) }}
+      </p>
 
       <div
         v-if="!detail.acl_rules.length"
@@ -151,7 +174,21 @@ const runtimeRejection = computed(() =>
             </Badge>
           </div>
           <p class="mt-2 text-sm text-gray-900">
-            {{ aclRuleTarget(rule, providerNameById, modelNameById, t) }}
+            {{
+              aclRuleTarget(
+                rule,
+                providerNameById,
+                modelNameById,
+                logicalModelById,
+                t,
+              )
+            }}
+          </p>
+          <p
+            v-if="logicalAclRuleSummary(rule, logicalModelById, t)"
+            class="mt-1 text-xs leading-5 text-gray-500"
+          >
+            {{ logicalAclRuleSummary(rule, logicalModelById, t) }}
           </p>
           <p class="mt-1 text-xs text-gray-500">
             {{ t("apiKeyPage.rule.priority", { value: rule.priority }) }}

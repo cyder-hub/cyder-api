@@ -28,10 +28,10 @@ use cyder_transform::{TransformFailure, TransformOutcomeSummary};
 
 use super::{
     ApiKeySnapshot, BillingDecisionDetailV1, BillingDiagnosticReasonV1, DiagnosticCollectorV3,
-    DiagnosticDetailV3, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV11,
+    DiagnosticDetailV3, DiagnosticValidationError, ErrorFacts, EvidenceEnvelopeV12,
     EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason,
-    EvidenceWriter, FrozenRequestEvidence, ModelSnapshot, PatchConflictDetailV1,
-    PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
+    EvidenceWriter, FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot,
+    PatchConflictDetailV1, PatchEvaluatedDetailV1, PatchLayerDetailV1, PatchRuleAppliedDetailV1,
     PatchRuleOverriddenDetailV1, ProviderKeySnapshot, ProviderSnapshot, RequestRecord,
     RequestRecordId, RequestRecordInput, RequestRecordValidationError, RequestTiming,
     RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
@@ -93,6 +93,7 @@ struct RequestEvidenceDraft {
     requested_model_name: Option<String>,
     base_requested_model_name: Option<String>,
     resolved_patch_suffix: Option<String>,
+    logical_model: Option<LogicalModelSnapshot>,
     target: Option<TargetSnapshot>,
     upstream: Option<UpstreamSnapshot>,
     upstream_outcome: UpstreamOutcome,
@@ -245,6 +246,7 @@ impl RequestEvidenceHandle {
                     requested_model_name: None,
                     base_requested_model_name: None,
                     resolved_patch_suffix: None,
+                    logical_model: None,
                     target: None,
                     upstream: None,
                     upstream_outcome: UpstreamOutcome::NotDispatched,
@@ -435,6 +437,19 @@ impl RequestEvidenceHandle {
             }
             draft.target = Some(target);
             true
+        })
+    }
+
+    pub(crate) fn record_logical_model(&self, logical_model: LogicalModelSnapshot) -> bool {
+        if logical_model.validate().is_err() {
+            return false;
+        }
+        self.mutate(|draft| match &draft.logical_model {
+            Some(existing) => existing == &logical_model,
+            None => {
+                draft.logical_model = Some(logical_model);
+                true
+            }
         })
     }
 
@@ -1096,6 +1111,7 @@ impl RequestEvidenceHandle {
             requested_model_name: draft.requested_model_name,
             base_requested_model_name: draft.base_requested_model_name,
             resolved_patch_suffix: draft.resolved_patch_suffix,
+            logical_model: draft.logical_model,
             target: draft.target,
             upstream: draft.upstream,
             upstream_outcome: if timing.upstream_request_sent_after_ms.is_some()
@@ -1199,7 +1215,7 @@ impl RequestEvidenceHandle {
                 .map_err(|error| self.invalid_diagnostic(&request_id, error))?;
         }
         let diagnostic_events = diagnostics.into_events();
-        EvidenceEnvelopeV11::validate_request_parts(
+        EvidenceEnvelopeV12::validate_request_parts(
             &request_id,
             &record,
             usage_fact.as_ref(),

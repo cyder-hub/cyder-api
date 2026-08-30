@@ -45,6 +45,15 @@ impl TryFrom<&DomainRequestRecord> for NewRequestRecordRow {
             requested_model_name: record.requested_model_name.clone(),
             base_requested_model_name: record.base_requested_model_name.clone(),
             resolved_patch_suffix: record.resolved_patch_suffix.clone(),
+            logical_model_id: record.logical_model.as_ref().map(|logical| logical.id),
+            logical_model_name_snapshot: record
+                .logical_model
+                .as_ref()
+                .map(|logical| logical.name.clone()),
+            logical_model_revision: record
+                .logical_model
+                .as_ref()
+                .map(|logical| logical.revision),
             provider_id: target.map(|target| target.provider.id),
             provider_key: target.map(|target| target.provider.provider_key.clone()),
             provider_name: target.map(|target| target.provider.name.clone()),

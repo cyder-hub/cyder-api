@@ -10,6 +10,7 @@ pub struct ApiKeyAclRule {
     pub scope: RuleScope,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
+    pub logical_model_id: Option<i64>,
     pub priority: i32,
     pub is_enabled: bool,
     pub description: Option<String>,
@@ -25,6 +26,7 @@ pub struct ApiKeyAclRuleInput {
     pub scope: RuleScope,
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
+    pub logical_model_id: Option<i64>,
     pub priority: i32,
     pub is_enabled: Option<bool>,
     pub description: Option<String>,
@@ -36,8 +38,18 @@ pub enum ApiKeyAclValidationError {
     ProviderIdRequired,
     #[error("provider-scoped ACL rule must not set model_id")]
     ProviderRuleHasModel,
+    #[error("provider-scoped ACL rule must not set logical_model_id")]
+    ProviderRuleHasLogicalModel,
     #[error("model-scoped ACL rule requires model_id")]
     ModelIdRequired,
+    #[error("model-scoped ACL rule must not set logical_model_id")]
+    ModelRuleHasLogicalModel,
+    #[error("logical-model-scoped ACL rule requires logical_model_id")]
+    LogicalModelIdRequired,
+    #[error("logical-model-scoped ACL rule must not set provider_id")]
+    LogicalModelRuleHasProvider,
+    #[error("logical-model-scoped ACL rule must not set model_id")]
+    LogicalModelRuleHasModel,
 }
 
 pub fn validate_acl_rule_input(rule: &ApiKeyAclRuleInput) -> Result<(), ApiKeyAclValidationError> {
@@ -48,10 +60,25 @@ pub fn validate_acl_rule_input(rule: &ApiKeyAclRuleInput) -> Result<(), ApiKeyAc
         RuleScope::Provider if rule.model_id.is_some() => {
             Err(ApiKeyAclValidationError::ProviderRuleHasModel)
         }
+        RuleScope::Provider if rule.logical_model_id.is_some() => {
+            Err(ApiKeyAclValidationError::ProviderRuleHasLogicalModel)
+        }
         RuleScope::Model if rule.model_id.is_none() => {
             Err(ApiKeyAclValidationError::ModelIdRequired)
         }
-        RuleScope::Provider | RuleScope::Model => Ok(()),
+        RuleScope::Model if rule.logical_model_id.is_some() => {
+            Err(ApiKeyAclValidationError::ModelRuleHasLogicalModel)
+        }
+        RuleScope::LogicalModel if rule.logical_model_id.is_none() => {
+            Err(ApiKeyAclValidationError::LogicalModelIdRequired)
+        }
+        RuleScope::LogicalModel if rule.provider_id.is_some() => {
+            Err(ApiKeyAclValidationError::LogicalModelRuleHasProvider)
+        }
+        RuleScope::LogicalModel if rule.model_id.is_some() => {
+            Err(ApiKeyAclValidationError::LogicalModelRuleHasModel)
+        }
+        RuleScope::Provider | RuleScope::Model | RuleScope::LogicalModel => Ok(()),
     }
 }
 
@@ -67,6 +94,7 @@ mod tests {
             scope: RuleScope::Provider,
             provider_id: None,
             model_id: None,
+            logical_model_id: None,
             priority: 0,
             is_enabled: None,
             description: None,
@@ -83,5 +111,62 @@ mod tests {
             ..provider_rule
         };
         assert!(validate_acl_rule_input(&model_rule).is_ok());
+
+        let logical_rule = ApiKeyAclRuleInput {
+            scope: RuleScope::LogicalModel,
+            provider_id: None,
+            model_id: None,
+            logical_model_id: Some(3),
+            ..model_rule
+        };
+        assert!(validate_acl_rule_input(&logical_rule).is_ok());
+    }
+
+    #[test]
+    fn acl_scope_identity_fields_are_mutually_exclusive() {
+        let base = ApiKeyAclRuleInput {
+            id: None,
+            effect: Action::Allow,
+            scope: RuleScope::LogicalModel,
+            provider_id: None,
+            model_id: None,
+            logical_model_id: Some(3),
+            priority: 0,
+            is_enabled: Some(true),
+            description: None,
+        };
+        assert!(validate_acl_rule_input(&base).is_ok());
+        assert_eq!(
+            validate_acl_rule_input(&ApiKeyAclRuleInput {
+                provider_id: Some(1),
+                ..base.clone()
+            }),
+            Err(ApiKeyAclValidationError::LogicalModelRuleHasProvider)
+        );
+        assert_eq!(
+            validate_acl_rule_input(&ApiKeyAclRuleInput {
+                model_id: Some(2),
+                ..base.clone()
+            }),
+            Err(ApiKeyAclValidationError::LogicalModelRuleHasModel)
+        );
+        assert_eq!(
+            validate_acl_rule_input(&ApiKeyAclRuleInput {
+                scope: RuleScope::Provider,
+                provider_id: Some(1),
+                logical_model_id: Some(3),
+                ..base.clone()
+            }),
+            Err(ApiKeyAclValidationError::ProviderRuleHasLogicalModel)
+        );
+        assert_eq!(
+            validate_acl_rule_input(&ApiKeyAclRuleInput {
+                scope: RuleScope::Model,
+                model_id: Some(2),
+                logical_model_id: Some(3),
+                ..base
+            }),
+            Err(ApiKeyAclValidationError::ModelRuleHasLogicalModel)
+        );
     }
 }

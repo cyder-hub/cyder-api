@@ -8,10 +8,10 @@ use cyder_database::TestDatabase;
 use cyder_database::api_key::{CreateApiKeyPayload, RequiredNullable};
 use cyder_database::credit_account::CreditAccountRepository;
 use cyder_database::error::PersistenceError;
-use cyder_domain::api_key::hash_api_key;
+use cyder_domain::api_key::{ApiKeyAclRuleInput, hash_api_key};
 use cyder_domain::credit::CreditReplenishmentPlanPayload;
 use cyder_domain::enums::{
-    Action, CreditAccountStatus, CreditReplenishmentInterval, CreditReplenishmentMode,
+    Action, CreditAccountStatus, CreditReplenishmentInterval, CreditReplenishmentMode, RuleScope,
 };
 
 use super::{
@@ -497,6 +497,116 @@ async fn cancelled_api_key_update_still_invalidates_the_committed_cache_entry() 
             .drain_audit_events()
             .iter()
             .any(|event| event.event_name() == "manager.api_key_updated")
+    );
+}
+
+#[tokio::test]
+async fn api_key_admin_acl_update_owns_fence_recovery_and_publishes_logical_rule() {
+    let database = TestDatabase::new_sqlite_default("r51-api-key-admin-acl-fence.sqlite").await;
+    database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO provider (
+                id, provider_key, name, provider_api_key_mode,
+                is_enabled, deleted_at, created_at, updated_at
+             ) VALUES
+                (85001, 'r51-admin-acl-provider', 'R5.1 Admin ACL Provider',
+                 'QUEUE', TRUE, NULL, 1, 1);
+             INSERT INTO model (
+                id, provider_id, model_name, real_model_name, model_kind,
+                source_selection_mode, billing_mode, is_enabled, deleted_at,
+                created_at, updated_at
+             ) VALUES
+                (85002, 85001, 'r51-admin-acl-target', NULL, 'CHAT',
+                 'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+             INSERT INTO logical_model (
+                id, name, description, model_kind, target_model_id,
+                is_enabled, revision, deleted_at, created_at, updated_at
+             ) VALUES
+                (85003, 'r51-admin-acl-logical', NULL, 'CHAT', 85002,
+                 TRUE, 0, NULL, 1, 1);",
+        )
+        .await;
+    let (service, catalog, _) = service("recoverable", &database).await;
+    let created = service
+        .create_api_key(payload("r51-admin-acl-key"))
+        .await
+        .unwrap();
+    let raw = created.reveal.api_key;
+    let api_key_hash = hash_api_key(&raw);
+    assert!(
+        catalog
+            .get_api_key(&raw)
+            .await
+            .unwrap()
+            .unwrap()
+            .acl_rules
+            .is_empty()
+    );
+
+    let invalid_rule = ApiKeyAclRuleInput {
+        id: None,
+        effect: Action::Deny,
+        scope: RuleScope::LogicalModel,
+        provider_id: None,
+        model_id: None,
+        logical_model_id: Some(999_999),
+        priority: 1,
+        is_enabled: Some(true),
+        description: None,
+    };
+    assert!(
+        service
+            .update_api_key(
+                created.detail.id,
+                UpdateApiKeyMetadataPayload {
+                    acl_rules: Some(vec![invalid_rule.clone()]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        catalog
+            .api_key_acl_trust_state_for_test(&api_key_hash)
+            .await,
+        "trusted"
+    );
+    assert!(
+        catalog
+            .get_api_key(&raw)
+            .await
+            .unwrap()
+            .unwrap()
+            .acl_rules
+            .is_empty(),
+        "failed DB transaction must restore the previous trusted ACL snapshot"
+    );
+
+    let updated = service
+        .update_api_key(
+            created.detail.id,
+            UpdateApiKeyMetadataPayload {
+                acl_rules: Some(vec![ApiKeyAclRuleInput {
+                    logical_model_id: Some(85_003),
+                    ..invalid_rule
+                }]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.acl_rules.len(), 1);
+    assert_eq!(updated.acl_rules[0].scope, RuleScope::LogicalModel);
+    let cached = catalog.get_api_key(&raw).await.unwrap().unwrap();
+    assert_eq!(cached.acl_rules.len(), 1);
+    assert_eq!(cached.acl_rules[0].effect, Action::Deny);
+    assert_eq!(cached.acl_rules[0].logical_model_id, Some(85_003));
+    assert_eq!(
+        catalog
+            .api_key_acl_trust_state_for_test(&api_key_hash)
+            .await,
+        "trusted"
     );
 }
 

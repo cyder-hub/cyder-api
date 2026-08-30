@@ -116,6 +116,7 @@ fn migrate_sqlite_to_before_r72(
     Box<dyn Migration<Sqlite>>,
     Box<dyn Migration<Sqlite>>,
     Box<dyn Migration<Sqlite>>,
+    Box<dyn Migration<Sqlite>>,
 ) {
     connection
         .run_pending_migrations(SQLITE_BASELINE)
@@ -124,6 +125,8 @@ fn migrate_sqlite_to_before_r72(
     let mut pending = connection
         .pending_migrations(SQLITE_MIGRATIONS)
         .expect("SQLite migrations should load");
+    let r51 = pending.pop().expect("R5.1 SQLite migration should exist");
+    assert_eq!(r51.name().version().to_string(), "20260830090000");
     let r76 = pending.pop().expect("R7.6 SQLite migration should exist");
     assert_eq!(r76.name().version().to_string(), R76_VERSION);
     let r75 = pending.pop().expect("R7.5 SQLite migration should exist");
@@ -137,12 +140,13 @@ fn migrate_sqlite_to_before_r72(
     connection
         .run_migrations(&pending)
         .expect("SQLite migrations before R7.2 should run");
-    (r72, r73, r74, r75, r76)
+    (r72, r73, r74, r75, r76, r51)
 }
 
 fn migrate_postgres_to_before_r72(
     connection: &mut PgConnection,
 ) -> (
+    Box<dyn Migration<Pg>>,
     Box<dyn Migration<Pg>>,
     Box<dyn Migration<Pg>>,
     Box<dyn Migration<Pg>>,
@@ -156,6 +160,10 @@ fn migrate_postgres_to_before_r72(
     let mut pending = connection
         .pending_migrations(POSTGRES_MIGRATIONS)
         .expect("PostgreSQL migrations should load");
+    let r51 = pending
+        .pop()
+        .expect("R5.1 PostgreSQL migration should exist");
+    assert_eq!(r51.name().version().to_string(), "20260830090000");
     let r76 = pending
         .pop()
         .expect("R7.6 PostgreSQL migration should exist");
@@ -179,7 +187,7 @@ fn migrate_postgres_to_before_r72(
     connection
         .run_migrations(&pending)
         .expect("PostgreSQL migrations before R7.2 should run");
-    (r72, r73, r74, r75, r76)
+    (r72, r73, r74, r75, r76, r51)
 }
 
 fn populated_r71_sql() -> String {
@@ -374,7 +382,7 @@ fn sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_row
     let clean_tables = sqlite_business_tables(&mut clean);
 
     let (_upgrade_dir, mut upgrade, _) = open_sqlite("r72-upgrade.sqlite");
-    let (r72, r73, r74, r75, r76) = migrate_sqlite_to_before_r72(&mut upgrade);
+    let (r72, r73, r74, r75, r76, r51) = migrate_sqlite_to_before_r72(&mut upgrade);
     let tables_before = sqlite_business_tables(&mut upgrade);
     let migration_sql =
         include_str!("../migrations/sqlite/2026-08-23-090000_r72_usage_fact/up.sql")
@@ -396,6 +404,7 @@ fn sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_row
     upgrade.run_migration(r74.as_ref()).unwrap();
     upgrade.run_migration(r75.as_ref()).unwrap();
     upgrade.run_migration(r76.as_ref()).unwrap();
+    upgrade.run_migration(r51.as_ref()).unwrap();
     assert_sqlite_final_schema(&mut upgrade);
     assert_all_sqlite_business_rows_empty(&mut upgrade);
     assert_eq!(sqlite_business_tables(&mut upgrade), clean_tables);
@@ -404,7 +413,7 @@ fn sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_row
             &mut upgrade,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
         ),
-        migration_count_before + 5
+        migration_count_before + 6
     );
 
     upgrade
@@ -686,7 +695,7 @@ fn postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_r
         connection
             .batch_execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
             .unwrap();
-        let (r72, r73, r74, r75, r76) = migrate_postgres_to_before_r72(&mut connection);
+        let (r72, r73, r74, r75, r76, r51) = migrate_postgres_to_before_r72(&mut connection);
         connection.batch_execute(&populated_r71_sql()).unwrap();
         connection.run_migration(r72.as_ref()).unwrap();
         assert_eq!(
@@ -700,6 +709,7 @@ fn postgres_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_r
         connection.run_migration(r74.as_ref()).unwrap();
         connection.run_migration(r75.as_ref()).unwrap();
         connection.run_migration(r76.as_ref()).unwrap();
+        connection.run_migration(r51.as_ref()).unwrap();
         assert_eq!(
             postgres_count(&mut connection, "SELECT COUNT(*) AS count FROM rate_card",),
             0

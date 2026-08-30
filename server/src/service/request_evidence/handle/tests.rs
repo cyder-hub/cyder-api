@@ -384,6 +384,15 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
     .expect("terminal RequestRecord should persist");
     assert_eq!(row.status, RequestRecordStatus::Success);
     assert_eq!(row.upstream_outcome, UpstreamOutcome::NotDispatched);
+    assert_eq!(
+        RequestRecordRepository::receipt_schema_version_for_test(
+            &database,
+            "9f1cc9e5-12f7-45eb-a020-71a0b742fef9",
+        )
+        .await
+        .expect("production finalizer receipt should load"),
+        12
+    );
     assert!(
         cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
             &database.runtime(),
@@ -394,6 +403,85 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
         .is_none(),
     );
     handle.inner.writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn logical_snapshot_recording_is_validated_idempotent_and_never_overwritten() {
+    let database =
+        TestDatabase::new_sqlite_default("request-evidence-logical-snapshot.sqlite").await;
+    let handle = RequestEvidenceHandle::try_new(
+        Arc::new(EvidenceWriter::new(database.runtime())),
+        start("4e1cc9e5-12f7-45eb-a020-71a0b742fef4"),
+    )
+    .expect("handle should construct");
+    let snapshot = LogicalModelSnapshot::try_new(41, "public-model".to_string(), 7).unwrap();
+    assert!(handle.record_logical_model(snapshot.clone()));
+    assert!(handle.record_logical_model(snapshot.clone()));
+    assert!(!handle.record_logical_model(
+        LogicalModelSnapshot::try_new(41, "renamed-model".to_string(), 8).unwrap()
+    ));
+    assert!(!handle.record_logical_model(LogicalModelSnapshot {
+        id: 0,
+        name: "bad/name".to_string(),
+        revision: -1,
+    }));
+    assert_eq!(handle.lock_draft().logical_model, Some(snapshot));
+    handle.inner.writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn logical_pre_dispatch_failure_persists_v12_snapshot_without_physical_target() {
+    let request_id = "5e1cc9e5-12f7-45eb-a020-71a0b742fef5";
+    let database =
+        TestDatabase::new_sqlite_default("request-evidence-logical-pre-send.sqlite").await;
+    let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+    let handle = RequestEvidenceHandle::try_new(
+        Arc::clone(&writer),
+        metered_start(request_id, RequestOperation::Generation),
+    )
+    .expect("handle should construct");
+    assert!(handle.record_requested_model("public-model", "public-model", None));
+    assert!(handle.record_logical_model(
+        LogicalModelSnapshot::try_new(41, "public-model".to_string(), 7).unwrap()
+    ));
+    let error = ErrorFacts::try_new(
+        ProxyErrorCode::UnsupportedCapabilityError,
+        400,
+        None,
+        None,
+        "Unsupported capability.",
+    )
+    .unwrap();
+    assert_eq!(
+        handle
+            .finish_error_async(
+                ExecutionStage::Capability,
+                ResponseVisibility::NotVisible,
+                error,
+            )
+            .await,
+        RequestEvidenceFinish::Submitted
+    );
+    writer.flush().await;
+
+    let row = RequestRecordRepository::get_by_request_id(&database, request_id)
+        .await
+        .expect("logical pre-send failure should persist");
+    assert_eq!(row.logical_model_id, Some(41));
+    assert_eq!(
+        row.logical_model_name_snapshot.as_deref(),
+        Some("public-model")
+    );
+    assert_eq!(row.logical_model_revision, Some(7));
+    assert_eq!(row.model_id, None);
+    assert_eq!(row.upstream_outcome, UpstreamOutcome::NotDispatched);
+    assert_eq!(
+        RequestRecordRepository::receipt_schema_version_for_test(&database, request_id)
+            .await
+            .unwrap(),
+        12
+    );
+    writer.close_and_drain().await;
 }
 
 #[tokio::test]

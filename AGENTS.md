@@ -18,6 +18,7 @@ The codebase already has:
 - Ollama deployments are connected through the ordinary `OPENAI_COMPATIBLE` Source recipe; they do not add a fifth wire family or branded runtime path
 - deep protocol transformation, including streaming/tool/reasoning/multimodal paths
 - provider/model/api-key management
+- single-target Logical Models with renameable public names, independent API-key ACL, four-protocol base-name directory/execution, and immutable Evidence V12 identity snapshots
 - API key governance with expiry, RPM, concurrency, request quotas, and token quotas
 - immutable UsageFact evidence for billable gateway operations
 - versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and credit-account monetary governance

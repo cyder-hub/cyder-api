@@ -19,10 +19,17 @@ import type {
   ApiKeyUpdatePayload,
   AccountCurrency,
   CreditReplenishmentPlanCreatePayload,
+  LogicalModelDetail,
   ModelSummaryItem,
   ProviderSummaryItem,
 } from "@/services/types";
 import type { ApiKeyEditSuccessPayload } from "../types";
+import {
+  buildApiKeyAclRulePayloads,
+  updateEditableRuleScope,
+  type EditableRule,
+} from "./apiKeyAclForm";
+import { normalizeApiKeyMutationError } from "./apiKeyErrors";
 import {
   buildCreditPlanPayload,
   CreditMoneyValidationError,
@@ -32,17 +39,6 @@ import {
 } from "./creditAccountState";
 
 type TranslateFn = (key: string, named?: Record<string, unknown>) => string;
-
-interface EditableRule {
-  id?: number;
-  effect: ApiKeyAction;
-  scope: ApiKeyAclRuleScope;
-  priority: string;
-  provider_id: number | null;
-  model_id: number | null;
-  is_enabled: boolean;
-  description: string;
-}
 
 export interface EditingApiKeyData {
   id: number | null;
@@ -68,6 +64,7 @@ interface UseApiKeyEditDialogOptions {
   initialData: Readonly<Ref<ApiKeyDetail | null>>;
   providers: Readonly<Ref<ProviderSummaryItem[]>>;
   models: Readonly<Ref<ModelSummaryItem[]>>;
+  logicalModels: Readonly<Ref<LogicalModelDetail[]>>;
   t: TranslateFn;
   close: () => void;
   emitSaveSuccess: (payload: ApiKeyEditSuccessPayload) => void;
@@ -91,6 +88,7 @@ function getEmptyRule(): EditableRule {
     priority: "0",
     provider_id: null,
     model_id: null,
+    logical_model_id: null,
     is_enabled: true,
     description: "",
   };
@@ -188,7 +186,7 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
   );
 
   const scopeOptions = computed(() =>
-    (["PROVIDER", "MODEL"] as ApiKeyAclRuleScope[]).map((value) => ({
+    (["PROVIDER", "MODEL", "LOGICAL_MODEL"] as ApiKeyAclRuleScope[]).map((value) => ({
       value,
       label: options.t(`apiKeyEditModal.scope.${value}`),
     })),
@@ -228,6 +226,19 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
     ),
   );
 
+  const logicalModelOptions = computed(() =>
+    options.logicalModels.value
+      .map((item) => ({
+        value: item.logical_model.id,
+        label: item.logical_model.name,
+        targetLabel: `${item.target.provider.provider_key}/${item.target.model_name}`,
+        isEnabled: item.logical_model.is_enabled,
+        targetEnabled: item.target.is_enabled,
+        providerEnabled: item.target.provider.is_enabled,
+      }))
+      .sort((left, right) => left.label.localeCompare(right.label)),
+  );
+
   function clearQuotaLimits() {
     editingData.value.quota_daily_requests = "";
     editingData.value.quota_daily_tokens = "";
@@ -244,6 +255,7 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
         rule.provider_id ??
         (rule.model_id ? modelToProviderMap.value.get(rule.model_id) ?? null : null),
       model_id: rule.model_id,
+      logical_model_id: rule.logical_model_id,
       is_enabled: rule.is_enabled,
       description: rule.description ?? "",
     };
@@ -287,10 +299,7 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
 
   function updateRuleScope(index: number, scope: string) {
     const rule = editingData.value.acl_rules[index];
-    rule.scope = scope as ApiKeyAclRuleScope;
-    if (rule.scope === "PROVIDER") {
-      rule.model_id = null;
-    }
+    updateEditableRuleScope(rule, scope as ApiKeyAclRuleScope);
   }
 
   function updateRuleProvider(index: number, providerId: string) {
@@ -315,47 +324,14 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
     return provider?.models ?? [];
   }
 
+  function logicalModelOptionForRule(rule: EditableRule) {
+    return logicalModelOptions.value.find(
+      (item) => item.value === rule.logical_model_id,
+    );
+  }
+
   function buildRulePayloads(): ApiKeyAclRulePayload[] {
-    return editingData.value.acl_rules.map((rule, index) => {
-      const priority = numberOrNull(
-        rule.priority,
-        options.t("apiKeyEditModal.alert.invalidNumber"),
-      );
-      if (priority === null) {
-        throw new Error(
-          options.t("apiKeyEditModal.alert.rulePriorityRequired", {
-            index: index + 1,
-          }),
-        );
-      }
-
-      if (rule.scope === "PROVIDER" && rule.provider_id == null) {
-        throw new Error(
-          options.t("apiKeyEditModal.alert.ruleProviderRequired", {
-            index: index + 1,
-          }),
-        );
-      }
-
-      if (rule.scope === "MODEL" && rule.model_id == null) {
-        throw new Error(
-          options.t("apiKeyEditModal.alert.ruleModelRequired", {
-            index: index + 1,
-          }),
-        );
-      }
-
-      return {
-        ...(rule.id ? { id: rule.id } : {}),
-        effect: rule.effect,
-        scope: rule.scope,
-        priority,
-        provider_id: rule.scope === "PROVIDER" ? rule.provider_id : rule.provider_id,
-        model_id: rule.scope === "MODEL" ? rule.model_id : null,
-        is_enabled: rule.is_enabled,
-        description: textOrNull(rule.description),
-      };
-    });
+    return buildApiKeyAclRulePayloads(editingData.value.acl_rules, options.t);
   }
 
   async function handleCommit() {
@@ -437,8 +413,40 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
         toastController.error(options.t("creditAccount.validation.CAP_BELOW_GRANT"));
         return;
       }
+      const normalized = normalizeApiKeyMutationError(
+        error,
+        options.t("common.unknownError"),
+      );
+      if (normalized.committedRuntimeFailure) {
+        const { id, updatedAt } = normalized.committedRuntimeFailure;
+        try {
+          const detail = await apiKeyService.getApiKeyDetail(id);
+          options.emitSaveSuccess({ detail });
+          toastController.warn(
+            options.t("apiKeyEditModal.alert.committedTitle"),
+            options.t("apiKeyEditModal.alert.committedDescription", {
+              id,
+              updatedAt,
+            }),
+          );
+        } catch (reloadError) {
+          options.close();
+          toastController.warn(
+            options.t("apiKeyEditModal.alert.committedTitle"),
+            options.t("apiKeyEditModal.alert.committedReloadFailed", {
+              id,
+              updatedAt,
+              error: normalizeError(
+                reloadError,
+                options.t("common.unknownError"),
+              ).message,
+            }),
+          );
+        }
+        return;
+      }
       const fallback = options.t("apiKeyEditModal.alert.saveFailed", {
-        error: normalizeError(error, options.t("common.unknownError")).message,
+        error: normalized.message,
       });
       toastController.error(fallback);
     } finally {
@@ -461,12 +469,14 @@ export function useApiKeyEditDialog(options: UseApiKeyEditDialogOptions) {
     actionOptions,
     scopeOptions,
     providerOptions,
+    logicalModelOptions,
     clearQuotaLimits,
     addRule,
     removeRule,
     updateRuleScope,
     updateRuleProvider,
     modelOptionsForRule,
+    logicalModelOptionForRule,
     handleCommit,
   };
 }

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager API Key Living Contract
-  version: 1.0.0-pre.4
+  version: 1.0.0-pre.5
   description: Downstream API key and mandatory one-to-one credit-account lifecycle contract for the single-manager control plane.
 servers:
   - url: /
@@ -94,7 +94,7 @@ paths:
     put:
       operationId: updateApiKey
       description: Updates metadata, lifecycle, governance, and ACL rules without changing the secret.
-      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1431, 1432, 1433, 1434, 1435, 1436]
+      x-cyder-error-codes: [1001, 1002, 1100, 1101, 1202, 1431, 1432, 1433, 1434, 1435, 1436]
       requestBody:
         required: true
         content:
@@ -120,7 +120,7 @@ paths:
         "500":
           $ref: "#/components/responses/ManagerError"
         "503":
-          $ref: "#/components/responses/ManagerError"
+          $ref: "#/components/responses/ApiKeyMutationUnavailable"
     delete:
       operationId: deleteApiKey
       description: Atomically soft-deletes and disables the API key, irreversibly clears its encrypted secret tuple, closes its credit account, and disables its active replenishment plan while preserving the ledger and plan history. A current-session secret_governance reauthentication grant is required.
@@ -404,11 +404,11 @@ components:
             - type: "null"
     ApiKeyAclScope:
       type: string
-      enum: [PROVIDER, MODEL]
+      enum: [PROVIDER, MODEL, LOGICAL_MODEL]
     ApiKeyAclRuleInput:
       type: object
       additionalProperties: false
-      required: [effect, priority, scope, provider_id, model_id]
+      required: [effect, priority, scope, provider_id, model_id, logical_model_id]
       properties:
         id:
           type: integer
@@ -426,6 +426,10 @@ components:
         model_id:
           type: [integer, "null"]
           format: int64
+        logical_model_id:
+          type: [integer, "null"]
+          format: int64
+          description: Required only when scope is LOGICAL_MODEL; provider_id and model_id must then both be null.
         is_enabled:
           type: boolean
         description:
@@ -663,6 +667,40 @@ components:
           type: integer
         msg:
           type: string
+    ApiKeyAclRuntimeSyncResource:
+      type: object
+      additionalProperties: false
+      required: [type, id, updated_at]
+      properties:
+        type:
+          type: string
+          const: API_KEY_ACL
+        id:
+          type: integer
+          format: int64
+        updated_at:
+          type: integer
+          format: int64
+          minimum: 0
+    RuntimeSyncFailedError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, committed, resource]
+      properties:
+        code:
+          type: integer
+          const: 1202
+        symbol:
+          type: string
+          const: RUNTIME_SYNC_FAILED
+        msg:
+          type: string
+          const: database mutation committed, but the runtime snapshot is fail-closed
+        committed:
+          type: boolean
+          const: true
+        resource:
+          $ref: "#/components/schemas/ApiKeyAclRuntimeSyncResource"
     ApiKeySecretUnavailableError:
       type: object
       additionalProperties: false
@@ -684,6 +722,17 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ManagerError"
+    ApiKeyMutationUnavailable:
+      description: The API Key ACL database mutation may have committed. A 1202 body contains the committed API Key ID and authoritative updated_at and must not be replayed automatically; access-guard failures retain the ordinary Manager error body.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/RuntimeSyncFailedError"
+              - $ref: "#/components/schemas/ManagerError"
     ApiKeyRevealConflict:
       description: Either the API key plaintext is unavailable or the supplied TOTP step is replayed/stale. Secret mode, ciphertext, fingerprint, format, and decryption failures remain intentionally indistinguishable.
       headers:

@@ -22,13 +22,13 @@ use cyder_database::{
 };
 
 use super::{
-    EvidenceDrainReport, EvidenceEnvelopeV11, EvidenceErrorCategory, EvidenceFlushReport,
-    EvidenceGapReason, EvidenceGapSample, EvidenceSubmissionOutcome, EvidenceWriterLifecycle,
-    EvidenceWriterSnapshot, RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence,
+    EvidenceDrainReport, EvidenceErrorCategory, EvidenceFlushReport, EvidenceGapReason,
+    EvidenceGapSample, EvidenceSubmissionOutcome, EvidenceWriterLifecycle, EvidenceWriterSnapshot,
+    RECENT_EVIDENCE_GAP_LIMIT, RequestRecordId, SubmissionSequence, VersionedEvidenceEnvelope,
 };
 
 #[cfg(test)]
-use super::{EvidenceEnvelopeValidationError, RequestRecord};
+use super::{EvidenceEnvelopeV11, EvidenceEnvelopeValidationError, RequestRecord};
 
 mod admission;
 mod barrier;
@@ -261,14 +261,14 @@ impl EvidenceWriter {
                 return false;
             }
         };
-        self.admit_detached(sequence, envelope).accepted()
+        self.admit_detached(sequence, envelope.into()).accepted()
     }
 
     #[cfg(test)]
-    pub(crate) async fn admit_envelope(
-        &self,
-        envelope: EvidenceEnvelopeV11,
-    ) -> EvidenceAdmissionResult {
+    pub(crate) async fn admit_envelope<E>(&self, envelope: E) -> EvidenceAdmissionResult
+    where
+        E: Into<VersionedEvidenceEnvelope>,
+    {
         let submission = EvidenceSubmission::new(self.next_sequence(), envelope);
         self.admit_submission(submission).await
     }
@@ -276,7 +276,7 @@ impl EvidenceWriter {
     async fn admit(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV11,
+        envelope: VersionedEvidenceEnvelope,
         resources: SubmissionResources,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
@@ -357,7 +357,7 @@ impl EvidenceWriter {
     fn admit_detached(
         &self,
         sequence: SubmissionSequence,
-        envelope: EvidenceEnvelopeV11,
+        envelope: VersionedEvidenceEnvelope,
     ) -> EvidenceAdmissionResult {
         let request_id = envelope.request_id().clone();
         let reservation = match self.shared.reserve_bytes(envelope.canonical_size_bytes()) {

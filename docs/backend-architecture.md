@@ -67,7 +67,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 
 | Path | Owner and responsibility |
 | --- | --- |
-| `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
+| `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
 | `crates/database/migrations` | Four embedded SQLite/PostgreSQL clean/upgrade migration histories owned by `cyder-database` |
 | `crates/database/tests` | Focused R7.2—R7.6 clean/populated migration integration contracts; PostgreSQL cases use dedicated test databases |
@@ -75,16 +75,17 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
 | `crates/object-store/src` | `cyder-object-store`: generic byte-transparent Local/S3 transport facade, safe Local implementation, S3 conditional/multipart/scan/probe behavior, and redacted errors |
 | `server/src/config` | Startup-only configuration loading, defaults, environment allowlist, and validation |
-| `server/src/service/admin` | Manager use cases; controllers should call these services instead of assembling repository workflows |
+| `server/src/service/admin` | Manager use cases, including Logical Model create/read/list/update; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Periodic-worker registry and ordered graceful shutdown |
 | `server/src/service/runtime` | Provider-key selection, API-key governance, credit admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
-| `server/src/service/catalog`, `fx_rate`, `rating_context`, `reported_cost`, `cost_analysis`, `credit_replenishment` | Active R7 Rate Card, FX, rating, reported-cost, analysis, and credit application workflows |
+| `server/src/service/catalog` | Provider/Model/Logical Model runtime catalog, Memory/Redis cache adapters, and fail-closed Logical Model/API Key ACL mutation fences |
+| `server/src/service/fx_rate`, `rating_context`, `reported_cost`, `cost_analysis`, `credit_replenishment` | Active R7 Rate Card, FX, rating, reported-cost, analysis, and credit application workflows |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
-| `server/src/proxy/runtime/route_resolver` | One frozen direct-execution plan; no retry/fallback candidate graph |
+| `server/src/proxy/runtime/route_resolver` | Strict direct (`provider/model`) or Logical (no `/`) namespace resolution into one frozen physical target and Source; no retry/fallback candidate graph |
 | `server/src/proxy/runtime/materializer` | Upstream request materialization by operation and wire family |
 | `server/src/proxy/runtime/executor` | Exactly-once upstream dispatch for the frozen plan |
 | `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, and terminal visibility |
@@ -102,11 +103,15 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 3. `controller::create_manager_router` and `controller::create_system_router`
    own management/system HTTP entry points. `proxy::create_proxy_router` owns
    `/openai`, `/responses`, `/anthropic`, and `/gemini` below the base path.
-4. The proxy resolves one Source and operation plan, materializes one upstream
-   request, dispatches at most once, then selects finite or SSE transport.
+4. The proxy resolves either a direct name or one enabled Logical Model to one
+   physical Model and one Source, freezes that request identity and operation
+   plan, materializes one upstream request, dispatches at most once, then
+   selects finite or SSE transport. Logical ACL is independent of direct
+   Provider/Model ACL; Usage, Cost, credit, and upstream Artifact ownership
+   remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
-   at most one `EvidenceEnvelopeV11` to the bounded writer.
+   at most one `EvidenceEnvelopeV12` to the bounded writer.
 6. `service/lifecycle` owns periodic workers and the ordered drain of workers,
    analysis rebuilds, request cleanup, Artifact work, evidence finalization,
    evidence persistence, and the database runtime.
@@ -117,11 +122,21 @@ from it by the `compatibility_matrix` binary.
 
 ## Current evidence and cost boundary
 
-`EvidenceEnvelopeV11` is the current immutable write contract. Its canonical
-digest covers the RequestRecord; optional UsageFact, billing/rating context,
-CostFact, credit settlement/transaction/projection, and reported-cost evidence;
-the ordered Diagnostic Event V3 set; and up to four initial Artifact V4
-manifests. Receipt schema v11 and all relational facts commit atomically.
+`EvidenceEnvelopeV12` is the current immutable write contract. Its canonical
+digest covers the RequestRecord, including an optional frozen Logical Model
+ID/name/revision snapshot; optional UsageFact, billing/rating context, CostFact,
+credit settlement/transaction/projection, and reported-cost evidence; the
+ordered Diagnostic Event V3 set; and up to four initial Artifact V4 manifests.
+Receipt schema v12 and all relational facts commit atomically. The independent
+V11 canonical/hash contract remains fixed for historical verification and is
+not recomputed through V12.
+
+Logical Model is a public-name and authorization aggregate, not a second
+execution, pricing, or metering layer. R5.1 supports create/list/detail,
+rename/description/enable updates, a fixed physical target, four-protocol base
+name directory/execution, and independent `LOGICAL_MODEL` API Key ACL. Target
+switch, delete, physical-direct disable, inherited suffix variants, Availability
+Explain, retry, fallback, and multi-target routing are not part of this boundary.
 
 `ArtifactObjectKeyV1` remains a Request Artifact business contract in
 `cyder-domain::request_evidence`. The application validates and maps it to the

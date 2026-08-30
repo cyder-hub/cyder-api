@@ -502,6 +502,7 @@ db_enum_mapping!(action, Action, ActionMapping, "action_enum", [
 db_enum_mapping!(rule_scope, RuleScope, RuleScopeMapping, "rule_scope_enum", [
     Provider => "PROVIDER",
     Model => "MODEL",
+    LogicalModel => "LOGICAL_MODEL",
 ]);
 db_enum_mapping!(
     request_patch_placement,

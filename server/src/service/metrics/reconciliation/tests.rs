@@ -54,6 +54,7 @@ fn request_record(
         requested_model_name: Some("test-model".to_string()),
         base_requested_model_name: Some("test-model".to_string()),
         resolved_patch_suffix: None,
+        logical_model: None,
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
                 id: 2,
@@ -134,6 +135,7 @@ fn models_list_record(request_id: &str, received_at: i64) -> RequestRecord {
         requested_model_name: None,
         base_requested_model_name: None,
         resolved_patch_suffix: None,
+        logical_model: None,
         target: None,
         upstream: None,
         upstream_outcome: cyder_domain::enums::UpstreamOutcome::NotDispatched,
@@ -174,6 +176,7 @@ fn pre_send_error_record(request_id: &str, received_at: i64) -> RequestRecord {
         requested_model_name: Some("test-model".to_string()),
         base_requested_model_name: Some("test-model".to_string()),
         resolved_patch_suffix: None,
+        logical_model: None,
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
                 id: 2,

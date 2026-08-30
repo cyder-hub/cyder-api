@@ -15,7 +15,7 @@ use cyder_domain::request_evidence::BillingContextSnapshot;
 use cyder_domain::usage::UsageFact;
 
 use super::{
-    DiagnosticEventV3, EvidenceAdmissionResult, EvidenceEnvelopeV11,
+    DiagnosticEventV3, EvidenceAdmissionResult, EvidenceEnvelopeV12,
     EvidenceEnvelopeValidationError, EvidenceErrorCategory, EvidenceGapReason, EvidenceSubmission,
     EvidenceWriter, RequestEvidenceFinish, RequestRecord, RequestRecordId,
 };
@@ -61,7 +61,7 @@ impl FrozenRequestEvidence {
         }
 
         let sequence = writer.allocate_submission_sequence();
-        let envelope = match EvidenceEnvelopeV11::try_new_with_billing_evidence(
+        let envelope = match EvidenceEnvelopeV12::try_new_with_billing_evidence(
             self.request_id.clone(),
             self.request_record,
             self.usage_fact,

@@ -34,6 +34,7 @@ fn record(request_id: &str) -> RequestRecord {
         requested_model_name: Some("model".to_string()),
         base_requested_model_name: Some("model".to_string()),
         resolved_patch_suffix: None,
+        logical_model: None,
         target: Some(TargetSnapshot {
             provider: ProviderSnapshot {
                 id: 2,
@@ -301,7 +302,7 @@ impl ScriptedPersister {
 impl EvidencePersister for ScriptedPersister {
     async fn persist(
         &self,
-        envelope: &EvidenceEnvelopeV11,
+        envelope: &VersionedEvidenceEnvelope,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         self.observed_envelopes.lock().await.push((
@@ -344,7 +345,7 @@ impl FirstCallBlockingPersister {
 impl EvidencePersister for FirstCallBlockingPersister {
     async fn persist(
         &self,
-        _envelope: &EvidenceEnvelopeV11,
+        _envelope: &VersionedEvidenceEnvelope,
     ) -> Result<PersistOutcome, EvidencePersistenceError> {
         if self.first.swap(false, Ordering::AcqRel) {
             self.started.notify_one();

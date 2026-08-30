@@ -5,14 +5,19 @@ use serde::Serialize;
 
 use super::{
     ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
-    auth::admit_api_key_request_with_evidence, auth::evaluate_access_control,
+    auth::admit_api_key_request_with_evidence,
+    auth::evaluate_access_control,
+    auth::evaluate_logical_access_control,
     request_context::ProxyRequestContext,
+    runtime::route_resolver::{ExecutionPlanBuildError, resolve_logical_physical_target},
 };
 use cyder_tools::log::{debug, error};
 use {
     crate::service::{
         app_state::AppState,
-        cache::types::{CacheApiKey, CacheModel, CacheModelsCatalog, CacheProvider},
+        cache::types::{
+            CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider,
+        },
         request_patch::resolve_request_patch_plan,
         source_selector::{select_source, upstream_wire_family},
         upstream_profile::{UpstreamOperation, resolve_source_operation_url},
@@ -31,25 +36,33 @@ pub(super) async fn get_accessible_models(
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
 ) -> Result<Vec<AccessibleModel>, ProxyError> {
+    let logical_models = app_state
+        .catalog()
+        .get_logical_models()
+        .await
+        .map_err(models_catalog_error)?;
     let catalog = app_state
         .catalog()
         .get_models_catalog()
         .await
-        .map_err(|store_err| {
-            error!("Failed to fetch models catalog from cache: {:?}", store_err);
-            ProxyError::gateway(
-                ProxyErrorCode::ServerError,
-                ExecutionStage::Capability,
-                ResponseVisibility::NotVisible,
-                None,
-                format!("Failed to retrieve models catalog: {store_err:?}"),
-            )
-        })?;
-    Ok(collect_accessible_models(
+        .map_err(models_catalog_error)?;
+    Ok(collect_accessible_models_from_snapshots(
         catalog.as_ref(),
+        logical_models.as_ref(),
         api_key,
         downstream_protocol,
     ))
+}
+
+fn models_catalog_error(store_err: crate::service::app_state::AppStoreError) -> ProxyError {
+    error!("Failed to fetch models catalog from cache: {:?}", store_err);
+    ProxyError::gateway(
+        ProxyErrorCode::ServerError,
+        ExecutionStage::Capability,
+        ResponseVisibility::NotVisible,
+        None,
+        format!("Failed to retrieve models catalog: {store_err:?}"),
+    )
 }
 
 pub(super) async fn execute_models_listing(
@@ -141,8 +154,23 @@ fn render_models_response(
     })
 }
 
+#[cfg(test)]
 fn collect_accessible_models(
     catalog: &CacheModelsCatalog,
+    api_key: &CacheApiKey,
+    downstream_protocol: DownstreamProtocol,
+) -> Vec<AccessibleModel> {
+    collect_accessible_models_from_snapshots(
+        catalog,
+        &catalog.logical_models,
+        api_key,
+        downstream_protocol,
+    )
+}
+
+fn collect_accessible_models_from_snapshots(
+    catalog: &CacheModelsCatalog,
+    logical_models: &[CacheLogicalModel],
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
 ) -> Vec<AccessibleModel> {
@@ -179,7 +207,7 @@ fn collect_accessible_models(
                 &mut result,
                 &mut seen_ids,
                 format!("{}/{}", provider.provider_key, model.model_name),
-                provider,
+                &provider.provider_key,
             );
 
             if model.model_kind != ModelKind::Chat {
@@ -212,12 +240,46 @@ fn collect_accessible_models(
                         &mut result,
                         &mut seen_ids,
                         format!("{}/{}-{}", provider.provider_key, model.model_name, suffix),
-                        provider,
+                        &provider.provider_key,
                     );
                 }
             }
         }
     }
+
+    for logical_model in logical_models
+        .iter()
+        .filter(|logical_model| logical_model.is_enabled)
+    {
+        if !is_logical_model_allowed(api_key, logical_model) {
+            continue;
+        }
+        let (provider, model) = match resolve_logical_physical_target(catalog, logical_model) {
+            Ok(target) => target,
+            Err(ExecutionPlanBuildError::TargetInvariant(message)) => {
+                error!(
+                    "Logical Model directory target invariant failed for ID {} revision {}: {}",
+                    logical_model.id, logical_model.revision, message
+                );
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let Ok(selection) = select_source(provider, model, downstream_protocol) else {
+            continue;
+        };
+        if !is_selected_model_statically_executable(model, &selection.source, downstream_protocol) {
+            continue;
+        }
+        push_model(
+            &mut result,
+            &mut seen_ids,
+            logical_model.name.clone(),
+            "cyder",
+        );
+    }
+
+    result.sort_by(|left, right| left.id.cmp(&right.id));
     result
 }
 
@@ -225,13 +287,30 @@ fn push_model(
     result: &mut Vec<AccessibleModel>,
     seen_ids: &mut HashSet<String>,
     id: String,
-    provider: &CacheProvider,
+    owned_by: &str,
 ) {
     if seen_ids.insert(id.clone()) {
         result.push(AccessibleModel {
             id,
-            owned_by: provider.provider_key.clone(),
+            owned_by: owned_by.to_string(),
         });
+    }
+}
+
+fn is_logical_model_allowed(api_key: &CacheApiKey, logical_model: &CacheLogicalModel) -> bool {
+    let decision = evaluate_logical_access_control(api_key, logical_model.id);
+    if decision.is_allowed() {
+        true
+    } else {
+        debug!(
+            "Logical Model {} denied for ApiKey ID {}. Reason: {}",
+            logical_model.id,
+            api_key.id,
+            decision
+                .denial_reason(&api_key.name)
+                .expect("denied ACL decision must have a reason")
+        );
+        false
     }
 }
 
@@ -288,9 +367,9 @@ fn is_selected_model_statically_executable(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::cache::types::CacheUpstreamSource;
+    use crate::service::cache::types::{CacheApiKeyAclRule, CacheUpstreamSource};
     use cyder_domain::enums::{
-        Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
+        Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope,
         UpstreamProfileType,
     };
     use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
@@ -370,7 +449,25 @@ mod tests {
                 rate_card_binding: None,
                 is_enabled: true,
             }],
+            logical_models: vec![],
             request_patch_variants: variants.into_iter().collect(),
+        }
+    }
+
+    fn logical_model(
+        id: i64,
+        name: &str,
+        target_model_id: i64,
+        model_kind: ModelKind,
+        is_enabled: bool,
+    ) -> CacheLogicalModel {
+        CacheLogicalModel {
+            id,
+            name: name.to_string(),
+            model_kind,
+            target_model_id,
+            is_enabled,
+            revision: 0,
         }
     }
 
@@ -587,5 +684,220 @@ mod tests {
         assert!(openai.iter().any(|model| model.id == "openai/gpt-4o-fast"));
         assert!(gemini.iter().any(|model| model.id == "openai/gpt-4o-fast"));
         assert_eq!(openai.len(), gemini.len());
+    }
+
+    #[test]
+    fn models_listing_merges_logical_names_with_global_sort_and_protocol_shapes() {
+        let mut catalog = catalog(true, true);
+        catalog.logical_models = vec![
+            logical_model(11, "z-public", 3, ModelKind::Chat, true),
+            logical_model(12, "a-public", 3, ModelKind::Chat, true),
+            logical_model(13, "a-public", 3, ModelKind::Chat, true),
+            logical_model(14, "disabled-public", 3, ModelKind::Chat, false),
+        ];
+
+        for protocol in [
+            DownstreamProtocol::Openai,
+            DownstreamProtocol::Responses,
+            DownstreamProtocol::Anthropic,
+        ] {
+            let models = collect_accessible_models(&catalog, &allow_all_api_key(), protocol);
+            let ids = models
+                .iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>();
+            assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(ids.iter().filter(|id| **id == "a-public").count(), 1);
+            assert!(!ids.contains(&"disabled-public"));
+            assert!(ids.contains(&"openai/gpt-4o"));
+            assert!(ids.contains(&"openai/gpt-4o-fast"));
+            assert_eq!(
+                models
+                    .iter()
+                    .find(|model| model.id == "a-public")
+                    .map(|model| model.owned_by.as_str()),
+                Some("cyder")
+            );
+            let rendered = render_models_response(protocol, &models).unwrap();
+            let rendered: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+            let logical = rendered["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == "a-public")
+                .unwrap();
+            assert_eq!(
+                logical,
+                &serde_json::json!({
+                    "id": "a-public",
+                    "object": "model",
+                    "owned_by": "cyder"
+                })
+            );
+        }
+
+        let models =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Gemini);
+        let rendered = render_models_response(DownstreamProtocol::Gemini, &models).unwrap();
+        let rendered: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert!(
+            rendered["models"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!({"name": "models/a-public"}))
+        );
+    }
+
+    #[test]
+    fn logical_directory_acl_is_independent_from_physical_acl() {
+        let mut catalog = catalog(true, false);
+        catalog.logical_models = vec![logical_model(11, "public-chat", 3, ModelKind::Chat, true)];
+        let mut api_key = allow_all_api_key();
+        api_key.default_action = Action::Deny;
+        api_key.acl_rules = vec![CacheApiKeyAclRule {
+            id: 20,
+            effect: Action::Allow,
+            priority: 1,
+            scope: RuleScope::Model,
+            provider_id: Some(1),
+            model_id: Some(3),
+            logical_model_id: None,
+            is_enabled: true,
+            description: None,
+        }];
+        let physical_only =
+            collect_accessible_models(&catalog, &api_key, DownstreamProtocol::Openai);
+        assert!(
+            physical_only
+                .iter()
+                .any(|model| model.id == "openai/gpt-4o")
+        );
+        assert!(physical_only.iter().all(|model| model.id != "public-chat"));
+
+        api_key.acl_rules = vec![
+            CacheApiKeyAclRule {
+                id: 21,
+                effect: Action::Deny,
+                priority: 1,
+                scope: RuleScope::Model,
+                provider_id: Some(1),
+                model_id: Some(3),
+                logical_model_id: None,
+                is_enabled: true,
+                description: None,
+            },
+            CacheApiKeyAclRule {
+                id: 22,
+                effect: Action::Allow,
+                priority: 2,
+                scope: RuleScope::LogicalModel,
+                provider_id: None,
+                model_id: None,
+                logical_model_id: Some(11),
+                is_enabled: true,
+                description: None,
+            },
+        ];
+        let logical_only =
+            collect_accessible_models(&catalog, &api_key, DownstreamProtocol::Openai);
+        assert!(logical_only.iter().all(|model| model.id != "openai/gpt-4o"));
+        assert!(logical_only.iter().any(|model| model.id == "public-chat"));
+
+        api_key.default_action = Action::Allow;
+        api_key.acl_rules = vec![CacheApiKeyAclRule {
+            id: 23,
+            effect: Action::Deny,
+            priority: 1,
+            scope: RuleScope::LogicalModel,
+            provider_id: None,
+            model_id: None,
+            logical_model_id: Some(11),
+            is_enabled: true,
+            description: None,
+        }];
+        let explicit_logical_deny =
+            collect_accessible_models(&catalog, &api_key, DownstreamProtocol::Openai);
+        assert!(
+            explicit_logical_deny
+                .iter()
+                .any(|model| model.id == "openai/gpt-4o")
+        );
+        assert!(
+            explicit_logical_deny
+                .iter()
+                .all(|model| model.id != "public-chat")
+        );
+    }
+
+    #[test]
+    fn logical_directory_uses_physical_kind_source_and_target_invariants_without_suffixes() {
+        let mut catalog = catalog(true, true);
+        catalog.models.push(CacheModel {
+            id: 4,
+            provider_id: 1,
+            model_name: "embed-small".to_string(),
+            real_model_name: None,
+            model_kind: ModelKind::Embedding,
+            billing_mode: cyder_domain::enums::BillingMode::Metered,
+            source_selection_mode: "INHERIT_ALL".to_string(),
+            source_bindings: Vec::new(),
+            rate_card_binding: None,
+            is_enabled: true,
+        });
+        catalog.logical_models = vec![
+            logical_model(11, "public-chat", 3, ModelKind::Chat, true),
+            logical_model(12, "public-embed", 4, ModelKind::Embedding, true),
+            logical_model(13, "missing-target", 999, ModelKind::Chat, true),
+            logical_model(14, "kind-corrupt", 3, ModelKind::Embedding, true),
+        ];
+
+        let openai =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Openai);
+        assert!(openai.iter().any(|model| model.id == "public-chat"));
+        assert!(openai.iter().any(|model| model.id == "public-embed"));
+        assert!(openai.iter().all(|model| model.id != "public-chat-fast"));
+        assert!(openai.iter().all(|model| model.id != "missing-target"));
+        assert!(openai.iter().all(|model| model.id != "kind-corrupt"));
+
+        for protocol in [
+            DownstreamProtocol::Responses,
+            DownstreamProtocol::Anthropic,
+            DownstreamProtocol::Gemini,
+        ] {
+            let ids = collect_accessible_models(&catalog, &allow_all_api_key(), protocol)
+                .into_iter()
+                .map(|model| model.id)
+                .collect::<Vec<_>>();
+            assert!(ids.contains(&"public-chat".to_string()));
+            assert!(!ids.contains(&"public-embed".to_string()));
+        }
+
+        catalog.providers[0].upstream_sources[0].chat_completions_enabled = Some(false);
+        let unavailable =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Openai);
+        assert!(unavailable.iter().all(|model| model.id != "public-chat"));
+        assert!(unavailable.iter().any(|model| model.id == "public-embed"));
+
+        catalog.providers[0].upstream_sources[0].chat_completions_enabled = Some(true);
+        catalog.models[0].is_enabled = false;
+        let disabled_target =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Openai);
+        assert!(
+            disabled_target
+                .iter()
+                .all(|model| model.id != "public-chat")
+        );
+        assert!(
+            disabled_target
+                .iter()
+                .any(|model| model.id == "public-embed")
+        );
+
+        catalog.models[0].is_enabled = true;
+        catalog.providers[0].is_enabled = false;
+        assert!(
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Openai)
+                .is_empty()
+        );
     }
 }

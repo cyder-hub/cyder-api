@@ -14,7 +14,8 @@ pub use transform::diagnostics::{
 };
 pub use transform::facade::{
     ResponseApplicationOutcome, ResponseTransformValue, finalize_request_data,
-    transform_request_data, transform_result, transform_result_with_usage,
+    transform_request_data, transform_result, transform_result_with_public_model_identity,
+    transform_result_with_usage, transform_result_with_usage_and_public_model_identity,
     validate_final_generation_request, validate_final_generation_request_for_downstream,
 };
 pub use transform::protocols_share_wire_format;

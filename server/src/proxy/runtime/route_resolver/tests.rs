@@ -54,7 +54,8 @@ fn acl_diagnostic_mapping_covers_rule_default_allow_deny_and_both_scopes() {
     ];
 
     for (decision, expected_kind, expected_origin, expected_rule_id, expected_scope) in cases {
-        let detail = diagnostic_acl_detail(&decision);
+        let detail =
+            diagnostic_acl_detail(&decision).expect("direct ACL must remain Diagnostic V3");
         assert_eq!(detail.kind().as_str(), expected_kind);
         let detail = match detail {
             DiagnosticDetailV3::AclAllowed(detail) | DiagnosticDetailV3::AclDenied(detail) => {
@@ -69,6 +70,17 @@ fn acl_diagnostic_mapping_covers_rule_default_allow_deny_and_both_scopes() {
             expected_scope
         );
     }
+
+    assert!(
+        diagnostic_acl_detail(&AclDecision {
+            effect: Action::Allow,
+            origin: AclDecisionOrigin::Rule {
+                rule_id: 99,
+                scope: RuleScope::LogicalModel,
+            },
+        })
+        .is_none()
+    );
 }
 
 fn catalog() -> CacheModelsCatalog {
@@ -107,8 +119,123 @@ fn catalog() -> CacheModelsCatalog {
             rate_card_binding: None,
             is_enabled: true,
         }],
+        logical_models: vec![],
         request_patch_variants: Vec::new(),
     }
+}
+
+fn logical_model(
+    id: i64,
+    name: &str,
+    target_model_id: i64,
+    model_kind: ModelKind,
+    is_enabled: bool,
+    revision: i64,
+) -> CacheLogicalModel {
+    CacheLogicalModel {
+        id,
+        name: name.to_string(),
+        model_kind,
+        target_model_id,
+        is_enabled,
+        revision,
+    }
+}
+
+#[test]
+fn namespace_classifier_is_slash_strict_and_logical_names_are_canonical() {
+    assert_eq!(
+        classify_requested_model_namespace("openai/gpt-4o").unwrap(),
+        RequestedModelNamespace::Direct
+    );
+    assert_eq!(
+        classify_requested_model_namespace("Qwen3").unwrap(),
+        RequestedModelNamespace::Logical
+    );
+    assert!(matches!(
+        classify_requested_model_namespace(" qwen3 "),
+        Err(ExecutionPlanBuildError::InvalidModelFormat(_))
+    ));
+    assert!(matches!(
+        classify_requested_model_namespace("模型"),
+        Err(ExecutionPlanBuildError::InvalidModelFormat(_))
+    ));
+    assert_eq!(
+        classify_requested_model_namespace("Qwen3").unwrap(),
+        classify_requested_model_namespace("qwen3").unwrap()
+    );
+    assert_ne!("Qwen3", "qwen3");
+}
+
+#[test]
+fn logical_resolution_freezes_public_identity_and_one_physical_target() {
+    let mut catalog = catalog();
+    let logical = logical_model(41, "public-chat", 3, ModelKind::Chat, true, 7);
+    catalog.logical_models.push(logical.clone());
+
+    ensure_logical_model_kind(&logical, ModelKind::Chat).unwrap();
+    let resolved = resolve_logical_catalog_model(&catalog, &logical).unwrap();
+    let plan =
+        finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap();
+
+    assert_eq!(plan.resolution_namespace, RequestedModelNamespace::Logical);
+    assert_eq!(plan.requested_name, "public-chat");
+    assert_eq!(plan.base_requested_name, "public-chat");
+    assert!(plan.resolved_patch_suffix.is_none());
+    assert_eq!(plan.public_model_identity.as_deref(), Some("public-chat"));
+    assert_eq!(
+        plan.logical_model,
+        Some(LogicalExecutionIdentity {
+            id: 41,
+            name: "public-chat".to_string(),
+            revision: 7,
+        })
+    );
+    assert_eq!(plan.target.model.id, 3);
+    assert_eq!(plan.target.provider.id, 1);
+
+    let mut newly_published = logical;
+    newly_published.name = "renamed-chat".to_string();
+    newly_published.is_enabled = false;
+    newly_published.revision = 8;
+    assert_eq!(plan.requested_name, "public-chat");
+    assert_eq!(plan.public_model_identity.as_deref(), Some("public-chat"));
+    assert_eq!(plan.target.model.id, 3);
+    assert!(matches!(
+        ensure_logical_model_enabled(&newly_published),
+        Err(ExecutionPlanBuildError::TargetNotFound(_))
+    ));
+}
+
+#[test]
+fn logical_kind_availability_and_target_invariants_fail_in_distinct_steps() {
+    let base = catalog();
+    let wrong_operation = logical_model(41, "embed", 3, ModelKind::Embedding, true, 0);
+    assert!(matches!(
+        ensure_logical_model_kind(&wrong_operation, ModelKind::Chat),
+        Err(ExecutionPlanBuildError::ModelKindMismatch(_))
+    ));
+
+    let missing = logical_model(42, "missing", 999, ModelKind::Chat, true, 0);
+    assert!(matches!(
+        resolve_logical_catalog_model(&base, &missing),
+        Err(ExecutionPlanBuildError::TargetInvariant(_))
+    ));
+
+    let mut kind_corrupt = base.clone();
+    kind_corrupt.models[0].model_kind = ModelKind::Embedding;
+    let logical = logical_model(43, "corrupt", 3, ModelKind::Chat, true, 0);
+    assert!(matches!(
+        resolve_logical_catalog_model(&kind_corrupt, &logical),
+        Err(ExecutionPlanBuildError::TargetInvariant(_))
+    ));
+
+    let mut disabled = base;
+    disabled.models[0].is_enabled = false;
+    let logical = logical_model(44, "disabled-target", 3, ModelKind::Chat, true, 0);
+    let error = resolve_logical_catalog_model(&disabled, &logical).unwrap_err();
+    assert!(matches!(error, ExecutionPlanBuildError::TargetNotFound(_)));
+    assert!(!error.to_string().contains("gpt-4o"));
 }
 
 fn suffix_variant(
@@ -274,4 +401,7 @@ fn utility_execution_plan_drops_request_patch_variants() {
 
     assert!(plan.request_patch_variants.is_empty());
     assert!(plan.resolved_patch_suffix.is_none());
+    assert_eq!(plan.resolution_namespace, RequestedModelNamespace::Direct);
+    assert!(plan.logical_model.is_none());
+    assert!(plan.public_model_identity.is_none());
 }

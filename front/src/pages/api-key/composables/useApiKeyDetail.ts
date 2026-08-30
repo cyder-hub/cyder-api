@@ -10,7 +10,6 @@ import { copyText } from "@/utils/clipboard";
 import { formatTimestamp } from "@/utils/datetime";
 import { normalizeError } from "@/utils/error";
 import type {
-  ApiKeyAclRule,
   ApiKeyAction,
   ApiKeyAclRuleScope,
   ApiKeyDetail,
@@ -186,18 +185,6 @@ export function buildApiKeyGovernanceItems(
       value: limitLabel(detail.quota_monthly_tokens, t),
     },
   ];
-}
-
-export function aclRuleTarget(
-  rule: ApiKeyAclRule,
-  providerNameById: Map<number, string>,
-  modelNameById: Map<number, string>,
-  t: TranslateFn,
-) {
-  if (rule.scope === "PROVIDER") {
-    return providerNameById.get(rule.provider_id ?? -1) ?? t("common.notAvailable");
-  }
-  return modelNameById.get(rule.model_id ?? -1) ?? t("common.notAvailable");
 }
 
 export function useApiKeyDetail(

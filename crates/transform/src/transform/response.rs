@@ -144,12 +144,33 @@ pub(in crate::transform) fn transform_result(
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,
 ) -> TransformResult<(Value, Option<super::unified::UnifiedUsage>)> {
-    transform_result_with_usage(context, data, upstream_protocol, downstream_protocol).map(
-        |success| TransformSuccess {
-            value: (success.value.value, success.value.projection_usage),
-            summary: success.summary,
-        },
+    transform_result_with_public_model_identity(
+        context,
+        data,
+        upstream_protocol,
+        downstream_protocol,
+        None,
     )
+}
+
+pub(in crate::transform) fn transform_result_with_public_model_identity(
+    context: &crate::TransformContext,
+    data: Value,
+    upstream_protocol: UpstreamProtocol,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
+) -> TransformResult<(Value, Option<super::unified::UnifiedUsage>)> {
+    transform_result_with_usage_and_public_model_identity(
+        context,
+        data,
+        upstream_protocol,
+        downstream_protocol,
+        public_model_identity,
+    )
+    .map(|success| TransformSuccess {
+        value: (success.value.value, success.value.projection_usage),
+        summary: success.summary,
+    })
 }
 
 pub(in crate::transform) fn transform_result_with_usage(
@@ -157,6 +178,22 @@ pub(in crate::transform) fn transform_result_with_usage(
     data: Value,
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,
+) -> TransformResult<ResponseTransformValue> {
+    transform_result_with_usage_and_public_model_identity(
+        context,
+        data,
+        upstream_protocol,
+        downstream_protocol,
+        None,
+    )
+}
+
+pub(in crate::transform) fn transform_result_with_usage_and_public_model_identity(
+    context: &crate::TransformContext,
+    data: Value,
+    upstream_protocol: UpstreamProtocol,
+    downstream_protocol: DownstreamProtocol,
+    public_model_identity: Option<&str>,
 ) -> TransformResult<ResponseTransformValue> {
     let mut application_outcome =
         observe_application_outcome(&data, upstream_protocol, downstream_protocol)?;
@@ -205,9 +242,16 @@ pub(in crate::transform) fn transform_result_with_usage(
                 (None, collector.into_summary())
             }
         };
+        let mut public_value = data;
+        super::public_identity::apply_to_same_wire_response(
+            &mut public_value,
+            downstream_protocol,
+            application_outcome,
+            public_model_identity,
+        );
         let passthrough = transform_success(
             ResponseTransformValue {
-                value: data,
+                value: public_value,
                 projection_usage,
                 application_outcome,
             },
@@ -230,6 +274,7 @@ pub(in crate::transform) fn transform_result_with_usage(
             upstream_protocol,
             downstream_protocol,
             application_outcome,
+            public_model_identity,
         )
     });
 
@@ -272,6 +317,7 @@ fn transform_result_with_usage_inner(
     upstream_protocol: UpstreamProtocol,
     downstream_protocol: DownstreamProtocol,
     application_outcome: ResponseApplicationOutcome,
+    public_model_identity: Option<&str>,
 ) -> TransformResult<ResponseTransformValue> {
     let source_usage_present = wire_usage_present(&data, upstream_protocol);
     let source_usage_issue = strict_usage_issue(&data, upstream_protocol);
@@ -303,7 +349,13 @@ fn transform_result_with_usage_inner(
     }
     let source_adapter = upstream_adapter_for(upstream_protocol);
     let target_adapter = downstream_adapter_for(downstream_protocol);
-    let decoded = (source_adapter.response.decode)(data, context)?;
+    let mut decoded = (source_adapter.response.decode)(data, context)?;
+    super::public_identity::apply_to_unified_response(
+        &mut decoded.value,
+        downstream_protocol,
+        application_outcome,
+        public_model_identity,
+    );
     let projection_usage = decoded.value.usage.clone();
     let projection_summary = usage_projection_omission_summary(
         source_usage_present && projection_usage.is_none(),

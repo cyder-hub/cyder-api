@@ -8,6 +8,7 @@ import {
   ClipboardList,
   KeyRound,
   LayoutDashboard,
+  Network,
   Server,
   ShieldCheck,
   RefreshCw,
@@ -78,6 +79,13 @@ export const navItems: NavItem[] = [
     navKey: "model",
     i18nKey: "sidebar.model",
     icon: ArrowRightLeft,
+    section: "resources",
+  },
+  {
+    path: "/logical-model",
+    navKey: "logicalModel",
+    i18nKey: "sidebar.logicalModel",
+    icon: Network,
     section: "resources",
   },
   {

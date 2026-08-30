@@ -71,6 +71,11 @@ impl AclEvaluator {
                         false
                     }
                 },
+                // Direct provider/model requests and Logical Model requests have
+                // independent ACL namespaces. The logical resolver supplies its
+                // own identity to the logical ACL evaluator in R5.1; a logical
+                // rule must never grant or deny the physical direct route.
+                RuleScope::LogicalModel => false,
             };
 
             if !rule_matches {
@@ -126,6 +131,66 @@ impl AclEvaluator {
             }
         }
     }
+
+    pub fn evaluate_logical(
+        &self,
+        label: &str,
+        default_action: &Action,
+        rules: &[CacheApiKeyAclRule],
+        logical_model_id: i64,
+    ) -> AclDecision {
+        for rule in rules.iter().filter(|rule| rule.is_enabled) {
+            if rule.scope != RuleScope::LogicalModel {
+                continue;
+            }
+            let Some(rule_logical_model_id) = rule.logical_model_id else {
+                crate::debug_event!(
+                    "acl.rule_misconfigured",
+                    rule_id = rule.id,
+                    scope = "logical_model",
+                    missing = "logical_model_id",
+                );
+                continue;
+            };
+            if rule_logical_model_id != logical_model_id {
+                continue;
+            }
+
+            if rule.effect == Action::Deny {
+                crate::debug_event!(
+                    "acl.logical_request_denied",
+                    rule_id = rule.id,
+                    api_key_label = label,
+                    logical_model_id = logical_model_id,
+                );
+            }
+            return AclDecision {
+                effect: rule.effect.clone(),
+                origin: AclDecisionOrigin::Rule {
+                    rule_id: rule.id,
+                    scope: RuleScope::LogicalModel,
+                },
+            };
+        }
+
+        match default_action {
+            Action::Allow => AclDecision {
+                effect: Action::Allow,
+                origin: AclDecisionOrigin::Default,
+            },
+            Action::Deny => {
+                crate::debug_event!(
+                    "acl.logical_default_deny",
+                    api_key_label = label,
+                    logical_model_id = logical_model_id,
+                );
+                AclDecision {
+                    effect: Action::Deny,
+                    origin: AclDecisionOrigin::Default,
+                }
+            }
+        }
+    }
 }
 
 pub static ACL_EVALUATOR: AclEvaluator = AclEvaluator;
@@ -152,6 +217,7 @@ mod tests {
             scope,
             provider_id,
             model_id,
+            logical_model_id: None,
             is_enabled,
             description: None,
         }
@@ -298,5 +364,92 @@ mod tests {
         assert_eq!(result.effect, Action::Allow);
         assert_eq!(result.origin, AclDecisionOrigin::Default);
         assert_eq!(result.denial_reason("test"), None);
+    }
+
+    #[test]
+    fn logical_model_rules_do_not_participate_in_direct_physical_acl() {
+        let evaluator = AclEvaluator;
+        let mut logical_rule = rule(
+            1,
+            Action::Allow,
+            RuleScope::LogicalModel,
+            None,
+            None,
+            1,
+            true,
+        );
+        logical_rule.logical_model_id = Some(101);
+
+        let result = evaluator.evaluate("test", &Action::Deny, &[logical_rule], 1, 11);
+
+        assert!(!result.is_allowed());
+        assert_eq!(result.origin, AclDecisionOrigin::Default);
+    }
+
+    #[test]
+    fn logical_and_physical_acl_namespaces_are_independent() {
+        let evaluator = AclEvaluator;
+        let rules = vec![
+            CacheApiKeyAclRule {
+                id: 10,
+                effect: Action::Deny,
+                priority: 1,
+                scope: RuleScope::Model,
+                provider_id: Some(1),
+                model_id: Some(11),
+                logical_model_id: None,
+                is_enabled: true,
+                description: None,
+            },
+            CacheApiKeyAclRule {
+                id: 20,
+                effect: Action::Allow,
+                priority: 2,
+                scope: RuleScope::LogicalModel,
+                provider_id: None,
+                model_id: None,
+                logical_model_id: Some(21),
+                is_enabled: true,
+                description: None,
+            },
+        ];
+
+        let direct = evaluator.evaluate("test", &Action::Deny, &rules, 1, 11);
+        assert!(!direct.is_allowed());
+        assert_eq!(
+            direct.origin,
+            AclDecisionOrigin::Rule {
+                rule_id: 10,
+                scope: RuleScope::Model,
+            }
+        );
+
+        let logical = evaluator.evaluate_logical("test", &Action::Deny, &rules, 21);
+        assert!(logical.is_allowed());
+        assert_eq!(
+            logical.origin,
+            AclDecisionOrigin::Rule {
+                rule_id: 20,
+                scope: RuleScope::LogicalModel,
+            }
+        );
+        assert!(
+            !evaluator
+                .evaluate_logical("test", &Action::Deny, &rules, 22)
+                .is_allowed()
+        );
+
+        let mut explicit_logical_deny = rules[1].clone();
+        explicit_logical_deny.effect = Action::Deny;
+        let denied =
+            evaluator.evaluate_logical("test", &Action::Allow, &[explicit_logical_deny], 21);
+        assert!(!denied.is_allowed());
+        assert_eq!(
+            denied.origin,
+            AclDecisionOrigin::Rule {
+                rule_id: 20,
+                scope: RuleScope::LogicalModel,
+            }
+        );
     }
 }

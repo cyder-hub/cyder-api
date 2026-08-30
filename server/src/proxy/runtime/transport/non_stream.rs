@@ -11,7 +11,10 @@ use chrono::Utc;
 use super::{
     ProxyRequestFailure, ProxyRequestOutcome, ProxyResponseMode,
     client::{capture_error_response_with_deadline, read_complete_response_with_cancellation},
-    response::{build_response_headers, process_success_response_body, response_content_type},
+    response::{
+        build_response_headers, process_success_response_body_with_public_model_identity,
+        response_content_type,
+    },
 };
 use tokio::sync::Mutex as TokioMutex;
 use {
@@ -305,6 +308,7 @@ pub(super) async fn handle_non_streaming_response(
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     artifact_store: &dyn ArtifactStore,
     model_str: String,
+    public_model_identity: Option<&str>,
     response: reqwest::Response,
     url: &str,
     mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
@@ -445,11 +449,12 @@ pub(super) async fn handle_non_streaming_response(
             ProxyResponseMode::Generation {
                 downstream_protocol,
                 upstream_protocol,
-            } => process_success_response_body(
+            } => process_success_response_body_with_public_model_identity(
                 transform_context,
                 &decompressed_body,
                 downstream_protocol,
                 upstream_protocol,
+                public_model_identity,
             ),
             ProxyResponseMode::Utility { kind, .. } => {
                 let parsed = serde_json::from_slice::<serde_json::Value>(&decompressed_body).ok();

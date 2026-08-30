@@ -1,5 +1,133 @@
 use super::*;
 
+async fn assert_v11_v12_receipts_and_logical_snapshots_coexist(database: &TestDatabase) {
+    let runtime = database.runtime();
+    let received_at = 1_700_100_000_000;
+
+    let v11 = envelope(models_list_record_fixture(
+        "1d1cc9e5-12f7-45eb-a020-71a0b742fef1",
+        received_at,
+    ));
+    let direct_v12 = envelope_v12(models_list_record_fixture(
+        "2d1cc9e5-12f7-45eb-a020-71a0b742fef2",
+        received_at + 1,
+    ));
+    let mut logical_record =
+        success_record("3d1cc9e5-12f7-45eb-a020-71a0b742fef3", received_at + 2);
+    logical_record.logical_model = Some(LogicalModelSnapshot {
+        id: 601,
+        name: "public-model".to_string(),
+        revision: 7,
+    });
+    let logical_v12 = envelope_v12(logical_record);
+
+    for envelope in [
+        VersionedEvidenceEnvelope::from(v11.clone()),
+        VersionedEvidenceEnvelope::from(direct_v12.clone()),
+        VersionedEvidenceEnvelope::from(logical_v12.clone()),
+    ] {
+        assert!(matches!(
+            RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope)
+                .await
+                .expect("versioned Envelope should persist"),
+            PersistOutcome::Inserted { .. }
+        ));
+    }
+
+    assert_eq!(
+        evidence_storage_facts(database, v11.request_id().as_str())
+            .await
+            .receipt_schema_version,
+        Some(11)
+    );
+    assert_eq!(
+        evidence_storage_facts(database, direct_v12.request_id().as_str())
+            .await
+            .receipt_schema_version,
+        Some(12)
+    );
+    assert_eq!(
+        evidence_storage_facts(database, logical_v12.request_id().as_str())
+            .await
+            .receipt_schema_version,
+        Some(12)
+    );
+
+    let legacy_row =
+        RequestRecordRepository::get_by_request_id(runtime.as_ref(), v11.request_id().as_str())
+            .await
+            .unwrap();
+    assert_eq!(legacy_row.logical_model_id, None);
+    assert_eq!(legacy_row.logical_model_name_snapshot, None);
+    assert_eq!(legacy_row.logical_model_revision, None);
+
+    let direct_row = RequestRecordRepository::get_by_request_id(
+        runtime.as_ref(),
+        direct_v12.request_id().as_str(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(direct_row.logical_model_id, None);
+    assert_eq!(direct_row.logical_model_name_snapshot, None);
+    assert_eq!(direct_row.logical_model_revision, None);
+
+    let logical_row = RequestRecordRepository::get_by_request_id(
+        runtime.as_ref(),
+        logical_v12.request_id().as_str(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(logical_row.logical_model_id, Some(601));
+    assert_eq!(
+        logical_row.logical_model_name_snapshot.as_deref(),
+        Some("public-model")
+    );
+    assert_eq!(logical_row.logical_model_revision, Some(7));
+
+    assert!(matches!(
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &v11)
+            .await
+            .expect("historical V11 receipt should still verify exactly"),
+        PersistOutcome::AlreadyPersisted { .. }
+    ));
+    assert!(matches!(
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &logical_v12)
+            .await
+            .expect("V12 receipt should be idempotent"),
+        PersistOutcome::AlreadyPersisted { .. }
+    ));
+
+    let mut changed_record = logical_v12.request_record().clone();
+    changed_record.logical_model.as_mut().unwrap().revision = 8;
+    let changed = envelope_v12(changed_record);
+    assert_ne!(changed.content_sha256(), logical_v12.content_sha256());
+    assert!(matches!(
+        RequestRecordRepository::persist_envelope(runtime.as_ref(), &changed)
+            .await
+            .expect("changed immutable Logical snapshot should conflict"),
+        PersistOutcome::Conflict {
+            conflict_kind: EvidenceConflictKind::ConflictingTerminal,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn sqlite_v11_v12_receipts_and_logical_snapshots_coexist() {
+    let database = TestDatabase::new_sqlite_default("evidence-v11-v12-coexist.sqlite").await;
+    assert_v11_v12_receipts_and_logical_snapshots_coexist(&database).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a destructive dedicated PostgreSQL 17 CYDER_R51_POSTGRES_URL database"]
+async fn postgres_v11_v12_receipts_and_logical_snapshots_coexist() {
+    const POSTGRES_URL_ENV: &str = "CYDER_R51_POSTGRES_URL";
+    let database_url = std::env::var(POSTGRES_URL_ENV)
+        .unwrap_or_else(|_| panic!("{POSTGRES_URL_ENV} must be set for the PostgreSQL test"));
+    let database = TestDatabase::new_postgres(&database_url).await;
+    assert_v11_v12_receipts_and_logical_snapshots_coexist(&database).await;
+}
+
 #[tokio::test]
 async fn sqlite_persist_envelope_is_atomic_idempotent_and_first_writer_wins() {
     let database = TestDatabase::new_sqlite_default("evidence-persist-envelope.sqlite").await;

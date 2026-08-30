@@ -27,6 +27,7 @@ use cyder_domain::usage::{UsageDomainError, UsageObservation};
 
 pub struct StreamTransformer {
     context: TransformContext,
+    public_model_identity: Option<String>,
     pub(in crate::transform) upstream_protocol: UpstreamProtocol,
     pub(in crate::transform) downstream_protocol: DownstreamProtocol,
     pub(in crate::transform) session: SessionContext,
@@ -196,16 +197,39 @@ impl StreamTransformer {
         upstream_protocol: UpstreamProtocol,
         downstream_protocol: DownstreamProtocol,
     ) -> Self {
-        Self::new_with_context(context.clone(), upstream_protocol, downstream_protocol)
+        Self::new_with_context(
+            context.clone(),
+            upstream_protocol,
+            downstream_protocol,
+            None,
+        )
+    }
+
+    pub fn new_with_public_model_identity(
+        context: &TransformContext,
+        upstream_protocol: UpstreamProtocol,
+        downstream_protocol: DownstreamProtocol,
+        public_model_identity: Option<&str>,
+    ) -> Self {
+        Self::new_with_context(
+            context.clone(),
+            upstream_protocol,
+            downstream_protocol,
+            public_model_identity
+                .filter(|identity| !identity.is_empty())
+                .map(str::to_owned),
+        )
     }
 
     fn new_with_context(
         context: TransformContext,
         upstream_protocol: UpstreamProtocol,
         downstream_protocol: DownstreamProtocol,
+        public_model_identity: Option<String>,
     ) -> Self {
         Self {
             context,
+            public_model_identity,
             upstream_protocol,
             downstream_protocol,
             session: SessionContext::default(),
@@ -296,6 +320,7 @@ impl StreamTransformer {
             &self.context,
             self.upstream_protocol,
             self.downstream_protocol,
+            self.public_model_identity.as_deref(),
             &mut self.session,
         )
     }
@@ -631,6 +656,12 @@ impl StreamTransformer {
             stream_events.retain(|event| !matches!(event, UnifiedStreamEvent::Usage { .. }));
         }
 
+        crate::transform::public_identity::apply_to_unified_stream_events(
+            &mut stream_events,
+            self.downstream_protocol,
+            self.public_model_identity.as_deref(),
+        );
+
         let target_adapter = self.target_adapter();
         let mut context = self.stream_context();
         (target_adapter.stream.encode_events)(stream_events, &mut context)
@@ -841,8 +872,13 @@ impl StreamTransformer {
                     collector.into_summary()
                 }
             };
+            let public_event = crate::transform::public_identity::apply_to_same_wire_stream_event(
+                event,
+                self.downstream_protocol,
+                self.public_model_identity.as_deref(),
+            );
             let passthrough = transform_success(
-                vec![event],
+                vec![public_event],
                 TransformPhase::StreamDecode,
                 TransformSemanticUnit::StreamFrame,
                 TransformOutcomeKind::Passthrough,
@@ -895,6 +931,11 @@ impl StreamTransformer {
                     }
                     unified_chunk.usage = None;
                 }
+                crate::transform::public_identity::apply_to_unified_chunk(
+                    &mut unified_chunk,
+                    self.downstream_protocol,
+                    self.public_model_identity.as_deref(),
+                );
                 let mut context = self.stream_context();
                 (target_adapter.stream.encode_legacy_chunk)(unified_chunk, &mut context)
             }

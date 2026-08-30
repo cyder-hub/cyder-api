@@ -2,11 +2,12 @@ use std::{fmt, sync::Arc};
 
 use cyder_tools::log::error;
 use {
-    crate::proxy::auth::evaluate_access_control,
+    crate::proxy::auth::{evaluate_access_control, evaluate_logical_access_control},
     crate::service::{
         app_state::AppState,
         cache::types::{
-            CacheApiKey, CacheModel, CacheModelsCatalog, CacheProvider, CacheUpstreamSource,
+            CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider,
+            CacheUpstreamSource,
         },
         provider_http::normalize_provider_base_url,
         request_evidence::RequestEvidenceHandle,
@@ -19,10 +20,10 @@ use {
     cyder_domain::enums::{Action, DownstreamProtocol, ModelKind, RuleScope, UpstreamProtocol},
     cyder_domain::{
         request_evidence::{
-            AclDecisionDetailV1, AclEffectV1, AclRuleScopeV1, DiagnosticDetailV3, ModelSnapshot,
-            ProviderSnapshot, SourceSelectedDetailV1, SourceSelectionFailedDetailV1,
-            SourceSelectionFailureV1, SourceSelectionModeV1, SourceSelectionReason,
-            SourceSelectionReasonV1, SourceSnapshot, normalize_url,
+            AclDecisionDetailV1, AclEffectV1, AclRuleScopeV1, DiagnosticDetailV3,
+            LogicalModelSnapshot, ModelSnapshot, ProviderSnapshot, SourceSelectedDetailV1,
+            SourceSelectionFailedDetailV1, SourceSelectionFailureV1, SourceSelectionModeV1,
+            SourceSelectionReason, SourceSelectionReasonV1, SourceSnapshot, normalize_url,
         },
         request_patch::CatalogRequestPatchVariant,
     },
@@ -44,11 +45,36 @@ pub(crate) struct ExecutionTarget {
     pub requested_patch_suffix: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LogicalExecutionIdentity {
+    pub id: i64,
+    pub name: String,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestedModelNamespace {
+    Direct,
+    Logical,
+}
+
+impl RequestedModelNamespace {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Logical => "logical",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ExecutionPlan {
     pub requested_name: String,
     pub base_requested_name: String,
     pub resolved_patch_suffix: Option<String>,
+    pub resolution_namespace: RequestedModelNamespace,
+    pub logical_model: Option<LogicalExecutionIdentity>,
+    pub public_model_identity: Option<String>,
     pub target: ExecutionTarget,
     pub(crate) request_patch_variants: Arc<Vec<CatalogRequestPatchVariant>>,
 }
@@ -59,6 +85,7 @@ pub(crate) enum ExecutionPlanBuildError {
     TargetNotFound(String),
     AccessDenied(String),
     ModelKindMismatch(String),
+    TargetInvariant(String),
     ProviderConfiguration(String),
     CatalogUnavailable(String),
 }
@@ -70,6 +97,7 @@ impl ExecutionPlanBuildError {
             | Self::TargetNotFound(message)
             | Self::AccessDenied(message)
             | Self::ModelKindMismatch(message)
+            | Self::TargetInvariant(message)
             | Self::ProviderConfiguration(message)
             | Self::CatalogUnavailable(message) => message,
         }
@@ -91,6 +119,21 @@ struct ResolvedCatalogModel {
     requested_name: String,
     base_requested_name: String,
     requested_patch_suffix: Option<String>,
+    logical_model: Option<LogicalExecutionIdentity>,
+}
+
+fn classify_requested_model_namespace(
+    requested_name: &str,
+) -> Result<RequestedModelNamespace, ExecutionPlanBuildError> {
+    if requested_name.contains('/') {
+        return Ok(RequestedModelNamespace::Direct);
+    }
+    cyder_domain::logical_model::validate_logical_model_name(requested_name).map_err(|error| {
+        ExecutionPlanBuildError::InvalidModelFormat(format!(
+            "Invalid logical model name '{requested_name}': {error}."
+        ))
+    })?;
+    Ok(RequestedModelNamespace::Logical)
 }
 
 fn parse_provider_model(value: &str) -> (&str, &str) {
@@ -139,7 +182,92 @@ fn resolve_direct_catalog_model(
         requested_name: requested_name.to_string(),
         base_requested_name: requested_name.to_string(),
         requested_patch_suffix: None,
+        logical_model: None,
     })
+}
+
+fn logical_unavailable(name: &str) -> ExecutionPlanBuildError {
+    ExecutionPlanBuildError::TargetNotFound(format!(
+        "Logical model '{name}' is not currently available."
+    ))
+}
+
+fn ensure_logical_model_enabled(
+    logical_model: &CacheLogicalModel,
+) -> Result<(), ExecutionPlanBuildError> {
+    if logical_model.is_enabled {
+        return Ok(());
+    }
+    Err(logical_unavailable(&logical_model.name))
+}
+
+fn ensure_logical_model_kind(
+    logical_model: &CacheLogicalModel,
+    required_model_kind: ModelKind,
+) -> Result<(), ExecutionPlanBuildError> {
+    if logical_model.model_kind == required_model_kind {
+        return Ok(());
+    }
+    Err(ExecutionPlanBuildError::ModelKindMismatch(format!(
+        "Logical model kind {:?} cannot execute an operation that requires {:?}.",
+        logical_model.model_kind, required_model_kind
+    )))
+}
+
+fn resolve_logical_catalog_model(
+    catalog: &CacheModelsCatalog,
+    logical_model: &CacheLogicalModel,
+) -> Result<ResolvedCatalogModel, ExecutionPlanBuildError> {
+    let (provider, model) = resolve_logical_physical_target(catalog, logical_model)?;
+
+    Ok(ResolvedCatalogModel {
+        provider: provider.clone(),
+        model: model.clone(),
+        requested_name: logical_model.name.clone(),
+        base_requested_name: logical_model.name.clone(),
+        requested_patch_suffix: None,
+        logical_model: Some(LogicalExecutionIdentity {
+            id: logical_model.id,
+            name: logical_model.name.clone(),
+            revision: logical_model.revision,
+        }),
+    })
+}
+
+pub(crate) fn resolve_logical_physical_target<'a>(
+    catalog: &'a CacheModelsCatalog,
+    logical_model: &CacheLogicalModel,
+) -> Result<(&'a CacheProvider, &'a CacheModel), ExecutionPlanBuildError> {
+    let model = catalog
+        .models
+        .iter()
+        .find(|model| model.id == logical_model.target_model_id)
+        .ok_or_else(|| {
+            ExecutionPlanBuildError::TargetInvariant(format!(
+                "Logical model {} references a missing physical target.",
+                logical_model.id
+            ))
+        })?;
+    if model.model_kind != logical_model.model_kind {
+        return Err(ExecutionPlanBuildError::TargetInvariant(format!(
+            "Logical model {} kind does not match its physical target.",
+            logical_model.id
+        )));
+    }
+    let provider = catalog
+        .providers
+        .iter()
+        .find(|provider| provider.id == model.provider_id)
+        .ok_or_else(|| {
+            ExecutionPlanBuildError::TargetInvariant(format!(
+                "Logical model {} references a physical target whose provider is missing.",
+                logical_model.id
+            ))
+        })?;
+    if !provider.is_enabled || !model.is_enabled {
+        return Err(logical_unavailable(&logical_model.name));
+    }
+    Ok((provider, model))
 }
 
 fn resolve_catalog_model(
@@ -219,6 +347,16 @@ fn execution_plan_from_selection(
         requested_name: resolved.requested_name,
         base_requested_name: resolved.base_requested_name,
         resolved_patch_suffix: resolved.requested_patch_suffix.clone(),
+        resolution_namespace: if resolved.logical_model.is_some() {
+            RequestedModelNamespace::Logical
+        } else {
+            RequestedModelNamespace::Direct
+        },
+        public_model_identity: resolved
+            .logical_model
+            .as_ref()
+            .map(|identity| identity.name.clone()),
+        logical_model: resolved.logical_model,
         target: ExecutionTarget {
             provider: Arc::new(resolved.provider),
             model: Arc::new(resolved.model),
@@ -340,35 +478,41 @@ fn record_resolved_target(evidence: &RequestEvidenceHandle, resolved: &ResolvedC
     }
 }
 
-fn diagnostic_acl_detail(decision: &AclDecision) -> DiagnosticDetailV3 {
+fn diagnostic_acl_detail(decision: &AclDecision) -> Option<DiagnosticDetailV3> {
     let effect = match decision.effect {
         Action::Allow => AclEffectV1::Allow,
         Action::Deny => AclEffectV1::Deny,
     };
     let detail = match &decision.origin {
-        AclDecisionOrigin::Rule { rule_id, scope } => AclDecisionDetailV1::rule(
-            *rule_id,
-            match scope {
+        AclDecisionOrigin::Rule {
+            scope: RuleScope::LogicalModel,
+            ..
+        } => return None,
+        AclDecisionOrigin::Rule { rule_id, scope } => {
+            let scope = match scope {
                 RuleScope::Provider => AclRuleScopeV1::Provider,
                 RuleScope::Model => AclRuleScopeV1::Model,
-            },
-            effect,
-        ),
+                RuleScope::LogicalModel => unreachable!("handled above"),
+            };
+            AclDecisionDetailV1::rule(*rule_id, scope, effect)
+        }
         AclDecisionOrigin::Default => AclDecisionDetailV1::default(effect),
     };
     if decision.is_allowed() {
-        DiagnosticDetailV3::AclAllowed(detail)
+        Some(DiagnosticDetailV3::AclAllowed(detail))
     } else {
-        DiagnosticDetailV3::AclDenied(detail)
+        Some(DiagnosticDetailV3::AclDenied(detail))
     }
 }
 
 fn record_acl_decision(evidence: &RequestEvidenceHandle, decision: &AclDecision) {
-    record_diagnostic(
-        evidence,
-        cyder_domain::enums::ExecutionStage::Governance,
-        diagnostic_acl_detail(decision),
-    );
+    if let Some(detail) = diagnostic_acl_detail(decision) {
+        record_diagnostic(
+            evidence,
+            cyder_domain::enums::ExecutionStage::Governance,
+            detail,
+        );
+    }
 }
 
 fn record_source_selected(
@@ -465,35 +609,98 @@ pub(crate) async fn build_execution_plan(
     required_model_kind: ModelKind,
     allow_patch_suffix: bool,
 ) -> Result<ExecutionPlan, ExecutionPlanBuildError> {
-    let catalog = app_state
-        .catalog()
-        .get_models_catalog()
-        .await
-        .map_err(|err| {
-            error!(
-                "Error loading models catalog while resolving '{}': {:?}",
-                requested_name, err
-            );
-            ExecutionPlanBuildError::CatalogUnavailable(format!(
-                "Internal server error while loading model catalog for '{}'.",
-                requested_name
-            ))
-        })?;
-    let resolved = resolve_catalog_model(catalog.as_ref(), requested_name, allow_patch_suffix)?;
-    record_resolved_target(evidence, &resolved);
+    let namespace = classify_requested_model_namespace(requested_name)?;
+    let catalog_error = |err| {
+        error!(
+            "Error loading models catalog while resolving '{}': {:?}",
+            requested_name, err
+        );
+        ExecutionPlanBuildError::CatalogUnavailable(format!(
+            "Internal server error while loading model catalog for '{}'.",
+            requested_name
+        ))
+    };
 
-    let acl_decision = evaluate_access_control(api_key, &resolved.provider, &resolved.model);
-    record_acl_decision(evidence, &acl_decision);
-    if !acl_decision.is_allowed() {
-        let reason = acl_decision
-            .denial_reason(&api_key.name)
-            .expect("denied ACL decision must have a reason");
-        return Err(ExecutionPlanBuildError::AccessDenied(format!(
-            "Access denied by api key access control: {reason}"
-        )));
-    }
+    let (catalog, resolved) = match namespace {
+        RequestedModelNamespace::Direct => {
+            let catalog = app_state
+                .catalog()
+                .get_models_catalog()
+                .await
+                .map_err(catalog_error)?;
+            let resolved =
+                resolve_catalog_model(catalog.as_ref(), requested_name, allow_patch_suffix)?;
+            record_resolved_target(evidence, &resolved);
 
-    ensure_model_kind(&resolved, required_model_kind)?;
+            let acl_decision =
+                evaluate_access_control(api_key, &resolved.provider, &resolved.model);
+            record_acl_decision(evidence, &acl_decision);
+            if !acl_decision.is_allowed() {
+                let reason = acl_decision
+                    .denial_reason(&api_key.name)
+                    .expect("denied ACL decision must have a reason");
+                return Err(ExecutionPlanBuildError::AccessDenied(format!(
+                    "Access denied by api key access control: {reason}"
+                )));
+            }
+            ensure_model_kind(&resolved, required_model_kind)?;
+            (catalog, resolved)
+        }
+        RequestedModelNamespace::Logical => {
+            let logical_model = app_state
+                .catalog()
+                .get_logical_model_by_name(requested_name)
+                .await
+                .map_err(catalog_error)?
+                .ok_or_else(|| logical_unavailable(requested_name))?;
+            let logical_snapshot = LogicalModelSnapshot::try_new(
+                logical_model.id,
+                logical_model.name.clone(),
+                logical_model.revision,
+            )
+            .map_err(|error| {
+                ExecutionPlanBuildError::TargetInvariant(format!(
+                    "Logical model snapshot is invalid: {error}"
+                ))
+            })?;
+            if !evidence.record_logical_model(logical_snapshot) {
+                return Err(ExecutionPlanBuildError::TargetInvariant(
+                    "Logical model snapshot could not be frozen for this request.".to_string(),
+                ));
+            }
+            ensure_logical_model_enabled(&logical_model)?;
+
+            let acl_decision = evaluate_logical_access_control(api_key, logical_model.id);
+            if !acl_decision.is_allowed() {
+                let reason = acl_decision
+                    .denial_reason(&api_key.name)
+                    .expect("denied ACL decision must have a reason");
+                return Err(ExecutionPlanBuildError::AccessDenied(format!(
+                    "Access denied by api key access control: {reason}"
+                )));
+            }
+            ensure_logical_model_kind(&logical_model, required_model_kind)?;
+
+            let catalog = app_state
+                .catalog()
+                .get_models_catalog()
+                .await
+                .map_err(catalog_error)?;
+            let resolved = resolve_logical_catalog_model(catalog.as_ref(), &logical_model)
+                .inspect_err(|error| {
+                    if matches!(error, ExecutionPlanBuildError::TargetInvariant(_)) {
+                        crate::error_event!(
+                            "proxy.logical_model_target_invariant_failed",
+                            logical_model_id = logical_model.id,
+                            logical_model_revision = logical_model.revision,
+                            error = error.to_string(),
+                        );
+                    }
+                })?;
+            record_resolved_target(evidence, &resolved);
+            (catalog, resolved)
+        }
+    };
 
     let selection = select_model_source(&resolved.provider, &resolved.model, downstream_protocol)
         .map_err(|error| {

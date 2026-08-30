@@ -125,6 +125,7 @@ fn sample_bootstrap_result() -> super::BootstrapProviderResult {
             billing_mode: cyder_domain::enums::BillingMode::Metered,
             deleted_at: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
             created_at: 0,
             updated_at: 0,
         },

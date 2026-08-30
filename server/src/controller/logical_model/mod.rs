@@ -93,7 +93,23 @@ pub(super) fn create_logical_model_router() -> StateRouter {
         create_state_router()
             .route("/", post(create_logical_model))
             .route("/list", get(list_logical_models))
-            .route("/{id}", get(get_logical_model).put(update_logical_model)),
+            .route("/{id}", get(get_logical_model).put(update_logical_model))
+            .route(
+                "/{id}/target-switch/preview",
+                post(super::lifecycle::preview_target_switch),
+            )
+            .route(
+                "/{id}/target-switch/apply",
+                post(super::lifecycle::apply_target_switch),
+            )
+            .route(
+                "/{id}/deletion/preview",
+                post(super::lifecycle::preview_logical_model_deletion),
+            )
+            .route(
+                "/{id}/deletion/apply",
+                post(super::lifecycle::apply_logical_model_deletion),
+            ),
     )
 }
 

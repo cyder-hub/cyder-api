@@ -33,12 +33,20 @@ use cyder_domain::usage::UsageMeter;
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
 use super::mutation::{
-    AdminCatalogInvalidation, AdminModelCacheName, AdminMutationEffect, AdminMutationRunner,
+    AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelCacheName,
+    AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
 };
 use super::rate_card::{
     RateCardAdminError, RateCardAdminService, RateCardDetail, RateCardVersionSummary,
     RateCardWarning, project_summary,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelAdminCommitReceipt {
+    pub resource_kind: &'static str,
+    pub resource_id: i64,
+    pub revision: Option<i64>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelAdminError {
@@ -51,6 +59,10 @@ pub enum ModelAdminError {
     },
     #[error("Model administration invariant failed")]
     Invariant(Option<String>),
+    #[error("Model mutation committed but Models Catalog synchronization failed")]
+    RuntimeSync { receipt: ModelAdminCommitReceipt },
+    #[error("Model administration task failed")]
+    Internal,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,6 +93,24 @@ fn map_binding_model_load_error(model_id: i64, error: PersistenceError) -> RateC
             message: format!("{error:?}"),
         },
     }
+}
+
+async fn binding_invalidation_identity(
+    database: &DatabaseRuntime,
+    model_id: i64,
+) -> Result<(Model, Provider), RateCardAdminError> {
+    let model = cyder_database::model::ModelRepository::get_by_id(database, model_id)
+        .await
+        .map_err(|error| map_binding_model_load_error(model_id, error))?;
+    let provider =
+        cyder_database::provider::ProviderRepository::get_by_id(database, model.provider_id)
+            .await
+            .map_err(|error| RateCardAdminError::Database {
+                operation: "load Model provider for Rate Card binding",
+                message: format!("{error:?}"),
+            })?
+            .provider;
+    Ok((model, provider))
 }
 
 mod query;
@@ -153,24 +183,42 @@ impl ModelAdminService {
         input: CreateModelInput,
         source_config: Option<ModelSourceConfig>,
     ) -> Result<Model, ModelAdminError> {
+        let provider_id = input.provider_id;
         let database = self.mutation_runner.database();
-        let provider =
-            cyder_database::provider::ProviderRepository::get_by_id(&database, input.provider_id)
-                .await?;
-        let created = cyder_database::model::ModelRepository::create_with_source_config(
-            &database,
-            input.provider_id,
-            &input.model_name,
-            input.real_model_name.as_deref(),
-            input.model_kind,
-            input.billing_mode,
-            input.is_enabled,
-            source_config.as_ref(),
-        )
-        .await?;
         let committed_source_config = source_config
             .clone()
             .unwrap_or_else(ModelSourceConfig::inherit_all);
+        let (provider, created) = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::ModelCreate { provider_id },
+                async move {
+                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
+                        &database,
+                        provider_id,
+                    )
+                    .await?;
+                    let created =
+                        cyder_database::model::ModelRepository::create_with_source_config(
+                            &database,
+                            provider_id,
+                            &input.model_name,
+                            input.real_model_name.as_deref(),
+                            input.model_kind,
+                            input.billing_mode,
+                            input.is_enabled,
+                            source_config.as_ref(),
+                        )
+                        .await?;
+                    Ok((provider, created))
+                },
+                |_| true,
+                |(_, created)| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model", created.id, None,
+                    )
+                },
+            )
+            .await?;
 
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
@@ -302,38 +350,62 @@ impl ModelAdminService {
         source_config: ModelSourceConfig,
     ) -> Result<ModelSourceConfig, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = cyder_database::model::ModelRepository::get_by_id(&database, model_id).await?;
-        let provider =
-            cyder_database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
-                .await?;
-        let reactivated_source_ids = if source_config.source_selection_mode == "EXPLICIT" {
-            source_config
-                .bindings
-                .iter()
-                .map(|binding| binding.source_id)
-                .collect::<Vec<_>>()
-        } else if source_config.source_selection_mode == "INHERIT_ALL" {
-            cyder_database::provider::UpstreamSourceRepository::list_active_by_provider_id(
-                &database,
-                provider.id,
-            )
-            .await?
-            .into_iter()
-            .filter(|source| source.is_enabled)
-            .map(|source| source.id)
-            .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        for source_id in reactivated_source_ids {
-            RequestPatchVariantRepository::validate_model_source_reactivation(
-                &database, model_id, source_id,
+        let (model, provider, replaced) = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::ModelSourceConfig { model_id },
+                async move {
+                    let model =
+                        cyder_database::model::ModelRepository::get_by_id(&database, model_id)
+                            .await?;
+                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
+                        &database,
+                        model.provider_id,
+                    )
+                    .await?;
+                    let reactivated_source_ids =
+                        if source_config.source_selection_mode == "EXPLICIT" {
+                            source_config
+                                .bindings
+                                .iter()
+                                .map(|binding| binding.source_id)
+                                .collect::<Vec<_>>()
+                        } else if source_config.source_selection_mode == "INHERIT_ALL" {
+                            cyder_database::provider::UpstreamSourceRepository::list_active_by_provider_id(
+                                &database,
+                                provider.id,
+                            )
+                            .await?
+                            .into_iter()
+                            .filter(|source| source.is_enabled)
+                            .map(|source| source.id)
+                            .collect::<Vec<_>>()
+                        } else {
+                            Vec::new()
+                        };
+                    for source_id in reactivated_source_ids {
+                        RequestPatchVariantRepository::validate_model_source_reactivation(
+                            &database, model_id, source_id,
+                        )
+                        .await?;
+                    }
+                    let replaced = ModelSourceBindingRepository::replace_for_model(
+                        &database,
+                        model_id,
+                        &source_config,
+                    )
+                    .await?;
+                    Ok((model, provider, replaced))
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model_source_config",
+                        model_id,
+                        None,
+                    )
+                },
             )
             .await?;
-        }
-        let replaced =
-            ModelSourceBindingRepository::replace_for_model(&database, model_id, &source_config)
-                .await?;
 
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
@@ -360,23 +432,37 @@ impl ModelAdminService {
         input: UpdateModelInput,
     ) -> Result<Model, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let existing = cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
-        let provider = cyder_database::provider::ProviderRepository::get_by_id(
-            &database,
-            existing.provider_id,
-        )
-        .await?;
-        let updated = cyder_database::model::ModelRepository::update(
-            &database,
-            id,
-            &UpdateModelData {
-                model_name: Some(input.model_name),
-                real_model_name: Some(input.real_model_name),
-                billing_mode: Some(input.billing_mode),
-                is_enabled: Some(input.is_enabled),
-            },
-        )
-        .await?;
+        let (existing, provider, updated) = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Model { model_id: id },
+                async move {
+                    let existing =
+                        cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
+                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
+                        &database,
+                        existing.provider_id,
+                    )
+                    .await?;
+                    let updated = cyder_database::model::ModelRepository::update(
+                        &database,
+                        id,
+                        &UpdateModelData {
+                            model_name: Some(input.model_name),
+                            real_model_name: Some(input.real_model_name),
+                            billing_mode: Some(input.billing_mode),
+                            is_enabled: Some(input.is_enabled),
+                            is_direct_access_enabled: Some(input.is_direct_access_enabled),
+                        },
+                    )
+                    .await?;
+                    Ok((existing, provider, updated))
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new("model", id, None)
+                },
+            )
+            .await?;
 
         let previous_name = if existing.model_name != updated.model_name {
             Some(model_cache_name(&provider, &existing.model_name))
@@ -401,17 +487,24 @@ impl ModelAdminService {
         &self,
         command: SetModelRateCardCommand,
     ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
-        let (model, provider) = self.binding_invalidation_identity(command.model_id).await?;
-        let receipt = RateCardLifecycleRepository::set_model_binding(
-            &self.mutation_runner.database(),
-            SetModelRateCardBindingInput {
-                model_id: command.model_id,
-                rate_card_id: command.rate_card_id,
-                expected_binding: command.expected_binding,
-                allow_no_effective_version: command.allow_no_effective_version,
-            },
-        )
-        .await?;
+        let model_id = command.model_id;
+        let database = self.mutation_runner.database();
+        let (model, provider, receipt) = self
+            .run_rate_card_catalog_write(model_id, async move {
+                let (model, provider) = binding_invalidation_identity(&database, model_id).await?;
+                let receipt = RateCardLifecycleRepository::set_model_binding(
+                    &database,
+                    SetModelRateCardBindingInput {
+                        model_id,
+                        rate_card_id: command.rate_card_id,
+                        expected_binding: command.expected_binding,
+                        allow_no_effective_version: command.allow_no_effective_version,
+                    },
+                )
+                .await?;
+                Ok((model, provider, receipt))
+            })
+            .await?;
         self.finish_rate_card_mutation("bind", &model, &provider, receipt)
             .await
     }
@@ -420,15 +513,22 @@ impl ModelAdminService {
         &self,
         command: UnbindModelRateCardCommand,
     ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
-        let (model, provider) = self.binding_invalidation_identity(command.model_id).await?;
-        let receipt = RateCardLifecycleRepository::unbind_model(
-            &self.mutation_runner.database(),
-            UnbindModelRateCardInput {
-                model_id: command.model_id,
-                expected_binding: command.expected_binding,
-            },
-        )
-        .await?;
+        let model_id = command.model_id;
+        let database = self.mutation_runner.database();
+        let (model, provider, receipt) = self
+            .run_rate_card_catalog_write(model_id, async move {
+                let (model, provider) = binding_invalidation_identity(&database, model_id).await?;
+                let receipt = RateCardLifecycleRepository::unbind_model(
+                    &database,
+                    UnbindModelRateCardInput {
+                        model_id,
+                        expected_binding: command.expected_binding,
+                    },
+                )
+                .await?;
+                Ok((model, provider, receipt))
+            })
+            .await?;
         self.finish_rate_card_mutation("unbind", &model, &provider, receipt)
             .await
     }
@@ -437,7 +537,7 @@ impl ModelAdminService {
         &self,
         command: QuickCreateRateCardAndBindCommand,
     ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
-        let (model, provider) = self.binding_invalidation_identity(command.model_id).await?;
+        let model_id = command.model_id;
         let metadata = validate_card_metadata(command.name, command.description)?;
         let currency = CurrencyCode::parse(&command.currency_code)
             .map_err(|_| RateCardAdminError::InvalidCurrency)?;
@@ -475,27 +575,34 @@ impl ModelAdminService {
                     charge_trigger: None,
                 }),
         );
-        let receipt = RateCardLifecycleRepository::quick_create_published_and_bind(
-            &self.mutation_runner.database(),
-            QuickCreatePublishedRateCardAndBindInput {
-                model_id: command.model_id,
-                expected_binding: command.expected_binding,
-                rate_card_id: crate::service::id_generator::generate_id(),
-                version_id: crate::service::id_generator::generate_id(),
-                metadata,
-                currency,
-                config: RateCardConfigCandidate {
-                    effective_from: None,
-                    base: Some(PriceBandCandidate {
-                        min_total_input_tokens: 0,
-                        items,
-                    }),
-                    tiers: Vec::new(),
-                    tou_windows: Vec::new(),
-                },
-            },
-        )
-        .await?;
+        let database = self.mutation_runner.database();
+        let (model, provider, receipt) = self
+            .run_rate_card_catalog_write(model_id, async move {
+                let (model, provider) = binding_invalidation_identity(&database, model_id).await?;
+                let receipt = RateCardLifecycleRepository::quick_create_published_and_bind(
+                    &database,
+                    QuickCreatePublishedRateCardAndBindInput {
+                        model_id,
+                        expected_binding: command.expected_binding,
+                        rate_card_id: crate::service::id_generator::generate_id(),
+                        version_id: crate::service::id_generator::generate_id(),
+                        metadata,
+                        currency,
+                        config: RateCardConfigCandidate {
+                            effective_from: None,
+                            base: Some(PriceBandCandidate {
+                                min_total_input_tokens: 0,
+                                items,
+                            }),
+                            tiers: Vec::new(),
+                            tou_windows: Vec::new(),
+                        },
+                    },
+                )
+                .await?;
+                Ok((model, provider, receipt))
+            })
+            .await?;
         self.finish_rate_card_mutation("quick_create_and_bind", &model, &provider, receipt)
             .await
     }
@@ -504,39 +611,63 @@ impl ModelAdminService {
         &self,
         command: PublishRateCardDraftAndBindCommand,
     ) -> Result<ModelRateCardMutationResult, RateCardAdminError> {
-        let (model, provider) = self.binding_invalidation_identity(command.model_id).await?;
-        let receipt = RateCardLifecycleRepository::publish_draft_and_bind(
-            &self.mutation_runner.database(),
-            PublishDraftAndBindInput {
-                model_id: command.model_id,
-                rate_card_id: command.rate_card_id,
-                expected_card_revision: Revision::new(command.expected_card_revision)?,
-                expected_draft_revision: Revision::new(command.expected_draft_revision)?,
-                expected_binding: command.expected_binding,
-            },
-        )
-        .await?;
+        let model_id = command.model_id;
+        let input = PublishDraftAndBindInput {
+            model_id,
+            rate_card_id: command.rate_card_id,
+            expected_card_revision: Revision::new(command.expected_card_revision)?,
+            expected_draft_revision: Revision::new(command.expected_draft_revision)?,
+            expected_binding: command.expected_binding,
+        };
+        let database = self.mutation_runner.database();
+        let (model, provider, receipt) = self
+            .run_rate_card_catalog_write(model_id, async move {
+                let (model, provider) = binding_invalidation_identity(&database, model_id).await?;
+                let receipt =
+                    RateCardLifecycleRepository::publish_draft_and_bind(&database, input).await?;
+                Ok((model, provider, receipt))
+            })
+            .await?;
         self.finish_rate_card_mutation("publish_and_bind", &model, &provider, receipt)
             .await
     }
 
-    async fn binding_invalidation_identity(
+    async fn run_rate_card_catalog_write<F>(
         &self,
         model_id: i64,
-    ) -> Result<(Model, Provider), RateCardAdminError> {
-        let database = self.mutation_runner.database();
-        let model = cyder_database::model::ModelRepository::get_by_id(&database, model_id)
+        operation: F,
+    ) -> Result<(Model, Provider, ModelRateCardBindingWriteReceipt), RateCardAdminError>
+    where
+        F: std::future::Future<
+                Output = Result<
+                    (Model, Provider, ModelRateCardBindingWriteReceipt),
+                    RateCardAdminError,
+                >,
+            > + Send
+            + 'static,
+    {
+        self.mutation_runner
+            .run_models_catalog_write(
+                AdminModelsCatalogWriter::ModelRateCardBinding { model_id },
+                operation,
+                |(_, _, receipt)| receipt.binding_changed,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model_rate_card_binding",
+                        model_id,
+                        None,
+                    )
+                },
+            )
             .await
-            .map_err(|error| map_binding_model_load_error(model_id, error))?;
-        let provider =
-            cyder_database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
-                .await
-                .map_err(|error| RateCardAdminError::Database {
-                    operation: "load Model provider for Rate Card binding",
-                    message: format!("{error:?}"),
-                })?
-                .provider;
-        Ok((model, provider))
+            .map_err(|error| match error {
+                AdminCatalogWriteError::Operation(error) => error,
+                AdminCatalogWriteError::RuntimeSync { .. }
+                | AdminCatalogWriteError::Internal(_) => RateCardAdminError::Database {
+                    operation: "synchronize Models Catalog after Rate Card binding",
+                    message: "runtime synchronization failed".to_string(),
+                },
+            })
     }
 
     async fn finish_rate_card_mutation(
@@ -577,25 +708,42 @@ impl ModelAdminService {
 
     pub async fn delete_model(&self, id: i64) -> Result<(), ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
-        let provider =
-            cyder_database::provider::ProviderRepository::get_by_id(&database, model.provider_id)
-                .await?;
-        let delete_result =
-            cyder_database::model::ModelRepository::delete_with_dependents(&database, id)
-                .await
-                .map_err(|error| match error {
-                    cyder_database::model::ModelDeleteError::LogicalModelReferences {
-                        model_id,
-                        logical_model_ids,
-                    } => ModelAdminError::LogicalModelReferences {
-                        model_id,
-                        logical_model_ids,
-                    },
-                    cyder_database::model::ModelDeleteError::Persistence(error) => {
-                        ModelAdminError::Persistence(error)
-                    }
-                })?;
+        let (model, provider, delete_result) = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Model { model_id: id },
+                async move {
+                    let model =
+                        cyder_database::model::ModelRepository::get_by_id(&database, id).await?;
+                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
+                        &database,
+                        model.provider_id,
+                    )
+                    .await?;
+                    let delete_result =
+                        cyder_database::model::ModelRepository::delete_with_dependents(
+                            &database, id,
+                        )
+                        .await
+                        .map_err(|error| match error {
+                            cyder_database::model::ModelDeleteError::LogicalModelReferences {
+                                model_id,
+                                logical_model_ids,
+                            } => ModelAdminError::LogicalModelReferences {
+                                model_id,
+                                logical_model_ids,
+                            },
+                            cyder_database::model::ModelDeleteError::Persistence(error) => {
+                                ModelAdminError::Persistence(error)
+                            }
+                        })?;
+                    Ok((model, provider, delete_result))
+                },
+                |(_, _, result)| result.updated != 0,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new("model", id, None)
+                },
+            )
+            .await?;
 
         if delete_result.updated == 0 {
             return Ok(());
@@ -629,6 +777,37 @@ impl ModelAdminService {
 
     async fn run_post_commit_effects(&self, effects: Vec<AdminMutationEffect>) {
         let _ = self.mutation_runner.execute(&effects).await;
+    }
+
+    async fn run_catalog_write<T, F, C, R>(
+        &self,
+        writer: AdminModelsCatalogWriter,
+        operation: F,
+        changed: C,
+        committed_resource: R,
+    ) -> Result<T, ModelAdminError>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T, ModelAdminError>> + Send + 'static,
+        C: FnOnce(&T) -> bool + Send + 'static,
+        R: FnOnce(&T) -> crate::service::catalog::ModelsCatalogCommittedResource + Send + 'static,
+    {
+        self.mutation_runner
+            .run_models_catalog_write(writer, operation, changed, committed_resource)
+            .await
+            .map_err(|error| match error {
+                AdminCatalogWriteError::Operation(error) => error,
+                AdminCatalogWriteError::RuntimeSync {
+                    committed_resource, ..
+                } => ModelAdminError::RuntimeSync {
+                    receipt: ModelAdminCommitReceipt {
+                        resource_kind: committed_resource.resource_kind,
+                        resource_id: committed_resource.resource_id,
+                        revision: committed_resource.revision,
+                    },
+                },
+                AdminCatalogWriteError::Internal(_) => ModelAdminError::Internal,
+            })
     }
 }
 

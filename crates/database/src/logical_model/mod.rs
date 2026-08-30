@@ -50,6 +50,7 @@ db_object_no_default! {
         #[diesel(deserialize_as = crate::schema::db_enum::DbBillingMode)]
         pub(crate) billing_mode: BillingMode,
         pub(crate) is_enabled: bool,
+        pub(crate) is_direct_access_enabled: bool,
         pub(crate) deleted_at: Option<i64>,
         pub(crate) created_at: i64,
         pub(crate) updated_at: i64,
@@ -111,6 +112,7 @@ impl From<LogicalTargetModelRow> for Model {
             billing_mode: value.billing_mode,
             deleted_at: value.deleted_at,
             is_enabled: value.is_enabled,
+            is_direct_access_enabled: value.is_direct_access_enabled,
             created_at: value.created_at,
             updated_at: value.updated_at,
         }

@@ -202,6 +202,8 @@ impl ModelSourceBindingRepository {
                                 model::dsl::billing_mode
                                     .eq(DbBillingMode::from(new_model.billing_mode)),
                                 model::dsl::is_enabled.eq(new_model.is_enabled),
+                                model::dsl::is_direct_access_enabled
+                                    .eq(new_model.is_direct_access_enabled),
                                 model::dsl::created_at.eq(new_model.created_at),
                                 model::dsl::updated_at.eq(new_model.updated_at),
                             ));

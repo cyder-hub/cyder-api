@@ -55,6 +55,7 @@ fn promotion_list_projects_duplicate_and_expired_targets_from_one_catalog_snapsh
             source_bindings: vec![],
             rate_card_binding: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
         }],
         logical_models: vec![],
         request_patch_variants: vec![],

@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Logical Provider Living Contract
   version: 1.0.0-pre.6
-  description: Logical Provider, zero-to-many Upstream Source aggregate, deterministic Source selection, and Provider-owned opaque credential lifecycle contract for the single-manager gateway.
+  description: Logical Provider, physical Model, zero-to-many Upstream Source aggregate, deterministic Source selection, safe lifecycle deletion, and Provider-owned opaque credential contract for the single-manager gateway.
 servers:
   - url: /
 security:
@@ -24,6 +24,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Model" }
         "422": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ModelRuntimeSyncFailed" }
   /ai/manager/api/model/list:
     get:
       operationId: listModels
@@ -50,16 +51,40 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ModelCore" }
         "422": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteModel
-      description: Soft-deletes the Model and its ordinary dependents. Returns 1212 without committing any deletion when an active (non-deleted, enabled or disabled) Logical Model still references this physical target.
-      x-cyder-error-codes: [1002, 1100, 1212, 1431, 1432, 1433, 1434, 1435, 1436]
+        "503": { $ref: "#/components/responses/ModelRuntimeSyncFailed" }
+  /ai/manager/api/model/{id}/deletion/preview:
+    parameters:
+      - $ref: "#/components/parameters/ModelId"
+    post:
+      operationId: previewModelDeletion
+      description: Returns the complete physical Model, Logical Model, ACL, safe API key identity, public name, request-patch, and Rate Card binding impact without mutation.
+      x-cyder-error-codes: [1001, 1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
       responses:
-        "200": { $ref: "#/components/responses/Empty" }
+        "200": { $ref: "#/components/responses/LifecyclePreview" }
+        "400": { $ref: "#/components/responses/ManagerError" }
         "401": { $ref: "#/components/responses/ManagerError" }
         "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/LogicalModelTargetInUse" }
         "500": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/model/{id}/deletion/apply:
+    parameters:
+      - $ref: "#/components/parameters/ModelId"
+    post:
+      operationId: applyModelDeletion
+      description: Recomputes and atomically applies the complete server-owned Model lifecycle impact. Client impact arrays are never accepted.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1213, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LifecycleApplyRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/LifecycleApply" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LifecycleStateConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/LifecycleRuntimeSyncFailed" }
   /ai/manager/api/model/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ModelId"
@@ -85,6 +110,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ModelSourceConfig" }
         "422": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/ModelRuntimeSyncFailed" }
   /ai/manager/api/model/{id}/source-config/explain:
     parameters:
       - $ref: "#/components/parameters/ModelId"
@@ -307,16 +333,39 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ProviderAggregate" }
         "422": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteProvider
-      description: Soft-deletes the Provider and its ordinary dependents. Returns 1212 without committing any deletion when any active (non-deleted, enabled or disabled) Logical Model references one of the Provider's physical Models.
-      x-cyder-error-codes: [1002, 1100, 1212, 1431, 1432, 1433, 1434, 1435, 1436]
+  /ai/manager/api/provider/{id}/deletion/preview:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    post:
+      operationId: previewProviderDeletion
+      description: Returns the complete Provider, child Model, Logical Model, ACL, safe API key identity, public name, Source, credential, patch, and Rate Card binding impact without mutation.
+      x-cyder-error-codes: [1001, 1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
       responses:
-        "200": { $ref: "#/components/responses/Empty" }
+        "200": { $ref: "#/components/responses/LifecyclePreview" }
+        "400": { $ref: "#/components/responses/ManagerError" }
         "401": { $ref: "#/components/responses/ManagerError" }
         "404": { $ref: "#/components/responses/ManagerError" }
-        "409": { $ref: "#/components/responses/LogicalModelTargetInUse" }
         "500": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/provider/{id}/deletion/apply:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+    post:
+      operationId: applyProviderDeletion
+      description: Recomputes and atomically applies the complete server-owned Provider lifecycle impact while preserving historical execution and billing facts.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1213, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LifecycleApplyRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/LifecycleApply" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LifecycleStateConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/LifecycleRuntimeSyncFailed" }
   /ai/manager/api/provider/{id}/detail:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -513,7 +562,7 @@ components:
       name: id
       in: path
       required: true
-      schema: { type: integer, format: int64 }
+      schema: { type: integer, format: int64, minimum: 1 }
     ProviderKeyId:
       name: key_id
       in: path
@@ -528,7 +577,7 @@ components:
       name: id
       in: path
       required: true
-      schema: { type: integer, format: int64 }
+      schema: { type: integer, format: int64, minimum: 1 }
     ProviderRouteId:
       name: provider_id
       in: path
@@ -1013,17 +1062,17 @@ components:
     ModelUpdate:
       type: object
       additionalProperties: false
-      required: [model_name, billing_mode, is_enabled]
+      required: [model_name, real_model_name, billing_mode, is_enabled, is_direct_access_enabled]
       properties:
         model_name: { type: string, minLength: 1 }
         real_model_name: { type: [string, "null"] }
-        model_kind: { $ref: "#/components/schemas/ModelKind", description: Immutable; the server rejects this field when present. }
         billing_mode: { $ref: "#/components/schemas/BillingMode" }
         is_enabled: { type: boolean }
+        is_direct_access_enabled: { type: boolean }
     Model:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, billing_mode, source_selection_mode, deleted_at, is_enabled, created_at, updated_at]
+      required: [id, provider_id, model_name, real_model_name, model_kind, billing_mode, source_selection_mode, deleted_at, is_enabled, is_direct_access_enabled, created_at, updated_at]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
@@ -1034,12 +1083,13 @@ components:
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         deleted_at: { type: [integer, "null"], format: int64 }
         is_enabled: { type: boolean }
+        is_direct_access_enabled: { type: boolean }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
     ModelResponse:
       type: object
       additionalProperties: false
-      required: [id, provider_id, model_name, real_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, deleted_at, is_enabled, created_at, updated_at, source_config, rate_card]
+      required: [id, provider_id, model_name, real_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, deleted_at, is_enabled, is_direct_access_enabled, created_at, updated_at, source_config, rate_card]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
@@ -1051,6 +1101,7 @@ components:
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         deleted_at: { type: [integer, "null"], format: int64 }
         is_enabled: { type: boolean }
+        is_direct_access_enabled: { type: boolean }
         created_at: { type: integer, format: int64 }
         updated_at: { type: integer, format: int64 }
         source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
@@ -1061,7 +1112,7 @@ components:
     ModelSummary:
       type: object
       additionalProperties: false
-      required: [id, provider_id, provider_key, provider_name, model_name, real_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, is_enabled, source_config, rate_card]
+      required: [id, provider_id, provider_key, provider_name, model_name, real_model_name, model_kind, billing_mode, billing_readiness, source_selection_mode, is_enabled, is_direct_access_enabled, source_config, rate_card]
       properties:
         id: { type: integer, format: int64 }
         provider_id: { type: integer, format: int64 }
@@ -1074,6 +1125,7 @@ components:
         billing_readiness: { $ref: "#/components/schemas/ModelBillingReadiness" }
         source_selection_mode: { $ref: "#/components/schemas/ModelSourceSelectionMode" }
         is_enabled: { type: boolean }
+        is_direct_access_enabled: { type: boolean }
         source_config: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
         rate_card:
           oneOf:
@@ -1647,6 +1699,18 @@ components:
       properties:
         code: { type: integer }
         msg: { type: string }
+    LifecycleFingerprint:
+      type: string
+      minLength: 64
+      maxLength: 64
+      pattern: "^[0-9a-f]{64}$"
+    LifecycleApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [contract_version, state_fingerprint]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
     LogicalModelTargetReference:
       type: object
       additionalProperties: false
@@ -1868,6 +1932,46 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    LifecyclePreview:
+      description: Stateless canonical V1 preview with complete server-owned impact and no secret material.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LifecyclePreviewEnvelope"
+    LifecycleApply:
+      description: Committed lifecycle deletion result.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LifecycleApplyEnvelope"
+    LifecycleStateConflict:
+      description: Nothing was committed because state changed after preview. No fresh fingerprint is returned.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LifecycleStateConflictError"
+    LifecycleRuntimeSyncFailed:
+      description: The database lifecycle mutation committed, but one or more affected runtime snapshots remain fail-closed. Do not replay automatically.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            $ref: "./manager-logical-model.openapi.yaml#/components/schemas/RuntimeSyncFailedError"
+    ModelRuntimeSyncFailed:
+      description: The Model write committed, but the Models Catalog remains fail-closed. The receipt identifies saved state; do not replay automatically.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            $ref: "./manager-logical-model.openapi.yaml#/components/schemas/RuntimeSyncFailedError"
     LogicalModelTargetInUse:
       description: Nothing was committed because active Logical Models still reference the Model or Provider-owned Models. Remove those references through an explicitly supported lifecycle flow before retrying deletion.
       headers:

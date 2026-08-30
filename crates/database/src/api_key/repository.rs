@@ -191,6 +191,7 @@ impl ApiKeyRepository {
                                     map_write_error("Failed to create api key", error)
                                 })?;
 
+                        validate_api_key_acl_targets_async_in_tx!(conn, &acl_rows)?;
                         if let Some((ciphertext, nonce, format_version, fingerprint)) =
                             encrypted_secret
                         {
@@ -368,6 +369,9 @@ impl ApiKeyRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     api_key_admin_async_transaction!(connection as conn, {
+                        if let Some(acl_rows) = acl_rows.as_ref() {
+                            validate_api_key_acl_targets_async_in_tx!(conn, acl_rows)?;
+                        }
                         let query = diesel::update(
                             api_key::table.filter(
                                 api_key::dsl::id

@@ -56,8 +56,11 @@ use {
     crate::service::{
         admin::{
             fx_rate::RecordManualFxRateCommand,
-            model::QuickCreateRateCardAndBindCommand,
-            provider::{BootstrapProviderCommand, ReplaceProviderApiKeyInput},
+            model::{CreateModelInput, QuickCreateRateCardAndBindCommand, UpdateModelInput},
+            provider::{
+                BootstrapProviderCommand, ReplaceProviderApiKeyInput, UpstreamSourceCreateInput,
+                UpstreamSourceUpdateInput,
+            },
         },
         app_state::{AppState, create_test_app_state},
         artifact::ArtifactReadEncoding,

@@ -118,6 +118,7 @@ fn catalog() -> CacheModelsCatalog {
             source_bindings: vec![],
             rate_card_binding: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
         }],
         logical_models: vec![],
         request_patch_variants: Vec::new(),
@@ -208,6 +209,31 @@ fn logical_resolution_freezes_public_identity_and_one_physical_target() {
 }
 
 #[test]
+fn direct_access_flag_blocks_base_and_suffix_but_not_logical_target_resolution() {
+    let mut catalog = catalog();
+    catalog.models[0].is_direct_access_enabled = false;
+    catalog.request_patch_variants = vec![suffix_variant(9, None, "fast", true)];
+    let logical = logical_model(41, "public-chat", 3, ModelKind::Chat, true, 7);
+    catalog.logical_models.push(logical.clone());
+
+    for requested_name in ["openai/gpt-4o", "openai/gpt-4o-fast"] {
+        assert!(matches!(
+            resolve_catalog_model(&catalog, requested_name, true),
+            Err(ExecutionPlanBuildError::TargetNotFound(_))
+        ));
+    }
+
+    let resolved = resolve_logical_catalog_model(&catalog, &logical)
+        .expect("Logical target resolution must ignore the physical direct-access flag");
+    let plan =
+        finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap();
+    assert_eq!(plan.resolution_namespace, RequestedModelNamespace::Logical);
+    assert_eq!(plan.requested_name, "public-chat");
+    assert_eq!(plan.target.model.id, 3);
+    assert!(!plan.target.model.is_direct_access_enabled);
+}
+
+#[test]
 fn logical_kind_availability_and_target_invariants_fail_in_distinct_steps() {
     let base = catalog();
     let wrong_operation = logical_model(41, "embed", 3, ModelKind::Embedding, true, 0);
@@ -279,6 +305,7 @@ fn exact_model_name_wins_before_suffix_fallback() {
         source_bindings: vec![],
         rate_card_binding: None,
         is_enabled: true,
+        is_direct_access_enabled: true,
     });
     assert_eq!(
         build_execution_plan_from_catalog(

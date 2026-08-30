@@ -255,29 +255,29 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
                 }
                 _ => unreachable!("the DeepSeek regression uses four-wire alternates"),
             };
-            let alternate_source = cyder_database::provider::UpstreamSourceRepository::create(
-                &router.app_state.database(),
-                &NewUpstreamSource {
-                    id: crate::service::id_generator::generate_id(),
-                    provider_id: router.provider_id,
-                    profile_type: alternate_profile.clone(),
-                    base_url: alternate_endpoint,
-                    use_proxy: false,
-                    is_enabled: true,
-                    is_default: false,
-                    created_at: 1,
-                    updated_at: 1,
-                    ..NewUpstreamSource::test_defaults(alternate_profile)
-                },
-            )
-            .await
-            .expect("DeepSeek alternate Source should be created");
-            router
+            let alternate_source = router
                 .app_state
-                .catalog()
-                .invalidate_provider(router.provider_id, Some(&router.provider_key))
+                .admin()
+                .provider
+                .create_source(
+                    router.provider_id,
+                    UpstreamSourceCreateInput {
+                        profile_type: alternate_profile.clone(),
+                        reported_cost_profile: ReportedCostProfile::None,
+                        base_url: Some(alternate_endpoint),
+                        use_proxy: false,
+                        chat_completions_enabled: None,
+                        chat_completions_path_override: None,
+                        embeddings_enabled: None,
+                        embeddings_path_override: None,
+                        rerank_enabled: None,
+                        rerank_path_override: None,
+                        is_enabled: true,
+                        is_default: false,
+                    },
+                )
                 .await
-                .expect("multi-Source fixture should invalidate its catalog");
+                .expect("DeepSeek alternate Source should publish through Admin");
 
             let exact_or_default = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -306,43 +306,39 @@ fn deepseek_multi_source_provider_freezes_exact_or_default_source_once_for_publi
                 "{name}: the first selection must persist its shared selector reason"
             );
 
-            let mutation_time = chrono::Utc::now().timestamp_millis();
-            cyder_database::provider::UpstreamSourceRepository::update(
-                &router.app_state.database(),
-                router.source_id,
-                router.provider_id,
-                &UpdateUpstreamSourceData {
+            router
+                .update_source_operation(UpdateUpstreamSourceData {
                     base_url: None,
                     use_proxy: None,
                     is_enabled: Some(false),
                     is_default: Some(false),
-                    updated_at: mutation_time,
+                    updated_at: chrono::Utc::now().timestamp_millis(),
                     ..UpdateUpstreamSourceData::test_defaults()
-                },
-            )
-            .await
-            .expect("the initial Source should be disabled");
-            cyder_database::provider::UpstreamSourceRepository::update(
-                &router.app_state.database(),
-                alternate_source.id,
-                router.provider_id,
-                &UpdateUpstreamSourceData {
-                    base_url: None,
-                    use_proxy: None,
-                    is_enabled: Some(true),
-                    is_default: Some(true),
-                    updated_at: mutation_time,
-                    ..UpdateUpstreamSourceData::test_defaults()
-                },
-            )
-            .await
-            .expect("the alternate Source should become default");
+                })
+                .await;
             router
                 .app_state
-                .catalog()
-                .invalidate_provider(router.provider_id, Some(&router.provider_key))
+                .admin()
+                .provider
+                .update_source(
+                    router.provider_id,
+                    alternate_source.id,
+                    UpstreamSourceUpdateInput {
+                        reported_cost_profile: None,
+                        base_url: None,
+                        use_proxy: None,
+                        chat_completions_enabled: None,
+                        chat_completions_path_override: None,
+                        embeddings_enabled: None,
+                        embeddings_path_override: None,
+                        rerank_enabled: None,
+                        rerank_path_override: None,
+                        is_enabled: Some(true),
+                        is_default: Some(true),
+                    },
+                )
                 .await
-                .expect("default switch should invalidate its catalog");
+                .expect("the alternate Source should become default through Admin");
 
             let default_transform = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -579,45 +575,39 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
         router.wait_for_record(RequestRecordStatus::Success).await;
         router.wait_for_api_key_lease_release().await;
 
-        let mutation_time = chrono::Utc::now().timestamp_millis();
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
+        router
+            .update_source_operation(UpdateUpstreamSourceData {
                 base_url: None,
                 use_proxy: None,
                 is_enabled: Some(false),
                 is_default: Some(false),
-                updated_at: mutation_time,
+                updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("exact Source should be disabled");
-        let default_source = cyder_database::provider::UpstreamSourceRepository::create(
-            &router.app_state.database(),
-            &NewUpstreamSource {
-                id: crate::service::id_generator::generate_id(),
-                provider_id: router.provider_id,
-                profile_type: UpstreamProfileType::Responses,
-                base_url: format!("{}/v1", upstream.base_url),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: true,
-                created_at: mutation_time,
-                updated_at: mutation_time,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Responses)
-            },
-        )
-        .await
-        .expect("default fallback Source should be created");
-        router
+            })
+            .await;
+        let default_source = router
             .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
+            .admin()
+            .provider
+            .create_source(
+                router.provider_id,
+                UpstreamSourceCreateInput {
+                    profile_type: UpstreamProfileType::Responses,
+                    reported_cost_profile: ReportedCostProfile::None,
+                    base_url: Some(format!("{}/v1", upstream.base_url)),
+                    use_proxy: false,
+                    chat_completions_enabled: None,
+                    chat_completions_path_override: None,
+                    embeddings_enabled: None,
+                    embeddings_path_override: None,
+                    rerank_enabled: None,
+                    rerank_path_override: None,
+                    is_enabled: true,
+                    is_default: true,
+                },
+            )
             .await
-            .expect("Source mutation should invalidate provider cache");
+            .expect("default fallback Source should publish through Admin");
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -641,26 +631,20 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
         );
         router.wait_for_api_key_lease_release().await;
 
-        cyder_database::provider::UpstreamSourceRepository::delete(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-        )
-        .await
-        .expect("exact Source should be soft deleted");
-        cyder_database::provider::UpstreamSourceRepository::delete(
-            &router.app_state.database(),
-            default_source.id,
-            router.provider_id,
-        )
-        .await
-        .expect("default Source should be soft deleted");
         router
             .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
+            .admin()
+            .provider
+            .delete_source(router.provider_id, router.source_id)
             .await
-            .expect("zero-source mutation should invalidate provider cache");
+            .expect("exact Source should be soft deleted through Admin");
+        router
+            .app_state
+            .admin()
+            .provider
+            .delete_source(router.provider_id, default_source.id)
+            .await
+            .expect("default Source should be soft deleted through Admin");
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -693,23 +677,29 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         let mutation_time = chrono::Utc::now().timestamp_millis();
-        let alternate_source = cyder_database::provider::UpstreamSourceRepository::create(
-            &router.app_state.database(),
-            &NewUpstreamSource {
-                id: crate::service::id_generator::generate_id(),
-                provider_id: router.provider_id,
-                profile_type: UpstreamProfileType::Responses,
-                base_url: "not-a-url".to_string(),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: false,
-                created_at: mutation_time,
-                updated_at: mutation_time,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Responses)
-            },
-        )
-        .await
-        .expect("explicit-scope alternate Source should be created");
+        let alternate_source_id = crate::service::id_generator::generate_id();
+        let database = router.app_state.database();
+        let alternate_source = router
+            .run_models_catalog_fixture_mutation(
+                "upstream_source",
+                alternate_source_id,
+                cyder_database::provider::UpstreamSourceRepository::create(
+                    &database,
+                    &NewUpstreamSource {
+                        id: alternate_source_id,
+                        provider_id: router.provider_id,
+                        profile_type: UpstreamProfileType::Responses,
+                        base_url: "not-a-url".to_string(),
+                        use_proxy: false,
+                        is_enabled: true,
+                        is_default: false,
+                        created_at: mutation_time,
+                        updated_at: mutation_time,
+                        ..NewUpstreamSource::test_defaults(UpstreamProfileType::Responses)
+                    },
+                ),
+            )
+            .await;
 
         let assert_configuration_failure = |response: Response<Body>| async {
             assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -726,22 +716,19 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             request_id
         };
 
-        ModelSourceBindingRepository::replace_for_model(
-            &router.app_state.database(),
-            router.model_id,
-            &ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-                source_id: alternate_source.id,
-                is_default: false,
-            }]),
-        )
-        .await
-        .expect("singleton explicit Source should be saved");
         router
             .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
+            .admin()
+            .model
+            .replace_model_source_config(
+                router.model_id,
+                ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
+                    source_id: alternate_source.id,
+                    is_default: false,
+                }]),
+            )
             .await
-            .expect("singleton explicit Source should invalidate the cache");
+            .expect("singleton explicit Source should publish through Admin");
         let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -782,19 +769,13 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
         assert_eq!(diagnostics.sources[0].eligible_count, 1);
         assert_eq!(diagnostics.sources[0].protocol_match_count, 0);
 
-        ModelSourceBindingRepository::replace_for_model(
-            &router.app_state.database(),
-            router.model_id,
-            &ModelSourceConfig::explicit(Vec::new()),
-        )
-        .await
-        .expect("explicit empty Source Config should be saved");
         router
             .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
+            .admin()
+            .model
+            .replace_model_source_config(router.model_id, ModelSourceConfig::explicit(Vec::new()))
             .await
-            .expect("explicit empty Source Config should invalidate the cache");
+            .expect("explicit empty Source Config should publish through Admin");
         let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -806,37 +787,35 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .await
             .expect("empty explicit Source failure should persist by canonical request ID");
 
-        ModelSourceBindingRepository::replace_for_model(
-            &router.app_state.database(),
-            router.model_id,
-            &ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-                source_id: alternate_source.id,
-                is_default: true,
-            }]),
-        )
-        .await
-        .expect("disabled model default Source should be saved");
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            alternate_source.id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
-                base_url: None,
-                use_proxy: None,
-                is_enabled: Some(false),
-                is_default: None,
-                updated_at: chrono::Utc::now().timestamp_millis(),
-                ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("model default Source should be disabled");
+        let database = router.app_state.database();
         router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("disabled model default should invalidate the cache");
+            .run_models_catalog_fixture_mutation("model", router.model_id, async {
+                ModelSourceBindingRepository::replace_for_model(
+                    &database,
+                    router.model_id,
+                    &ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
+                        source_id: alternate_source.id,
+                        is_default: true,
+                    }]),
+                )
+                .await?;
+                cyder_database::provider::UpstreamSourceRepository::update(
+                    &database,
+                    alternate_source.id,
+                    router.provider_id,
+                    &UpdateUpstreamSourceData {
+                        base_url: None,
+                        use_proxy: None,
+                        is_enabled: Some(false),
+                        is_default: None,
+                        updated_at: chrono::Utc::now().timestamp_millis(),
+                        ..UpdateUpstreamSourceData::test_defaults()
+                    },
+                )
+                .await?;
+                Ok::<(), cyder_database::error::PersistenceError>(())
+            })
+            .await;
         let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -848,19 +827,18 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .await
             .expect("disabled explicit Source failure should persist by canonical request ID");
 
-        cyder_database::provider::UpstreamSourceRepository::delete(
-            &router.app_state.database(),
-            alternate_source.id,
-            router.provider_id,
-        )
-        .await
-        .expect("model default Source should be soft deleted");
+        let database = router.app_state.database();
         router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("deleted model default should invalidate the cache");
+            .run_models_catalog_fixture_mutation(
+                "upstream_source",
+                alternate_source.id,
+                cyder_database::provider::UpstreamSourceRepository::delete(
+                    &database,
+                    alternate_source.id,
+                    router.provider_id,
+                ),
+            )
+            .await;
         let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -1357,27 +1335,16 @@ fn direct_execution_legacy_valid_endpoint_is_normalized_per_request_without_data
             "  {}/v1///  ",
             upstream.base_url.replacen("http://", "HTTP://", 1)
         );
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
+        router
+            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
                 base_url: Some(legacy_endpoint.clone()),
                 use_proxy: None,
                 is_enabled: None,
                 is_default: None,
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("legacy noncanonical endpoint should be seeded directly");
-        router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("provider cache should invalidate");
+            })
+            .await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)

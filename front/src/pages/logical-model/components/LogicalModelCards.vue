@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Pencil } from "lucide-vue-next";
+import { Pencil, Repeat2, Trash2 } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +13,8 @@ defineProps<{
 
 defineEmits<{
   edit: [id: number];
+  switch: [item: LogicalModelDetail];
+  delete: [item: LogicalModelDetail];
 }>();
 </script>
 
@@ -59,10 +61,30 @@ defineEmits<{
           size="sm"
           class="w-full justify-center"
           :disabled="busyId === item.logical_model.id"
+          @click="$emit('switch', item)"
+        >
+          <Repeat2 class="mr-1.5 h-3.5 w-3.5" />
+          {{ $t("lifecycle.switch.action") }}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="w-full justify-center"
+          :disabled="busyId === item.logical_model.id"
           @click="$emit('edit', item.logical_model.id)"
         >
           <Pencil class="mr-1.5 h-3.5 w-3.5" />
           {{ $t("common.edit") }}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="w-full justify-center text-red-600 hover:bg-red-50 hover:text-red-700"
+          :disabled="busyId === item.logical_model.id"
+          @click="$emit('delete', item)"
+        >
+          <Trash2 class="mr-1.5 h-3.5 w-3.5" />
+          {{ $t("common.delete") }}
         </Button>
       </template>
     </MobileCrudCard>

@@ -36,11 +36,6 @@ pub(super) async fn get_accessible_models(
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
 ) -> Result<Vec<AccessibleModel>, ProxyError> {
-    let logical_models = app_state
-        .catalog()
-        .get_logical_models()
-        .await
-        .map_err(models_catalog_error)?;
     let catalog = app_state
         .catalog()
         .get_models_catalog()
@@ -48,7 +43,7 @@ pub(super) async fn get_accessible_models(
         .map_err(models_catalog_error)?;
     Ok(collect_accessible_models_from_snapshots(
         catalog.as_ref(),
-        logical_models.as_ref(),
+        &catalog.logical_models,
         api_key,
         downstream_protocol,
     ))
@@ -185,7 +180,11 @@ fn collect_accessible_models_from_snapshots(
         let mut models = catalog
             .models
             .iter()
-            .filter(|model| model.is_enabled && model.provider_id == provider.id)
+            .filter(|model| {
+                model.is_enabled
+                    && model.is_direct_access_enabled
+                    && model.provider_id == provider.id
+            })
             .collect::<Vec<_>>();
         models.sort_by(|left, right| left.model_name.cmp(&right.model_name));
 
@@ -448,6 +447,7 @@ mod tests {
                 source_bindings: vec![],
                 rate_card_binding: None,
                 is_enabled: true,
+                is_direct_access_enabled: true,
             }],
             logical_models: vec![],
             request_patch_variants: variants.into_iter().collect(),
@@ -487,6 +487,36 @@ mod tests {
         );
         assert!(enabled.iter().any(|model| model.id == "openai/gpt-4o"));
         assert!(enabled.iter().any(|model| model.id == "openai/gpt-4o-fast"));
+    }
+
+    #[test]
+    fn direct_access_flag_hides_physical_family_but_keeps_logical_name_in_all_protocols() {
+        let mut catalog = catalog(true, true);
+        catalog.models[0].is_direct_access_enabled = false;
+        catalog.logical_models = vec![logical_model(11, "public-chat", 3, ModelKind::Chat, true)];
+
+        for protocol in [
+            DownstreamProtocol::Openai,
+            DownstreamProtocol::Responses,
+            DownstreamProtocol::Anthropic,
+            DownstreamProtocol::Gemini,
+        ] {
+            let models = collect_accessible_models(&catalog, &allow_all_api_key(), protocol);
+            assert!(models.iter().all(|model| model.id != "openai/gpt-4o"));
+            assert!(models.iter().all(|model| model.id != "openai/gpt-4o-fast"));
+            assert!(models.iter().any(|model| model.id == "public-chat"));
+        }
+
+        catalog.models[0].is_direct_access_enabled = true;
+        let reopened =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Openai);
+        assert!(reopened.iter().any(|model| model.id == "openai/gpt-4o"));
+        assert!(
+            reopened
+                .iter()
+                .any(|model| model.id == "openai/gpt-4o-fast")
+        );
+        assert!(reopened.iter().any(|model| model.id == "public-chat"));
     }
 
     #[test]
@@ -549,6 +579,7 @@ mod tests {
             source_bindings: Vec::new(),
             rate_card_binding: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
         });
         catalog.models.push(CacheModel {
             id: 5,
@@ -561,6 +592,7 @@ mod tests {
             source_bindings: Vec::new(),
             rate_card_binding: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
         });
 
         let openai =
@@ -843,6 +875,7 @@ mod tests {
             source_bindings: Vec::new(),
             rate_card_binding: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
         });
         catalog.logical_models = vec![
             logical_model(11, "public-chat", 3, ModelKind::Chat, true),

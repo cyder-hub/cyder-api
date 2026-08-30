@@ -431,13 +431,37 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
         let second_provider_id = response_json(second_provider).await["data"]["id"]
             .as_i64()
             .expect("second provider id should exist");
+        let provider_deletion_preview = send_manager(
+            &app_state,
+            manager_command_request(
+                Method::POST,
+                &format!("/manager/api/provider/{second_provider_id}/deletion/preview"),
+                &enrolled.access_token,
+                None,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(
+            provider_deletion_preview.status(),
+            StatusCode::OK,
+            "provider deletion preview must not require TOTP"
+        );
+        let state_fingerprint =
+            response_json(provider_deletion_preview).await["data"]["state_fingerprint"]
+                .as_str()
+                .expect("provider deletion preview should include a fingerprint")
+                .to_owned();
         let deleted_provider = send_manager(
             &app_state,
             manager_command_request(
-                Method::DELETE,
-                &format!("/manager/api/provider/{second_provider_id}"),
+                Method::POST,
+                &format!("/manager/api/provider/{second_provider_id}/deletion/apply"),
                 &enrolled.access_token,
-                None,
+                Some(json!({
+                    "contract_version": 1,
+                    "state_fingerprint": state_fingerprint
+                })),
                 None,
             ),
         )

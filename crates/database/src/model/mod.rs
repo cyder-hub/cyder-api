@@ -24,6 +24,7 @@ pub struct NewModel {
     pub source_selection_mode: String,
     pub billing_mode: BillingMode,
     pub is_enabled: bool,
+    pub is_direct_access_enabled: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -34,6 +35,7 @@ pub struct UpdateModelData {
     pub real_model_name: Option<Option<String>>, // Allow setting to NULL
     pub billing_mode: Option<BillingMode>,
     pub is_enabled: Option<bool>,
+    pub is_direct_access_enabled: Option<bool>,
 }
 
 macro_rules! model_rows {
@@ -56,6 +58,7 @@ macro_rules! model_rows {
                 billing_mode: BillingMode,
                 deleted_at: Option<i64>,
                 is_enabled: bool,
+                is_direct_access_enabled: bool,
                 created_at: i64,
                 updated_at: i64,
             }
@@ -73,6 +76,7 @@ macro_rules! model_rows {
                 #[diesel(serialize_as = crate::schema::db_enum::DbBillingMode)]
                 billing_mode: BillingMode,
                 is_enabled: bool,
+                is_direct_access_enabled: bool,
                 created_at: i64,
                 updated_at: i64,
             }
@@ -85,6 +89,7 @@ macro_rules! model_rows {
                 #[diesel(serialize_as = crate::schema::db_enum::DbBillingMode)]
                 billing_mode: Option<BillingMode>,
                 is_enabled: Option<bool>,
+                is_direct_access_enabled: Option<bool>,
             }
 
             impl ModelDb {
@@ -99,6 +104,7 @@ macro_rules! model_rows {
                         billing_mode: self.billing_mode,
                         deleted_at: self.deleted_at,
                         is_enabled: self.is_enabled,
+                        is_direct_access_enabled: self.is_direct_access_enabled,
                         created_at: self.created_at,
                         updated_at: self.updated_at,
                     }
@@ -116,6 +122,7 @@ macro_rules! model_rows {
                         source_selection_mode: value.source_selection_mode.clone(),
                         billing_mode: value.billing_mode,
                         is_enabled: value.is_enabled,
+                        is_direct_access_enabled: value.is_direct_access_enabled,
                         created_at: value.created_at,
                         updated_at: value.updated_at,
                     }
@@ -129,6 +136,7 @@ macro_rules! model_rows {
                         real_model_name: value.real_model_name.clone(),
                         billing_mode: value.billing_mode,
                         is_enabled: value.is_enabled,
+                        is_direct_access_enabled: value.is_direct_access_enabled,
                     }
                 }
             }
@@ -291,6 +299,7 @@ impl ModelRepository {
             source_selection_mode,
             billing_mode: billing_mode_val,
             is_enabled: is_enabled_val,
+            is_direct_access_enabled: true,
             created_at: now,
             updated_at: now,
         };
@@ -353,6 +362,7 @@ impl ModelRepository {
                             .set((
                                 model::dsl::deleted_at.eq(current_time),
                                 model::dsl::is_enabled.eq(false),
+                                model::dsl::is_direct_access_enabled.eq(false),
                                 model::dsl::updated_at.eq(current_time),
                             ));
                             let updated = diesel_async::RunQueryDsl::execute(query, &mut *conn)
@@ -500,6 +510,7 @@ impl ModelRepository {
                                 model::dsl::source_selection_mode,
                                 model::dsl::billing_mode,
                                 model::dsl::is_enabled,
+                                model::dsl::is_direct_access_enabled,
                             ));
                         let rows = diesel_async::RunQueryDsl::load::<(
                             i64,
@@ -511,6 +522,7 @@ impl ModelRepository {
                             DbModelKind,
                             String,
                             DbBillingMode,
+                            bool,
                             bool,
                         )>(query, &mut **conn)
                         .await
@@ -534,6 +546,7 @@ impl ModelRepository {
                                     source_selection_mode,
                                     billing_mode,
                                     is_enabled,
+                                    is_direct_access_enabled,
                                 )| ModelSummaryItem {
                                     id,
                                     provider_id,
@@ -545,6 +558,7 @@ impl ModelRepository {
                                     source_selection_mode,
                                     billing_mode: billing_mode.into(),
                                     is_enabled,
+                                    is_direct_access_enabled,
                                 },
                             )
                             .collect())

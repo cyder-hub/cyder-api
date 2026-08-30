@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -43,8 +43,8 @@ mod timeline;
 mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r51:";
-const RETIRED_CATALOG_CACHE_SCHEMA_PREFIX: &str = "r315:";
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r52:";
+const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] = &["r51:", "r315:"];
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
         + Send
@@ -58,12 +58,33 @@ enum ProviderApiKeyRuntimeSnapshot {
 }
 
 #[derive(Clone, Debug)]
-enum LogicalCatalogRuntimeState {
-    Trusted(Arc<Vec<CacheLogicalModel>>),
+enum ModelsCatalogRuntimeState {
+    Trusted(Arc<CacheModelsCatalog>),
     Mutating,
     Stale {
-        committed_resource: Option<(i64, i64)>,
+        committed_resource: Option<ModelsCatalogCommittedResource>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ModelsCatalogCommittedResource {
+    pub resource_kind: &'static str,
+    pub resource_id: i64,
+    pub revision: Option<i64>,
+}
+
+impl ModelsCatalogCommittedResource {
+    pub(crate) const fn new(
+        resource_kind: &'static str,
+        resource_id: i64,
+        revision: Option<i64>,
+    ) -> Self {
+        Self {
+            resource_kind,
+            resource_id,
+            revision,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -77,7 +98,8 @@ enum ApiKeyAclRuntimeState {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CatalogSyncStage {
     Invalidate,
     Load,
@@ -103,15 +125,38 @@ pub struct CatalogSyncError {
     pub source: AppStoreError,
 }
 
-pub(crate) struct LogicalCatalogMutationFence {
-    previous_state: LogicalCatalogRuntimeState,
+pub(crate) struct ModelsCatalogMutationFence {
+    previous_state: ModelsCatalogRuntimeState,
     guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+pub(crate) struct PreparedModelsCatalogCommit {
+    snapshot: Option<Arc<CacheModelsCatalog>>,
+    committed_resource: ModelsCatalogCommittedResource,
+    error: Option<CatalogSyncError>,
 }
 
 pub(crate) struct ApiKeyAclMutationFence {
     api_key_id: i64,
     api_key_hash: String,
+    previous_state: Option<ApiKeyAclRuntimeState>,
     guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ApiKeyAclMutationTarget {
+    pub api_key_id: i64,
+    pub api_key_hash: String,
+}
+
+pub(crate) struct ApiKeyAclMutationFenceSet {
+    fences: Vec<ApiKeyAclMutationFence>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ApiKeyAclSyncFailure {
+    pub api_key_id: i64,
+    pub error: CatalogSyncError,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -164,10 +209,13 @@ pub struct CatalogService {
     provider_api_key_runtime_snapshots:
         tokio::sync::RwLock<HashMap<i64, ProviderApiKeyRuntimeSnapshot>>,
     provider_api_key_refresh_lock: tokio::sync::Mutex<()>,
-    logical_catalog_runtime_state: tokio::sync::RwLock<LogicalCatalogRuntimeState>,
-    logical_catalog_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    models_catalog_runtime_state: tokio::sync::RwLock<ModelsCatalogRuntimeState>,
+    models_catalog_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    lifecycle_acl_coordination_lock: Arc<tokio::sync::Mutex<()>>,
     api_key_acl_runtime_states: tokio::sync::RwLock<HashMap<String, ApiKeyAclRuntimeState>>,
     api_key_acl_refresh_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    #[cfg(test)]
+    api_key_acl_fence_order: std::sync::Mutex<Vec<i64>>,
 }
 
 impl CatalogService {
@@ -198,17 +246,21 @@ impl CatalogService {
         let pool = if use_redis { redis_pool.as_ref() } else { None };
 
         if let Some(pool) = pool {
-            if let Err(error) = Self::clear_retired_catalog_cache_namespace(pool).await {
-                crate::warn_event!(
-                    "cache.catalog.retired_namespace_cleanup_failed",
-                    schema_prefix = RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
-                    error = &error,
-                );
-            } else {
-                crate::info_event!(
-                    "cache.catalog.retired_namespace_removed",
-                    schema_prefix = RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
-                );
+            for schema_prefix in RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES {
+                if let Err(error) =
+                    Self::clear_retired_catalog_cache_namespace(pool, schema_prefix).await
+                {
+                    crate::warn_event!(
+                        "cache.catalog.retired_namespace_cleanup_failed",
+                        schema_prefix = schema_prefix,
+                        error = &error,
+                    );
+                } else {
+                    crate::info_event!(
+                        "cache.catalog.retired_namespace_removed",
+                        schema_prefix = schema_prefix,
+                    );
+                }
             }
         }
 
@@ -227,14 +279,17 @@ impl CatalogService {
             provider_api_keys_invalidation_hook: tokio::sync::RwLock::new(None),
             provider_api_key_runtime_snapshots: tokio::sync::RwLock::new(HashMap::new()),
             provider_api_key_refresh_lock: tokio::sync::Mutex::new(()),
-            logical_catalog_runtime_state: tokio::sync::RwLock::new(
-                LogicalCatalogRuntimeState::Stale {
+            models_catalog_runtime_state: tokio::sync::RwLock::new(
+                ModelsCatalogRuntimeState::Stale {
                     committed_resource: None,
                 },
             ),
-            logical_catalog_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            models_catalog_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            lifecycle_acl_coordination_lock: Arc::new(tokio::sync::Mutex::new(())),
             api_key_acl_runtime_states: tokio::sync::RwLock::new(HashMap::new()),
             api_key_acl_refresh_locks: tokio::sync::Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            api_key_acl_fence_order: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -326,7 +381,10 @@ impl CatalogService {
         }
     }
 
-    async fn clear_retired_catalog_cache_namespace(pool: &RedisPool) -> Result<(), String> {
+    async fn clear_retired_catalog_cache_namespace(
+        pool: &RedisPool,
+        schema_prefix: &str,
+    ) -> Result<(), String> {
         let redis_config = CONFIG
             .redis
             .as_ref()
@@ -335,7 +393,7 @@ impl CatalogService {
             "{}{}{}",
             redis_config.key_prefix,
             CONFIG.cache.catalog_redis_key_prefix(),
-            RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
+            schema_prefix,
         );
         let retired_backend =
             RedisCacheBackend::<CacheModelsCatalog>::new(pool.clone(), key_prefix);

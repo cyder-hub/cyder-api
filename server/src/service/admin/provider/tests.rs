@@ -634,6 +634,7 @@ fn deleting_a_source_removes_its_bindings_from_the_simulated_snapshots() {
             ],
             rate_card_binding: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
         },
     )]);
 

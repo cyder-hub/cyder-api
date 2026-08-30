@@ -296,6 +296,7 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
         let model_id = create_body["data"]["id"]
             .as_i64()
             .expect("created model id should exist");
+        assert_eq!(create_body["data"]["is_direct_access_enabled"], true);
 
         let immutable_kind_response = send(
             &app_state,
@@ -308,6 +309,7 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
                     "model_kind": "EMBEDDING",
                     "billing_mode": "METERED",
                     "is_enabled": true,
+                    "is_direct_access_enabled": true,
                 }),
             ),
         )
@@ -315,9 +317,10 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
         assert_eq!(immutable_kind_response.status(), StatusCode::BAD_REQUEST);
         let immutable_kind_body = response_json(immutable_kind_response).await;
         assert_eq!(immutable_kind_body["code"], 1001);
-        assert_eq!(
-            immutable_kind_body["msg"],
-            "model_kind is immutable after model creation"
+        assert!(
+            immutable_kind_body["msg"]
+                .as_str()
+                .is_some_and(|message| message.contains("unknown field `model_kind`"))
         );
 
         for uri in [
@@ -330,6 +333,16 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
             assert_eq!(response.status(), StatusCode::OK, "GET {uri}");
             let body = response_json(response).await;
             assert_eq!(body["code"], 0, "GET {uri}");
+            if !uri.ends_with("/source-config") {
+                let model_data = if uri.ends_with("/list") || uri.ends_with("/summary/list") {
+                    &body["data"][0]
+                } else if uri.ends_with("/detail") {
+                    &body["data"]["model"]
+                } else {
+                    &body["data"]
+                };
+                assert_eq!(model_data["is_direct_access_enabled"], true);
+            }
             let source_config = if uri.ends_with("/source-config") {
                 &body["data"]
             } else if uri.ends_with("/list") || uri.ends_with("/summary/list") {
@@ -427,6 +440,7 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
                     "real_model_name": null,
                     "billing_mode": "FREE",
                     "is_enabled": true,
+                    "is_direct_access_enabled": false,
                 }),
             ),
         )
@@ -434,15 +448,31 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
         assert_eq!(core_update.status(), StatusCode::OK);
         let core_update_body = response_json(core_update).await;
         assert_eq!(core_update_body["data"]["billing_mode"], "FREE");
+        assert_eq!(core_update_body["data"]["is_direct_access_enabled"], false);
         let free_detail = send(
             &app_state,
             empty_request(Method::GET, &format!("/model/{model_id}/detail")),
         )
         .await;
         assert_eq!(free_detail.status(), StatusCode::OK);
+        let free_detail_body = response_json(free_detail).await;
+        assert_eq!(free_detail_body["data"]["billing_readiness"], "FREE");
         assert_eq!(
-            response_json(free_detail).await["data"]["billing_readiness"],
-            "FREE"
+            free_detail_body["data"]["model"]["is_direct_access_enabled"], false,
+            "Manager detail must continue exposing a direct-disabled Model"
+        );
+        let explain_after_direct_close = send(
+            &app_state,
+            empty_request(
+                Method::GET,
+                &format!("/model/{model_id}/source-config/explain"),
+            ),
+        )
+        .await;
+        assert_eq!(
+            explain_after_direct_close.status(),
+            StatusCode::OK,
+            "Source Explain must remain available when downstream direct access is closed"
         );
         let config_after_core_update = send(
             &app_state,
@@ -493,6 +523,7 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
                 real_model_name: Some(None),
                 billing_mode: None,
                 is_enabled: Some(false),
+                is_direct_access_enabled: None,
             },
         )
         .await

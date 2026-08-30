@@ -1,6 +1,6 @@
 use super::{
-    CATALOG_CACHE_SCHEMA_PREFIX, CatalogService, RETIRED_CATALOG_CACHE_SCHEMA_PREFIX,
-    select_catalog_cache_backend_status,
+    CATALOG_CACHE_SCHEMA_PREFIX, CatalogService, ModelsCatalogCommittedResource,
+    RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES, select_catalog_cache_backend_status,
 };
 use crate::config::{CacheBackendType, DatabaseIoConfig};
 use crate::service::cache::repository::{
@@ -202,36 +202,28 @@ fn catalog_cache_backend_status_exposes_test_isolation() {
 }
 
 #[test]
-fn catalog_cache_schema_uses_r51_and_retires_only_r315() {
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r51:");
-    assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIX, "r315:");
-    assert_ne!(
-        CATALOG_CACHE_SCHEMA_PREFIX,
-        RETIRED_CATALOG_CACHE_SCHEMA_PREFIX
-    );
+fn catalog_cache_schema_uses_r52_and_retires_r51_and_r315() {
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r52:");
+    assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES, &["r51:", "r315:"]);
+    assert!(!RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&CATALOG_CACHE_SCHEMA_PREFIX));
 }
 
 #[tokio::test]
-async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recovers_rollback() {
-    let database = TestDatabase::new_sqlite_default("r51-logical-catalog-memory.sqlite").await;
+async fn models_catalog_memory_fence_publishes_create_rename_disable_and_recovers_rollback() {
+    let database = TestDatabase::new_sqlite_default("r52-models-catalog-memory.sqlite").await;
     let runtime = database.runtime();
-    let provider = seed_provider(&runtime, 81_001, "r51-logical-memory-provider").await;
-    let target = seed_model(&runtime, provider.id, "r51-logical-memory-target").await;
+    let provider = seed_provider(&runtime, 81_001, "r52-models-memory-provider").await;
+    let target = seed_model(&runtime, provider.id, "r52-models-memory-target").await;
     let catalog = CatalogService::new(Arc::clone(&runtime), true).await;
 
     assert!(catalog.get_logical_models().await.unwrap().is_empty());
-    let create_fence = catalog.begin_logical_catalog_mutation().await;
-    assert_eq!(catalog.logical_trust_state_for_test().await, "mutating");
-    assert!(catalog.get_logical_models().await.is_err());
-    assert!(
-        catalog
-            .get_models_catalog()
-            .await
-            .expect("direct physical catalog must not depend on Logical trust")
-            .models
-            .iter()
-            .any(|model| model.id == target.id)
+    let create_fence = catalog.begin_models_catalog_mutation().await;
+    assert_eq!(
+        catalog.models_catalog_trust_state_for_test().await,
+        "mutating"
     );
+    assert!(catalog.get_logical_models().await.is_err());
+    assert!(catalog.get_models_catalog().await.is_err());
     let created = cyder_database::logical_model::LogicalModelRepository::create(
         &runtime,
         CreateLogicalModelInput {
@@ -244,10 +236,13 @@ async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recove
     .await
     .unwrap();
     catalog
-        .finish_logical_catalog_mutation_committed(
+        .finish_models_catalog_mutation_committed(
             create_fence,
-            created.detail.logical_model.id,
-            created.detail.logical_model.revision,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                created.detail.logical_model.id,
+                Some(created.detail.logical_model.revision),
+            ),
         )
         .await
         .unwrap();
@@ -259,7 +254,7 @@ async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recove
             .is_some()
     );
 
-    let rename_fence = catalog.begin_logical_catalog_mutation().await;
+    let rename_fence = catalog.begin_models_catalog_mutation().await;
     let renamed = cyder_database::logical_model::LogicalModelRepository::update(
         &runtime,
         created.detail.logical_model.id,
@@ -273,10 +268,13 @@ async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recove
     .await
     .unwrap();
     catalog
-        .finish_logical_catalog_mutation_committed(
+        .finish_models_catalog_mutation_committed(
             rename_fence,
-            renamed.detail.logical_model.id,
-            renamed.detail.logical_model.revision,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                renamed.detail.logical_model.id,
+                Some(renamed.detail.logical_model.revision),
+            ),
         )
         .await
         .unwrap();
@@ -297,7 +295,7 @@ async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recove
         1
     );
 
-    let disable_fence = catalog.begin_logical_catalog_mutation().await;
+    let disable_fence = catalog.begin_models_catalog_mutation().await;
     let disabled = cyder_database::logical_model::LogicalModelRepository::update(
         &runtime,
         created.detail.logical_model.id,
@@ -311,10 +309,13 @@ async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recove
     .await
     .unwrap();
     catalog
-        .finish_logical_catalog_mutation_committed(
+        .finish_models_catalog_mutation_committed(
             disable_fence,
-            disabled.detail.logical_model.id,
-            disabled.detail.logical_model.revision,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                disabled.detail.logical_model.id,
+                Some(disabled.detail.logical_model.revision),
+            ),
         )
         .await
         .unwrap();
@@ -327,7 +328,7 @@ async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recove
             .is_enabled
     );
 
-    let rollback_fence = catalog.begin_logical_catalog_mutation().await;
+    let rollback_fence = catalog.begin_models_catalog_mutation().await;
     assert!(
         cyder_database::logical_model::LogicalModelRepository::create(
             &runtime,
@@ -342,10 +343,13 @@ async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recove
         .is_err()
     );
     catalog
-        .finish_logical_catalog_mutation_uncommitted(rollback_fence)
+        .finish_models_catalog_mutation_uncommitted(rollback_fence)
         .await
         .unwrap();
-    assert_eq!(catalog.logical_trust_state_for_test().await, "trusted");
+    assert_eq!(
+        catalog.models_catalog_trust_state_for_test().await,
+        "trusted"
+    );
     assert!(
         !catalog
             .get_logical_model_by_name("renamed-chat")
@@ -357,11 +361,11 @@ async fn logical_catalog_memory_fence_publishes_create_rename_disable_and_recove
 }
 
 #[tokio::test]
-async fn logical_catalog_failures_stay_closed_and_concurrent_reads_singleflight_self_heal() {
-    let database = TestDatabase::new_sqlite_default("r51-logical-catalog-failures.sqlite").await;
+async fn models_catalog_failures_stay_closed_and_concurrent_reads_singleflight_self_heal() {
+    let database = TestDatabase::new_sqlite_default("r52-models-catalog-failures.sqlite").await;
     let runtime = database.runtime();
-    let provider = seed_provider(&runtime, 82_001, "r51-logical-failure-provider").await;
-    let target = seed_model(&runtime, provider.id, "r51-logical-failure-target").await;
+    let provider = seed_provider(&runtime, 82_001, "r52-models-failure-provider").await;
+    let target = seed_model(&runtime, provider.id, "r52-models-failure-target").await;
     let created = cyder_database::logical_model::LogicalModelRepository::create(
         &runtime,
         CreateLogicalModelInput {
@@ -385,7 +389,7 @@ async fn logical_catalog_failures_stay_closed_and_concurrent_reads_singleflight_
             .is_some()
     );
 
-    let invalidate_fence = catalog.begin_logical_catalog_mutation().await;
+    let invalidate_fence = catalog.begin_models_catalog_mutation().await;
     let renamed = cyder_database::logical_model::LogicalModelRepository::update(
         &runtime,
         created.detail.logical_model.id,
@@ -400,16 +404,22 @@ async fn logical_catalog_failures_stay_closed_and_concurrent_reads_singleflight_
     .unwrap();
     cache.fail(InjectedCacheOperation::Delete);
     let error = catalog
-        .finish_logical_catalog_mutation_committed(
+        .finish_models_catalog_mutation_committed(
             invalidate_fence,
-            renamed.detail.logical_model.id,
-            renamed.detail.logical_model.revision,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                renamed.detail.logical_model.id,
+                Some(renamed.detail.logical_model.revision),
+            ),
         )
         .await
         .unwrap_err();
     assert_eq!(error.stage, super::CatalogSyncStage::Invalidate);
-    assert_eq!(catalog.logical_trust_state_for_test().await, "stale");
+    assert_eq!(catalog.models_catalog_trust_state_for_test().await, "stale");
     assert!(catalog.get_logical_models().await.is_err());
+    assert!(catalog.get_models_catalog().await.is_err());
+    assert!(catalog.get_provider_by_id(provider.id).await.is_err());
+    assert!(catalog.get_model_by_id(target.id).await.is_err());
 
     cache.fail(InjectedCacheOperation::None);
     let writes_before_heal = cache.positive_write_count();
@@ -428,7 +438,7 @@ async fn logical_catalog_failures_stay_closed_and_concurrent_reads_singleflight_
     }
     assert_eq!(cache.positive_write_count(), writes_before_heal + 1);
 
-    let publish_fence = catalog.begin_logical_catalog_mutation().await;
+    let publish_fence = catalog.begin_models_catalog_mutation().await;
     let renamed = cyder_database::logical_model::LogicalModelRepository::update(
         &runtime,
         created.detail.logical_model.id,
@@ -443,15 +453,19 @@ async fn logical_catalog_failures_stay_closed_and_concurrent_reads_singleflight_
     .unwrap();
     cache.fail(InjectedCacheOperation::Set);
     let error = catalog
-        .finish_logical_catalog_mutation_committed(
+        .finish_models_catalog_mutation_committed(
             publish_fence,
-            renamed.detail.logical_model.id,
-            renamed.detail.logical_model.revision,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                renamed.detail.logical_model.id,
+                Some(renamed.detail.logical_model.revision),
+            ),
         )
         .await
         .unwrap_err();
     assert_eq!(error.stage, super::CatalogSyncStage::Publish);
     assert!(catalog.get_logical_models().await.is_err());
+    assert!(catalog.get_models_catalog().await.is_err());
     cache.fail(InjectedCacheOperation::None);
     assert_eq!(
         catalog
@@ -463,7 +477,7 @@ async fn logical_catalog_failures_stay_closed_and_concurrent_reads_singleflight_
         2
     );
 
-    let load_fence = catalog.begin_logical_catalog_mutation().await;
+    let load_fence = catalog.begin_models_catalog_mutation().await;
     let renamed = cyder_database::logical_model::LogicalModelRepository::update(
         &runtime,
         created.detail.logical_model.id,
@@ -483,15 +497,19 @@ async fn logical_catalog_failures_stay_closed_and_concurrent_reads_singleflight_
         ))
         .await;
     let error = catalog
-        .finish_logical_catalog_mutation_committed(
+        .finish_models_catalog_mutation_committed(
             load_fence,
-            renamed.detail.logical_model.id,
-            renamed.detail.logical_model.revision,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                renamed.detail.logical_model.id,
+                Some(renamed.detail.logical_model.revision),
+            ),
         )
         .await
         .unwrap_err();
     assert_eq!(error.stage, super::CatalogSyncStage::Load);
     assert!(catalog.get_logical_models().await.is_err());
+    assert!(catalog.get_models_catalog().await.is_err());
     database
         .execute_unbounded_fixture_batch(format!(
             "UPDATE logical_model SET model_kind = 'CHAT' WHERE id = {};",
@@ -984,6 +1002,7 @@ async fn rate_card_cache_reload_and_model_invalidation_refresh_binding_snapshot(
         })
     );
 
+    let binding_fence = catalog.begin_models_catalog_mutation().await;
     database
         .execute_sqlite_batch(format!(
             "UPDATE model_rate_card_binding
@@ -991,6 +1010,13 @@ async fn rate_card_cache_reload_and_model_invalidation_refresh_binding_snapshot(
                  WHERE model_id = {};",
             model.id
         ))
+        .await
+        .unwrap();
+    catalog
+        .finish_models_catalog_mutation_committed(
+            binding_fence,
+            ModelsCatalogCommittedResource::new("model_rate_card_binding", model.id, Some(1)),
+        )
         .await
         .unwrap();
     catalog
@@ -1031,7 +1057,7 @@ async fn rate_card_cache_reload_and_model_invalidation_refresh_binding_snapshot(
 
 #[tokio::test]
 #[ignore = "requires CYDER_TEST_REDIS_URL"]
-async fn r5_1_redis_external() {
+async fn r5_2_redis_external() {
     use crate::service::cache::{
         memory::MemoryCacheBackend, redis::RedisCacheBackend, repository::CacheRepository,
     };
@@ -1043,12 +1069,13 @@ async fn r5_1_redis_external() {
     let manager = RedisConnectionManager::new(url.as_str()).unwrap();
     let pool = Pool::builder().max_size(2).build(manager).await.unwrap();
     let unique = format!(
-        "cyder:test:r74:{}:{}:",
+        "cyder:test:r52:{}:{}:",
         std::process::id(),
         Utc::now().timestamp_micros()
     );
     let current_prefix = format!("{unique}{CATALOG_CACHE_SCHEMA_PREFIX}");
-    let retired_prefix = format!("{unique}{RETIRED_CATALOG_CACHE_SCHEMA_PREFIX}");
+    let retired_r51_prefix = format!("{unique}{}", RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES[0]);
+    let retired_r315_prefix = format!("{unique}{}", RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES[1]);
     let unrelated_prefix = format!("{unique}unrelated:");
 
     let redis: CacheRepository<CacheRateCardTimeline, _> = CacheRepository::new(
@@ -1079,8 +1106,14 @@ async fn r5_1_redis_external() {
         RedisCacheBackend::new(pool.clone(), current_prefix.clone()),
         None,
     ));
-    let retired: CacheRepository<CacheRateCardTimeline, _> =
-        CacheRepository::new(RedisCacheBackend::new(pool.clone(), retired_prefix), None);
+    let retired_r51: CacheRepository<CacheRateCardTimeline, _> = CacheRepository::new(
+        RedisCacheBackend::new(pool.clone(), retired_r51_prefix),
+        None,
+    );
+    let retired_r315: CacheRepository<CacheRateCardTimeline, _> = CacheRepository::new(
+        RedisCacheBackend::new(pool.clone(), retired_r315_prefix),
+        None,
+    );
     let unrelated: CacheRepository<CacheRateCardTimeline, _> =
         CacheRepository::new(RedisCacheBackend::new(pool.clone(), unrelated_prefix), None);
     let timeline = CacheRateCardTimeline {
@@ -1143,6 +1176,7 @@ async fn r5_1_redis_external() {
             revision: 7,
         }),
         is_enabled: true,
+        is_direct_access_enabled: true,
     };
 
     assert!(redis.get("timeline").await.unwrap().is_none());
@@ -1222,23 +1256,33 @@ async fn r5_1_redis_external() {
     ));
 
     redis.set_positive("kept", &timeline).await.unwrap();
-    retired.set_positive("retired", &timeline).await.unwrap();
+    retired_r51
+        .set_positive("retired", &timeline)
+        .await
+        .unwrap();
+    retired_r315
+        .set_positive("retired", &timeline)
+        .await
+        .unwrap();
     unrelated.set_positive("kept", &timeline).await.unwrap();
-    retired.clear().await.unwrap();
-    assert!(retired.get("retired").await.unwrap().is_none());
+    retired_r51.clear().await.unwrap();
+    retired_r315.clear().await.unwrap();
+    assert!(retired_r51.get("retired").await.unwrap().is_none());
+    assert!(retired_r315.get("retired").await.unwrap().is_none());
     assert!(redis.get("kept").await.unwrap().is_some());
     assert!(unrelated.get("kept").await.unwrap().is_some());
 
-    let database = TestDatabase::new_sqlite_default("r51-logical-catalog-redis.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("r52-models-catalog-redis.sqlite").await;
     let runtime = database.runtime();
-    let provider = seed_provider(&runtime, 84_001, "r51-logical-redis-provider").await;
-    let target = seed_model(&runtime, provider.id, "r51-logical-redis-target").await;
+    let provider = seed_provider(&runtime, 84_001, "r52-models-redis-provider").await;
+    let target = seed_model(&runtime, provider.id, "r52-models-redis-target").await;
     let mut catalog = CatalogService::new(Arc::clone(&runtime), true).await;
     catalog.set_models_catalog_cache_for_test(redis_catalog.clone());
     let catalog = Arc::new(catalog);
     assert!(catalog.get_logical_models().await.unwrap().is_empty());
 
-    let create_fence = catalog.begin_logical_catalog_mutation().await;
+    let create_fence = catalog.begin_models_catalog_mutation().await;
+    assert!(catalog.get_models_catalog().await.is_err());
     let created = cyder_database::logical_model::LogicalModelRepository::create(
         &runtime,
         CreateLogicalModelInput {
@@ -1251,7 +1295,14 @@ async fn r5_1_redis_external() {
     .await
     .unwrap();
     catalog
-        .finish_logical_catalog_mutation_committed(create_fence, created.detail.logical_model.id, 0)
+        .finish_models_catalog_mutation_committed(
+            create_fence,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                created.detail.logical_model.id,
+                Some(0),
+            ),
+        )
         .await
         .unwrap();
     assert!(
@@ -1265,7 +1316,7 @@ async fn r5_1_redis_external() {
             .any(|logical| logical.name == "redis-public")
     );
 
-    let rename_fence = catalog.begin_logical_catalog_mutation().await;
+    let rename_fence = catalog.begin_models_catalog_mutation().await;
     let renamed = cyder_database::logical_model::LogicalModelRepository::update(
         &runtime,
         created.detail.logical_model.id,
@@ -1279,7 +1330,14 @@ async fn r5_1_redis_external() {
     .await
     .unwrap();
     catalog
-        .finish_logical_catalog_mutation_committed(rename_fence, renamed.detail.logical_model.id, 1)
+        .finish_models_catalog_mutation_committed(
+            rename_fence,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                renamed.detail.logical_model.id,
+                Some(1),
+            ),
+        )
         .await
         .unwrap();
     assert!(
@@ -1290,7 +1348,7 @@ async fn r5_1_redis_external() {
             .is_none()
     );
 
-    let disable_fence = catalog.begin_logical_catalog_mutation().await;
+    let disable_fence = catalog.begin_models_catalog_mutation().await;
     let disabled = cyder_database::logical_model::LogicalModelRepository::update(
         &runtime,
         created.detail.logical_model.id,
@@ -1304,10 +1362,13 @@ async fn r5_1_redis_external() {
     .await
     .unwrap();
     catalog
-        .finish_logical_catalog_mutation_committed(
+        .finish_models_catalog_mutation_committed(
             disable_fence,
-            disabled.detail.logical_model.id,
-            2,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                disabled.detail.logical_model.id,
+                Some(2),
+            ),
         )
         .await
         .unwrap();

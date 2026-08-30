@@ -29,6 +29,7 @@ export interface LocalEditableModelItem {
   billing_readiness?: ModelBillingReadiness;
   source_config?: ModelSourceConfigSummary;
   is_enabled: boolean;
+  is_direct_access_enabled: boolean;
   isEditing: boolean;
   checkStatus: "unchecked" | "checking" | "success" | "error";
   checkMessage?: string;

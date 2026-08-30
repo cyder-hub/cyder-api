@@ -551,27 +551,16 @@ fn acl_rejection_precedes_model_kind_and_invalid_provider_base_url_preflight() {
             ModelKind::Embedding,
         )
         .await;
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
+        router
+            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
                 base_url: Some("http://user:secret@127.0.0.1:1/v1".to_string()),
                 use_proxy: None,
                 is_enabled: None,
                 is_default: None,
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("legacy invalid base URL should be seeded directly");
-        router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("provider cache should invalidate");
+            })
+            .await;
         router
             .app_state
             .secret_encryption()
@@ -646,27 +635,16 @@ fn capability_rejection_records_acl_but_does_not_run_source_selection() {
             ModelKind::Embedding,
         )
         .await;
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
+        router
+            .update_source_operation(UpdateUpstreamSourceData {
                 base_url: None,
                 use_proxy: None,
                 is_enabled: Some(false),
                 is_default: None,
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("Source should be disabled for the ordering proof");
-        router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("provider cache should invalidate");
+            })
+            .await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -815,12 +793,6 @@ fn invalid_final_profile_patch_is_rejected_before_credential_for_all_downstreams
                 )
                 .await
                 .expect("shape-changing Patch should be valid before Profile materialization");
-            router
-                .app_state
-                .catalog()
-                .invalidate_models_catalog()
-                .await
-                .expect("Patch catalog should invalidate");
             router
                 .app_state
                 .secret_encryption()

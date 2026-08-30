@@ -230,24 +230,14 @@ async fn configure_metered_ready_router(
         })
         .await
         .expect("direct metered Rate Card should bind");
-    cyder_database::model::ModelRepository::update(
-        &router.app_state.database(),
-        router.model_id,
-        &UpdateModelData {
-            model_name: None,
-            real_model_name: None,
-            billing_mode: Some(cyder_domain::enums::BillingMode::Metered),
-            is_enabled: None,
-        },
-    )
+    router
+        .update_model_runtime_fields(
+            Some(cyder_domain::enums::BillingMode::Metered),
+            None,
+            None,
+        )
     .await
     .expect("direct metered billing mode should update");
-    router
-        .app_state
-        .catalog()
-        .invalidate_provider(router.provider_id, Some(&router.provider_key))
-        .await
-        .expect("direct metered catalog should invalidate");
     CreditAccountRepository::load(&router.app_state.database(), account.id)
         .await
         .unwrap()

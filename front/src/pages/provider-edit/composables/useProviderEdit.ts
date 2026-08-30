@@ -78,6 +78,7 @@ export function useProviderEdit() {
             billing_readiness: m.billing_readiness,
             source_config: m.source_config,
             is_enabled: m.model.is_enabled,
+            is_direct_access_enabled: m.model.is_direct_access_enabled,
             isEditing: false,
             checkStatus: "unchecked" as const,
           })),

@@ -860,6 +860,7 @@ impl ProviderRepository {
                             source_selection_mode: "INHERIT_ALL".to_string(),
                             billing_mode: input.billing_mode,
                             is_enabled: true,
+                            is_direct_access_enabled: true,
                             created_at: current_time,
                             updated_at: current_time,
                         };
@@ -954,6 +955,24 @@ impl ProviderRepository {
                             .iter()
                             .map(|(id, _)| *id)
                             .collect::<Vec<_>>();
+                        if !affected_model_ids.is_empty() {
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    model::table.filter(
+                                        model::dsl::id.eq_any(&affected_model_ids),
+                                    ),
+                                )
+                                .set(model::dsl::is_direct_access_enabled.eq(false)),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "Failed to close direct access for Models owned by deleted provider {}: {}",
+                                    target_id_value, error
+                                )))
+                            })?;
+                        }
                         let references = if affected_model_ids.is_empty() {
                             Vec::new()
                         } else {

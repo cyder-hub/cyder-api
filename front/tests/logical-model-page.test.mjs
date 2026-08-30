@@ -190,7 +190,11 @@ test("Logical Model page is routed, responsive, localized, and omits later-stage
   assert.match(router, /path:\s*"logical-model"[\s\S]*name:\s*"LogicalModel"/);
   assert.match(service, /\/ai\/manager\/api\/logical_model/);
   assert.match(service, /buildFilteredQueryString/);
-  assert.equal(/deleteLogicalModel|switchTarget|availabilityExplain/.test(service), false);
+  assert.match(service, /target-switch\/preview/);
+  assert.match(service, /target-switch\/apply/);
+  assert.match(service, /deletion\/preview/);
+  assert.match(service, /deletion\/apply/);
+  assert.equal(/availabilityExplain/.test(service), false);
   assert.match(page, /class="md:hidden"/);
   assert.match(page, /class="hidden md:block"/);
   assert.match(page, /committedRuntimeFailure/);

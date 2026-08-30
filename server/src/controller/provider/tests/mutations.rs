@@ -368,15 +368,52 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
                 .is_err()
         );
 
-        let delete_response = send(
+        let retired_delete = send(
             &app_state,
             empty_request(Method::DELETE, &format!("/provider/{provider_id}")),
         )
         .await;
+        assert!(matches!(
+            retired_delete.status(),
+            StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_FOUND
+        ));
+        assert!(
+            cyder_database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)
+                .await
+                .is_ok(),
+            "retired root DELETE must not mutate Provider state"
+        );
+
+        let preview = send(
+            &app_state,
+            empty_request(
+                Method::POST,
+                &format!("/provider/{provider_id}/deletion/preview"),
+            ),
+        )
+        .await;
+        assert_eq!(preview.status(), StatusCode::OK);
+        let preview = response_json(preview).await;
+        let fingerprint = preview["data"]["state_fingerprint"]
+            .as_str()
+            .expect("Provider deletion preview must return a fingerprint");
+        let delete_response = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &format!("/provider/{provider_id}/deletion/apply"),
+                json!({
+                    "contract_version": 1,
+                    "state_fingerprint": fingerprint,
+                }),
+            ),
+        )
+        .await;
         assert_eq!(delete_response.status(), StatusCode::OK);
-        let delete_body = response_json(delete_response).await;
-        assert_eq!(delete_body["code"], 0);
-        assert!(delete_body["data"].is_null());
+        assert_eq!(
+            response_json(delete_response).await["data"]["changed"],
+            true
+        );
 
         assert!(
             cyder_database::provider::ProviderRepository::get_by_id(&test_db_context, provider_id)

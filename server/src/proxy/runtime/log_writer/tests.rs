@@ -249,6 +249,7 @@ async fn cancellation_during_evidence_admission_still_records_token_governance()
             source_bindings: vec![],
             rate_card_binding: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
         }),
         upstream_source: source,
         downstream_protocol: DownstreamProtocol::Openai,

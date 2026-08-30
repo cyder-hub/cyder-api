@@ -16,5 +16,6 @@ export interface EditingModelData {
   billing_readiness?: ModelBillingReadiness;
   rate_card?: ModelRateCardSummary | null;
   is_enabled: boolean;
+  is_direct_access_enabled: boolean;
   source_config?: ModelSourceConfigSummary;
 }

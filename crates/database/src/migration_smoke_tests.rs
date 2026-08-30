@@ -45,8 +45,16 @@ const R74_COST_FACT_VERSION: &str = "20260824090000";
 const R75_COST_ANALYSIS_VERSION: &str = "20260825090000";
 const R76_CREDIT_ACCOUNT_VERSION: &str = "20260825180000";
 const R51_LOGICAL_MODEL_CORE_VERSION: &str = "20260830090000";
+const R52_LOGICAL_MODEL_LIFECYCLE_VERSION: &str = "20260830120000";
 
 fn discard_r72_sqlite(migrations: &mut Vec<Box<dyn Migration<Sqlite>>>) {
+    let r52 = migrations
+        .pop()
+        .expect("R5.2 sqlite migration should exist");
+    assert_eq!(
+        r52.name().version().to_string(),
+        R52_LOGICAL_MODEL_LIFECYCLE_VERSION
+    );
     let r51 = migrations
         .pop()
         .expect("R5.1 sqlite migration should exist");
@@ -77,6 +85,13 @@ fn discard_r72_sqlite(migrations: &mut Vec<Box<dyn Migration<Sqlite>>>) {
 }
 
 fn discard_r72_postgres(migrations: &mut Vec<Box<dyn Migration<Pg>>>) {
+    let r52 = migrations
+        .pop()
+        .expect("R5.2 postgres migration should exist");
+    assert_eq!(
+        r52.name().version().to_string(),
+        R52_LOGICAL_MODEL_LIFECYCLE_VERSION
+    );
     let r51 = migrations
         .pop()
         .expect("R5.1 postgres migration should exist");

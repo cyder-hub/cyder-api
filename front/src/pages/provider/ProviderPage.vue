@@ -10,6 +10,7 @@ import ProviderTable from "./components/ProviderTable.vue";
 import { useProviderList } from "./composables/useProviderList";
 import type { ProviderSummaryItem } from "@/services/types";
 import { buildCostContextLocation } from "@/pages/cost/composables/costContextLinks";
+import LifecycleImpactDialog from "@/components/lifecycle/LifecycleImpactDialog.vue";
 
 const router = useRouter();
 
@@ -25,6 +26,7 @@ const {
   providerStateClass,
   loadData,
   deleteProvider,
+  lifecycle,
 } = useProviderList();
 
 const openProviderEdit = (provider: ProviderSummaryItem) => {
@@ -125,5 +127,23 @@ const openProviderCosts = (provider: ProviderSummaryItem) => {
       @cost="openProviderCosts"
       @delete="deleteProvider"
     />
+
+    <template #modals>
+      <LifecycleImpactDialog
+        :open="lifecycle.open.value"
+        :title="lifecycle.intent.value?.title ?? ''"
+        :description="lifecycle.intent.value?.description ?? ''"
+        :confirm-label="lifecycle.intent.value?.confirmLabel ?? ''"
+        :preview="lifecycle.mutation.preview.value"
+        :phase="lifecycle.mutation.phase.value"
+        :error="lifecycle.mutation.error.value"
+        :committed-runtime-failure="lifecycle.mutation.committedRuntimeFailure.value"
+        :refresh-error="lifecycle.mutation.refreshError.value"
+        danger
+        @cancel="lifecycle.close"
+        @confirm="lifecycle.confirm"
+        @repreview="lifecycle.repreview"
+      />
+    </template>
   </CrudPageLayout>
 </template>

@@ -9,6 +9,10 @@ import { useAppI18n } from "@/i18n";
 import * as logicalModelService from "@/services/logicalModels";
 import type { LogicalModelDetail } from "@/services/types";
 import { toastController } from "@/services/uiFeedback";
+import LifecycleImpactDialog from "@/components/lifecycle/LifecycleImpactDialog.vue";
+import LogicalTargetSwitchDialog from "@/components/lifecycle/LogicalTargetSwitchDialog.vue";
+import { useLifecycleDialog } from "@/composables/useLifecycleDialog";
+import { useLifecycleStoreRefresh } from "@/composables/useLifecycleStoreRefresh";
 import LogicalModelCards from "./components/LogicalModelCards.vue";
 import LogicalModelFormDrawer from "./components/LogicalModelFormDrawer.vue";
 import LogicalModelTable from "./components/LogicalModelTable.vue";
@@ -39,6 +43,13 @@ const formDetail = ref<LogicalModelDetail | null>(null);
 const formSaving = ref(false);
 const formServerError = ref<string | null>(null);
 const busyId = ref<number | null>(null);
+const switchOpen = ref(false);
+const switchDetail = ref<LogicalModelDetail | null>(null);
+const { refreshLifecycleStores } = useLifecycleStoreRefresh();
+const lifecycle = useLifecycleDialog(refreshLifecycleStores);
+const lifecycleDanger = computed(() =>
+  lifecycle.mutation.preview.value?.projection.operation.startsWith("DELETE") ?? false,
+);
 const formErrors = computed(() =>
   validateLogicalModelForm(formDraft.value, formMode.value),
 );
@@ -168,6 +179,62 @@ async function submitForm(): Promise<void> {
     formSaving.value = false;
   }
 }
+
+function openTargetSwitch(item: LogicalModelDetail): void {
+  switchDetail.value = item;
+  switchOpen.value = true;
+  if (logicalModelStore.models.length === 0 && !logicalModelStore.targetsLoading) {
+    void loadTargets();
+  }
+}
+
+async function previewTargetSwitch(targetModelId: number): Promise<void> {
+  const detail = switchDetail.value;
+  if (!detail) return;
+  switchOpen.value = false;
+  await lifecycle.show({
+    title: t("lifecycle.switch.title", { name: detail.logical_model.name }),
+    description: t("lifecycle.switch.description"),
+    confirmLabel: t("lifecycle.switch.confirm"),
+    preview: () =>
+      logicalModelService.previewCurrentLogicalModelTargetSwitch(
+        detail.logical_model.id,
+        targetModelId,
+      ),
+    apply: (preview) =>
+      logicalModelService.applyPreviewedLogicalModelTargetSwitch(
+        detail.logical_model.id,
+        targetModelId,
+        preview,
+      ),
+    onApplied: () => {
+      toastController.success(
+        t("lifecycle.switch.success", { name: detail.logical_model.name }),
+      );
+      switchDetail.value = null;
+    },
+  });
+}
+
+async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
+  await lifecycle.show({
+    title: t("lifecycle.deleteLogical.title", { name: item.logical_model.name }),
+    description: t("lifecycle.deleteLogical.description"),
+    confirmLabel: t("lifecycle.deleteLogical.confirm"),
+    preview: () =>
+      logicalModelService.previewLogicalModelDeletion(item.logical_model.id),
+    apply: (preview) =>
+      logicalModelService.applyLogicalModelDeletion(item.logical_model.id, {
+        contract_version: preview.projection.contract_version,
+        state_fingerprint: preview.state_fingerprint,
+      }),
+    onApplied: () => {
+      toastController.success(
+        t("lifecycle.deleteLogical.success", { name: item.logical_model.name }),
+      );
+    },
+  });
+}
 </script>
 
 <template>
@@ -243,12 +310,16 @@ async function submitForm(): Promise<void> {
         :items="pageState.items"
         :busy-id="busyId"
         @edit="openEdit"
+        @switch="openTargetSwitch"
+        @delete="deleteLogicalModel"
       />
       <LogicalModelTable
         class="hidden md:block"
         :items="pageState.items"
         :busy-id="busyId"
         @edit="openEdit"
+        @switch="openTargetSwitch"
+        @delete="deleteLogicalModel"
       />
     </template>
 
@@ -266,6 +337,28 @@ async function submitForm(): Promise<void> {
         :providers="logicalModelStore.providers"
         @close="closeForm"
         @submit="submitForm"
+      />
+      <LogicalTargetSwitchDialog
+        v-model:open="switchOpen"
+        :detail="switchDetail"
+        :models="logicalModelStore.models"
+        :providers="logicalModelStore.providers"
+        @submit="previewTargetSwitch"
+      />
+      <LifecycleImpactDialog
+        :open="lifecycle.open.value"
+        :title="lifecycle.intent.value?.title ?? ''"
+        :description="lifecycle.intent.value?.description ?? ''"
+        :confirm-label="lifecycle.intent.value?.confirmLabel ?? ''"
+        :preview="lifecycle.mutation.preview.value"
+        :phase="lifecycle.mutation.phase.value"
+        :error="lifecycle.mutation.error.value"
+        :committed-runtime-failure="lifecycle.mutation.committedRuntimeFailure.value"
+        :refresh-error="lifecycle.mutation.refreshError.value"
+        :danger="lifecycleDanger"
+        @cancel="lifecycle.close"
+        @confirm="lifecycle.confirm"
+        @repreview="lifecycle.repreview"
       />
     </template>
   </CrudPageLayout>

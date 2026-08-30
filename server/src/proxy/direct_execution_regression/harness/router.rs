@@ -235,6 +235,11 @@ impl RouterFixture {
         base_url: &str,
         profile_type: UpstreamProfileType,
     ) -> i64 {
+        let fence = self
+            .app_state
+            .catalog()
+            .begin_models_catalog_mutation()
+            .await;
         let endpoint = match &profile_type {
             UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
             UpstreamProfileType::Vertex => format!(
@@ -292,9 +297,16 @@ impl RouterFixture {
         .expect("replacement Source should become default");
         self.app_state
             .catalog()
-            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .finish_models_catalog_mutation_committed(
+                fence,
+                crate::service::catalog::ModelsCatalogCommittedResource::new(
+                    "upstream_source",
+                    source.id,
+                    None,
+                ),
+            )
             .await
-            .expect("Source replacement should invalidate catalog");
+            .expect("Source replacement should publish through the Models Catalog fence");
         source.id
     }
 
@@ -309,6 +321,11 @@ impl RouterFixture {
             | UpstreamProfileType::GeminiOpenai => {}
             _ => panic!("in-place replacement is only for the unique OpenAI wire family"),
         }
+        let fence = self
+            .app_state
+            .catalog()
+            .begin_models_catalog_mutation()
+            .await;
         let endpoint = format!("{base_url}/v1");
         let now = chrono::Utc::now().timestamp_millis();
         cyder_database::provider::UpstreamSourceRepository::replace_profile_for_test(
@@ -322,9 +339,16 @@ impl RouterFixture {
         .expect("OpenAI wire Profile should update in place");
         self.app_state
             .catalog()
-            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .finish_models_catalog_mutation_committed(
+                fence,
+                crate::service::catalog::ModelsCatalogCommittedResource::new(
+                    "upstream_source",
+                    self.source_id,
+                    None,
+                ),
+            )
             .await
-            .expect("in-place Source Profile replacement should invalidate catalog");
+            .expect("in-place Source Profile replacement should publish through the Catalog fence");
         self.source_id
     }
 
@@ -337,6 +361,11 @@ impl RouterFixture {
             UpstreamProfileType::Gemini | UpstreamProfileType::Vertex => {}
             _ => panic!("in-place replacement is only for the unique Gemini wire family"),
         }
+        let fence = self
+            .app_state
+            .catalog()
+            .begin_models_catalog_mutation()
+            .await;
         let endpoint = match &profile_type {
             UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
             UpstreamProfileType::Vertex => format!(
@@ -356,9 +385,16 @@ impl RouterFixture {
         .expect("Gemini wire Profile should update in place");
         self.app_state
             .catalog()
-            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .finish_models_catalog_mutation_committed(
+                fence,
+                crate::service::catalog::ModelsCatalogCommittedResource::new(
+                    "upstream_source",
+                    self.source_id,
+                    None,
+                ),
+            )
             .await
-            .expect("Gemini wire Profile replacement should invalidate catalog");
+            .expect("Gemini wire Profile replacement should publish through the Catalog fence");
         self.source_id
     }
 
@@ -380,19 +416,156 @@ impl RouterFixture {
     }
 
     async fn update_source_operation(&self, update: UpdateUpstreamSourceData) {
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &self.app_state.database(),
+        self.app_state
+            .admin()
+            .provider
+            .update_source(
+                self.provider_id,
+                self.source_id,
+                UpstreamSourceUpdateInput {
+                    reported_cost_profile: update.reported_cost_profile,
+                    base_url: update.base_url.map(Some),
+                    use_proxy: update.use_proxy,
+                    chat_completions_enabled: update.chat_completions_enabled,
+                    chat_completions_path_override: update.chat_completions_path_override,
+                    embeddings_enabled: update.embeddings_enabled,
+                    embeddings_path_override: update.embeddings_path_override,
+                    rerank_enabled: update.rerank_enabled,
+                    rerank_path_override: update.rerank_path_override,
+                    is_enabled: update.is_enabled,
+                    is_default: update.is_default,
+                },
+            )
+            .await
+            .expect("Source operation test state should publish through the Models Catalog fence");
+    }
+
+    async fn update_source_operation_unchecked_for_test(&self, update: UpdateUpstreamSourceData) {
+        let database = self.app_state.database();
+        self.run_models_catalog_fixture_mutation(
+            "upstream_source",
             self.source_id,
-            self.provider_id,
-            &update,
+            cyder_database::provider::UpstreamSourceRepository::update(
+                &database,
+                self.source_id,
+                self.provider_id,
+                &update,
+            ),
         )
-        .await
-        .expect("Source operation test state should update");
+        .await;
+    }
+
+    async fn update_model_unchecked_for_test(&self, update: UpdateModelData) {
+        let database = self.app_state.database();
+        self.run_models_catalog_fixture_mutation(
+            "model",
+            self.model_id,
+            cyder_database::model::ModelRepository::update(&database, self.model_id, &update),
+        )
+        .await;
+    }
+
+    async fn hard_delete_source_unchecked_for_test(&self) {
+        let database = self.app_state.database();
+        self.run_models_catalog_fixture_mutation(
+            "upstream_source",
+            self.source_id,
+            cyder_database::provider::UpstreamSourceRepository::hard_delete_for_test(
+                &database,
+                self.source_id,
+            ),
+        )
+        .await;
+    }
+
+    async fn run_models_catalog_fixture_mutation<T, E, Fut>(
+        &self,
+        resource_type: &'static str,
+        resource_id: i64,
+        mutation: Fut,
+    ) -> T
+    where
+        E: std::fmt::Debug,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let fence = self
+            .app_state
+            .catalog()
+            .begin_models_catalog_mutation()
+            .await;
+        let value = mutation
+            .await
+            .expect("unchecked Models Catalog fixture mutation should commit");
         self.app_state
             .catalog()
-            .invalidate_provider(self.provider_id, Some(&self.provider_key))
+            .finish_models_catalog_mutation_committed(
+                fence,
+                crate::service::catalog::ModelsCatalogCommittedResource::new(
+                    resource_type,
+                    resource_id,
+                    None,
+                ),
+            )
             .await
-            .expect("Source operation update should invalidate catalog");
+            .expect("unchecked Models Catalog fixture mutation should publish through the fence");
+        value
+    }
+
+    async fn update_model_runtime_fields(
+        &self,
+        billing_mode: Option<cyder_domain::enums::BillingMode>,
+        is_enabled: Option<bool>,
+        is_direct_access_enabled: Option<bool>,
+    ) -> Result<cyder_domain::model::Model, crate::service::admin::model::ModelAdminError> {
+        let model = self
+            .app_state
+            .admin()
+            .model
+            .get_model_detail(self.model_id)
+            .await?
+            .model;
+        self.app_state
+            .admin()
+            .model
+            .update_model(
+                self.model_id,
+                UpdateModelInput {
+                    model_name: model.model_name,
+                    real_model_name: model.real_model_name,
+                    billing_mode: billing_mode.unwrap_or(model.billing_mode),
+                    is_enabled: is_enabled.unwrap_or(model.is_enabled),
+                    is_direct_access_enabled: is_direct_access_enabled
+                        .unwrap_or(model.is_direct_access_enabled),
+                },
+            )
+            .await
+    }
+
+    async fn update_model_real_name(
+        &self,
+        real_model_name: Option<String>,
+    ) -> Result<cyder_domain::model::Model, crate::service::admin::model::ModelAdminError> {
+        let model = self
+            .app_state
+            .admin()
+            .model
+            .get_model_detail(self.model_id)
+            .await?
+            .model;
+        self.app_state
+            .admin()
+            .model
+            .update_model(
+                self.model_id,
+                UpdateModelInput {
+                    model_name: model.model_name,
+                    real_model_name,
+                    billing_mode: model.billing_mode,
+                    is_enabled: model.is_enabled,
+                    is_direct_access_enabled: model.is_direct_access_enabled,
+                },
+            )
+            .await
     }
 
     fn install_recording_persisted_sink(&self) -> Arc<RecordingPersistedSink> {

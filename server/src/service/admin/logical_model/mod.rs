@@ -6,12 +6,12 @@ use cyder_database::logical_model::{
 };
 use cyder_domain::logical_model::{CreateLogicalModelInput, UpdateLogicalModelInput};
 
-use crate::service::catalog::CatalogSyncError;
+use crate::service::catalog::{CatalogSyncError, ModelsCatalogCommittedResource};
 
 use super::{
     audit::{AdminAuditEvent, AdminAuditField},
     await_cancellation_safe,
-    mutation::{AdminMutationEffect, AdminMutationRunner},
+    mutation::{AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -61,7 +61,10 @@ impl LogicalModelAdminService {
         input: CreateLogicalModelInput,
     ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
         let catalog = self.mutation_runner.catalog();
-        let fence = catalog.begin_logical_catalog_mutation().await;
+        let fence = self
+            .mutation_runner
+            .begin_models_catalog_mutation(AdminModelsCatalogWriter::LogicalModelCreate)
+            .await;
         let created =
             match LogicalModelRepository::create(&self.mutation_runner.database(), input).await {
                 Ok(created) => created,
@@ -76,10 +79,13 @@ impl LogicalModelAdminService {
         );
         let logical_model = &created.detail.logical_model;
         let sync_result = catalog
-            .finish_logical_catalog_mutation_committed(
+            .finish_models_catalog_mutation_committed(
                 fence,
-                logical_model.id,
-                logical_model.revision,
+                ModelsCatalogCommittedResource::new(
+                    "logical_model",
+                    logical_model.id,
+                    Some(logical_model.revision),
+                ),
             )
             .await;
         self.emit_audit(logical_model_audit_event("create", &created.detail))
@@ -122,7 +128,12 @@ impl LogicalModelAdminService {
         input: UpdateLogicalModelInput,
     ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
         let catalog = self.mutation_runner.catalog();
-        let fence = catalog.begin_logical_catalog_mutation().await;
+        let fence = self
+            .mutation_runner
+            .begin_models_catalog_mutation(AdminModelsCatalogWriter::LogicalModel {
+                logical_model_id: id,
+            })
+            .await;
         let updated =
             match LogicalModelRepository::update(&self.mutation_runner.database(), id, input).await
             {
@@ -133,16 +144,19 @@ impl LogicalModelAdminService {
                 }
             };
         if !updated.changed {
-            catalog.finish_logical_catalog_mutation_noop(fence).await;
+            catalog.finish_models_catalog_mutation_noop(fence).await;
             return Ok(updated.detail);
         }
 
         let logical_model = &updated.detail.logical_model;
         let sync_result = catalog
-            .finish_logical_catalog_mutation_committed(
+            .finish_models_catalog_mutation_committed(
                 fence,
-                logical_model.id,
-                logical_model.revision,
+                ModelsCatalogCommittedResource::new(
+                    "logical_model",
+                    logical_model.id,
+                    Some(logical_model.revision),
+                ),
             )
             .await;
         self.emit_audit(logical_model_audit_event("update", &updated.detail))
@@ -167,15 +181,15 @@ impl LogicalModelAdminService {
 
 async fn recover_uncommitted(
     catalog: &crate::service::catalog::CatalogService,
-    fence: crate::service::catalog::LogicalCatalogMutationFence,
+    fence: crate::service::catalog::ModelsCatalogMutationFence,
     logical_model_id: Option<i64>,
 ) {
     if let Err(error) = catalog
-        .finish_logical_catalog_mutation_uncommitted(fence)
+        .finish_models_catalog_mutation_uncommitted(fence)
         .await
     {
         crate::warn_event!(
-            "cache.logical_catalog_uncommitted_recovery_failed",
+            "cache.models_catalog_uncommitted_recovery_failed",
             logical_model_id = logical_model_id,
             failure_stage = error.stage.as_str(),
             error = error.source.to_string(),

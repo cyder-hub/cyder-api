@@ -167,7 +167,10 @@ fn resolve_direct_catalog_model(
         .models
         .iter()
         .find(|model| {
-            model.provider_id == provider.id && model.model_name == model_name && model.is_enabled
+            model.provider_id == provider.id
+                && model.model_name == model_name
+                && model.is_enabled
+                && model.is_direct_access_enabled
         })
         .cloned()
         .ok_or_else(|| {
@@ -621,13 +624,13 @@ pub(crate) async fn build_execution_plan(
         ))
     };
 
-    let (catalog, resolved) = match namespace {
+    let catalog = app_state
+        .catalog()
+        .get_models_catalog()
+        .await
+        .map_err(catalog_error)?;
+    let resolved = match namespace {
         RequestedModelNamespace::Direct => {
-            let catalog = app_state
-                .catalog()
-                .get_models_catalog()
-                .await
-                .map_err(catalog_error)?;
             let resolved =
                 resolve_catalog_model(catalog.as_ref(), requested_name, allow_patch_suffix)?;
             record_resolved_target(evidence, &resolved);
@@ -644,14 +647,15 @@ pub(crate) async fn build_execution_plan(
                 )));
             }
             ensure_model_kind(&resolved, required_model_kind)?;
-            (catalog, resolved)
+            resolved
         }
         RequestedModelNamespace::Logical => {
-            let logical_model = app_state
-                .catalog()
-                .get_logical_model_by_name(requested_name)
-                .await
-                .map_err(catalog_error)?
+            let logical_model = catalog
+                .logical_models
+                .iter()
+                .find(|logical_model| logical_model.name == requested_name)
+                .cloned()
+                .map(Arc::new)
                 .ok_or_else(|| logical_unavailable(requested_name))?;
             let logical_snapshot = LogicalModelSnapshot::try_new(
                 logical_model.id,
@@ -681,11 +685,6 @@ pub(crate) async fn build_execution_plan(
             }
             ensure_logical_model_kind(&logical_model, required_model_kind)?;
 
-            let catalog = app_state
-                .catalog()
-                .get_models_catalog()
-                .await
-                .map_err(catalog_error)?;
             let resolved = resolve_logical_catalog_model(catalog.as_ref(), &logical_model)
                 .inspect_err(|error| {
                     if matches!(error, ExecutionPlanBuildError::TargetInvariant(_)) {
@@ -698,7 +697,7 @@ pub(crate) async fn build_execution_plan(
                     }
                 })?;
             record_resolved_target(evidence, &resolved);
-            (catalog, resolved)
+            resolved
         }
     };
 

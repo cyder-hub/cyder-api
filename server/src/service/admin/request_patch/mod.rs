@@ -8,7 +8,11 @@ use cyder_database::request_patch::{
 use cyder_domain::request_patch::RequestPatchVariantInput;
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
-use super::mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutationRunner};
+use super::mutation::{
+    AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelsCatalogWriter,
+    AdminMutationEffect, AdminMutationRunner,
+};
+use crate::service::catalog::ModelsCatalogCommittedResource;
 
 mod view;
 
@@ -20,6 +24,8 @@ pub enum RequestPatchAdminError {
     Persistence(#[from] PersistenceError),
     #[error("Request Patch input is invalid")]
     InvalidInput(Option<String>),
+    #[error("Request Patch mutation committed but Models Catalog synchronization failed")]
+    RuntimeSync,
 }
 
 #[derive(Clone, Copy)]
@@ -36,6 +42,17 @@ impl RequestPatchAdminOwner {
             }
             Self::ModelSource { model_id, .. } => {
                 AdminCatalogInvalidation::RequestPatchModel { model_id }
+            }
+        }
+    }
+
+    fn catalog_writer(self) -> AdminModelsCatalogWriter {
+        match self {
+            Self::Source { source_id } => {
+                AdminModelsCatalogWriter::RequestPatchSource { source_id }
+            }
+            Self::ModelSource { model_id, .. } => {
+                AdminModelsCatalogWriter::RequestPatchModel { model_id }
             }
         }
     }
@@ -175,7 +192,11 @@ impl RequestPatchAdminService {
     ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
         validate_owner_input(RequestPatchAdminOwner::Source { source_id }, &input)?;
         let database = self.mutation_runner.database();
-        let aggregate = RequestPatchVariantRepository::create(&database, &input).await?;
+        let aggregate = self
+            .run_variant_write(RequestPatchAdminOwner::Source { source_id }, async move {
+                Ok(RequestPatchVariantRepository::create(&database, &input).await?)
+            })
+            .await?;
         self.run_saved_effects(
             RequestPatchAdminOwner::Source { source_id },
             "create",
@@ -193,8 +214,11 @@ impl RequestPatchAdminService {
     ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
         validate_owner_input(RequestPatchAdminOwner::Source { source_id }, &input)?;
         let database = self.mutation_runner.database();
-        let aggregate =
-            RequestPatchVariantRepository::replace(&database, variant_id, &input).await?;
+        let aggregate = self
+            .run_variant_write(RequestPatchAdminOwner::Source { source_id }, async move {
+                Ok(RequestPatchVariantRepository::replace(&database, variant_id, &input).await?)
+            })
+            .await?;
         self.run_saved_effects(
             RequestPatchAdminOwner::Source { source_id },
             "update",
@@ -209,20 +233,25 @@ impl RequestPatchAdminService {
         source_id: i64,
         variant_id: i64,
     ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
+        let owner = RequestPatchAdminOwner::Source { source_id };
         let database = self.mutation_runner.database();
-        let aggregate = RequestPatchVariantRepository::get(&database, variant_id).await?;
-        validate_owner_input(
-            RequestPatchAdminOwner::Source { source_id },
-            &RequestPatchVariantInput {
-                source_id: aggregate.variant.source_id,
-                model_id: aggregate.variant.model_id,
-                suffix: aggregate.variant.suffix.clone(),
-                enabled: aggregate.variant.enabled,
-                expose_in_models: aggregate.variant.expose_in_models,
-                rules: Vec::new(),
-            },
-        )?;
-        let deleted = RequestPatchVariantRepository::soft_delete(&database, variant_id).await?;
+        let deleted = self
+            .run_variant_write(owner, async move {
+                let aggregate = RequestPatchVariantRepository::get(&database, variant_id).await?;
+                validate_owner_input(
+                    owner,
+                    &RequestPatchVariantInput {
+                        source_id: aggregate.variant.source_id,
+                        model_id: aggregate.variant.model_id,
+                        suffix: aggregate.variant.suffix.clone(),
+                        enabled: aggregate.variant.enabled,
+                        expose_in_models: aggregate.variant.expose_in_models,
+                        rules: Vec::new(),
+                    },
+                )?;
+                Ok(RequestPatchVariantRepository::soft_delete(&database, variant_id).await?)
+            })
+            .await?;
         self.run_saved_effects(
             RequestPatchAdminOwner::Source { source_id },
             "delete",
@@ -245,8 +274,16 @@ impl RequestPatchAdminService {
             },
             &input,
         )?;
+        let owner = RequestPatchAdminOwner::ModelSource {
+            model_id,
+            source_id,
+        };
         let database = self.mutation_runner.database();
-        let aggregate = RequestPatchVariantRepository::create(&database, &input).await?;
+        let aggregate = self
+            .run_variant_write(owner, async move {
+                Ok(RequestPatchVariantRepository::create(&database, &input).await?)
+            })
+            .await?;
         self.run_saved_effects(
             RequestPatchAdminOwner::ModelSource {
                 model_id,
@@ -273,9 +310,16 @@ impl RequestPatchAdminService {
             },
             &input,
         )?;
+        let owner = RequestPatchAdminOwner::ModelSource {
+            model_id,
+            source_id,
+        };
         let database = self.mutation_runner.database();
-        let aggregate =
-            RequestPatchVariantRepository::replace(&database, variant_id, &input).await?;
+        let aggregate = self
+            .run_variant_write(owner, async move {
+                Ok(RequestPatchVariantRepository::replace(&database, variant_id, &input).await?)
+            })
+            .await?;
         self.run_saved_effects(
             RequestPatchAdminOwner::ModelSource {
                 model_id,
@@ -294,23 +338,28 @@ impl RequestPatchAdminService {
         source_id: i64,
         variant_id: i64,
     ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
+        let owner = RequestPatchAdminOwner::ModelSource {
+            model_id,
+            source_id,
+        };
         let database = self.mutation_runner.database();
-        let aggregate = RequestPatchVariantRepository::get(&database, variant_id).await?;
-        validate_owner_input(
-            RequestPatchAdminOwner::ModelSource {
-                model_id,
-                source_id,
-            },
-            &RequestPatchVariantInput {
-                source_id: aggregate.variant.source_id,
-                model_id: aggregate.variant.model_id,
-                suffix: aggregate.variant.suffix.clone(),
-                enabled: aggregate.variant.enabled,
-                expose_in_models: aggregate.variant.expose_in_models,
-                rules: Vec::new(),
-            },
-        )?;
-        let deleted = RequestPatchVariantRepository::soft_delete(&database, variant_id).await?;
+        let deleted = self
+            .run_variant_write(owner, async move {
+                let aggregate = RequestPatchVariantRepository::get(&database, variant_id).await?;
+                validate_owner_input(
+                    owner,
+                    &RequestPatchVariantInput {
+                        source_id: aggregate.variant.source_id,
+                        model_id: aggregate.variant.model_id,
+                        suffix: aggregate.variant.suffix.clone(),
+                        enabled: aggregate.variant.enabled,
+                        expose_in_models: aggregate.variant.expose_in_models,
+                        rules: Vec::new(),
+                    },
+                )?;
+                Ok(RequestPatchVariantRepository::soft_delete(&database, variant_id).await?)
+            })
+            .await?;
         self.run_saved_effects(
             RequestPatchAdminOwner::ModelSource {
                 model_id,
@@ -349,6 +398,38 @@ impl RequestPatchAdminService {
             )),
         ])
         .await;
+    }
+
+    async fn run_variant_write<F>(
+        &self,
+        owner: RequestPatchAdminOwner,
+        operation: F,
+    ) -> Result<PersistedRequestPatchVariantAggregate, RequestPatchAdminError>
+    where
+        F: std::future::Future<
+                Output = Result<PersistedRequestPatchVariantAggregate, RequestPatchAdminError>,
+            > + Send
+            + 'static,
+    {
+        self.mutation_runner
+            .run_models_catalog_write(
+                owner.catalog_writer(),
+                operation,
+                |_| true,
+                |aggregate| {
+                    ModelsCatalogCommittedResource::new(
+                        "request_patch_variant",
+                        aggregate.variant.id,
+                        None,
+                    )
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                AdminCatalogWriteError::Operation(error) => error,
+                AdminCatalogWriteError::RuntimeSync { .. }
+                | AdminCatalogWriteError::Internal(_) => RequestPatchAdminError::RuntimeSync,
+            })
     }
 
     async fn run_post_commit_effects(&self, effects: Vec<AdminMutationEffect>) {

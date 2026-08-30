@@ -239,27 +239,16 @@ fn responses_target_invalid_base_url_fails_before_credentials_and_network() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
+        router
+            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
                 base_url: Some("http://user:base-url-private-marker@127.0.0.1:1/v1".to_string()),
                 use_proxy: None,
                 is_enabled: None,
                 is_default: None,
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("legacy invalid Responses base URL should be seeded directly");
-        router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("provider cache should invalidate");
+            })
+            .await;
         router
             .app_state
             .secret_encryption()

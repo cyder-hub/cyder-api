@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Logical Model Living Contract
-  version: 1.0.0-pre.5
-  description: Single-target Logical Model management contract for the single-manager gateway control plane.
+  version: 1.0.0-pre.6
+  description: Single-target Logical Model management, quick publication, target switching, and lifecycle deletion contract for the single-manager gateway control plane.
 servers:
   - url: /
 security:
@@ -14,7 +14,7 @@ paths:
   /ai/manager/api/logical_model:
     post:
       operationId: createLogicalModel
-      description: Creates one Logical Model bound permanently to one existing physical Model. A 1202 response means the database mutation committed and must not be replayed automatically.
+      description: Creates one Logical Model initially bound to one existing physical Model. Later target changes use only the explicit target-switch preview/apply lifecycle. A 1202 response means the database mutation committed and must not be replayed automatically.
       x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1431, 1432, 1433, 1434, 1435, 1436]
       requestBody:
         required: true
@@ -141,6 +141,98 @@ paths:
           $ref: "#/components/responses/ManagerError"
         "503":
           $ref: "#/components/responses/RuntimeSyncFailed"
+  /ai/manager/api/model/{id}/logical-model/quick-publish:
+    parameters:
+      - $ref: "#/components/parameters/ModelId"
+    post:
+      operationId: quickPublishLogicalModel
+      description: Creates a default-enabled Logical Model, returns an exact no-op, or returns a target-switch preview without mutation. Every outcome uses HTTP 200; inspect data.outcome. A 1202 response is committed and must not be replayed automatically.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QuickPublishRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/QuickPublish" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LogicalModelConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
+  /ai/manager/api/logical_model/{id}/target-switch/preview:
+    parameters:
+      - $ref: "#/components/parameters/LogicalModelId"
+    post:
+      operationId: previewLogicalModelTargetSwitch
+      description: Returns a stateless canonical V1 preview and fingerprint. No database or runtime mutation occurs.
+      x-cyder-error-codes: [1001, 1002, 1100, 1211, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TargetSwitchPreviewRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/LifecyclePreview" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LogicalModelConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/logical_model/{id}/target-switch/apply:
+    parameters:
+      - $ref: "#/components/parameters/LogicalModelId"
+    post:
+      operationId: applyLogicalModelTargetSwitch
+      description: Recomputes and locks the authoritative state, applies an exact switch or same-target no-op, and never trusts a client-supplied impact list.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1211, 1213, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TargetSwitchApplyRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/LifecycleApply" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LogicalModelConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
+  /ai/manager/api/logical_model/{id}/deletion/preview:
+    parameters:
+      - $ref: "#/components/parameters/LogicalModelId"
+    post:
+      operationId: previewLogicalModelDeletion
+      description: Returns the complete active Logical ACL and API key impact without mutation.
+      x-cyder-error-codes: [1001, 1002, 1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200": { $ref: "#/components/responses/LifecyclePreview" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/logical_model/{id}/deletion/apply:
+    parameters:
+      - $ref: "#/components/parameters/LogicalModelId"
+    post:
+      operationId: applyLogicalModelDeletion
+      description: Atomically soft-deletes the Logical Model and every active or disabled undeleted Logical ACL rule represented by the authoritative preview state.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1213, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LifecycleApplyRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/LifecycleApply" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LifecycleStateConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
 components:
   securitySchemes:
     managerAccessToken:
@@ -155,6 +247,15 @@ components:
       schema:
         type: integer
         format: int64
+        minimum: 1
+    ModelId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
   headers:
     NoStore:
       required: true
@@ -201,6 +302,40 @@ components:
           type: integer
           format: int64
           minimum: 0
+    QuickPublishRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          $ref: "#/components/schemas/LogicalModelName"
+    TargetSwitchPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [target_model_id, expected_revision]
+      properties:
+        target_model_id: { type: integer, format: int64, minimum: 1 }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+    TargetSwitchApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [target_model_id, expected_revision, contract_version, state_fingerprint]
+      properties:
+        target_model_id: { type: integer, format: int64, minimum: 1 }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
+    LifecycleApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [contract_version, state_fingerprint]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
+    LifecycleFingerprint:
+      type: string
+      minLength: 64
+      maxLength: 64
+      pattern: "^[0-9a-f]{64}$"
     LogicalModel:
       type: object
       additionalProperties: false
@@ -260,6 +395,194 @@ components:
         data:
           type: array
           items: { $ref: "#/components/schemas/LogicalModelDetail" }
+    LifecycleRoot:
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER] }
+        id: { type: integer, format: int64, minimum: 1 }
+    LifecycleTargetTransition:
+      type: object
+      additionalProperties: false
+      required: [logical_model_id, current_target_model_id, requested_target_model_id, expected_revision]
+      properties:
+        logical_model_id: { type: integer, format: int64, minimum: 1 }
+        current_target_model_id: { type: integer, format: int64, minimum: 1 }
+        requested_target_model_id: { type: integer, format: int64, minimum: 1 }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+    LifecycleProviderState:
+      type: object
+      additionalProperties: false
+      required: [id, provider_key, provider_name, is_enabled, updated_at, deleted_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        provider_key: { type: string }
+        provider_name: { type: string }
+        is_enabled: { type: boolean }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+        deleted_at: { type: [integer, "null"], format: int64 }
+    LifecyclePhysicalModelState:
+      type: object
+      additionalProperties: false
+      required: [id, provider_id, model_name, model_kind, is_enabled, is_direct_access_enabled, updated_at, deleted_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        model_name: { type: string }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        is_enabled: { type: boolean }
+        is_direct_access_enabled: { type: boolean }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+        deleted_at: { type: [integer, "null"], format: int64 }
+    LifecycleLogicalModelState:
+      type: object
+      additionalProperties: false
+      required: [id, name, model_kind, target_model_id, is_enabled, revision, updated_at, deleted_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name: { $ref: "#/components/schemas/LogicalModelName" }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        target_model_id: { type: integer, format: int64, minimum: 1 }
+        is_enabled: { type: boolean }
+        revision: { type: integer, format: int64, minimum: 0 }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+        deleted_at: { type: [integer, "null"], format: int64 }
+    LifecycleApiKeyState:
+      type: object
+      additionalProperties: false
+      required: [id, name, is_enabled, updated_at, deleted_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name: { type: string }
+        is_enabled: { type: boolean }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+        deleted_at: { type: [integer, "null"], format: int64 }
+    LifecycleAclRuleState:
+      type: object
+      additionalProperties: false
+      required: [id, api_key_id, logical_model_id, is_enabled, updated_at, deleted_at]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        api_key_id: { type: integer, format: int64, minimum: 1 }
+        logical_model_id: { type: integer, format: int64, minimum: 1 }
+        is_enabled: { type: boolean }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+        deleted_at: { type: [integer, "null"], format: int64 }
+    LifecycleDependentState:
+      type: object
+      additionalProperties: false
+      required: [kind, id, owner_id, related_id, revision, is_enabled, updated_at, deleted_at]
+      properties:
+        kind: { type: string, enum: [PROVIDER_SOURCE, PROVIDER_API_KEY, REQUEST_PATCH_VARIANT, REQUEST_PATCH_RULE, MODEL_RATE_CARD_BINDING] }
+        id: { type: integer, format: int64, minimum: 1 }
+        owner_id: { type: integer, format: int64, minimum: 1 }
+        related_id: { type: [integer, "null"], format: int64 }
+        revision: { type: [integer, "null"], format: int64 }
+        is_enabled: { type: [boolean, "null"] }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+        deleted_at: { type: [integer, "null"], format: int64 }
+    LifecycleProjection:
+      type: object
+      additionalProperties: false
+      required: [contract_version, operation, root, target_transition, providers, physical_models, logical_models, api_keys, acl_rules, dependents, public_names]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        operation: { type: string, enum: [QUICK_PUBLISH, TARGET_SWITCH, DELETE_LOGICAL_MODEL, DELETE_MODEL, DELETE_PROVIDER] }
+        root: { $ref: "#/components/schemas/LifecycleRoot" }
+        target_transition:
+          oneOf:
+            - { $ref: "#/components/schemas/LifecycleTargetTransition" }
+            - { type: "null" }
+        providers: { type: array, items: { $ref: "#/components/schemas/LifecycleProviderState" } }
+        physical_models: { type: array, items: { $ref: "#/components/schemas/LifecyclePhysicalModelState" } }
+        logical_models: { type: array, items: { $ref: "#/components/schemas/LifecycleLogicalModelState" } }
+        api_keys: { type: array, items: { $ref: "#/components/schemas/LifecycleApiKeyState" } }
+        acl_rules: { type: array, items: { $ref: "#/components/schemas/LifecycleAclRuleState" } }
+        dependents: { type: array, items: { $ref: "#/components/schemas/LifecycleDependentState" } }
+        public_names: { type: array, items: { type: string } }
+    LifecyclePreviewData:
+      type: object
+      additionalProperties: false
+      required: [projection, state_fingerprint, requires_expanded_confirmation]
+      properties:
+        projection: { $ref: "#/components/schemas/LifecycleProjection" }
+        state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
+        requires_expanded_confirmation: { type: boolean }
+    LifecyclePreviewEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/LifecyclePreviewData" }
+    QuickPublishCreated:
+      type: object
+      additionalProperties: false
+      required: [outcome, logical_model]
+      properties:
+        outcome: { type: string, const: CREATED }
+        logical_model: { $ref: "#/components/schemas/LogicalModel" }
+    QuickPublishUnchanged:
+      type: object
+      additionalProperties: false
+      required: [outcome, logical_model]
+      properties:
+        outcome: { type: string, const: UNCHANGED }
+        logical_model: { $ref: "#/components/schemas/LogicalModel" }
+    QuickPublishSwitchRequired:
+      type: object
+      additionalProperties: false
+      required: [outcome, logical_model, preview]
+      properties:
+        outcome: { type: string, const: SWITCH_REQUIRES_CONFIRMATION }
+        logical_model: { $ref: "#/components/schemas/LogicalModel" }
+        preview: { $ref: "#/components/schemas/LifecyclePreviewData" }
+    QuickPublishEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data:
+          oneOf:
+            - { $ref: "#/components/schemas/QuickPublishCreated" }
+            - { $ref: "#/components/schemas/QuickPublishUnchanged" }
+            - { $ref: "#/components/schemas/QuickPublishSwitchRequired" }
+          discriminator:
+            propertyName: outcome
+    LifecycleApplyReceipt:
+      type: object
+      additionalProperties: false
+      required: [operation, root, affected_provider_ids, affected_model_ids, affected_logical_model_ids, affected_acl_rule_ids, affected_api_key_ids, resulting_logical_revision, committed_at]
+      properties:
+        operation: { type: string, enum: [TARGET_SWITCH, DELETE_LOGICAL_MODEL, DELETE_MODEL, DELETE_PROVIDER] }
+        root: { $ref: "#/components/schemas/LifecycleRoot" }
+        affected_provider_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_model_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_logical_model_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_acl_rule_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_api_key_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        resulting_logical_revision: { type: [integer, "null"], format: int64, minimum: 0 }
+        committed_at: { type: integer, format: int64, minimum: 0 }
+    LifecycleApplyData:
+      type: object
+      additionalProperties: false
+      required: [receipt, changed, logical_model]
+      properties:
+        receipt: { $ref: "#/components/schemas/LifecycleApplyReceipt" }
+        changed: { type: boolean }
+        logical_model:
+          oneOf:
+            - { $ref: "#/components/schemas/LogicalModel" }
+            - { type: "null" }
+    LifecycleApplyEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/LifecycleApplyData" }
     ManagerError:
       type: object
       required: [code, msg]
@@ -286,6 +609,23 @@ components:
         logical_model_id: { type: integer, format: int64 }
         expected_revision: { type: integer, format: int64, minimum: 0 }
         actual_revision: { type: integer, format: int64, minimum: 0 }
+    LifecycleStateConflictError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, reason, operation, root]
+      properties:
+        code: { type: integer, const: 1213 }
+        symbol: { type: string, const: LIFECYCLE_STATE_CONFLICT }
+        msg: { type: string, const: lifecycle state changed after preview }
+        reason: { type: string, const: STATE_CHANGED }
+        operation: { type: string, enum: [TARGET_SWITCH, DELETE_LOGICAL_MODEL, DELETE_MODEL, DELETE_PROVIDER] }
+        root:
+          type: object
+          additionalProperties: false
+          required: [type, id]
+          properties:
+            type: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER] }
+            id: { type: integer, format: int64, minimum: 1 }
     LogicalModelRuntimeSyncResource:
       type: object
       additionalProperties: false
@@ -294,6 +634,81 @@ components:
         type: { type: string, const: LOGICAL_MODEL }
         id: { type: integer, format: int64 }
         revision: { type: integer, format: int64, minimum: 0 }
+    ModelCommitReceipt:
+      type: object
+      additionalProperties: false
+      required: [resource_kind, resource_id, revision]
+      properties:
+        resource_kind: { type: string, enum: [model, model_source_config] }
+        resource_id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: [integer, "null"], format: int64, minimum: 0 }
+    ModelRuntimeSyncResource:
+      type: object
+      additionalProperties: false
+      required: [type, receipt]
+      properties:
+        type: { type: string, const: MODEL }
+        receipt: { $ref: "#/components/schemas/ModelCommitReceipt" }
+    LifecycleRuntimeSyncResource:
+      type: object
+      additionalProperties: false
+      required: [type, receipt, failures]
+      properties:
+        type: { type: string, const: LIFECYCLE }
+        receipt:
+          oneOf:
+            - { $ref: "#/components/schemas/QuickPublishCommitReceipt" }
+            - { $ref: "#/components/schemas/LifecycleCommitReceipt" }
+          discriminator:
+            propertyName: kind
+        failures:
+          type: array
+          minItems: 1
+          items:
+            oneOf:
+              - { $ref: "#/components/schemas/ModelsCatalogRuntimeSyncFailure" }
+              - { $ref: "#/components/schemas/ApiKeyAclRuntimeSyncFailure" }
+            discriminator:
+              propertyName: component
+    QuickPublishCommitReceipt:
+      type: object
+      additionalProperties: false
+      required: [kind, logical_model_id, revision, committed_at]
+      properties:
+        kind: { type: string, const: QUICK_PUBLISH }
+        logical_model_id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        committed_at: { type: integer, format: int64, minimum: 0 }
+    LifecycleCommitReceipt:
+      type: object
+      additionalProperties: false
+      required: [kind, operation, root, affected_provider_ids, affected_model_ids, affected_logical_model_ids, affected_acl_rule_ids, affected_api_key_ids, resulting_logical_revision, committed_at]
+      properties:
+        kind: { type: string, const: LIFECYCLE }
+        operation: { type: string, enum: [TARGET_SWITCH, DELETE_LOGICAL_MODEL, DELETE_MODEL, DELETE_PROVIDER] }
+        root: { $ref: "#/components/schemas/LifecycleRoot" }
+        affected_provider_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_model_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_logical_model_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_acl_rule_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_api_key_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        resulting_logical_revision: { type: [integer, "null"], format: int64, minimum: 0 }
+        committed_at: { type: integer, format: int64, minimum: 0 }
+    ModelsCatalogRuntimeSyncFailure:
+      type: object
+      additionalProperties: false
+      required: [component, stage]
+      properties:
+        component: { type: string, const: MODELS_CATALOG }
+        stage: { type: string, enum: [INVALIDATE, LOAD, PUBLISH] }
+    ApiKeyAclRuntimeSyncFailure:
+      type: object
+      additionalProperties: false
+      required: [component, api_key_id, stage]
+      properties:
+        component: { type: string, const: API_KEY_ACL }
+        api_key_id: { type: integer, format: int64, minimum: 1 }
+        stage: { type: string, enum: [INVALIDATE, LOAD, PUBLISH] }
     RuntimeSyncFailedError:
       type: object
       additionalProperties: false
@@ -303,7 +718,11 @@ components:
         symbol: { type: string, const: RUNTIME_SYNC_FAILED }
         msg: { type: string, const: "database mutation committed, but the runtime snapshot is fail-closed" }
         committed: { type: boolean, const: true }
-        resource: { $ref: "#/components/schemas/LogicalModelRuntimeSyncResource" }
+        resource:
+          oneOf:
+            - { $ref: "#/components/schemas/LogicalModelRuntimeSyncResource" }
+            - { $ref: "#/components/schemas/ModelRuntimeSyncResource" }
+            - { $ref: "#/components/schemas/LifecycleRuntimeSyncResource" }
   responses:
     ManagerError:
       description: Stable Manager API error.
@@ -324,6 +743,39 @@ components:
             oneOf:
               - { $ref: "#/components/schemas/LogicalModelNameConflictError" }
               - { $ref: "#/components/schemas/LogicalModelRevisionConflictError" }
+              - { $ref: "#/components/schemas/LifecycleStateConflictError" }
+    LifecycleStateConflict:
+      description: Nothing was committed because the authoritative lifecycle state changed after preview. The response deliberately contains no fresh fingerprint; request a new preview.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LifecycleStateConflictError" }
+    QuickPublish:
+      description: Created, unchanged, or switch-requires-confirmation result selected by data.outcome.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/QuickPublishEnvelope" }
+    LifecyclePreview:
+      description: Stateless canonical lifecycle preview. The impact arrays are server-owned facts and are never accepted back by apply.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LifecyclePreviewEnvelope" }
+    LifecycleApply:
+      description: Committed lifecycle result or exact no-op.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LifecycleApplyEnvelope" }
     RuntimeSyncFailed:
       description: The database mutation committed, but the Logical Model Catalog is fail-closed because the authoritative snapshot could not be published. Do not replay automatically.
       headers:

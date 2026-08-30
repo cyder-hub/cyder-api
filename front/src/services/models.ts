@@ -2,7 +2,10 @@ import { request } from "./http";
 import type {
   ModelDetailResponse,
   ModelItem,
-  ModelPayload,
+  CreateModelPayload,
+  LifecycleApplyPayload,
+  LifecycleApplyResult,
+  LifecyclePreviewData,
   ModelRateCardMutationResult,
   ModelSourceConfigPayload,
   ModelSourceConfigSummary,
@@ -12,25 +15,51 @@ import type {
   QuickCreateModelRateCardPayload,
   SetModelRateCardPayload,
   UnbindModelRateCardPayload,
+  UpdateModelPayload,
 } from "./types";
+import { parseQuickPublishResult } from "./lifecycleContract";
+import type { QuickPublishPayload, QuickPublishResult } from "./types";
 
 export function getModelSummaryList(): Promise<ModelSummaryItem[]> {
   return request.get("/ai/manager/api/model/summary/list");
 }
 
-export function createModel(payload: ModelPayload): Promise<ModelItem> {
+export function createModel(payload: CreateModelPayload): Promise<ModelItem> {
   return request.post("/ai/manager/api/model", payload);
 }
 
 export function updateModel(
   id: number | string,
-  payload: ModelPayload,
+  payload: UpdateModelPayload,
 ): Promise<void> {
   return request.put(`/ai/manager/api/model/${id}`, payload);
 }
 
-export function deleteModel(id: number | string): Promise<void> {
-  return request.delete(`/ai/manager/api/model/${id}`);
+export async function quickPublishLogicalModel(
+  id: number | string,
+  payload: QuickPublishPayload,
+): Promise<QuickPublishResult> {
+  const result: unknown = await request.post(
+    `/ai/manager/api/model/${id}/logical-model/quick-publish`,
+    payload,
+  );
+  return parseQuickPublishResult(result);
+}
+
+export function previewModelDeletion(
+  id: number | string,
+): Promise<LifecyclePreviewData> {
+  return request.post(`/ai/manager/api/model/${id}/deletion/preview`, {});
+}
+
+export function applyModelDeletion(
+  id: number | string,
+  payload: LifecycleApplyPayload,
+): Promise<LifecycleApplyResult> {
+  return request.post(
+    `/ai/manager/api/model/${id}/deletion/apply`,
+    payload,
+  );
 }
 
 export function getModelDetail(

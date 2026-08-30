@@ -132,6 +132,16 @@ impl ApiKeyAdminService {
         &self,
         payload: CreateApiKeyPayload,
     ) -> Result<ApiKeyDetailWithSecret, ApiKeyAdminError> {
+        let _lifecycle_acl_guard = if payload.acl_rules.is_some() {
+            Some(
+                self.mutation_runner
+                    .catalog()
+                    .begin_lifecycle_acl_coordination()
+                    .await,
+            )
+        } else {
+            None
+        };
         let secret = SensitiveSecret::new(generate_api_key_secret());
         let id = crate::service::id_generator::generate_id();
         let encrypted = self.encrypt_for_current_mode(id, &secret)?;
@@ -185,6 +195,16 @@ impl ApiKeyAdminService {
         payload: UpdateApiKeyMetadataPayload,
     ) -> Result<ApiKeyDetail, ApiKeyAdminError> {
         let database = self.mutation_runner.database();
+        let _lifecycle_acl_guard = if payload.acl_rules.is_some() {
+            Some(
+                self.mutation_runner
+                    .catalog()
+                    .begin_lifecycle_acl_coordination()
+                    .await,
+            )
+        } else {
+            None
+        };
         let acl_fence = if payload.acl_rules.is_some() {
             let existing =
                 cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await?;
@@ -369,7 +389,35 @@ impl ApiKeyAdminService {
                 ))))
             })?;
         let api_key_hash = existing.api_key_hash.clone();
-        cyder_database::api_key::ApiKeyRepository::delete(&database, id).await?;
+        let acl_fence = self
+            .mutation_runner
+            .catalog()
+            .begin_api_key_acl_mutation(id, &api_key_hash)
+            .await;
+        if let Err(error) = cyder_database::api_key::ApiKeyRepository::delete(&database, id).await {
+            if let Err(sync_error) = self
+                .mutation_runner
+                .catalog()
+                .finish_api_key_acl_mutation_uncommitted(acl_fence)
+                .await
+            {
+                crate::warn_event!(
+                    "cache.api_key_acl_uncommitted_recovery_failed",
+                    api_key_id = id,
+                    failure_stage = sync_error.stage.as_str(),
+                    error = sync_error.source.to_string(),
+                );
+            }
+            return Err(error.into());
+        }
+        let committed_at = chrono::Utc::now()
+            .timestamp_millis()
+            .max(existing.updated_at);
+        let sync_result = self
+            .mutation_runner
+            .catalog()
+            .finish_api_key_acl_mutation_committed(acl_fence, committed_at)
+            .await;
         self.publish_credit_runtime(account.id).await;
 
         self.run_post_commit_effects(vec![
@@ -385,6 +433,13 @@ impl ApiKeyAdminService {
             )),
         ])
         .await;
+        if let Err(source) = sync_result {
+            return Err(ApiKeyAdminError::RuntimeSync {
+                id,
+                updated_at: committed_at,
+                source,
+            });
+        }
         Ok(())
     }
 

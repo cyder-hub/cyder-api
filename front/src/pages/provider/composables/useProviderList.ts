@@ -1,7 +1,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 
-import { confirm, toastController } from "@/services/uiFeedback";
+import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import * as providerRuntimeService from "@/services/providerRuntime";
 import * as providerService from "@/services/providers";
@@ -9,10 +9,14 @@ import { useProviderStore } from "@/store/providerStore";
 import type { ProviderRuntimeLevel, ProviderSummaryItem } from "@/services/types";
 import type { ProviderRuntimeLevelMap, ProviderSummaryCard } from "../types";
 import { aggregateProviderRuntimeLevels } from "./providerRuntimeAggregation";
+import { useLifecycleDialog } from "@/composables/useLifecycleDialog";
+import { useLifecycleStoreRefresh } from "@/composables/useLifecycleStoreRefresh";
 
 export function useProviderList() {
   const { t } = useI18n();
   const store = useProviderStore();
+  const { refreshLifecycleStores } = useLifecycleStoreRefresh();
+  const lifecycle = useLifecycleDialog(refreshLifecycleStores);
 
   const isLoading = ref(true);
   const error = ref<string | null>(null);
@@ -85,16 +89,21 @@ export function useProviderList() {
   };
 
   const deleteProvider = async (provider: ProviderSummaryItem) => {
-    await confirm(t("providerPage.confirmDelete", { name: provider.name }));
-    try {
-      await providerService.deleteProvider(provider.id);
-      toastController.success(t("providerPage.deleteSuccess"));
-      await loadData();
-    } catch (err: unknown) {
-      console.error("Failed to delete provider:", err);
-      const errorMessage = normalizeError(err, t("common.unknownError")).message;
-      toastController.error(t("providerPage.deleteFailed", { error: errorMessage }));
-    }
+    await lifecycle.show({
+      title: t("lifecycle.deleteProvider.title", { name: provider.name }),
+      description: t("lifecycle.deleteProvider.description"),
+      confirmLabel: t("lifecycle.deleteProvider.confirm"),
+      preview: () => providerService.previewProviderDeletion(provider.id),
+      apply: (preview) =>
+        providerService.applyProviderDeletion(provider.id, {
+          contract_version: preview.projection.contract_version,
+          state_fingerprint: preview.state_fingerprint,
+        }),
+      onApplied: () => {
+        toastController.success(t("providerPage.deleteSuccess"));
+        void loadRuntimeLevels();
+      },
+    });
   };
 
   onMounted(() => {
@@ -113,5 +122,6 @@ export function useProviderList() {
     providerStateClass,
     loadData,
     deleteProvider,
+    lifecycle,
   };
 }

@@ -146,6 +146,16 @@
               variant="outline"
               size="sm"
               class="w-full"
+              @click="openQuickPublish(index)"
+            >
+              <RadioTower class="mr-1.5 h-4 w-4" />
+              {{ $t("lifecycle.quickPublish.action") }}
+            </Button>
+            <Button
+              v-if="model.id"
+              variant="outline"
+              size="sm"
+              class="w-full"
               @click="handleOpenModelEditSheet(model.id)"
             >
               <Edit2 class="mr-1.5 h-4 w-4" />
@@ -277,6 +287,16 @@
             variant="ghost"
             size="sm"
             class="h-8 px-2 text-gray-600"
+            :aria-label="$t('lifecycle.quickPublish.action')"
+            @click="openQuickPublish(index)"
+          >
+            <RadioTower class="h-4 w-4" />
+          </Button>
+          <Button
+            v-if="model.id"
+            variant="ghost"
+            size="sm"
+            class="h-8 px-2 text-gray-600"
             @click="handleOpenModelEditSheet(model.id)"
           >
             <Edit2 class="h-4 w-4" />
@@ -312,16 +332,44 @@
     :sources="editingData.upstream_sources"
     @saved="handleCreateModelSaved"
   />
+  <QuickPublishDialog
+    v-model:open="quickPublishOpen"
+    :model-name="quickPublishModel?.model_name ?? ''"
+    :pending="quickPublishPending"
+    :error="quickPublishError"
+    @submit="submitQuickPublish"
+  />
+  <LifecycleImpactDialog
+    :open="lifecycle.open.value"
+    :title="lifecycle.intent.value?.title ?? ''"
+    :description="lifecycle.intent.value?.description ?? ''"
+    :confirm-label="lifecycle.intent.value?.confirmLabel ?? ''"
+    :preview="lifecycle.mutation.preview.value"
+    :phase="lifecycle.mutation.phase.value"
+    :error="lifecycle.mutation.error.value"
+    :committed-runtime-failure="lifecycle.mutation.committedRuntimeFailure.value"
+    :refresh-error="lifecycle.mutation.refreshError.value"
+    :danger="lifecycleDanger"
+    @cancel="lifecycle.close"
+    @confirm="lifecycle.confirm"
+    @repreview="lifecycle.repreview"
+  />
 </template>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import * as modelService from "@/services/models";
+import * as logicalModelService from "@/services/logicalModels";
 import { toastController } from "@/services/uiFeedback";
+import { normalizeLifecycleError } from "@/composables/lifecycleErrors";
+import { useLifecycleDialog } from "@/composables/useLifecycleDialog";
+import { useLifecycleStoreRefresh } from "@/composables/useLifecycleStoreRefresh";
 import type { EditingProviderData } from "../types";
 import type { EditingModelData } from "@/pages/model-edit/types";
 import type { ModelDetailResponse } from "@/services/types";
+import LifecycleImpactDialog from "@/components/lifecycle/LifecycleImpactDialog.vue";
+import QuickPublishDialog from "@/components/lifecycle/QuickPublishDialog.vue";
 import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
 import ModelCreateSheet from "@/pages/model-edit/components/ModelCreateSheet.vue";
 import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
@@ -348,6 +396,7 @@ import {
   Edit2,
   Trash2,
   Plus,
+  RadioTower,
 } from "lucide-vue-next";
 
 const { t: $t } = useI18n();
@@ -355,6 +404,20 @@ const editingData = defineModel<EditingProviderData>("editingData", { required: 
 const isSheetOpen = ref(false);
 const sheetModelId = ref<number | null>(null);
 const isCreateSheetOpen = ref(false);
+const quickPublishOpen = ref(false);
+const quickPublishIndex = ref<number | null>(null);
+const quickPublishPending = ref(false);
+const quickPublishError = ref<string | null>(null);
+const { refreshLifecycleStores } = useLifecycleStoreRefresh();
+const lifecycle = useLifecycleDialog(refreshLifecycleStores);
+const quickPublishModel = computed(() =>
+  quickPublishIndex.value === null
+    ? null
+    : editingData.value.models[quickPublishIndex.value] ?? null,
+);
+const lifecycleDanger = computed(() =>
+  lifecycle.mutation.preview.value?.projection.operation.startsWith("DELETE") ?? false,
+);
 
 const handleOpenModelEditSheet = (modelId: number) => {
   sheetModelId.value = modelId;
@@ -374,6 +437,7 @@ const applyReloadedModel = (
     billing_readiness: detail.billing_readiness,
     source_config: detail.source_config,
     is_enabled: detail.model.is_enabled,
+    is_direct_access_enabled: detail.model.is_direct_access_enabled,
   });
 };
 
@@ -390,6 +454,7 @@ const handleModelSheetSaved = (savedModel: EditingModelData) => {
     billing_readiness: savedModel.billing_readiness,
     source_config: savedModel.source_config,
     is_enabled: savedModel.is_enabled,
+    is_direct_access_enabled: savedModel.is_direct_access_enabled,
   });
 };
 
@@ -404,6 +469,7 @@ const handleCreateModelSaved = (savedModel: EditingModelData) => {
     billing_readiness: savedModel.billing_readiness,
     source_config: savedModel.source_config,
     is_enabled: savedModel.is_enabled,
+    is_direct_access_enabled: savedModel.is_direct_access_enabled,
     isEditing: false,
     checkStatus: "unchecked",
   };
@@ -444,6 +510,7 @@ const handleSaveSingleModel = async (index: number) => {
     real_model_name: modelItem.real_model_name?.trim() || null,
     billing_mode: modelItem.billing_mode,
     is_enabled: modelItem.is_enabled,
+    is_direct_access_enabled: modelItem.is_direct_access_enabled,
   };
 
   try {
@@ -478,21 +545,98 @@ const handleDeleteModel = async (index: number) => {
       return;
     }
 
-    try {
-      await modelService.deleteModel(modelItem.id);
-      data.models.splice(index, 1);
-      toastController.success($t("providerEditPage.alert.modelDeleteSuccess"));
-    } catch (error) {
-      console.error("Failed to delete model:", error);
-      toastController.error(
-        $t("providerEditPage.alert.deleteModelFailed", {
-          error: (error as Error).message || $t("common.unknownError"),
+    const reconcileCommittedDelete = () => {
+      const currentIndex = data.models.findIndex((item) => item.id === modelItem.id);
+      if (currentIndex >= 0) data.models.splice(currentIndex, 1);
+    };
+    await lifecycle.show({
+      title: $t("lifecycle.deleteModel.title", { name: modelItem.model_name }),
+      description: $t("lifecycle.deleteModel.description"),
+      confirmLabel: $t("lifecycle.deleteModel.confirm"),
+      preview: () => modelService.previewModelDeletion(modelItem.id!),
+      apply: (preview) =>
+        modelService.applyModelDeletion(modelItem.id!, {
+          contract_version: preview.projection.contract_version,
+          state_fingerprint: preview.state_fingerprint,
         }),
-      );
-    }
+      onApplied: () => {
+        reconcileCommittedDelete();
+        toastController.success($t("providerEditPage.alert.modelDeleteSuccess"));
+      },
+      onCommitted: reconcileCommittedDelete,
+    });
   } else {
     data.models.splice(index, 1);
   }
 };
+
+function openQuickPublish(index: number): void {
+  if (!editingData.value.models[index]?.id || quickPublishPending.value) return;
+  quickPublishIndex.value = index;
+  quickPublishError.value = null;
+  quickPublishOpen.value = true;
+}
+
+async function submitQuickPublish(name: string | undefined): Promise<void> {
+  const model = quickPublishModel.value;
+  if (!model?.id || quickPublishPending.value) return;
+  quickPublishPending.value = true;
+  quickPublishError.value = null;
+  try {
+    const outcome = await modelService.quickPublishLogicalModel(
+      model.id,
+      name ? { name } : {},
+    );
+    if (outcome.outcome === "CREATED") {
+      quickPublishOpen.value = false;
+      toastController.success($t("lifecycle.quickPublish.created", { name: outcome.logical_model.name }));
+      await refreshLifecycleStores();
+      return;
+    }
+    if (outcome.outcome === "UNCHANGED") {
+      quickPublishOpen.value = false;
+      toastController.info($t("lifecycle.quickPublish.unchanged", { name: outcome.logical_model.name }));
+      await refreshLifecycleStores();
+      return;
+    }
+
+    quickPublishOpen.value = false;
+    await lifecycle.show({
+      title: $t("lifecycle.switch.title", { name: outcome.logical_model.name }),
+      description: $t("lifecycle.switch.description"),
+      confirmLabel: $t("lifecycle.switch.confirm"),
+      preview: () =>
+        logicalModelService.previewCurrentLogicalModelTargetSwitch(
+          outcome.logical_model.id,
+          model.id!,
+        ),
+      apply: (preview) =>
+        logicalModelService.applyPreviewedLogicalModelTargetSwitch(
+          outcome.logical_model.id,
+          model.id!,
+          preview,
+        ),
+      onApplied: () => {
+        toastController.success($t("lifecycle.switch.success", { name: outcome.logical_model.name }));
+      },
+    });
+  } catch (error) {
+    const normalized = normalizeLifecycleError(error);
+    if (normalized.committedRuntimeFailure) {
+      quickPublishOpen.value = false;
+      toastController.warn(
+        $t("lifecycle.committedTitle"),
+        $t("lifecycle.committedDescription"),
+      );
+      await refreshLifecycleStores().catch((refreshError) => {
+        console.error("Failed to refresh after committed quick publish:", refreshError);
+      });
+    } else {
+      quickPublishError.value = normalized.message;
+    }
+  } finally {
+    quickPublishPending.value = false;
+  }
+}
 
 </script>

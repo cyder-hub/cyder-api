@@ -484,24 +484,10 @@ fn responses_target_falls_back_to_model_name_when_real_model_name_is_absent() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        cyder_database::model::ModelRepository::update(
-            &router.app_state.database(),
-            router.model_id,
-            &UpdateModelData {
-                model_name: None,
-                real_model_name: Some(None),
-                billing_mode: None,
-                is_enabled: None,
-            },
-        )
-        .await
-        .expect("real model name should clear");
         router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
+            .update_model_real_name(None)
             .await
-            .expect("model cache should invalidate");
+            .expect("real model name should clear");
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)

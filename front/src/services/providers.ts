@@ -12,6 +12,9 @@ import type {
   ProviderKeyReplacePayload,
   ProviderKeyUpdatePayload,
   ProviderListItem,
+  LifecycleApplyPayload,
+  LifecycleApplyResult,
+  LifecyclePreviewData,
   SourceImpactAction,
   SourceImpactReport,
   ProviderSummaryItem,
@@ -46,8 +49,20 @@ export function updateProvider(
   return request.put(`/ai/manager/api/provider/${id}`, payload);
 }
 
-export function deleteProvider(id: number | string): Promise<void> {
-  return request.delete(`/ai/manager/api/provider/${id}`);
+export function previewProviderDeletion(
+  id: number | string,
+): Promise<LifecyclePreviewData> {
+  return request.post(`/ai/manager/api/provider/${id}/deletion/preview`, {});
+}
+
+export function applyProviderDeletion(
+  id: number | string,
+  payload: LifecycleApplyPayload,
+): Promise<LifecycleApplyResult> {
+  return request.post(
+    `/ai/manager/api/provider/${id}/deletion/apply`,
+    payload,
+  );
 }
 
 export function getProviderDetail(

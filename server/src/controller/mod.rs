@@ -42,6 +42,7 @@ mod api_key;
 mod cost_analysis;
 mod credit_account;
 mod fx_rate;
+mod lifecycle;
 mod logical_model;
 mod model;
 mod promotion;

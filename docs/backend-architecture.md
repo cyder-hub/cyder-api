@@ -75,13 +75,13 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
 | `crates/object-store/src` | `cyder-object-store`: generic byte-transparent Local/S3 transport facade, safe Local implementation, S3 conditional/multipart/scan/probe behavior, and redacted errors |
 | `server/src/config` | Startup-only configuration loading, defaults, environment allowlist, and validation |
-| `server/src/service/admin` | Manager use cases, including Logical Model create/read/list/update; controllers should call these services instead of assembling repository workflows |
+| `server/src/service/admin` | Manager use cases, including Logical Model CRUD, quick publish, target switch, lifecycle impact/apply, and Provider/Model/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Periodic-worker registry and ordered graceful shutdown |
 | `server/src/service/runtime` | Provider-key selection, API-key governance, credit admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
-| `server/src/service/catalog` | Provider/Model/Logical Model runtime catalog, Memory/Redis cache adapters, and fail-closed Logical Model/API Key ACL mutation fences |
+| `server/src/service/catalog` | One trusted Provider/Model/Logical Model runtime catalog, Memory/Redis cache adapters, schema namespace retirement, and fail-closed whole-Catalog plus API Key ACL mutation fences |
 | `server/src/service/fx_rate`, `rating_context`, `reported_cost`, `cost_analysis`, `credit_replenishment` | Active R7 Rate Card, FX, rating, reported-cost, analysis, and credit application workflows |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
@@ -106,7 +106,9 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 4. The proxy resolves either a direct name or one enabled Logical Model to one
    physical Model and one Source, freezes that request identity and operation
    plan, materializes one upstream request, dispatches at most once, then
-   selects finite or SSE transport. Logical ACL is independent of direct
+   selects finite or SSE transport. Direct resolution and directory projection
+   require the physical Model's `is_direct_access_enabled`; Logical resolution
+   deliberately ignores that flag. Logical ACL is independent of direct
    Provider/Model ACL; Usage, Cost, credit, and upstream Artifact ownership
    remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
@@ -132,15 +134,26 @@ V11 canonical/hash contract remains fixed for historical verification and is
 not recomputed through V12.
 
 Logical Model is a public-name and authorization aggregate, not a second
-execution, pricing, or metering layer. R5.1 supports create/list/detail,
-rename/description/enable updates, a fixed physical target, four-protocol base
-name directory/execution, and independent `LOGICAL_MODEL` API Key ACL. Target
-switch, delete, physical-direct disable, inherited suffix variants, Availability
-Explain, retry, fallback, and multi-target routing are not part of this boundary.
-The current safety boundary does reject ordinary physical Model or Provider
-soft deletion transactionally when any non-deleted Logical Model references an
-affected target. It does not yet provide Logical Model deletion, impact preview,
-or confirmed combination deletion.
+execution, pricing, or metering layer. R5.1—R5.2 support base CRUD, quick
+publish, revision/fingerprint-checked target switch, Logical deletion, physical
+direct-access governance, four-protocol base-name directory/execution, and
+independent `LOGICAL_MODEL` API Key ACL. Lifecycle preview is always recomputed
+server-side; apply accepts only contract version plus canonical fingerprint and
+expected target revision where applicable. Model/Provider combination deletion
+soft-deletes the current configuration graph atomically but never cascades into
+historical RequestRecord, UsageFact, CostFact, credit, or Artifact evidence.
+
+All execution-affecting Provider, Model, Source, Source Config, Request Patch,
+Rate Card binding, Logical, and lifecycle writers enter the same whole-Catalog
+mutation fence before database work. A successful commit publishes exactly one
+complete trusted snapshot; rollback/no-op republishes the authoritative prior
+database state; publication failure remains fail-closed. `r52:` is the current
+cache namespace, and startup retires `r51:` and `r315:` best-effort without
+using either as a fallback. API Key ACL uses its independent keyed fence.
+
+Inherited Logical suffix variants and public-name conflict governance,
+Availability Explain and Logical analysis dimensions, retry, fallback, and
+multi-target routing are not part of this boundary.
 
 `ArtifactObjectKeyV1` remains a Request Artifact business contract in
 `cyder-domain::request_evidence`. The application validates and maps it to the

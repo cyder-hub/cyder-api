@@ -42,6 +42,85 @@
     "confirmDelete": "您确定要删除渠道\"{name}\"吗？",
     "deleteFailed": "删除渠道失败: {error}"
   },
+  "lifecycle": {
+    "previewLoading": "正在加载服务端当前影响范围…",
+    "previewFailed": "无法加载影响预览。",
+    "operationLabel": "操作",
+    "rootLabel": "根资源",
+    "targetTransition": "目标切换",
+    "currentTarget": "当前目标",
+    "requestedTarget": "新目标",
+    "lightConfirmation": "未发现 Logical Model、ACL 或公开名称影响，使用普通确认即可。",
+    "staleTitle": "预览已过期",
+    "staleDescription": "生成预览后配置发生了变化。本次没有执行任何修改，请重新加载预览后再确认。",
+    "repreview": "重新加载预览",
+    "committedTitle": "数据库已提交，Runtime 正在 fail closed",
+    "committedDescription": "生命周期变更已经保存，但一个或多个 Runtime 快照发布失败。界面已刷新保存状态，并且不会自动重放操作。",
+    "appliedRefreshTitle": "变更已保存，但页面数据可能过期",
+    "appliedRefreshDescription": "生命周期变更已成功，但无法重新加载保存状态。请确认此警告后关闭对话框，并在执行下一项操作前刷新页面。",
+    "refreshFailed": "刷新保存状态失败：{error}",
+    "directOpen": "允许直连",
+    "directClosed": "关闭直连",
+    "providerOpen": "Provider 已启用",
+    "providerClosed": "Provider 已停用",
+    "aclSummary": "共 {total} 条 ACL 规则（{enabled} 条启用），涉及 {keys} 个 API Key。",
+    "operation": {
+      "QUICK_PUBLISH": "快捷发布",
+      "TARGET_SWITCH": "切换 Logical 目标",
+      "DELETE_LOGICAL_MODEL": "删除 Logical Model",
+      "DELETE_MODEL": "删除 Model",
+      "DELETE_PROVIDER": "删除 Provider"
+    },
+    "sections": {
+      "models": "物理 Model（{count}）",
+      "logicalModels": "Logical Model（{count}）",
+      "acl": "ACL 与 API Key 影响",
+      "publicNames": "公开名称",
+      "dependents": "关联配置"
+    },
+    "quickPublish": {
+      "action": "快捷发布",
+      "title": "快捷发布 Logical Model",
+      "description": "将物理 Model {model} 发布为稳定的 Logical 名称。",
+      "nameLabel": "Logical 名称",
+      "namePlaceholder": "默认：{model}",
+      "nameHelp": "留空时使用物理模型名称；如果该名称不符合公开命名规则，请填写自定义名称。",
+      "submit": "发布",
+      "created": "已创建 Logical Model {name}。",
+      "unchanged": "Logical Model {name} 已指向当前 Model，没有发生修改。"
+    },
+    "switch": {
+      "action": "切换目标",
+      "title": "切换 {name} 的目标",
+      "description": "请核对当前和新的物理目标；名称、描述、启用状态与 ACL 均保持不变。",
+      "confirm": "切换目标",
+      "success": "Logical Model {name} 已使用新目标。",
+      "selectTitle": "选择新的物理目标",
+      "selectDescription": "只列出与 {name} 具有相同不可变 kind 的 Model。",
+      "targetPlaceholder": "选择目标 Model",
+      "modelState": "Model 状态",
+      "providerState": "Provider 状态",
+      "disabledBindingHelp": "可以绑定已停用的 Provider 或 Model，但在重新启用前请求仍不可用。",
+      "noCandidates": "没有其他相同 kind 的 Model。",
+      "preview": "查看切换影响"
+    },
+    "deleteLogical": {
+      "title": "删除 Logical Model {name}？",
+      "description": "该 Logical Model 及其全部启用或停用的 ACL 规则都会被软删除；历史请求和成本证据继续保留。",
+      "confirm": "删除 Logical Model",
+      "success": "Logical Model {name} 已删除。"
+    },
+    "deleteModel": {
+      "title": "删除 Model {name}？",
+      "description": "该 Model、关联 Logical Model、ACL、公开名称和下方活动绑定会被原子软删除；历史证据继续保留。",
+      "confirm": "删除 Model"
+    },
+    "deleteProvider": {
+      "title": "删除 Provider {name}？",
+      "description": "该 Provider 及其 Model、Source、凭据、Logical Model、ACL、Patch 和绑定会按下方影响原子处理；历史证据继续保留。",
+      "confirm": "删除 Provider"
+    }
+  },
   "dashboard": {
     "title": "仪表盘",
     "sections": {
@@ -3572,6 +3651,8 @@
     "modelKindCreateHelp": "选择模型所属的操作类别；模型创建后不可修改。",
     "modelKindImmutableHelp": "模型类型在创建后固定不变。",
     "labelEnabled": "已启用",
+    "labelDirectAccess": "允许物理直连",
+    "directAccessHelp": "只控制下游 provider/model 与物理 suffix 调用；指向此 Model 的 Logical Model 内部执行不受影响。",
     "alert": {
       "missingId": "缺少模型ID，无法编辑。",
       "loadDataFailed": "加载模型数据失败，ID: {modelId}。",

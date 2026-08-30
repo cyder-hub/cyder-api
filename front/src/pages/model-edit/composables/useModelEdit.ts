@@ -108,6 +108,7 @@ export function useModelEdit(
           model_kind: detail.model.model_kind,
           billing_mode: detail.model.billing_mode,
           is_enabled: detail.model.is_enabled,
+          is_direct_access_enabled: detail.model.is_direct_access_enabled,
         };
       }
     } catch (error: unknown) {
@@ -179,6 +180,7 @@ export function useModelEdit(
       real_model_name: editingData.value.real_model_name || null,
       billing_mode: editingData.value.billing_mode,
       is_enabled: editingData.value.is_enabled,
+      is_direct_access_enabled: editingData.value.is_direct_access_enabled,
     };
 
     isSaving.value = true;
@@ -206,6 +208,7 @@ export function useModelEdit(
         model_kind: reloaded.model.model_kind,
         billing_mode: reloaded.model.billing_mode,
         is_enabled: reloaded.model.is_enabled,
+        is_direct_access_enabled: reloaded.model.is_direct_access_enabled,
       };
       toastController.success(t("modelEditPage.alert.updateSuccess"));
       void Promise.all([

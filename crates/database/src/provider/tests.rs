@@ -1,7 +1,7 @@
 use super::*;
 use crate::StoredSecretEnvelope;
 use crate::provider::UpdateUpstreamSourceData;
-use cyder_domain::enums::UpstreamProfileType;
+use cyder_domain::enums::{BillingMode, ModelKind, UpstreamProfileType};
 use cyder_domain::provider::UpstreamSource;
 use serde_json::Value;
 
@@ -233,6 +233,18 @@ async fn provider_aggregate_update_and_delete_keep_source_state_atomic() {
         )
         .await
         .expect("aggregate should create");
+        let model = crate::model::ModelRepository::create(
+            &database,
+            401,
+            "provider-owned-model",
+            None,
+            ModelKind::Chat,
+            BillingMode::Free,
+            true,
+        )
+        .await
+        .expect("provider-owned Model should create");
+        assert!(model.is_direct_access_enabled);
 
         let updated = crate::provider::ProviderRepository::update(
             &database,
@@ -286,6 +298,21 @@ async fn provider_aggregate_update_and_delete_keep_source_state_atomic() {
                 .await
                 .expect("source should remain soft deleted");
         assert!(deleted_at.is_some());
+        let database_url = database.database_url().to_string();
+        let model_state = tokio::task::spawn_blocking(move || {
+            use crate::_sqlite_schema::model;
+            use diesel::{Connection, QueryDsl, RunQueryDsl};
+            let mut connection = diesel::SqliteConnection::establish(&database_url)
+                .expect("SQLite verification connection should open");
+            model::table
+                .find(model.id)
+                .select(model::dsl::is_direct_access_enabled)
+                .first::<bool>(&mut connection)
+                .expect("provider-owned Model should remain queryable as a row")
+        })
+        .await
+        .expect("SQLite verification task should join");
+        assert!(!model_state);
     })
     .await;
 }

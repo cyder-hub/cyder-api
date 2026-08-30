@@ -384,6 +384,9 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         ManagerApiError::LogicalModelTargetInUse { .. } => {
             "resource is referenced by active Logical Models".to_string()
         }
+        ManagerApiError::LifecycleStateConflict { .. } => {
+            "lifecycle state changed after preview".to_string()
+        }
         ManagerApiError::RuntimeSyncFailed(_) => {
             "database mutation committed, but runtime synchronization failed".to_string()
         }

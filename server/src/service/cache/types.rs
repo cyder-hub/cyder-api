@@ -70,6 +70,7 @@ pub struct CacheModel {
     pub source_bindings: Vec<CacheModelSourceBinding>,
     pub rate_card_binding: Option<CacheModelRateCardBinding>,
     pub is_enabled: bool,
+    pub is_direct_access_enabled: bool,
 }
 
 /// Runtime Logical Model identity. Physical execution facts remain owned by
@@ -581,6 +582,7 @@ impl CacheModel {
                 revision: binding.revision.get(),
             }),
             is_enabled: db.is_enabled,
+            is_direct_access_enabled: db.is_direct_access_enabled,
         }
     }
 }
@@ -666,6 +668,7 @@ mod tests {
                 revision: 5,
             }),
             is_enabled: true,
+            is_direct_access_enabled: false,
         };
         let encoded = bincode::encode_to_vec(&model, bincode::config::standard())
             .expect("cache model should encode");

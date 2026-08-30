@@ -17,6 +17,7 @@ pub struct Model {
     pub billing_mode: BillingMode,
     pub deleted_at: Option<i64>,
     pub is_enabled: bool,
+    pub is_direct_access_enabled: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -33,4 +34,5 @@ pub struct ModelSummaryItem {
     pub source_selection_mode: String,
     pub billing_mode: BillingMode,
     pub is_enabled: bool,
+    pub is_direct_access_enabled: bool,
 }

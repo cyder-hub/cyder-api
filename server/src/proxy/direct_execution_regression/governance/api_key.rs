@@ -29,27 +29,16 @@ fn acl_rejection_precedes_missing_proxy_preflight() {
             .await,
         );
         router.app_state = Arc::new(app_state);
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
+        router
+            .update_source_operation(UpdateUpstreamSourceData {
                 base_url: None,
                 use_proxy: Some(true),
                 is_enabled: None,
                 is_default: None,
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("proxy requirement should be seeded directly");
-        router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("provider cache should invalidate");
+            })
+            .await;
         router
             .app_state
             .secret_encryption()

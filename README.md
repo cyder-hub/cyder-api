@@ -171,27 +171,41 @@ Default `base_path` is `/ai`.
 
 ### Logical Models
 
-R5.1 adds a single-target Logical Model namespace for stable downstream names.
-Names containing `/` remain direct `provider/model` requests; valid names
+R5.1—R5.2 provide a single-target Logical Model namespace for stable downstream
+names. Names containing `/` remain direct `provider/model` requests; valid names
 without `/` resolve only as Logical Models and never fall back to direct
-resolution. Each enabled Logical Model has one immutable physical target in
-R5.1, its own `LOGICAL_MODEL` API-key ACL scope, and a monotonic revision for
-rename, description, and enable-state updates. The four public protocols expose
+resolution. Each Logical Model has one physical target, its own `LOGICAL_MODEL`
+API-key ACL scope, and a monotonic revision. The four public protocols expose
 and execute the same base Logical names, while upstream requests, UsageFact,
 CostFact, credit settlement, and upstream Artifacts retain the physical Model.
-Ordinary Model and Provider deletion is transactionally rejected with Manager
-error `1212 / LOGICAL_MODEL_TARGET_IN_USE` while any non-deleted Logical Model
-still references an affected target, including when that Logical Model is
-disabled. The full impact-preview and confirmed combination-delete lifecycle
-remains a later-stage contract.
 
-The Manager UI route is `/ai/manager/ui/logical-model`. Its current API supports
-create, list/search, detail, and revision-checked update under
-`/ai/manager/api/logical_model`; the living contract is
-[`docs/openapi/manager-logical-model.openapi.yaml`](docs/openapi/manager-logical-model.openapi.yaml).
-Target switch, delete, physical-direct disable, inherited suffix variants,
-Availability Explain, retry/fallback, and multi-target routing are later-stage
-contracts and are not exposed as disabled placeholders.
+Every physical Model also has `is_direct_access_enabled`, defaulting to true and
+independent of `is_enabled`. Closing direct access removes and rejects the base
+`provider/model` name and all of its physical Request Patch suffixes before
+credential use, but does not prevent that Model from serving as a Logical
+target. The Manager can quick-publish a Model under its default or an explicit
+Logical name. An existing same-target name is an exact no-op; a different target
+requires a server-owned impact preview and revision/fingerprint-checked apply.
+
+Logical, Model, and Provider deletion use preview/apply lifecycle endpoints.
+Confirmed Model/Provider deletion atomically includes owned or targeted Logical
+Models, their ACL rules, and active dependent configuration while preserving
+historical Request, Usage, Cost, credit, and Artifact evidence. A stale preview
+returns `1213 / LIFECYCLE_STATE_CONFLICT` without writes. A `1202` response means
+the database committed but runtime publication is fail-closed, so clients must
+refresh and must not replay the mutation. Ordinary unconfirmed Model/Provider
+deletion still returns `1212 / LOGICAL_MODEL_TARGET_IN_USE` when a live Logical
+reference exists.
+
+The Manager UI route is `/ai/manager/ui/logical-model`. Base CRUD, quick publish,
+target-switch preview/apply, and Logical deletion are documented in
+[`docs/openapi/manager-logical-model.openapi.yaml`](docs/openapi/manager-logical-model.openapi.yaml);
+Model/Provider direct fields and deletion lifecycles are in
+[`docs/openapi/manager-provider.openapi.yaml`](docs/openapi/manager-provider.openapi.yaml).
+Logical suffix inheritance and public-name conflict governance (R5.3),
+Availability Explain and Logical analysis dimensions (R5.4), retry/fallback,
+and multi-target routing remain later-stage contracts and have no disabled
+placeholders.
 
 ### Proxy Request Identity
 

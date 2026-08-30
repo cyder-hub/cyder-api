@@ -1004,6 +1004,19 @@ async fn provider_check_source_evidence_distinguishes_saved_and_draft_keys() {
         )
         .await
         .expect("saved check model should seed");
+        cyder_database::model::ModelRepository::update(
+            &test_db_context,
+            saved_model.id,
+            &cyder_database::model::UpdateModelData {
+                model_name: None,
+                real_model_name: None,
+                billing_mode: None,
+                is_enabled: None,
+                is_direct_access_enabled: Some(false),
+            },
+        )
+        .await
+        .expect("saved Model direct access should close without disabling Provider Check");
         let model_count_before_draft = cyder_database::model::ModelRepository::list_by_provider_id(
             &test_db_context,
             provider.id,

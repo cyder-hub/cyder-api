@@ -1,6 +1,6 @@
 use axum::{
     extract::{Json, Path, State, rejection::JsonRejection}, // Added State
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -121,35 +121,28 @@ async fn insert_model(
     }))
 }
 
-async fn delete_model(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-) -> Result<HttpResult<()>, ManagerApiError> {
-    app_state.admin().model.delete_model(id).await?;
-    Ok(HttpResult::new(()))
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UpdateModelRequest {
     // pub provider_id: Option<i64>, // Removed: Provider ID is not updatable this way
     pub model_name: String,
     pub real_model_name: Option<String>,
-    pub model_kind: Option<ModelKind>,
     pub billing_mode: BillingMode,
     pub is_enabled: bool,
+    pub is_direct_access_enabled: bool,
 }
 
 async fn update_model(
     State(app_state): State<Arc<AppState>>,
     Path(id): Path<i64>,
-    Json(request): Json<UpdateModelRequest>,
+    payload: Result<Json<UpdateModelRequest>, JsonRejection>,
 ) -> Result<HttpResult<Model>, ManagerApiError> {
-    if request.model_kind.is_some() {
-        return Err(ManagerApiError::ParamInvalid(Some(
-            "model_kind is immutable after model creation".to_string(),
-        )));
-    }
+    let Json(request) = payload.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!(
+            "invalid Model payload: {}",
+            error.body_text()
+        )))
+    })?;
     let updated_model = app_state
         .admin()
         .model
@@ -160,6 +153,7 @@ async fn update_model(
                 real_model_name: request.real_model_name,
                 billing_mode: request.billing_mode,
                 is_enabled: request.is_enabled,
+                is_direct_access_enabled: request.is_direct_access_enabled,
             },
         )
         .await?;
@@ -560,9 +554,20 @@ pub(super) fn create_model_controller_router() -> StateRouter {
                 "/{id}/rate-card/publish-and-bind",
                 post(publish_model_rate_card_and_bind),
             )
-            .route("/{id}", delete(delete_model))
             .route("/{id}", put(update_model))
-            .route("/{id}/detail", get(get_model_detail)),
+            .route("/{id}/detail", get(get_model_detail))
+            .route(
+                "/{id}/logical-model/quick-publish",
+                post(super::lifecycle::quick_publish),
+            )
+            .route(
+                "/{id}/deletion/preview",
+                post(super::lifecycle::preview_model_deletion),
+            )
+            .route(
+                "/{id}/deletion/apply",
+                post(super::lifecycle::apply_model_deletion),
+            ),
     )
 }
 

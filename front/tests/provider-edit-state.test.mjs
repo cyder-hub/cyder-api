@@ -317,6 +317,7 @@ test("hydrateEditingProviderDataFromBootstrap merges bootstrap response and pres
       warnings: [],
     },
     is_enabled: false,
+    is_direct_access_enabled: true,
     isEditing: false,
     checkStatus: "unchecked",
   });

@@ -64,6 +64,22 @@
         <Checkbox id="is_enabled" v-model="editingData.is_enabled" />
       </div>
 
+      <div class="flex items-start justify-between gap-4 p-3.5 border border-gray-200 rounded-lg">
+        <div class="min-w-0">
+          <Label for="is_direct_access_enabled" class="cursor-pointer text-gray-700">
+            {{ t("modelEditPage.labelDirectAccess") }}
+          </Label>
+          <p class="mt-1 text-xs leading-5 text-gray-500">
+            {{ t("modelEditPage.directAccessHelp") }}
+          </p>
+        </div>
+        <Checkbox
+          id="is_direct_access_enabled"
+          v-model="editingData.is_direct_access_enabled"
+          class="mt-0.5 shrink-0"
+        />
+      </div>
+
   </section>
 </template>
 

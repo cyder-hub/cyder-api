@@ -77,6 +77,7 @@ export interface ModelItem {
   source_config: ModelSourceConfigSummary;
   rate_card: ModelRateCardSummary | null;
   is_enabled: boolean;
+  is_direct_access_enabled: boolean;
 }
 
 export interface ModelDetail {
@@ -101,6 +102,7 @@ export interface ModelSummaryItem {
   source_config: ModelSourceConfigSummary;
   rate_card: ModelRateCardSummary | null;
   is_enabled: boolean;
+  is_direct_access_enabled: boolean;
 }
 
 export interface ModelDetailModel {
@@ -113,6 +115,7 @@ export interface ModelDetailModel {
   source_selection_mode: ModelSourceSelectionMode | string;
   deleted_at: number | null;
   is_enabled: boolean;
+  is_direct_access_enabled: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -126,12 +129,20 @@ export interface ModelDetailResponse {
 }
 
 // ========== Model CRUD Payloads ==========
-export interface ModelPayload {
-  provider_id?: number;
+export interface CreateModelPayload {
+  provider_id: number;
   model_name: string;
   real_model_name?: string | null;
-  model_kind?: ModelKind;
+  model_kind: ModelKind;
   billing_mode: BillingMode;
   is_enabled: boolean;
   source_config?: ModelSourceConfigPayload;
+}
+
+export interface UpdateModelPayload {
+  model_name: string;
+  real_model_name: string | null;
+  billing_mode: BillingMode;
+  is_enabled: boolean;
+  is_direct_access_enabled: boolean;
 }

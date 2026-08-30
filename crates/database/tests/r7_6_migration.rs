@@ -175,6 +175,8 @@ fn migrate_to_before_r76(connection: &mut SqliteConnection) -> Box<dyn Migration
     let mut pending = connection
         .pending_migrations(SQLITE_MIGRATIONS)
         .expect("SQLite migrations should load");
+    let r52 = pending.pop().expect("R5.2 SQLite migration should exist");
+    assert_eq!(r52.name().version().to_string(), "20260830120000");
     let r51 = pending.pop().expect("R5.1 SQLite migration should exist");
     assert_eq!(r51.name().version().to_string(), "20260830090000");
     let r76 = pending.pop().expect("R7.6 SQLite migration should exist");
@@ -1262,11 +1264,16 @@ fn sqlite_r76_clean_and_populated_cutover_and_up_down_up_are_equivalent() {
     let mut pending = populated
         .pending_migrations(SQLITE_MIGRATIONS)
         .expect("migrations after R7.6 down should load");
+    let r52 = pending.pop().expect("R5.2 SQLite migration should exist");
+    assert_eq!(r52.name().version().to_string(), "20260830120000");
     let r51 = pending.pop().expect("R5.1 SQLite migration should exist");
     assert_eq!(r51.name().version().to_string(), "20260830090000");
     let r76 = pending.pop().expect("R7.6 SQLite migration should exist");
     assert_eq!(r76.name().version().to_string(), R76_VERSION);
-    assert!(pending.is_empty(), "only R7.6 and R5.1 should be pending");
+    assert!(
+        pending.is_empty(),
+        "only R7.6, R5.1, and R5.2 should be pending",
+    );
     populated
         .run_migration(r76.as_ref())
         .expect("R7.6 should apply again after down");

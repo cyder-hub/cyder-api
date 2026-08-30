@@ -110,6 +110,7 @@ function mapCreatedModel(
         source_selection_mode?: string;
         source_config?: ModelSourceConfigSummary;
         is_enabled?: boolean;
+        is_direct_access_enabled?: boolean;
       }
     | null
     | undefined,
@@ -124,6 +125,7 @@ function mapCreatedModel(
     source_config:
       model?.source_config ?? buildBootstrapSourceConfigSummary(model, sources),
     is_enabled: model?.is_enabled ?? true,
+    is_direct_access_enabled: model?.is_direct_access_enabled ?? true,
     isEditing: false,
     checkStatus: "unchecked",
   };

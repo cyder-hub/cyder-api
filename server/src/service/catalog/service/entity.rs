@@ -99,19 +99,11 @@ impl CatalogService {
         self.invalidate_api_key_hash(&Self::hash_api_key(key)).await
     }
 
-    pub async fn get_models_catalog(&self) -> Result<Arc<CacheModelsCatalog>, AppStoreError> {
-        let cache_key = CacheKey::ModelsCatalog.to_compact_string();
-
-        let catalog = self
-            .get_or_load(&self.models_catalog_cache, &cache_key, || async {
-                Ok(Some(self.load_models_catalog().await?))
-            })
-            .await?;
-
-        Ok(catalog.expect("models catalog loader always returns a value"))
-    }
-
     pub async fn invalidate_models_catalog(&self) -> Result<(), AppStoreError> {
+        let _refresh_guard = self.models_catalog_refresh_lock.lock().await;
+        *self.models_catalog_runtime_state.write().await = ModelsCatalogRuntimeState::Stale {
+            committed_resource: None,
+        };
         let cache_key = CacheKey::ModelsCatalog.to_compact_string();
         Ok(self.models_catalog_cache.delete(&cache_key).await?)
     }
@@ -120,28 +112,14 @@ impl CatalogService {
         &self,
         id: i64,
     ) -> Result<Option<Arc<CacheProvider>>, AppStoreError> {
-        let cache_key = CacheKey::ProviderById(id).to_compact_string();
-
-        self.get_or_load(&self.provider_cache, &cache_key, || async {
-            match cyder_database::provider::ProviderRepository::get_by_id(&self.database, id).await
-            {
-                Ok(db_provider) => {
-                    let cache_item = CacheProvider::from(db_provider.clone());
-                    self.provider_cache
-                        .set_positive(
-                            &CacheKey::ProviderByKey(&db_provider.provider_key).to_compact_string(),
-                            &cache_item,
-                        )
-                        .await?;
-                    Ok(Some(cache_item))
-                }
-                Err(PersistenceError::ParamInvalid(_)) => Ok(None),
-                Err(error) => Err(AppStoreError::DatabaseError(format!(
-                    "failed to load provider aggregate {id}: {error:?}"
-                ))),
-            }
-        })
-        .await
+        Ok(self
+            .get_models_catalog()
+            .await?
+            .providers
+            .iter()
+            .find(|provider| provider.id == id)
+            .cloned()
+            .map(Arc::new))
     }
 
     pub async fn invalidate_provider_by_id(&self, id: i64) -> Result<(), AppStoreError> {
@@ -158,29 +136,14 @@ impl CatalogService {
         &self,
         key: &str,
     ) -> Result<Option<Arc<CacheProvider>>, AppStoreError> {
-        let cache_key = CacheKey::ProviderByKey(key).to_compact_string();
-
-        self.get_or_load(&self.provider_cache, &cache_key, || async {
-            match cyder_database::provider::ProviderRepository::get_by_key(&self.database, key)
-                .await
-            {
-                Ok(Some(db_provider)) => {
-                    let cache_item = CacheProvider::from(db_provider.clone());
-                    self.provider_cache
-                        .set_positive(
-                            &CacheKey::ProviderById(db_provider.id).to_compact_string(),
-                            &cache_item,
-                        )
-                        .await?;
-                    Ok(Some(cache_item))
-                }
-                Ok(None) => Ok(None),
-                Err(error) => Err(AppStoreError::DatabaseError(format!(
-                    "failed to load provider aggregate by key {key}: {error:?}"
-                ))),
-            }
-        })
-        .await
+        Ok(self
+            .get_models_catalog()
+            .await?
+            .providers
+            .iter()
+            .find(|provider| provider.provider_key == key)
+            .cloned()
+            .map(Arc::new))
     }
 
     pub async fn invalidate_provider_by_key(&self, key: &str) -> Result<(), AppStoreError> {
@@ -193,7 +156,6 @@ impl CatalogService {
         id: i64,
         key: Option<&str>,
     ) -> Result<(), AppStoreError> {
-        self.invalidate_models_catalog().await?;
         if let Some(k) = key {
             let _ = self.invalidate_provider_by_key(k).await;
         } else if let Some(p) = self.get_provider_by_id(id).await? {
@@ -207,69 +169,32 @@ impl CatalogService {
         provider_key: &str,
         model_name: &str,
     ) -> Result<Option<Arc<CacheModel>>, AppStoreError> {
-        let cache_key = CacheKey::ModelByName(provider_key, model_name).to_compact_string();
-
-        self.get_or_load(&self.model_cache, &cache_key, || async {
-            if let Some(provider) = self.get_provider_by_key(provider_key).await? {
-                match cyder_database::model::ModelRepository::get_by_name_and_provider_id(
-                    &self.database,
-                    model_name,
-                    provider.id,
-                )
-                .await
-                {
-                    Ok(Some(db_model)) => {
-                        let model_id = db_model.id;
-                        let cache_item = self.load_cache_model(db_model).await?;
-                        self.model_cache
-                            .set_positive(
-                                &CacheKey::ModelById(model_id).to_compact_string(),
-                                &cache_item,
-                            )
-                            .await?;
-                        return Ok(Some(cache_item));
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        return Err(AppStoreError::DatabaseError(format!(
-                            "failed to load model {model_name} for provider {}: {error:?}",
-                            provider.id
-                        )));
-                    }
-                }
-            }
-            Ok(None)
-        })
-        .await
+        let catalog = self.get_models_catalog().await?;
+        let Some(provider_id) = catalog
+            .providers
+            .iter()
+            .find(|provider| provider.provider_key == provider_key)
+            .map(|provider| provider.id)
+        else {
+            return Ok(None);
+        };
+        Ok(catalog
+            .models
+            .iter()
+            .find(|model| model.provider_id == provider_id && model.model_name == model_name)
+            .cloned()
+            .map(Arc::new))
     }
 
     pub async fn get_model_by_id(&self, id: i64) -> Result<Option<Arc<CacheModel>>, AppStoreError> {
-        let cache_key = CacheKey::ModelById(id).to_compact_string();
-
-        self.get_or_load(&self.model_cache, &cache_key, || async {
-            match cyder_database::model::ModelRepository::get_by_id(&self.database, id).await {
-                Ok(db_model) => {
-                    let provider_id = db_model.provider_id;
-                    let model_name = db_model.model_name.clone();
-                    let cache_item = self.load_cache_model(db_model).await?;
-                    if let Some(provider) = self.get_provider_by_id(provider_id).await? {
-                        self.model_cache
-                            .set_positive(
-                                &CacheKey::ModelByName(&provider.provider_key, &model_name)
-                                    .to_compact_string(),
-                                &cache_item,
-                            )
-                            .await?;
-                    }
-                    Ok(Some(cache_item))
-                }
-                Err(PersistenceError::ParamInvalid(_)) => Ok(None),
-                Err(error) => Err(AppStoreError::DatabaseError(format!(
-                    "failed to load model {id}: {error:?}"
-                ))),
-            }
-        })
-        .await
+        Ok(self
+            .get_models_catalog()
+            .await?
+            .models
+            .iter()
+            .find(|model| model.id == id)
+            .cloned()
+            .map(Arc::new))
     }
 
     pub async fn invalidate_model_by_name(
@@ -282,7 +207,6 @@ impl CatalogService {
     }
 
     pub async fn invalidate_model(&self, id: i64, name: Option<&str>) -> Result<(), AppStoreError> {
-        self.invalidate_models_catalog().await?;
         if let Some(n) = name {
             let parts: Vec<&str> = n.splitn(2, '/').collect();
             if parts.len() == 2 {
@@ -452,14 +376,14 @@ impl CatalogService {
         &self,
         _source_id: i64,
     ) -> Result<(), AppStoreError> {
-        self.invalidate_models_catalog().await
+        Ok(())
     }
 
     pub async fn invalidate_request_patch_model(
         &self,
         _model_id: i64,
     ) -> Result<(), AppStoreError> {
-        self.invalidate_models_catalog().await
+        Ok(())
     }
 
     pub(super) async fn load_models_catalog(&self) -> Result<CacheModelsCatalog, AppStoreError> {

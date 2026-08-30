@@ -71,6 +71,21 @@ async fn replace_acl(router: &RouterFixture, rules: Vec<ApiKeyAclRuleInput>) {
         .expect("API Key ACL fixture should update");
 }
 
+async fn set_model_execution_flags(
+    router: &RouterFixture,
+    is_enabled: Option<bool>,
+    is_direct_access_enabled: Option<bool>,
+) {
+    router
+        .update_model_runtime_fields(None, is_enabled, is_direct_access_enabled)
+        .await
+        .expect("Model execution-flag mutation should publish through the Models Catalog fence");
+}
+
+async fn set_direct_access(router: &RouterFixture, is_direct_access_enabled: bool) {
+    set_model_execution_flags(router, None, Some(is_direct_access_enabled)).await;
+}
+
 fn assert_logical_finite_public_identity(
     protocol: DownstreamProtocol,
     body: &Value,
@@ -354,6 +369,106 @@ fn logical_generation_matrix_covers_four_downstreams_and_four_upstream_wires() {
 }
 
 #[test]
+fn closed_direct_access_blocks_four_protocol_base_and_suffix_before_upstream_but_logical_runs() {
+    for (downstream_name, fixture) in openai_target_fixtures() {
+        let case_name = format!("r52-direct-boundary-{downstream_name}");
+        let runtime_name = case_name.clone();
+        run_case(&case_name, move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            router
+                .app_state
+                .admin()
+                .request_patch
+                .create_source_variant(
+                    router.source_id,
+                    RequestPatchVariantInput {
+                        source_id: router.source_id,
+                        model_id: None,
+                        suffix: Some("fast".to_string()),
+                        enabled: true,
+                        expose_in_models: true,
+                        rules: vec![RequestPatchRuleInput {
+                            placement: RequestPatchPlacement::Body,
+                            target: "/temperature".to_string(),
+                            operation: RequestPatchOperation::Set,
+                            value_json: Some(Some(json!(0.2))),
+                            description: Some("R5.2 direct boundary regression".to_string()),
+                        }],
+                    },
+                )
+                .await
+                .expect("physical suffix should create");
+            create_logical_model(&router, LOGICAL_ALIAS, true).await;
+            set_direct_access(&router, false).await;
+            router
+                .app_state
+                .secret_encryption()
+                .reset_decrypt_call_count();
+
+            for requested_name in [
+                router.requested_model(),
+                format!("{}-fast", router.requested_model()),
+            ] {
+                let response = router
+                    .send_requested_model(
+                        &fixture,
+                        false,
+                        &fixture.request.downstream,
+                        &requested_name,
+                    )
+                    .await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::BAD_REQUEST,
+                    "{runtime_name}: closed direct family {requested_name}"
+                );
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("closed direct response should be readable");
+            }
+            assert!(upstream.requests().await.is_empty(), "{runtime_name}");
+            assert_eq!(
+                router.app_state.secret_encryption().decrypt_call_count(),
+                0,
+                "{runtime_name}: direct rejection must precede provider credentials"
+            );
+
+            let logical_response = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, LOGICAL_ALIAS)
+                .await;
+            assert_eq!(logical_response.status(), StatusCode::OK, "{runtime_name}");
+            axum::body::to_bytes(logical_response.into_body(), usize::MAX)
+                .await
+                .expect("Logical response should be readable");
+            assert_eq!(upstream.requests().await.len(), 1, "{runtime_name}");
+
+            set_direct_access(&router, true).await;
+            let reopened = router
+                .send_requested_model(
+                    &fixture,
+                    false,
+                    &fixture.request.downstream,
+                    &router.requested_model(),
+                )
+                .await;
+            assert_eq!(reopened.status(), StatusCode::OK, "{runtime_name}");
+            axum::body::to_bytes(reopened.into_body(), usize::MAX)
+                .await
+                .expect("reopened direct response should be readable");
+            assert_eq!(upstream.requests().await.len(), 2, "{runtime_name}");
+
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        });
+    }
+}
+
+#[test]
 fn logical_finite_execution_keeps_physical_upstream_and_public_downstream_identity() {
     let fixture = openai_fixture();
     run_case("logical-finite-identity", move |context| async move {
@@ -473,6 +588,7 @@ fn logical_utilities_resolve_one_physical_target_without_inventing_public_identi
         )
         .await;
         let logical = create_logical_model(&router, "public-embedding", true).await;
+        set_direct_access(&router, false).await;
         let response = router
             .send_raw_post(
                 "/openai/v1/embeddings".to_string(),
@@ -535,6 +651,7 @@ fn logical_utilities_resolve_one_physical_target_without_inventing_public_identi
             TestUpstream::spawn_json(StatusCode::OK, count_golden.response.clone()).await;
         let router = RouterFixture::new(context, &count_fixture, &upstream.base_url).await;
         let logical = create_logical_model(&router, "public-token-count", true).await;
+        set_direct_access(&router, false).await;
         let uri = format!(
             "/gemini/v1/models/public-token-count:countTokens?key={}",
             router.downstream_key
@@ -674,6 +791,248 @@ fn logical_metered_usage_cost_and_credit_remain_owned_by_the_physical_target() {
 }
 
 #[test]
+fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_facts() {
+    let fixture = openai_fixture();
+    run_case("r52-lifecycle-proxy-history", move |context| async move {
+        let (upstream, reply_gate) = TestUpstream::spawn_gated_json(
+            StatusCode::OK,
+            fixture.non_stream.upstream_response.clone(),
+        )
+        .await;
+        let router = Arc::new(RouterFixture::new(context, &fixture, &upstream.base_url).await);
+        let second_target = router
+            .app_state
+            .admin()
+            .model
+            .create_model(CreateModelInput {
+                provider_id: router.provider_id,
+                model_name: "r52-second-target".to_string(),
+                real_model_name: Some("r52-second-upstream".to_string()),
+                model_kind: ModelKind::Chat,
+                billing_mode: cyder_domain::enums::BillingMode::Free,
+                is_enabled: true,
+            })
+            .await
+            .expect("second lifecycle target should create through Admin");
+        let logical = create_logical_model(&router, "public-lifecycle-history", true).await;
+        let credit_before = configure_metered_ready_router(&router).await;
+
+        let in_flight_router = Arc::clone(&router);
+        let in_flight_fixture = fixture.clone();
+        let in_flight = tokio::spawn(async move {
+            let response = in_flight_router
+                .send_requested_model(
+                    &in_flight_fixture,
+                    false,
+                    &in_flight_fixture.request.downstream,
+                    "public-lifecycle-history",
+                )
+                .await;
+            let request_id = canonical_request_id(&response);
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("in-flight Logical response should read");
+            (status, request_id, body)
+        });
+        reply_gate.wait_arrived().await;
+        let captured_before_switch = upstream.requests().await;
+        assert_eq!(captured_before_switch.len(), 1);
+        let old_upstream_body: Value =
+            serde_json::from_slice(&captured_before_switch[0].body).unwrap();
+        assert_eq!(old_upstream_body["model"], UPSTREAM_MODEL);
+
+        let switch_preview = router
+            .app_state
+            .admin()
+            .lifecycle
+            .preview_target_switch(logical.logical_model.id, second_target.id, 0)
+            .await
+            .expect("target switch should preview while the old plan is in flight");
+        let switched = router
+            .app_state
+            .admin()
+            .lifecycle
+            .apply_target_switch(
+                logical.logical_model.id,
+                second_target.id,
+                0,
+                1,
+                switch_preview.state_fingerprint,
+            )
+            .await
+            .expect("target switch should commit");
+        assert!(switched.changed);
+        assert_eq!(
+            switched.logical_model.as_ref().map(|value| value.revision),
+            Some(1)
+        );
+
+        reply_gate.release();
+        let (old_status, old_request_id, old_body) = in_flight.await.unwrap();
+        assert_eq!(old_status, StatusCode::OK);
+        let old_body: Value = serde_json::from_slice(&old_body).unwrap();
+        assert_logical_finite_public_identity(
+            DownstreamProtocol::Openai,
+            &old_body,
+            "public-lifecycle-history",
+            "in-flight old target",
+        );
+        let old_record = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_eq!(old_record.request_id, old_request_id);
+        assert_eq!(old_record.model_id, Some(router.model_id));
+        assert_eq!(old_record.logical_model_id, Some(logical.logical_model.id));
+        assert_eq!(old_record.logical_model_revision, Some(0));
+        wait_for_artifact_success(&router.app_state, 4).await;
+        router.wait_for_api_key_lease_release().await;
+
+        let new_response = router
+            .send_requested_model(
+                &fixture,
+                false,
+                &fixture.request.downstream,
+                "public-lifecycle-history",
+            )
+            .await;
+        assert_eq!(new_response.status(), StatusCode::OK);
+        let new_request_id = canonical_request_id(&new_response);
+        axum::body::to_bytes(new_response.into_body(), usize::MAX)
+            .await
+            .expect("post-switch Logical response should read");
+        let new_record = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_eq!(new_record.request_id, new_request_id);
+        assert_eq!(new_record.model_id, Some(second_target.id));
+        assert_eq!(new_record.logical_model_revision, Some(1));
+        let captured_after_switch = upstream.requests().await;
+        assert_eq!(captured_after_switch.len(), 2);
+        let new_upstream_body: Value =
+            serde_json::from_slice(&captured_after_switch[1].body).unwrap();
+        assert_eq!(new_upstream_body["model"], "r52-second-upstream");
+        router.wait_for_api_key_lease_release().await;
+
+        let delete_preview = router
+            .app_state
+            .admin()
+            .lifecycle
+            .preview_delete_logical_model(logical.logical_model.id)
+            .await
+            .expect("Logical deletion should preview");
+        let deleted = router
+            .app_state
+            .admin()
+            .lifecycle
+            .apply_delete_logical_model(
+                logical.logical_model.id,
+                1,
+                delete_preview.state_fingerprint,
+            )
+            .await
+            .expect("Logical deletion should commit");
+        assert!(deleted.changed);
+
+        let unavailable = router
+            .send_requested_model(
+                &fixture,
+                false,
+                &fixture.request.downstream,
+                "public-lifecycle-history",
+            )
+            .await;
+        assert_eq!(unavailable.status(), StatusCode::BAD_REQUEST);
+        axum::body::to_bytes(unavailable.into_body(), usize::MAX)
+            .await
+            .expect("deleted Logical response should read");
+        assert_eq!(
+            upstream.requests().await.len(),
+            2,
+            "deleted Logical must fail before a third upstream call"
+        );
+
+        let historical_record = RequestRecordRepository::get_by_request_id(
+            &router.app_state.database(),
+            &old_request_id,
+        )
+        .await
+        .expect("historical RequestRecord must survive Logical deletion");
+        assert_eq!(historical_record.model_id, Some(router.model_id));
+        assert_eq!(
+            historical_record.logical_model_id,
+            Some(logical.logical_model.id)
+        );
+        assert_eq!(historical_record.logical_model_revision, Some(0));
+        assert!(
+            cyder_database::usage_fact::UsageFactRepository::load_for_request_record(
+                &router.app_state.database(),
+                historical_record.internal_record_id(),
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "historical UsageFact must survive"
+        );
+        assert!(
+            CostFactRepository::load(
+                &router.app_state.database(),
+                historical_record.internal_record_id(),
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "historical CostFact must survive"
+        );
+        assert!(
+            CreditAccountRepository::load_settlement_by_request(
+                &router.app_state.database(),
+                historical_record.internal_record_id(),
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "historical Credit settlement must survive"
+        );
+        assert!(
+            CreditAccountRepository::list_transactions(
+                &router.app_state.database(),
+                credit_before.id,
+                None,
+                10,
+            )
+            .await
+            .unwrap()
+            .items
+            .iter()
+            .any(|transaction| {
+                transaction.kind == cyder_domain::enums::CreditTransactionKind::CostDebit
+            }),
+            "historical Credit debit must survive"
+        );
+        assert_eq!(
+            RequestRecordRepository::receipt_schema_version_for_test(
+                &router.app_state.database(),
+                &old_request_id,
+            )
+            .await
+            .unwrap(),
+            12,
+            "immutable Evidence V12 receipt must survive"
+        );
+        assert!(
+            !read_artifact_identity(
+                &router.app_state,
+                &old_request_id,
+                ArtifactKindV4::UpstreamResponse,
+            )
+            .await
+            .is_empty(),
+            "historical Artifact bytes must survive"
+        );
+
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
 fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls() {
     let kind_fixture = openai_fixture();
     run_case("logical-kind-mismatch", move |context| async move {
@@ -728,24 +1087,7 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
             .await;
             let router = RouterFixture::new(context, &disabled_fixture, &upstream.base_url).await;
             let logical = create_logical_model(&router, "public-disabled-target", true).await;
-            cyder_database::model::ModelRepository::update(
-                &router.app_state.database(),
-                router.model_id,
-                &UpdateModelData {
-                    model_name: None,
-                    real_model_name: None,
-                    billing_mode: None,
-                    is_enabled: Some(false),
-                },
-            )
-            .await
-            .unwrap();
-            router
-                .app_state
-                .catalog()
-                .invalidate_model(router.model_id, None)
-                .await
-                .unwrap();
+            set_model_execution_flags(&router, Some(false), None).await;
             let response = router
                 .send_requested_model(
                     &disabled_fixture,
@@ -785,7 +1127,7 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
         let router = RouterFixture::new(context, &source_fixture, &upstream.base_url).await;
         let logical = create_logical_model(&router, "public-invalid-source", true).await;
         router
-            .update_source_operation(UpdateUpstreamSourceData {
+            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
                 chat_completions_path_override: Some(Some("../chat".to_string())),
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
@@ -830,7 +1172,7 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
         let fence = router
             .app_state
             .catalog()
-            .begin_logical_catalog_mutation()
+            .begin_models_catalog_mutation()
             .await;
         database
             .execute_unbounded_fixture_batch(format!(
@@ -842,10 +1184,13 @@ fn logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls
             router
                 .app_state
                 .catalog()
-                .finish_logical_catalog_mutation_committed(
+                .finish_models_catalog_mutation_committed(
                     fence,
-                    logical.logical_model.id,
-                    logical.logical_model.revision,
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "logical_model",
+                        logical.logical_model.id,
+                        Some(logical.logical_model.revision),
+                    ),
                 )
                 .await
                 .is_err()
@@ -908,7 +1253,7 @@ fn logical_execution_fails_closed_during_catalog_mutation_and_recovers() {
             let fence = router
                 .app_state
                 .catalog()
-                .begin_logical_catalog_mutation()
+                .begin_models_catalog_mutation()
                 .await;
 
             let blocked = router
@@ -935,7 +1280,7 @@ fn logical_execution_fails_closed_during_catalog_mutation_and_recovers() {
             router
                 .app_state
                 .catalog()
-                .finish_logical_catalog_mutation_noop(fence)
+                .finish_models_catalog_mutation_noop(fence)
                 .await;
             let recovered = router
                 .send_requested_model(&fixture, false, &fixture.request.downstream, LOGICAL_ALIAS)
@@ -1223,6 +1568,8 @@ fn logical_models_list_surfaces_use_public_shapes_without_upstream_dispatch() {
         let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"unexpected": true})).await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         create_logical_model(&router, LOGICAL_ALIAS, true).await;
+        let direct_name = router.requested_model();
+        set_direct_access(&router, false).await;
 
         for (path, auth, protocol) in [
             (
@@ -1254,17 +1601,20 @@ fn logical_models_list_surfaces_use_public_shapes_without_upstream_dispatch() {
             let body: Value =
                 serde_json::from_slice(&body).expect("Logical Models List should be JSON");
             if protocol == DownstreamProtocol::Gemini {
+                let models = body["models"].as_array().unwrap();
                 assert!(
-                    body["models"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!({"name": format!("models/{LOGICAL_ALIAS}")})),
+                    models.contains(&json!({"name": format!("models/{LOGICAL_ALIAS}")})),
                     "{path}"
                 );
+                assert!(
+                    models
+                        .iter()
+                        .all(|item| item["name"] != format!("models/{direct_name}")),
+                    "{path}: direct-disabled physical name must be absent"
+                );
             } else {
-                let logical = body["data"]
-                    .as_array()
-                    .unwrap()
+                let models = body["data"].as_array().unwrap();
+                let logical = models
                     .iter()
                     .find(|item| item["id"] == LOGICAL_ALIAS)
                     .unwrap_or_else(|| panic!("{path} should expose the Logical Model"));
@@ -1277,6 +1627,10 @@ fn logical_models_list_surfaces_use_public_shapes_without_upstream_dispatch() {
                     }),
                     "{path}"
                 );
+                assert!(
+                    models.iter().all(|item| item["id"] != direct_name),
+                    "{path}: direct-disabled physical name must be absent"
+                );
             }
         }
 
@@ -1287,7 +1641,7 @@ fn logical_models_list_surfaces_use_public_shapes_without_upstream_dispatch() {
 }
 
 #[test]
-fn models_list_fails_closed_while_logical_catalog_is_mutating() {
+fn models_list_fails_closed_while_models_catalog_is_mutating() {
     let fixture = openai_fixture();
     run_case("logical-models-list-fence", move |context| async move {
         let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"unexpected": true})).await;
@@ -1297,7 +1651,7 @@ fn models_list_fails_closed_while_logical_catalog_is_mutating() {
         let fence = router
             .app_state
             .catalog()
-            .begin_logical_catalog_mutation()
+            .begin_models_catalog_mutation()
             .await;
         let response = router
             .send_models("/openai/v1/models", DownstreamAuth::Bearer)
@@ -1309,7 +1663,7 @@ fn models_list_fails_closed_while_logical_catalog_is_mutating() {
         router
             .app_state
             .catalog()
-            .finish_logical_catalog_mutation_noop(fence)
+            .finish_models_catalog_mutation_noop(fence)
             .await;
 
         let recovered = router

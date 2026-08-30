@@ -698,6 +698,87 @@ macro_rules! load_api_key_acl_rules_async_in_tx {
     }};
 }
 
+macro_rules! validate_api_key_acl_targets_async_in_tx {
+    ($conn:ident, $acl_rows:expr) => {{
+        for acl_row in $acl_rows {
+            let (target_kind, target_id, is_active) = match &acl_row.scope {
+                cyder_domain::enums::RuleScope::Provider => {
+                    let target_id = acl_row.provider_id.ok_or_else(|| {
+                        PersistenceError::ParamInvalid(Some(
+                            "Provider ACL rule is missing provider_id".to_string(),
+                        ))
+                    })?;
+                    let active_id = diesel_async::RunQueryDsl::first::<i64>(
+                        provider::table
+                            .filter(provider::dsl::id.eq(target_id))
+                            .filter(provider::dsl::deleted_at.is_null())
+                            .select(provider::dsl::id),
+                        &mut *$conn,
+                    )
+                    .await
+                    .optional()
+                    .map_err(|error| {
+                        PersistenceError::DatabaseFatal(Some(format!(
+                            "Failed to validate Provider ACL target {target_id}: {error}"
+                        )))
+                    })?;
+                    ("Provider", target_id, active_id.is_some())
+                }
+                cyder_domain::enums::RuleScope::Model => {
+                    let target_id = acl_row.model_id.ok_or_else(|| {
+                        PersistenceError::ParamInvalid(Some(
+                            "Model ACL rule is missing model_id".to_string(),
+                        ))
+                    })?;
+                    let active_id = diesel_async::RunQueryDsl::first::<i64>(
+                        model::table
+                            .filter(model::dsl::id.eq(target_id))
+                            .filter(model::dsl::deleted_at.is_null())
+                            .select(model::dsl::id),
+                        &mut *$conn,
+                    )
+                    .await
+                    .optional()
+                    .map_err(|error| {
+                        PersistenceError::DatabaseFatal(Some(format!(
+                            "Failed to validate Model ACL target {target_id}: {error}"
+                        )))
+                    })?;
+                    ("Model", target_id, active_id.is_some())
+                }
+                cyder_domain::enums::RuleScope::LogicalModel => {
+                    let target_id = acl_row.logical_model_id.ok_or_else(|| {
+                        PersistenceError::ParamInvalid(Some(
+                            "Logical Model ACL rule is missing logical_model_id".to_string(),
+                        ))
+                    })?;
+                    let active_id = diesel_async::RunQueryDsl::first::<i64>(
+                        logical_model::table
+                            .filter(logical_model::dsl::id.eq(target_id))
+                            .filter(logical_model::dsl::deleted_at.is_null())
+                            .select(logical_model::dsl::id),
+                        &mut *$conn,
+                    )
+                    .await
+                    .optional()
+                    .map_err(|error| {
+                        PersistenceError::DatabaseFatal(Some(format!(
+                            "Failed to validate Logical Model ACL target {target_id}: {error}"
+                        )))
+                    })?;
+                    ("Logical Model", target_id, active_id.is_some())
+                }
+            };
+            if !is_active {
+                return Err(PersistenceError::ParamInvalid(Some(format!(
+                    "ACL rule references {target_kind} {target_id}, which was not found or was deleted"
+                ))));
+            }
+        }
+        Ok::<(), PersistenceError>(())
+    }};
+}
+
 macro_rules! insert_api_key_acl_rules_async_in_tx {
     ($conn:ident, $api_key_id:expr, $acl_rows:expr) => {{
         for acl_row in $acl_rows {

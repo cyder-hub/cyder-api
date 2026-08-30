@@ -278,7 +278,7 @@ async fn logical_admin_classifies_conflicts_and_committed_runtime_sync_failure()
         "503 fact must reflect a committed database mutation"
     );
     assert_eq!(
-        fixture.catalog.logical_trust_state_for_test().await,
+        fixture.catalog.models_catalog_trust_state_for_test().await,
         "stale"
     );
     fixture.cache.fail(InjectedCacheOperation::None);
@@ -352,7 +352,7 @@ async fn cancelled_logical_update_still_publishes_and_releases_the_fence() {
         1
     );
     assert_eq!(
-        fixture.catalog.logical_trust_state_for_test().await,
+        fixture.catalog.models_catalog_trust_state_for_test().await,
         "trusted"
     );
 }

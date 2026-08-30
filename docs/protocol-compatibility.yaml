@@ -123,6 +123,42 @@ evidence:
     kind: test
     reference: "proxy::direct_execution_regression::logical_model::logical_pre_dispatch_fault_matrix_keeps_safe_evidence_and_zero_upstream_calls"
     summary: "Pins Logical kind, disabled-target, Source, invariant, and catalog failure ordering to safe public errors, frozen evidence at the last valid boundary, and zero upstream calls."
+  - id: r5-2-direct-access-four-protocol
+    kind: test
+    reference: "proxy::direct_execution_regression::logical_model::closed_direct_access_blocks_four_protocol_base_and_suffix_before_upstream_but_logical_runs"
+    summary: "Executes closed physical direct access through every public downstream protocol, rejecting the base and suffix family before credentials while the same physical Model remains executable through its Logical name."
+  - id: r5-2-direct-directory-four-protocol
+    kind: test
+    reference: "proxy::models::tests::direct_access_flag_hides_physical_family_but_keeps_logical_name_in_all_protocols"
+    summary: "Pins all four local Models directories to hide a closed physical base/suffix family while retaining an independently executable Logical public name."
+  - id: r5-2-lifecycle-inflight-history
+    kind: test
+    reference: "proxy::direct_execution_regression::logical_model::lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_facts"
+    summary: "Runs target switch and confirmed deletion across a gated real upstream request, proving the in-flight target/revision remains frozen, new requests use the new target, deletion fails before send, and historical Request/Usage/Cost/Artifact evidence remains."
+  - id: r5-2-lifecycle-repository
+    kind: test
+    reference: "logical_model_lifecycle::tests::sqlite_r52_lifecycle_repository_contract"
+    summary: "Pins quick create/no-op/switch-required, canonical impact/fingerprint, stale rejection, target switch, and Logical/Model/Provider atomic deletion in SQLite."
+  - id: r5-2-lifecycle-repository-postgres
+    kind: test
+    reference: "logical_model_lifecycle::tests::postgres_r52_lifecycle_repository_contract"
+    summary: "Executes the same lifecycle repository contract against a destructive dedicated PostgreSQL 17 database, including PostgreSQL transaction rollback."
+  - id: r5-2-catalog-fence
+    kind: test
+    reference: "service::catalog::service::tests::models_catalog_memory_fence_publishes_create_rename_disable_and_recovers_rollback"
+    summary: "Exercises the unified whole-Catalog writer fence, one complete publish, rollback/no-op recovery, stale-reader exclusion, fail-closed publication, and the r52 namespace with the in-memory backend."
+  - id: r5-2-catalog-fence-redis
+    kind: test
+    reference: "service::catalog::service::tests::r5_2_redis_external"
+    summary: "Exercises r52 Catalog publication and the retirement of r51/r315 namespaces against an isolated real Redis instance without clearing unrelated keys."
+  - id: r5-2-manager-ui-lifecycle
+    kind: test
+    reference: "controller::lifecycle::tests::lifecycle_routes_cover_quick_switch_and_three_deletion_families"
+    summary: "Executes Manager quick publish, target switch, and all three preview/apply deletion families through the real router with strict errors, auth, no-store, and no committed-mutation replay."
+  - id: r5-2-manager-ui-browser
+    kind: test
+    reference: "node front/tests/browser/r5-2-lifecycle-smoke.mjs"
+    summary: "Exercises the production frontend at desktop and mobile widths in English and Chinese, including direct-access persistence, quick-publish states, switch re-preview, deletion impacts, focus handling, and overflow."
   - id: r4-4-diagnostic-domain
     kind: test
     reference: "domain::request_evidence::diagnostic::tests::full_contract_budget_is_partitioned_and_caps_at_128"
@@ -1708,7 +1744,7 @@ utilities:
     usage_fact_behavior: absent_not_dispatched
     verification:
       status: verified
-      evidence: [router-contract, router-method-contract, r3-11-model-catalog-selector, r3-17-models-boundary, r7-2-models-no-fact]
+      evidence: [router-contract, router-method-contract, r3-11-model-catalog-selector, r3-17-models-boundary, r5-2-direct-directory-four-protocol, r7-2-models-no-fact]
   - name: embeddings
     route_suffix: /embeddings
     method: POST

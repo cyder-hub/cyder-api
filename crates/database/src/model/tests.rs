@@ -87,6 +87,7 @@ fn seed_model(
         source_selection_mode: "INHERIT_ALL".to_string(),
         billing_mode: BillingMode::Metered,
         is_enabled: is_enabled_val,
+        is_direct_access_enabled: true,
         created_at: now,
         updated_at: now,
     };
@@ -114,6 +115,7 @@ fn model_summaries(conn: &mut diesel::SqliteConnection) -> Vec<ModelSummaryItem>
             model::dsl::source_selection_mode,
             model::dsl::billing_mode,
             model::dsl::is_enabled,
+            model::dsl::is_direct_access_enabled,
         ))
         .load::<(
             i64,
@@ -125,6 +127,7 @@ fn model_summaries(conn: &mut diesel::SqliteConnection) -> Vec<ModelSummaryItem>
             DbModelKind,
             String,
             DbBillingMode,
+            bool,
             bool,
         )>(conn)
         .expect("model summary rows should load");
@@ -142,6 +145,7 @@ fn model_summaries(conn: &mut diesel::SqliteConnection) -> Vec<ModelSummaryItem>
                 source_selection_mode,
                 billing_mode,
                 is_enabled,
+                is_direct_access_enabled,
             )| ModelSummaryItem {
                 id,
                 provider_id,
@@ -153,6 +157,7 @@ fn model_summaries(conn: &mut diesel::SqliteConnection) -> Vec<ModelSummaryItem>
                 source_selection_mode,
                 billing_mode: billing_mode.into(),
                 is_enabled,
+                is_direct_access_enabled,
             },
         )
         .collect()
@@ -174,12 +179,14 @@ fn model_summary_list_returns_provider_context() {
     assert_eq!(rows[0].provider_key, "alpha");
     assert_eq!(rows[0].real_model_name, None);
     assert!(!rows[0].is_enabled);
+    assert!(rows[0].is_direct_access_enabled);
 
     assert_eq!(rows[1].model_name, "beta-model");
     assert_eq!(rows[1].provider_key, "alpha");
     assert_eq!(rows[2].provider_name, "Beta Provider");
     assert_eq!(rows[2].model_name, "zeta");
     assert_eq!(rows[2].real_model_name.as_deref(), Some("zeta-real"));
+    assert!(rows.iter().all(|model| model.is_direct_access_enabled));
 }
 
 #[test]
@@ -195,6 +202,7 @@ fn model_detail_contract_uses_variant_aggregate_fields() {
             billing_mode: BillingMode::Metered,
             deleted_at: None,
             is_enabled: true,
+            is_direct_access_enabled: false,
             created_at: 1,
             updated_at: 1,
         },
@@ -296,6 +304,109 @@ async fn model_soft_delete_preserves_source_bound_variants_for_recovery() {
         assert_eq!(historical[0].variant.id, variant.variant.id);
         assert!(historical[0].variant.deleted_at.is_none());
         assert_eq!(historical[0].rules.len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn model_direct_access_defaults_updates_and_soft_delete_closes_it() {
+    let database = TestDatabase::new_sqlite_default("model-direct-access.sqlite").await;
+    (async {
+        let provider = crate::provider::ProviderRepository::create(
+            &database,
+            &NewProvider {
+                id: 91,
+                provider_key: "direct-provider".to_string(),
+                name: "Direct Provider".to_string(),
+                is_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                provider_api_key_mode: ProviderApiKeyMode::Queue,
+            },
+            &crate::provider::NewUpstreamSource {
+                id: 92,
+                provider_id: 91,
+                profile_type: UpstreamProfileType::Openai,
+                base_url: "https://direct.example/v1".to_string(),
+                use_proxy: false,
+                is_enabled: true,
+                is_default: true,
+                created_at: 1,
+                updated_at: 1,
+                ..crate::provider::NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+            },
+        )
+        .await
+        .expect("provider should be created");
+        let created = ModelRepository::create(
+            &database,
+            provider.provider.id,
+            "direct-model",
+            None,
+            ModelKind::Chat,
+            BillingMode::Free,
+            true,
+        )
+        .await
+        .expect("model should be created");
+        assert!(created.is_direct_access_enabled);
+
+        let closed = ModelRepository::update(
+            &database,
+            created.id,
+            &UpdateModelData {
+                model_name: None,
+                real_model_name: None,
+                billing_mode: None,
+                is_enabled: None,
+                is_direct_access_enabled: Some(false),
+            },
+        )
+        .await
+        .expect("direct access should close");
+        assert!(!closed.is_direct_access_enabled);
+        assert_eq!(closed.model_kind, ModelKind::Chat);
+
+        let reopened = ModelRepository::update(
+            &database,
+            created.id,
+            &UpdateModelData {
+                model_name: None,
+                real_model_name: None,
+                billing_mode: None,
+                is_enabled: None,
+                is_direct_access_enabled: Some(true),
+            },
+        )
+        .await
+        .expect("direct access should reopen");
+        assert!(reopened.is_direct_access_enabled);
+
+        ModelRepository::delete_with_dependents(&database, created.id)
+            .await
+            .expect("model should soft delete");
+        let database_url = database.database_url().to_string();
+        let row = tokio::task::spawn_blocking(move || {
+            use diesel::Connection;
+            let mut connection = diesel::SqliteConnection::establish(&database_url)
+                .expect("SQLite verification connection should open");
+            model::table
+                .find(created.id)
+                .select((
+                    model::dsl::model_kind,
+                    model::dsl::is_enabled,
+                    model::dsl::is_direct_access_enabled,
+                    model::dsl::deleted_at,
+                ))
+                .first::<(DbModelKind, bool, bool, Option<i64>)>(&mut connection)
+                .expect("soft-deleted Model row should remain")
+        })
+        .await
+        .expect("SQLite verification task should join");
+        assert_eq!(ModelKind::from(row.0.into()), ModelKind::Chat);
+        assert!(!row.1);
+        assert!(!row.2);
+        assert!(row.3.is_some());
     })
     .await;
 }

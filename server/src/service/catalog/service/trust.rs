@@ -1,54 +1,74 @@
 use super::*;
 
 impl CatalogService {
-    pub async fn get_logical_models(&self) -> Result<Arc<Vec<CacheLogicalModel>>, AppStoreError> {
+    pub(crate) async fn begin_lifecycle_acl_coordination(
+        &self,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.lifecycle_acl_coordination_lock)
+            .lock_owned()
+            .await
+    }
+
+    pub async fn get_models_catalog(&self) -> Result<Arc<CacheModelsCatalog>, AppStoreError> {
         let previously_committed_resource =
-            match self.logical_catalog_runtime_state.read().await.clone() {
-                LogicalCatalogRuntimeState::Trusted(snapshot) => return Ok(snapshot),
-                LogicalCatalogRuntimeState::Mutating => {
-                    return Err(Self::logical_fail_closed_error("mutation_in_progress"));
+            match self.models_catalog_runtime_state.read().await.clone() {
+                ModelsCatalogRuntimeState::Trusted(snapshot) => return Ok(snapshot),
+                ModelsCatalogRuntimeState::Mutating => {
+                    return Err(Self::models_catalog_fail_closed_error(
+                        "mutation_in_progress",
+                    ));
                 }
-                LogicalCatalogRuntimeState::Stale { committed_resource } => committed_resource,
+                ModelsCatalogRuntimeState::Stale { committed_resource } => committed_resource,
             };
 
-        let _refresh_guard = self.logical_catalog_refresh_lock.lock().await;
-        let committed_resource = match self.logical_catalog_runtime_state.read().await.clone() {
-            LogicalCatalogRuntimeState::Trusted(snapshot) => return Ok(snapshot),
-            LogicalCatalogRuntimeState::Mutating => {
-                return Err(Self::logical_fail_closed_error("mutation_in_progress"));
+        let _refresh_guard = self.models_catalog_refresh_lock.lock().await;
+        let committed_resource = match self.models_catalog_runtime_state.read().await.clone() {
+            ModelsCatalogRuntimeState::Trusted(snapshot) => return Ok(snapshot),
+            ModelsCatalogRuntimeState::Mutating => {
+                return Err(Self::models_catalog_fail_closed_error(
+                    "mutation_in_progress",
+                ));
             }
-            LogicalCatalogRuntimeState::Stale { committed_resource } => {
+            ModelsCatalogRuntimeState::Stale { committed_resource } => {
                 committed_resource.or(previously_committed_resource)
             }
         };
 
-        match self.sync_logical_catalog(false).await {
+        match self.sync_models_catalog(false).await {
             Ok(snapshot) => {
-                *self.logical_catalog_runtime_state.write().await =
-                    LogicalCatalogRuntimeState::Trusted(Arc::clone(&snapshot));
+                *self.models_catalog_runtime_state.write().await =
+                    ModelsCatalogRuntimeState::Trusted(Arc::clone(&snapshot));
                 crate::info_event!(
-                    "cache.logical_catalog_self_healed",
-                    logical_model_count = snapshot.len(),
+                    "cache.models_catalog_self_healed",
+                    provider_count = snapshot.providers.len(),
+                    model_count = snapshot.models.len(),
+                    logical_model_count = snapshot.logical_models.len(),
                 );
                 Ok(snapshot)
             }
             Err(error) => {
-                *self.logical_catalog_runtime_state.write().await =
-                    LogicalCatalogRuntimeState::Stale { committed_resource };
-                let (logical_model_id, revision) = committed_resource
-                    .map(|(logical_model_id, revision)| (Some(logical_model_id), Some(revision)))
-                    .unwrap_or((None, None));
+                *self.models_catalog_runtime_state.write().await =
+                    ModelsCatalogRuntimeState::Stale {
+                        committed_resource: committed_resource.clone(),
+                    };
                 crate::warn_event!(
-                    "cache.logical_catalog_self_heal_failed",
+                    "cache.models_catalog_self_heal_failed",
                     committed = committed_resource.is_some(),
-                    logical_model_id = logical_model_id,
-                    revision = revision,
+                    resource_kind = committed_resource.as_ref().map(|value| value.resource_kind),
+                    resource_id = committed_resource.as_ref().map(|value| value.resource_id),
+                    revision = committed_resource.as_ref().and_then(|value| value.revision),
                     failure_stage = error.stage.as_str(),
                     error = error.source.to_string(),
                 );
-                Err(Self::logical_fail_closed_error("self_heal_failed"))
+                Err(Self::models_catalog_fail_closed_error("self_heal_failed"))
             }
         }
+    }
+
+    pub async fn get_logical_models(&self) -> Result<Arc<Vec<CacheLogicalModel>>, AppStoreError> {
+        Ok(Arc::new(
+            self.get_models_catalog().await?.logical_models.clone(),
+        ))
     }
 
     pub async fn get_logical_model_by_name(
@@ -64,92 +84,134 @@ impl CatalogService {
             .map(Arc::new))
     }
 
-    pub(crate) async fn begin_logical_catalog_mutation(&self) -> LogicalCatalogMutationFence {
-        let guard = Arc::clone(&self.logical_catalog_refresh_lock)
+    pub(crate) async fn begin_models_catalog_mutation(&self) -> ModelsCatalogMutationFence {
+        let guard = Arc::clone(&self.models_catalog_refresh_lock)
             .lock_owned()
             .await;
-        let previous_state = self.logical_catalog_runtime_state.read().await.clone();
-        *self.logical_catalog_runtime_state.write().await = LogicalCatalogRuntimeState::Mutating;
-        crate::info_event!("cache.logical_catalog_fence_started");
-        LogicalCatalogMutationFence {
+        let previous_state = self.models_catalog_runtime_state.read().await.clone();
+        *self.models_catalog_runtime_state.write().await = ModelsCatalogRuntimeState::Mutating;
+        crate::info_event!("cache.models_catalog_fence_started");
+        ModelsCatalogMutationFence {
             previous_state,
             guard,
         }
     }
 
-    pub(crate) async fn finish_logical_catalog_mutation_noop(
+    pub(crate) async fn finish_models_catalog_mutation_noop(
         &self,
-        fence: LogicalCatalogMutationFence,
+        fence: ModelsCatalogMutationFence,
     ) {
-        *self.logical_catalog_runtime_state.write().await = fence.previous_state;
+        *self.models_catalog_runtime_state.write().await = fence.previous_state;
         crate::info_event!(
-            "cache.logical_catalog_fence_released",
+            "cache.models_catalog_fence_released",
             committed = false,
             changed = false,
         );
         drop(fence.guard);
     }
 
-    pub(crate) async fn finish_logical_catalog_mutation_committed(
+    pub(crate) async fn finish_models_catalog_mutation_committed(
         &self,
-        fence: LogicalCatalogMutationFence,
-        logical_model_id: i64,
-        revision: i64,
+        fence: ModelsCatalogMutationFence,
+        committed_resource: ModelsCatalogCommittedResource,
     ) -> Result<(), CatalogSyncError> {
-        let result = self.sync_logical_catalog(true).await;
-        match &result {
-            Ok(snapshot) => {
-                *self.logical_catalog_runtime_state.write().await =
-                    LogicalCatalogRuntimeState::Trusted(Arc::clone(snapshot));
+        let prepared = self
+            .prepare_models_catalog_mutation_committed(committed_resource)
+            .await;
+        self.finish_prepared_models_catalog_mutation(fence, prepared)
+            .await
+    }
+
+    pub(crate) async fn prepare_models_catalog_mutation_committed(
+        &self,
+        committed_resource: ModelsCatalogCommittedResource,
+    ) -> PreparedModelsCatalogCommit {
+        match self.sync_models_catalog(true).await {
+            Ok(snapshot) => PreparedModelsCatalogCommit {
+                snapshot: Some(snapshot),
+                committed_resource,
+                error: None,
+            },
+            Err(error) => PreparedModelsCatalogCommit {
+                snapshot: None,
+                committed_resource,
+                error: Some(error),
+            },
+        }
+    }
+
+    pub(crate) async fn finish_prepared_models_catalog_mutation(
+        &self,
+        fence: ModelsCatalogMutationFence,
+        prepared: PreparedModelsCatalogCommit,
+    ) -> Result<(), CatalogSyncError> {
+        let PreparedModelsCatalogCommit {
+            snapshot,
+            committed_resource,
+            error,
+        } = prepared;
+        let result = match (snapshot, error) {
+            (Some(snapshot), None) => {
+                *self.models_catalog_runtime_state.write().await =
+                    ModelsCatalogRuntimeState::Trusted(Arc::clone(&snapshot));
                 crate::info_event!(
-                    "cache.logical_catalog_fence_released",
+                    "cache.models_catalog_fence_released",
                     committed = true,
-                    logical_model_id = logical_model_id,
-                    revision = revision,
-                    logical_model_count = snapshot.len(),
+                    resource_kind = committed_resource.resource_kind,
+                    resource_id = committed_resource.resource_id,
+                    revision = committed_resource.revision,
+                    provider_count = snapshot.providers.len(),
+                    model_count = snapshot.models.len(),
+                    logical_model_count = snapshot.logical_models.len(),
                 );
+                Ok(())
             }
-            Err(error) => {
-                *self.logical_catalog_runtime_state.write().await =
-                    LogicalCatalogRuntimeState::Stale {
-                        committed_resource: Some((logical_model_id, revision)),
+            (None, Some(error)) => {
+                *self.models_catalog_runtime_state.write().await =
+                    ModelsCatalogRuntimeState::Stale {
+                        committed_resource: Some(committed_resource.clone()),
                     };
                 crate::warn_event!(
-                    "cache.logical_catalog_runtime_sync_failed",
+                    "cache.models_catalog_runtime_sync_failed",
                     committed = true,
-                    logical_model_id = logical_model_id,
-                    revision = revision,
+                    resource_kind = committed_resource.resource_kind,
+                    resource_id = committed_resource.resource_id,
+                    revision = committed_resource.revision,
                     failure_stage = error.stage.as_str(),
                     error = error.source.to_string(),
                 );
+                Err(error)
             }
-        }
+            _ => unreachable!("prepared Models Catalog commit must contain a snapshot or error"),
+        };
         drop(fence.guard);
-        result.map(|_| ())
+        result
     }
 
-    pub(crate) async fn finish_logical_catalog_mutation_uncommitted(
+    pub(crate) async fn finish_models_catalog_mutation_uncommitted(
         &self,
-        fence: LogicalCatalogMutationFence,
+        fence: ModelsCatalogMutationFence,
     ) -> Result<(), CatalogSyncError> {
-        let result = self.sync_logical_catalog(false).await;
+        let result = self.sync_models_catalog(false).await;
         match &result {
             Ok(snapshot) => {
-                *self.logical_catalog_runtime_state.write().await =
-                    LogicalCatalogRuntimeState::Trusted(Arc::clone(snapshot));
+                *self.models_catalog_runtime_state.write().await =
+                    ModelsCatalogRuntimeState::Trusted(Arc::clone(snapshot));
                 crate::info_event!(
-                    "cache.logical_catalog_fence_released",
+                    "cache.models_catalog_fence_released",
                     committed = false,
-                    logical_model_count = snapshot.len(),
+                    provider_count = snapshot.providers.len(),
+                    model_count = snapshot.models.len(),
+                    logical_model_count = snapshot.logical_models.len(),
                 );
             }
             Err(error) => {
-                *self.logical_catalog_runtime_state.write().await =
-                    LogicalCatalogRuntimeState::Stale {
+                *self.models_catalog_runtime_state.write().await =
+                    ModelsCatalogRuntimeState::Stale {
                         committed_resource: None,
                     };
                 crate::warn_event!(
-                    "cache.logical_catalog_recovery_failed",
+                    "cache.models_catalog_recovery_failed",
                     committed = false,
                     failure_stage = error.stage.as_str(),
                     error = error.source.to_string(),
@@ -160,10 +222,10 @@ impl CatalogService {
         result.map(|_| ())
     }
 
-    async fn sync_logical_catalog(
+    async fn sync_models_catalog(
         &self,
         committed: bool,
-    ) -> Result<Arc<Vec<CacheLogicalModel>>, CatalogSyncError> {
+    ) -> Result<Arc<CacheModelsCatalog>, CatalogSyncError> {
         let cache_key = CacheKey::ModelsCatalog.to_compact_string();
         self.models_catalog_cache
             .delete(&cache_key)
@@ -181,7 +243,6 @@ impl CatalogService {
                 committed,
                 source,
             })?;
-        let logical_models = Arc::new(catalog.logical_models.clone());
         self.models_catalog_cache
             .set_positive(&cache_key, &catalog)
             .await
@@ -190,11 +251,11 @@ impl CatalogService {
                 committed,
                 source: source.into(),
             })?;
-        Ok(logical_models)
+        Ok(Arc::new(catalog))
     }
 
-    fn logical_fail_closed_error(reason: &'static str) -> AppStoreError {
-        AppStoreError::CacheError(format!("Logical Model catalog is fail-closed ({reason})"))
+    fn models_catalog_fail_closed_error(reason: &'static str) -> AppStoreError {
+        AppStoreError::CacheError(format!("Models Catalog is fail-closed ({reason})"))
     }
 
     pub(crate) async fn begin_api_key_acl_mutation(
@@ -212,15 +273,116 @@ impl CatalogService {
             )
         };
         let guard = lock.lock_owned().await;
-        self.api_key_acl_runtime_states.write().await.insert(
+        let previous_state = self.api_key_acl_runtime_states.write().await.insert(
             api_key_hash.clone(),
             ApiKeyAclRuntimeState::Mutating { api_key_id },
         );
+        #[cfg(test)]
+        self.api_key_acl_fence_order
+            .lock()
+            .expect("API key ACL fence order trace should lock")
+            .push(api_key_id);
         crate::info_event!("cache.api_key_acl_fence_started", api_key_id = api_key_id,);
         ApiKeyAclMutationFence {
             api_key_id,
             api_key_hash,
+            previous_state,
             guard,
+        }
+    }
+
+    pub(crate) async fn begin_api_key_acl_mutations(
+        &self,
+        mut targets: Vec<ApiKeyAclMutationTarget>,
+    ) -> Result<ApiKeyAclMutationFenceSet, AppStoreError> {
+        targets.sort_by(|left, right| {
+            left.api_key_hash
+                .as_bytes()
+                .cmp(right.api_key_hash.as_bytes())
+                .then_with(|| left.api_key_id.cmp(&right.api_key_id))
+        });
+        let mut seen_ids = HashSet::with_capacity(targets.len());
+        let mut seen_hashes = HashSet::with_capacity(targets.len());
+        for target in &targets {
+            if target.api_key_id <= 0
+                || target.api_key_hash.is_empty()
+                || !seen_ids.insert(target.api_key_id)
+                || !seen_hashes.insert(target.api_key_hash.clone())
+            {
+                return Err(AppStoreError::DatabaseError(
+                    "invalid or duplicate API key ACL mutation target".to_string(),
+                ));
+            }
+        }
+
+        let mut fences = Vec::with_capacity(targets.len());
+        for target in targets {
+            fences.push(
+                self.begin_api_key_acl_mutation(target.api_key_id, &target.api_key_hash)
+                    .await,
+            );
+        }
+        Ok(ApiKeyAclMutationFenceSet { fences })
+    }
+
+    pub(crate) async fn finish_api_key_acl_mutations_committed(
+        &self,
+        fences: ApiKeyAclMutationFenceSet,
+        committed_at: i64,
+    ) -> Vec<ApiKeyAclSyncFailure> {
+        let mut failures = Vec::new();
+        for fence in fences.fences {
+            let api_key_id = fence.api_key_id;
+            if let Err(error) = self
+                .finish_api_key_acl_mutation_committed(fence, committed_at)
+                .await
+            {
+                failures.push(ApiKeyAclSyncFailure { api_key_id, error });
+            }
+        }
+        failures
+    }
+
+    pub(crate) async fn finish_api_key_acl_mutations_uncommitted(
+        &self,
+        fences: ApiKeyAclMutationFenceSet,
+    ) -> Vec<ApiKeyAclSyncFailure> {
+        let mut failures = Vec::new();
+        for fence in fences.fences {
+            let api_key_id = fence.api_key_id;
+            if let Err(error) = self.finish_api_key_acl_mutation_uncommitted(fence).await {
+                failures.push(ApiKeyAclSyncFailure { api_key_id, error });
+            }
+        }
+        failures
+    }
+
+    pub(crate) async fn finish_api_key_acl_mutations_noop(
+        &self,
+        fences: ApiKeyAclMutationFenceSet,
+    ) {
+        for fence in fences.fences {
+            match fence.previous_state {
+                Some(previous_state) => {
+                    self.api_key_acl_runtime_states
+                        .write()
+                        .await
+                        .insert(fence.api_key_hash.clone(), previous_state);
+                }
+                None => {
+                    self.api_key_acl_runtime_states
+                        .write()
+                        .await
+                        .remove(&fence.api_key_hash);
+                }
+            }
+            crate::info_event!(
+                "cache.api_key_acl_fence_released",
+                committed = false,
+                changed = false,
+                api_key_id = fence.api_key_id,
+            );
+            drop(fence.guard);
         }
     }
 
@@ -469,11 +631,11 @@ impl CatalogService {
     }
 
     #[cfg(test)]
-    pub(crate) async fn logical_trust_state_for_test(&self) -> &'static str {
-        match &*self.logical_catalog_runtime_state.read().await {
-            LogicalCatalogRuntimeState::Trusted(_) => "trusted",
-            LogicalCatalogRuntimeState::Mutating => "mutating",
-            LogicalCatalogRuntimeState::Stale { .. } => "stale",
+    pub(crate) async fn models_catalog_trust_state_for_test(&self) -> &'static str {
+        match &*self.models_catalog_runtime_state.read().await {
+            ModelsCatalogRuntimeState::Trusted(_) => "trusted",
+            ModelsCatalogRuntimeState::Mutating => "mutating",
+            ModelsCatalogRuntimeState::Stale { .. } => "stale",
         }
     }
 
@@ -492,5 +654,14 @@ impl CatalogService {
             Some(ApiKeyAclRuntimeState::Mutating { .. }) => "mutating",
             Some(ApiKeyAclRuntimeState::Stale { .. }) => "stale",
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_api_key_acl_fence_order_for_test(&self) -> Vec<i64> {
+        let mut order = self
+            .api_key_acl_fence_order
+            .lock()
+            .expect("API key ACL fence order trace should lock");
+        std::mem::take(&mut *order)
     }
 }

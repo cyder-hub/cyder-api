@@ -35,7 +35,8 @@ use cyder_domain::provider::{
 
 use super::audit::{AdminAuditEvent, AdminAuditField};
 use super::mutation::{
-    AdminCatalogInvalidation, AdminModelCacheName, AdminMutationEffect, AdminMutationRunner,
+    AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelCacheName,
+    AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +71,10 @@ impl From<ModelAdminError> for ProviderAdminError {
                 "Model {model_id} is referenced by active Logical Models {logical_model_ids:?}"
             ))),
             ModelAdminError::Invariant(message) => Self::Invariant(message),
+            ModelAdminError::RuntimeSync { .. } => Self::RuntimeRefreshFailed,
+            ModelAdminError::Internal => {
+                Self::Invariant(Some("Model administration task failed".to_string()))
+            }
         }
     }
 }
@@ -505,12 +510,29 @@ impl ProviderAdminService {
             .map(|source| new_upstream_source(provider_id, source, current_time))
             .transpose()?;
         let database = self.mutation_runner.database();
-        let created_provider = cyder_database::provider::ProviderRepository::create_optional(
-            &database,
-            &new_provider_data,
-            new_source_data.as_ref(),
-        )
-        .await?;
+        let created_provider = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Provider { provider_id },
+                async move {
+                    Ok(
+                        cyder_database::provider::ProviderRepository::create_optional(
+                            &database,
+                            &new_provider_data,
+                            new_source_data.as_ref(),
+                        )
+                        .await?,
+                    )
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "provider",
+                        provider_id,
+                        None,
+                    )
+                },
+            )
+            .await?;
 
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
@@ -536,9 +558,25 @@ impl ProviderAdminService {
             provider_api_key_mode: input.provider_api_key_mode,
         };
         let database = self.mutation_runner.database();
-        let updated_provider =
-            cyder_database::provider::ProviderRepository::update(&database, id, &update_data)
-                .await?;
+        let updated_provider = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Provider { provider_id: id },
+                async move {
+                    Ok(cyder_database::provider::ProviderRepository::update(
+                        &database,
+                        id,
+                        &update_data,
+                    )
+                    .await?)
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "provider", id, None,
+                    )
+                },
+            )
+            .await?;
 
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
@@ -560,9 +598,26 @@ impl ProviderAdminService {
         let now = Utc::now().timestamp_millis();
         let new_source = new_upstream_source(provider_id, input, now)?;
         let database = self.mutation_runner.database();
-        let source =
-            cyder_database::provider::UpstreamSourceRepository::create(&database, &new_source)
-                .await?;
+        let source = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Source { provider_id },
+                async move {
+                    Ok(cyder_database::provider::UpstreamSourceRepository::create(
+                        &database,
+                        &new_source,
+                    )
+                    .await?)
+                },
+                |_| true,
+                |source| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "upstream_source",
+                        source.id,
+                        None,
+                    )
+                },
+            )
+            .await?;
         self.run_runtime_refresh_post_commit(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
                 id: provider_id,
@@ -581,25 +636,41 @@ impl ProviderAdminService {
         input: UpstreamSourceUpdateInput,
     ) -> Result<UpstreamSource, ProviderAdminError> {
         let database = self.mutation_runner.database();
-        let before =
-            cyder_database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
-                &database,
-                source_id,
-                provider_id,
+        let source = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Source { provider_id },
+                async move {
+                    let before = cyder_database::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
+                        &database,
+                        source_id,
+                        provider_id,
+                    )
+                    .await?;
+                    if input.is_enabled == Some(true) && !before.is_enabled {
+                        RequestPatchVariantRepository::validate_source_reactivation(
+                            &database, source_id,
+                        )
+                        .await?;
+                    }
+                    let update = normalize_source_update(&before, input)?;
+                    Ok(cyder_database::provider::UpstreamSourceRepository::update(
+                        &database,
+                        source_id,
+                        provider_id,
+                        &update,
+                    )
+                    .await?)
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "upstream_source",
+                        source_id,
+                        None,
+                    )
+                },
             )
             .await?;
-        if input.is_enabled == Some(true) && !before.is_enabled {
-            RequestPatchVariantRepository::validate_source_reactivation(&database, source_id)
-                .await?;
-        }
-        let update = normalize_source_update(&before, input)?;
-        let source = cyder_database::provider::UpstreamSourceRepository::update(
-            &database,
-            source_id,
-            provider_id,
-            &update,
-        )
-        .await?;
         let effects = vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
                 id: provider_id,
@@ -617,12 +688,27 @@ impl ProviderAdminService {
         source_id: i64,
     ) -> Result<(), ProviderAdminError> {
         let database = self.mutation_runner.database();
-        let source = cyder_database::provider::UpstreamSourceRepository::delete(
-            &database,
-            source_id,
-            provider_id,
-        )
-        .await?;
+        let source = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Source { provider_id },
+                async move {
+                    Ok(cyder_database::provider::UpstreamSourceRepository::delete(
+                        &database,
+                        source_id,
+                        provider_id,
+                    )
+                    .await?)
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "upstream_source",
+                        source_id,
+                        None,
+                    )
+                },
+            )
+            .await?;
         self.run_runtime_refresh_post_commit(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
                 id: provider_id,
@@ -978,29 +1064,48 @@ impl ProviderAdminService {
 
     pub async fn delete_provider(&self, id: i64) -> Result<(), ProviderAdminError> {
         let database = self.mutation_runner.database();
-        let provider_to_delete =
-            cyder_database::provider::ProviderRepository::get_by_id(&database, id).await?;
-        let provider_key_ids =
-            ProviderApiKeyRepository::list_summaries_by_provider_id(&database, id)
-                .await?
-                .into_iter()
-                .map(|key| key.id)
-                .collect::<Vec<_>>();
-        let delete_result =
-            cyder_database::provider::ProviderRepository::delete_with_dependents(&database, id)
-                .await
-                .map_err(|error| match error {
-                    cyder_database::provider::ProviderDeleteError::LogicalModelReferences {
-                        provider_id,
-                        references,
-                    } => ProviderAdminError::LogicalModelReferences {
-                        provider_id,
-                        references,
-                    },
-                    cyder_database::provider::ProviderDeleteError::Persistence(error) => {
-                        ProviderAdminError::Persistence(error)
+        let (provider_to_delete, provider_key_ids, delete_result) = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Provider { provider_id: id },
+                async move {
+                    let provider_to_delete =
+                        cyder_database::provider::ProviderRepository::get_by_id(&database, id)
+                            .await?;
+                    let provider_key_ids =
+                        ProviderApiKeyRepository::list_summaries_by_provider_id(&database, id)
+                            .await?
+                            .into_iter()
+                            .map(|key| key.id)
+                            .collect::<Vec<_>>();
+                    let delete_result =
+                        cyder_database::provider::ProviderRepository::delete_with_dependents(
+                            &database, id,
+                        )
+                        .await
+                        .map_err(|error| {
+                            match error {
+                        cyder_database::provider::ProviderDeleteError::LogicalModelReferences {
+                            provider_id,
+                            references,
+                        } => ProviderAdminError::LogicalModelReferences {
+                            provider_id,
+                            references,
+                        },
+                        cyder_database::provider::ProviderDeleteError::Persistence(error) => {
+                            ProviderAdminError::Persistence(error)
+                        }
                     }
-                })?;
+                        })?;
+                    Ok((provider_to_delete, provider_key_ids, delete_result))
+                },
+                |(_, _, result)| result.updated != 0,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "provider", id, None,
+                    )
+                },
+            )
+            .await?;
 
         if delete_result.updated == 0 {
             return Ok(());
@@ -1069,27 +1174,44 @@ impl ProviderAdminService {
             .provider_secret_fingerprint(input.provider_id, &secret)
             .map_err(|_| ProviderAdminError::CredentialUnavailable)?;
         let database = self.mutation_runner.database();
-        let created = cyder_database::provider::ProviderRepository::bootstrap(
-            &database,
-            &BootstrapProviderInput {
-                provider_id: input.provider_id,
-                provider_key: input.provider_key,
-                name: input.name,
-                source,
-                provider_api_key_mode: input.provider_api_key_mode,
-                provider_api_key_id: key_id,
-                api_key_description: input.api_key_description,
-                key_prefix,
-                key_last4,
-                encrypted_secret: encrypted_secret.to_stored_envelope(),
-                secret_hmac: secret_hmac.as_str().to_string(),
-                model_name: input.model_name,
-                real_model_name: input.real_model_name,
-                model_kind: input.model_kind,
-                billing_mode: input.billing_mode,
-            },
-        )
-        .await?;
+        let provider_id = input.provider_id;
+        let bootstrap_input = BootstrapProviderInput {
+            provider_id,
+            provider_key: input.provider_key,
+            name: input.name,
+            source,
+            provider_api_key_mode: input.provider_api_key_mode,
+            provider_api_key_id: key_id,
+            api_key_description: input.api_key_description,
+            key_prefix,
+            key_last4,
+            encrypted_secret: encrypted_secret.to_stored_envelope(),
+            secret_hmac: secret_hmac.as_str().to_string(),
+            model_name: input.model_name,
+            real_model_name: input.real_model_name,
+            model_kind: input.model_kind,
+            billing_mode: input.billing_mode,
+        };
+        let created = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Provider { provider_id },
+                async move {
+                    Ok(cyder_database::provider::ProviderRepository::bootstrap(
+                        &database,
+                        &bootstrap_input,
+                    )
+                    .await?)
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "provider_bootstrap",
+                        provider_id,
+                        None,
+                    )
+                },
+            )
+            .await?;
 
         self.run_provider_key_post_commit(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
@@ -1129,6 +1251,29 @@ impl ProviderAdminService {
 
     async fn run_post_commit_effects(&self, effects: Vec<AdminMutationEffect>) {
         let _ = self.mutation_runner.execute(&effects).await;
+    }
+
+    async fn run_catalog_write<T, F, C, R>(
+        &self,
+        writer: AdminModelsCatalogWriter,
+        operation: F,
+        changed: C,
+        committed_resource: R,
+    ) -> Result<T, ProviderAdminError>
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = Result<T, ProviderAdminError>> + Send + 'static,
+        C: FnOnce(&T) -> bool + Send + 'static,
+        R: FnOnce(&T) -> crate::service::catalog::ModelsCatalogCommittedResource + Send + 'static,
+    {
+        self.mutation_runner
+            .run_models_catalog_write(writer, operation, changed, committed_resource)
+            .await
+            .map_err(|error| match error {
+                AdminCatalogWriteError::Operation(error) => error,
+                AdminCatalogWriteError::RuntimeSync { .. }
+                | AdminCatalogWriteError::Internal(_) => ProviderAdminError::RuntimeRefreshFailed,
+            })
     }
 
     async fn run_runtime_refresh_post_commit(

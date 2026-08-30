@@ -42,6 +42,85 @@
     "confirmDelete": "Are you sure you want to delete the provider '{name}'?",
     "deleteFailed": "Failed to delete provider: {error}"
   },
+  "lifecycle": {
+    "previewLoading": "Loading the current server-owned impact...",
+    "previewFailed": "The impact preview could not be loaded.",
+    "operationLabel": "Operation",
+    "rootLabel": "Root resource",
+    "targetTransition": "Target transition",
+    "currentTarget": "Current target",
+    "requestedTarget": "Requested target",
+    "lightConfirmation": "No Logical Model, ACL, or public-name impact was found. A standard confirmation is sufficient.",
+    "staleTitle": "The preview is stale",
+    "staleDescription": "Configuration changed after this preview. Nothing was applied. Load a fresh preview before confirming again.",
+    "repreview": "Load fresh preview",
+    "committedTitle": "Database committed; runtime is fail-closed",
+    "committedDescription": "The lifecycle change is already saved, but one or more runtime snapshots could not be published. The UI refreshed saved state and will not replay the operation.",
+    "appliedRefreshTitle": "Change saved; the page may be stale",
+    "appliedRefreshDescription": "The lifecycle change succeeded, but saved state could not be reloaded. Close this dialog only after noting the warning, then refresh the page before another operation.",
+    "refreshFailed": "Saved state refresh failed: {error}",
+    "directOpen": "Direct open",
+    "directClosed": "Direct closed",
+    "providerOpen": "Provider enabled",
+    "providerClosed": "Provider disabled",
+    "aclSummary": "{total} ACL rules ({enabled} enabled) across {keys} affected API Keys.",
+    "operation": {
+      "QUICK_PUBLISH": "Quick publish",
+      "TARGET_SWITCH": "Switch Logical target",
+      "DELETE_LOGICAL_MODEL": "Delete Logical Model",
+      "DELETE_MODEL": "Delete Model",
+      "DELETE_PROVIDER": "Delete Provider"
+    },
+    "sections": {
+      "models": "Physical Models ({count})",
+      "logicalModels": "Logical Models ({count})",
+      "acl": "ACL and API Key impact",
+      "publicNames": "Public names",
+      "dependents": "Dependent configuration"
+    },
+    "quickPublish": {
+      "action": "Quick publish",
+      "title": "Quick publish Logical Model",
+      "description": "Publish physical Model {model} under a stable Logical name.",
+      "nameLabel": "Logical name",
+      "namePlaceholder": "Default: {model}",
+      "nameHelp": "Leave blank to use the physical model name. If that name is invalid for the public namespace, enter a custom name.",
+      "submit": "Publish",
+      "created": "Logical Model {name} was created.",
+      "unchanged": "Logical Model {name} already targets this Model; nothing changed."
+    },
+    "switch": {
+      "action": "Switch target",
+      "title": "Switch target for {name}",
+      "description": "Review the current and requested physical targets. Name, description, enabled state, and ACL remain unchanged.",
+      "confirm": "Switch target",
+      "success": "Logical Model {name} now uses the new target.",
+      "selectTitle": "Choose a new physical target",
+      "selectDescription": "Only Models with the same immutable kind as {name} are listed.",
+      "targetPlaceholder": "Select a target Model",
+      "modelState": "Model state",
+      "providerState": "Provider state",
+      "disabledBindingHelp": "A disabled Provider or Model can be bound, but requests remain unavailable until it is enabled.",
+      "noCandidates": "No other Model with the same kind is available.",
+      "preview": "Review switch"
+    },
+    "deleteLogical": {
+      "title": "Delete Logical Model {name}?",
+      "description": "The Logical Model and all of its active or disabled ACL rules will be soft-deleted. Historical request and cost evidence remains.",
+      "confirm": "Delete Logical Model",
+      "success": "Logical Model {name} was deleted."
+    },
+    "deleteModel": {
+      "title": "Delete Model {name}?",
+      "description": "The Model, its Logical Models, ACL rules, public names, and active bindings shown below will be soft-deleted atomically. Historical evidence remains.",
+      "confirm": "Delete Model"
+    },
+    "deleteProvider": {
+      "title": "Delete Provider {name}?",
+      "description": "The Provider and all owned Models, Sources, credentials, Logical Models, ACL rules, patches, and bindings shown below will be handled atomically. Historical evidence remains.",
+      "confirm": "Delete Provider"
+    }
+  },
   "dashboard": {
     "title": "Dashboard",
     "sections": {
@@ -3577,6 +3656,8 @@
     "modelKindCreateHelp": "Choose the model's operation family. Model kind cannot be changed after creation.",
     "modelKindImmutableHelp": "Model kind is fixed after creation.",
     "labelEnabled": "Enabled",
+    "labelDirectAccess": "Allow direct physical access",
+    "directAccessHelp": "Controls downstream provider/model and physical suffix calls only. Logical Model execution that targets this Model is not affected.",
     "alert": {
       "missingId": "Model ID is missing. Cannot edit.",
       "loadDataFailed": "Failed to load model data for ID: {modelId}.",

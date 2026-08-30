@@ -1283,39 +1283,42 @@ fn direct_execution_model_default_selection_reason_is_persisted_after_flush() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        let model_default_source = cyder_database::provider::UpstreamSourceRepository::create(
-            &router.app_state.database(),
-            &NewUpstreamSource {
-                id: crate::service::id_generator::generate_id(),
-                provider_id: router.provider_id,
-                profile_type: UpstreamProfileType::Responses,
-                base_url: format!("{}/v1", upstream.base_url),
-                use_proxy: false,
-                is_enabled: true,
-                is_default: false,
-                created_at: 1,
-                updated_at: 1,
-                ..NewUpstreamSource::test_defaults(UpstreamProfileType::Responses)
-            },
-        )
-        .await
-        .expect("model default Source should be created");
-        ModelSourceBindingRepository::replace_for_model(
-            &router.app_state.database(),
-            router.model_id,
-            &ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-                source_id: model_default_source.id,
-                is_default: true,
-            }]),
-        )
-        .await
-        .expect("model Source Config should be replaced atomically");
+        let model_default_source = router
+            .app_state
+            .admin()
+            .provider
+            .create_source(
+                router.provider_id,
+                UpstreamSourceCreateInput {
+                    profile_type: UpstreamProfileType::Responses,
+                    reported_cost_profile: ReportedCostProfile::None,
+                    base_url: Some(format!("{}/v1", upstream.base_url)),
+                    use_proxy: false,
+                    chat_completions_enabled: None,
+                    chat_completions_path_override: None,
+                    embeddings_enabled: None,
+                    embeddings_path_override: None,
+                    rerank_enabled: None,
+                    rerank_path_override: None,
+                    is_enabled: true,
+                    is_default: false,
+                },
+            )
+            .await
+            .expect("model default Source should be created through Admin");
         router
             .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
+            .admin()
+            .model
+            .replace_model_source_config(
+                router.model_id,
+                ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
+                    source_id: model_default_source.id,
+                    is_default: true,
+                }]),
+            )
             .await
-            .expect("model Source Config should invalidate the provider snapshot");
+            .expect("model Source Config should publish through Admin");
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)

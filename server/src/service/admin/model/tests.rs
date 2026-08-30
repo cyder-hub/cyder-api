@@ -2,6 +2,10 @@ use std::sync::Arc;
 
 use super::*;
 use crate::service::cache::repository::FailingCacheRepository;
+use crate::service::cache::{
+    repository::{InjectedCacheOperation, SwitchableCacheRepository},
+    types::CacheModelsCatalog,
+};
 use crate::service::catalog::CatalogService;
 use cyder_database::TestDatabase;
 use cyder_database::provider::{NewProvider, NewUpstreamSource};
@@ -223,6 +227,7 @@ async fn admin_model_source_config_is_atomic_and_core_update_preserves_it() {
                     real_model_name: None,
                     billing_mode: cyder_domain::enums::BillingMode::Metered,
                     is_enabled: true,
+                    is_direct_access_enabled: true,
                 },
             )
             .await
@@ -281,6 +286,53 @@ async fn admin_model_source_config_is_atomic_and_core_update_preserves_it() {
         );
     })
     .await;
+}
+
+#[tokio::test]
+async fn committed_model_catalog_failure_preserves_resource_receipt() {
+    let db = TestDatabase::new_sqlite_default("admin-model-committed-receipt.sqlite").await;
+    let database = db.runtime();
+    cyder_database::provider::ProviderRepository::create(
+        &database,
+        &provider_input(),
+        &source_input(),
+    )
+    .await
+    .unwrap();
+    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
+    let mut catalog = CatalogService::new(Arc::clone(&database), true).await;
+    catalog.set_models_catalog_cache_for_test(cache.clone());
+    let catalog = Arc::new(catalog);
+    let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+    let service = ModelAdminService::new(runner);
+
+    cache.fail(InjectedCacheOperation::Set);
+    let error = service
+        .create_model(CreateModelInput {
+            provider_id: 8101,
+            model_name: "committed-model".to_string(),
+            real_model_name: None,
+            model_kind: ModelKind::Chat,
+            billing_mode: cyder_domain::enums::BillingMode::Free,
+            is_enabled: true,
+        })
+        .await
+        .unwrap_err();
+    let ModelAdminError::RuntimeSync { receipt } = error else {
+        panic!("committed model sync failure must retain its receipt")
+    };
+    assert_eq!(receipt.resource_kind, "model");
+    assert!(receipt.resource_id > 0);
+    assert_eq!(receipt.revision, None);
+    assert!(
+        service
+            .list_models()
+            .await
+            .unwrap()
+            .iter()
+            .any(|model| model.id == receipt.resource_id && model.model_name == "committed-model"),
+        "the receipt must identify the Model that was committed"
+    );
 }
 
 #[tokio::test]
@@ -975,6 +1027,7 @@ fn admin_model_rate_card_effects_are_exact_and_same_card_noop_only_audits() {
         billing_mode: BillingMode::Metered,
         deleted_at: None,
         is_enabled: true,
+        is_direct_access_enabled: true,
         created_at: 1,
         updated_at: 1,
     };

@@ -412,7 +412,7 @@ fn manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
     ))
     .expect("manager Logical Model OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.5"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.6"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
@@ -422,6 +422,23 @@ fn manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
         ("/ai/manager/api/logical_model/list", "get"),
         ("/ai/manager/api/logical_model/{id}", "get"),
         ("/ai/manager/api/logical_model/{id}", "put"),
+        (
+            "/ai/manager/api/model/{id}/logical-model/quick-publish",
+            "post",
+        ),
+        (
+            "/ai/manager/api/logical_model/{id}/target-switch/preview",
+            "post",
+        ),
+        (
+            "/ai/manager/api/logical_model/{id}/target-switch/apply",
+            "post",
+        ),
+        (
+            "/ai/manager/api/logical_model/{id}/deletion/preview",
+            "post",
+        ),
+        ("/ai/manager/api/logical_model/{id}/deletion/apply", "post"),
     ] {
         assert!(document["paths"][path][method].is_mapping());
         assert!(document["paths"][path][method]["x-cyder-error-codes"].is_sequence());
@@ -438,6 +455,29 @@ fn manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
         );
     }
     assert!(document["paths"]["/ai/manager/api/logical_model/{id}"]["delete"].is_null());
+    for schema in [
+        "QuickPublishRequest",
+        "TargetSwitchPreviewRequest",
+        "TargetSwitchApplyRequest",
+        "LifecycleApplyRequest",
+        "LifecyclePreviewData",
+        "LifecycleStateConflictError",
+    ] {
+        assert_eq!(
+            document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
+            Some(false),
+            "lifecycle schema {schema} must be strict"
+        );
+    }
+    assert!(
+        document["components"]["schemas"]["QuickPublishEnvelope"]["properties"]["data"]
+            ["discriminator"]
+            .is_mapping()
+    );
+    assert_eq!(
+        document["components"]["schemas"]["LifecycleStateConflictError"]["properties"]["code"]["const"],
+        1213
+    );
     assert_eq!(
         document["components"]["schemas"]["CreateLogicalModelRequest"]["additionalProperties"]
             .as_bool(),

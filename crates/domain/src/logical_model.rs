@@ -3,6 +3,8 @@ use thiserror::Error;
 
 use crate::{enums::ModelKind, model::Model};
 
+pub mod lifecycle;
+
 pub const MAX_LOGICAL_MODEL_NAME_BYTES: usize = 128;
 pub const MAX_LOGICAL_MODEL_DESCRIPTION_CHARS: usize = 500;
 
@@ -45,6 +47,15 @@ pub enum LogicalModelUpdatePlan {
         name: String,
         description: Option<String>,
         is_enabled: bool,
+        next_revision: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogicalModelTargetSwitchPlan {
+    Unchanged,
+    Changed {
+        target_model_id: i64,
         next_revision: i64,
     },
 }
@@ -217,6 +228,39 @@ impl LogicalModel {
         }
         Ok(())
     }
+
+    pub fn plan_target_switch(
+        &self,
+        target: &Model,
+        expected_revision: i64,
+    ) -> Result<LogicalModelTargetSwitchPlan, LogicalModelValidationError> {
+        if expected_revision < 0 {
+            return Err(LogicalModelValidationError::InvalidRevision);
+        }
+        if expected_revision != self.revision {
+            return Err(LogicalModelValidationError::RevisionConflict {
+                expected: expected_revision,
+                actual: self.revision,
+            });
+        }
+        if target.deleted_at.is_some() {
+            return Err(LogicalModelValidationError::TargetModelDeleted);
+        }
+        if self.model_kind != target.model_kind {
+            return Err(LogicalModelValidationError::TargetModelKindMismatch);
+        }
+        if self.target_model_id == target.id {
+            return Ok(LogicalModelTargetSwitchPlan::Unchanged);
+        }
+        let next_revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(LogicalModelValidationError::RevisionOverflow)?;
+        Ok(LogicalModelTargetSwitchPlan::Changed {
+            target_model_id: target.id,
+            next_revision,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +279,7 @@ mod tests {
             billing_mode: BillingMode::Free,
             deleted_at: None,
             is_enabled: false,
+            is_direct_access_enabled: true,
             created_at: 100,
             updated_at: 100,
         }

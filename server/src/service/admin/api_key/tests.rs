@@ -17,6 +17,8 @@ use cyder_domain::enums::{
 use super::{
     AdminMutationRunner, ApiKeyAdminError, ApiKeyAdminService, UpdateApiKeyMetadataPayload,
 };
+use crate::service::admin::lifecycle::LifecycleAdminService;
+use cyder_domain::logical_model::lifecycle::LIFECYCLE_CONTRACT_VERSION;
 
 const CURRENT_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const POSTGRES_SMOKE_URL_ENV: &str = "CYDER_R1_POSTGRES_MIGRATION_SMOKE_URL";
@@ -607,6 +609,223 @@ async fn api_key_admin_acl_update_owns_fence_recovery_and_publishes_logical_rule
             .api_key_acl_trust_state_for_test(&api_key_hash)
             .await,
         "trusted"
+    );
+}
+
+#[tokio::test]
+async fn api_key_acl_update_and_delete_serialize_with_existing_lifecycle_fence() {
+    let database = TestDatabase::new_sqlite_default("r52-api-key-lifecycle-fence.sqlite").await;
+    let (service, catalog, _) = service("recoverable", &database).await;
+    let service = Arc::new(service);
+    let created = service
+        .create_api_key(payload("r52-lifecycle-concurrency"))
+        .await
+        .unwrap();
+    let id = created.detail.id;
+    let api_key_hash = hash_api_key(&created.reveal.api_key);
+
+    let lifecycle_fence = catalog.begin_api_key_acl_mutation(id, &api_key_hash).await;
+    let update = {
+        let service = Arc::clone(&service);
+        tokio::spawn(async move {
+            service
+                .update_api_key(
+                    id,
+                    UpdateApiKeyMetadataPayload {
+                        acl_rules: Some(Vec::new()),
+                        ..Default::default()
+                    },
+                )
+                .await
+        })
+    };
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !update.is_finished(),
+        "ACL update must wait for an existing lifecycle fence"
+    );
+    catalog
+        .finish_api_key_acl_mutation_uncommitted(lifecycle_fence)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), update)
+        .await
+        .expect("ACL update must not deadlock")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        catalog
+            .api_key_acl_trust_state_for_test(&api_key_hash)
+            .await,
+        "trusted"
+    );
+
+    let lifecycle_fence = catalog.begin_api_key_acl_mutation(id, &api_key_hash).await;
+    let delete = {
+        let service = Arc::clone(&service);
+        tokio::spawn(async move { service.delete_api_key(id).await })
+    };
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !delete.is_finished(),
+        "API key delete must wait for an existing lifecycle fence"
+    );
+    catalog
+        .finish_api_key_acl_mutation_uncommitted(lifecycle_fence)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), delete)
+        .await
+        .expect("API key delete must not deadlock")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        catalog
+            .api_key_acl_trust_state_for_test(&api_key_hash)
+            .await,
+        "trusted"
+    );
+    assert!(matches!(
+        cyder_database::api_key::ApiKeyRepository::get_by_id(&database, id).await,
+        Err(PersistenceError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn late_acl_create_and_replace_cannot_commit_after_lifecycle_delete() {
+    let database = TestDatabase::new_sqlite_default("r52-api-key-lifecycle-barrier.sqlite").await;
+    database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO provider (
+                id, provider_key, name, provider_api_key_mode,
+                is_enabled, deleted_at, created_at, updated_at
+             ) VALUES
+                (86001, 'acl-barrier-provider', 'ACL Barrier Provider',
+                 'QUEUE', TRUE, NULL, 1, 1);
+             INSERT INTO model (
+                id, provider_id, model_name, real_model_name, model_kind,
+                source_selection_mode, billing_mode, is_enabled,
+                is_direct_access_enabled, deleted_at, created_at, updated_at
+             ) VALUES
+                (86002, 86001, 'acl-barrier-model', NULL, 'CHAT',
+                 'INHERIT_ALL', 'FREE', TRUE, TRUE, NULL, 1, 1);
+             INSERT INTO logical_model (
+                id, name, description, model_kind, target_model_id,
+                is_enabled, revision, deleted_at, created_at, updated_at
+             ) VALUES
+                (86003, 'AclBarrierLogical', NULL, 'CHAT', 86002,
+                 TRUE, 0, NULL, 1, 1);",
+        )
+        .await;
+    let (api_key_service, _, _) = service("recoverable", &database).await;
+    let runner = Arc::clone(api_key_service.mutation_runner());
+    let api_key_service = Arc::new(api_key_service);
+    let lifecycle_service = Arc::new(LifecycleAdminService::new(Arc::clone(&runner)));
+    let existing = api_key_service
+        .create_api_key(payload("acl-barrier-existing"))
+        .await
+        .unwrap();
+    let preview = lifecycle_service
+        .preview_delete_logical_model(86_003)
+        .await
+        .unwrap();
+    let gate = runner.pause_after_models_fence_for_test();
+    let deletion = {
+        let lifecycle_service = Arc::clone(&lifecycle_service);
+        tokio::spawn(async move {
+            lifecycle_service
+                .apply_delete_logical_model(
+                    86_003,
+                    LIFECYCLE_CONTRACT_VERSION,
+                    preview.state_fingerprint,
+                )
+                .await
+        })
+    };
+    gate.wait_until_reached().await;
+
+    let rule = ApiKeyAclRuleInput {
+        id: None,
+        effect: Action::Allow,
+        scope: RuleScope::LogicalModel,
+        provider_id: None,
+        model_id: None,
+        logical_model_id: Some(86_003),
+        priority: 0,
+        is_enabled: Some(true),
+        description: None,
+    };
+    let replacement = {
+        let api_key_service = Arc::clone(&api_key_service);
+        let rule = rule.clone();
+        let id = existing.detail.id;
+        tokio::spawn(async move {
+            api_key_service
+                .update_api_key(
+                    id,
+                    UpdateApiKeyMetadataPayload {
+                        acl_rules: Some(vec![rule]),
+                        ..Default::default()
+                    },
+                )
+                .await
+        })
+    };
+    let creation = {
+        let api_key_service = Arc::clone(&api_key_service);
+        let mut late_payload = payload("acl-barrier-late-create");
+        late_payload.acl_rules = Some(vec![rule]);
+        tokio::spawn(async move { api_key_service.create_api_key(late_payload).await })
+    };
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!replacement.is_finished());
+    assert!(!creation.is_finished());
+
+    gate.resume();
+    tokio::time::timeout(Duration::from_secs(2), deletion)
+        .await
+        .expect("lifecycle delete must complete")
+        .unwrap()
+        .unwrap();
+    let replacement_error = tokio::time::timeout(Duration::from_secs(2), replacement)
+        .await
+        .expect("late ACL replacement must settle")
+        .unwrap()
+        .unwrap_err();
+    let creation_error = tokio::time::timeout(Duration::from_secs(2), creation)
+        .await
+        .expect("late API key creation must settle")
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(
+        replacement_error,
+        ApiKeyAdminError::Persistence(PersistenceError::ParamInvalid(_))
+    ));
+    assert!(matches!(
+        creation_error,
+        ApiKeyAdminError::Persistence(PersistenceError::ParamInvalid(_))
+    ));
+    assert!(
+        api_key_service
+            .get_api_key_detail(existing.detail.id)
+            .await
+            .unwrap()
+            .acl_rules
+            .is_empty()
+    );
+    assert!(
+        api_key_service
+            .list_api_keys()
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.name != "acl-barrier-late-create")
     );
 }
 

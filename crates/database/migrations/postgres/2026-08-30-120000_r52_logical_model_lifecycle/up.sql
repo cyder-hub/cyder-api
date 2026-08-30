@@ -1,0 +1,2 @@
+ALTER TABLE model
+ADD COLUMN is_direct_access_enabled BOOLEAN NOT NULL DEFAULT TRUE;

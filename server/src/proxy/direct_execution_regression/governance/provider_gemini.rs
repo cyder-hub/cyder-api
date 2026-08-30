@@ -22,24 +22,15 @@ fn r3_19_gemini_invalid_model_fails_before_credentials_and_network() {
                     .replace_default_gemini_profile_in_place(&upstream.base_url, profile_type)
                     .await;
             }
-            cyder_database::model::ModelRepository::update(
-                &router.app_state.database(),
-                router.model_id,
-                &UpdateModelData {
+            router
+                .update_model_unchecked_for_test(UpdateModelData {
                     model_name: None,
                     real_model_name: Some(Some(format!("models/{SENTINEL}"))),
                     billing_mode: None,
                     is_enabled: None,
-                },
-            )
-            .await
-            .expect("invalid legacy model state should seed");
-            router
-                .app_state
-                .catalog()
-                .invalidate_provider(router.provider_id, Some(&router.provider_key))
-                .await
-                .expect("provider cache should invalidate");
+                    is_direct_access_enabled: None,
+                })
+                .await;
             router
                 .app_state
                 .secret_encryption()
@@ -281,24 +272,13 @@ fn r3_19_gemini_and_vertex_unsafe_collection_query_is_precredential_zero_call() 
                 ),
                 _ => unreachable!(),
             };
-            cyder_database::provider::UpstreamSourceRepository::update(
-                &router.app_state.database(),
-                router.source_id,
-                router.provider_id,
-                &UpdateUpstreamSourceData {
+            router
+                .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
                     base_url: Some(unsafe_base),
                     updated_at: chrono::Utc::now().timestamp_millis(),
                     ..UpdateUpstreamSourceData::test_defaults()
-                },
-            )
-            .await
-            .expect("unsafe legacy collection URL should seed");
-            router
-                .app_state
-                .catalog()
-                .invalidate_provider(router.provider_id, Some(&router.provider_key))
-                .await
-                .expect("unsafe Source cache should invalidate");
+                })
+                .await;
             router
                 .app_state
                 .secret_encryption()

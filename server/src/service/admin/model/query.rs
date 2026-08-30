@@ -6,6 +6,7 @@ pub struct UpdateModelInput {
     pub real_model_name: Option<String>,
     pub billing_mode: BillingMode,
     pub is_enabled: bool,
+    pub is_direct_access_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,6 +197,7 @@ pub async fn load_cache_model_snapshots(
                         }
                     }),
                     is_enabled: model.is_enabled,
+                    is_direct_access_enabled: model.is_direct_access_enabled,
                 },
             )
         })
@@ -222,6 +224,7 @@ pub async fn load_model_source_config_summaries(
             billing_mode: BillingMode::Metered,
             deleted_at: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
             created_at: 0,
             updated_at: 0,
         })

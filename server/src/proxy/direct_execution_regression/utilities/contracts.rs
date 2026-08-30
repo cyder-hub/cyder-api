@@ -192,6 +192,61 @@ fn direct_execution_openai_utility_exact_source_issues_one_call() {
 }
 
 #[test]
+fn direct_disabled_openai_utility_fails_before_credentials_and_upstream() {
+    let (name, fixture) = fixtures()
+        .into_iter()
+        .find(|(name, _)| *name == "openai")
+        .expect("openai fixture");
+    run_case(
+        &format!("{name}-direct-disabled-utility"),
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                json!({
+                    "object": "list",
+                    "data": [],
+                    "model": UPSTREAM_MODEL,
+                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                }),
+            )
+            .await;
+            let router = RouterFixture::new_with_model_kind(
+                context,
+                &fixture,
+                &upstream.base_url,
+                ModelKind::Embedding,
+            )
+            .await;
+            router
+                .update_model_runtime_fields(None, None, Some(false))
+                .await
+                .expect("utility direct-access close should publish");
+            router
+                .app_state
+                .secret_encryption()
+                .reset_decrypt_call_count();
+
+            let response = router
+                .send_raw_post(
+                    "/openai/v1/embeddings".to_string(),
+                    json!({"model": router.requested_model(), "input": "hello"}),
+                    DownstreamAuth::Bearer,
+                )
+                .await;
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("direct-disabled utility response should be consumed");
+            assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
+            assert!(upstream.requests().await.is_empty());
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        },
+    );
+}
+
+#[test]
 fn ollama_openai_compatible_recipe_targets_v1_embeddings_once() {
     let fixture = ollama_openai_compatible_fixture();
     run_case(
@@ -612,7 +667,7 @@ fn disabled_or_invalid_source_operation_fails_before_decryption_and_upstream_acc
 
         let invalid = RouterFixture::new(context, &fixture, &upstream.base_url).await;
         invalid
-            .update_source_operation(UpdateUpstreamSourceData {
+            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
                 chat_completions_path_override: Some(Some("../chat".to_string())),
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
@@ -864,13 +919,6 @@ fn models_routes_apply_static_kind_and_source_operation_filters_without_exposing
             )
             .await
             .expect("chat suffix should create");
-        router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("model catalog should invalidate");
-
         for (path, auth, allowed_embedding) in [
             ("/openai/v1/models", DownstreamAuth::Bearer, true),
             ("/responses/models", DownstreamAuth::Bearer, false),

@@ -29,11 +29,52 @@ impl Drop for ResponseBodyDropGuard {
     }
 }
 
+#[derive(Debug, Default)]
+struct UpstreamReplyGate {
+    arrived: AtomicBool,
+    arrived_notify: Notify,
+    released: AtomicBool,
+    released_notify: Notify,
+}
+
+impl UpstreamReplyGate {
+    fn mark_arrived(&self) {
+        self.arrived.store(true, Ordering::SeqCst);
+        self.arrived_notify.notify_waiters();
+    }
+
+    async fn wait_arrived(&self) {
+        timeout(WAIT_TIMEOUT, async {
+            while !self.arrived.load(Ordering::SeqCst) {
+                self.arrived_notify.notified().await;
+            }
+        })
+        .await
+        .expect("gated upstream request should arrive");
+    }
+
+    fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+        self.released_notify.notify_waiters();
+    }
+
+    async fn wait_released(&self) {
+        while !self.released.load(Ordering::SeqCst) {
+            self.released_notify.notified().await;
+        }
+    }
+}
+
 #[derive(Clone)]
 enum ScriptedReply {
     Json {
         status: StatusCode,
         body: Value,
+    },
+    GatedJson {
+        status: StatusCode,
+        body: Value,
+        gate: Arc<UpstreamReplyGate>,
     },
     JsonByPath {
         status: StatusCode,
@@ -96,6 +137,20 @@ impl TestUpstream {
         Self::spawn(ScriptedReply::Json { status, body }).await
     }
 
+    async fn spawn_gated_json(
+        status: StatusCode,
+        body: Value,
+    ) -> (Self, Arc<UpstreamReplyGate>) {
+        let gate = Arc::new(UpstreamReplyGate::default());
+        let upstream = Self::spawn(ScriptedReply::GatedJson {
+            status,
+            body,
+            gate: Arc::clone(&gate),
+        })
+        .await;
+        (upstream, gate)
+    }
+
     async fn spawn(reply: ScriptedReply) -> Self {
         let captured = Arc::new(AsyncMutex::new(Vec::new()));
         let router = axum::Router::new().fallback(any({
@@ -125,6 +180,15 @@ impl TestUpstream {
                             .header(&X_CLIENT_REQUEST_ID, "upstream-forged-client-id")
                             .body(Body::from(serde_json::to_vec(&body).unwrap()))
                             .unwrap(),
+                        ScriptedReply::GatedJson { status, body, gate } => {
+                            gate.mark_arrived();
+                            gate.wait_released().await;
+                            Response::builder()
+                                .status(status)
+                                .header(CONTENT_TYPE, "application/json")
+                                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                                .unwrap()
+                        }
                         ScriptedReply::JsonByPath {
                             status,
                             default_body,

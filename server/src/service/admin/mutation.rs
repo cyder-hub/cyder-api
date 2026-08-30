@@ -7,8 +7,10 @@ use tokio::sync::Notify;
 use crate::logging::event_message_with_fields;
 use crate::service::app_state::AppStoreError;
 use crate::service::catalog::CatalogService;
+use crate::service::catalog::{CatalogSyncError, ModelsCatalogCommittedResource};
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_tools::log::warn;
+use thiserror::Error;
 
 use super::audit::{AdminAuditEvent, AdminAuditLogger};
 
@@ -85,6 +87,92 @@ impl AdminCatalogInvalidation {
             Self::PublishedRateCardVersion { .. } => "published_rate_card_version",
         }
     }
+
+    pub const fn affects_models_catalog(&self) -> bool {
+        match self {
+            Self::ModelsCatalog
+            | Self::Provider { .. }
+            | Self::RequestPatchSource { .. }
+            | Self::Model { .. }
+            | Self::RequestPatchModel { .. } => true,
+            Self::ProviderApiKeys { .. }
+            | Self::ApiKeyId { .. }
+            | Self::ApiKeyHash { .. }
+            | Self::PromotionTimeline { .. }
+            | Self::RateCardTimeline { .. }
+            | Self::PublishedRateCardVersion { .. } => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdminModelsCatalogWriter {
+    Provider { provider_id: i64 },
+    ModelCreate { provider_id: i64 },
+    Model { model_id: i64 },
+    Source { provider_id: i64 },
+    ModelSourceConfig { model_id: i64 },
+    RequestPatchSource { source_id: i64 },
+    RequestPatchModel { model_id: i64 },
+    ModelRateCardBinding { model_id: i64 },
+    LogicalModelCreate,
+    LogicalModel { logical_model_id: i64 },
+}
+
+impl AdminModelsCatalogWriter {
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Provider { .. } => "provider",
+            Self::ModelCreate { .. } | Self::Model { .. } => "model",
+            Self::Source { .. } => "source",
+            Self::ModelSourceConfig { .. } => "model_source_config",
+            Self::RequestPatchSource { .. } => "request_patch_source",
+            Self::RequestPatchModel { .. } => "request_patch_model",
+            Self::ModelRateCardBinding { .. } => "model_rate_card_binding",
+            Self::LogicalModelCreate | Self::LogicalModel { .. } => "logical_model",
+        }
+    }
+
+    pub fn invalidation(self) -> AdminCatalogInvalidation {
+        match self {
+            Self::Provider { provider_id }
+            | Self::ModelCreate { provider_id }
+            | Self::Source { provider_id } => AdminCatalogInvalidation::Provider {
+                id: provider_id,
+                key: None,
+            },
+            Self::Model { model_id }
+            | Self::ModelSourceConfig { model_id }
+            | Self::ModelRateCardBinding { model_id } => AdminCatalogInvalidation::Model {
+                id: model_id,
+                name: None,
+                previous_name: None,
+            },
+            Self::RequestPatchSource { source_id } => {
+                AdminCatalogInvalidation::RequestPatchSource { source_id }
+            }
+            Self::RequestPatchModel { model_id } => {
+                AdminCatalogInvalidation::RequestPatchModel { model_id }
+            }
+            Self::LogicalModelCreate | Self::LogicalModel { .. } => {
+                AdminCatalogInvalidation::ModelsCatalog
+            }
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum AdminCatalogWriteError<E> {
+    #[error(transparent)]
+    Operation(E),
+    #[error("committed Models Catalog writer failed to synchronize runtime")]
+    RuntimeSync {
+        committed_resource: ModelsCatalogCommittedResource,
+        #[source]
+        source: CatalogSyncError,
+    },
+    #[error("Models Catalog writer task failed: {0}")]
+    Internal(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +215,8 @@ pub(crate) struct AdminMutationRunner {
     emitted_audit_events: Mutex<Vec<AdminAuditEvent>>,
     #[cfg(test)]
     before_effects_gate: Mutex<Option<AdminMutationTestGate>>,
+    #[cfg(test)]
+    after_models_fence_gate: Mutex<Option<AdminMutationTestGate>>,
 }
 
 #[cfg(test)]
@@ -161,6 +251,8 @@ impl AdminMutationRunner {
             emitted_audit_events: Mutex::new(Vec::new()),
             #[cfg(test)]
             before_effects_gate: Mutex::new(None),
+            #[cfg(test)]
+            after_models_fence_gate: Mutex::new(None),
         }
     }
 
@@ -170,6 +262,73 @@ impl AdminMutationRunner {
 
     pub(crate) fn catalog(&self) -> Arc<CatalogService> {
         Arc::clone(&self.catalog)
+    }
+
+    pub(crate) async fn run_models_catalog_write<T, E, F, C, R>(
+        self: &Arc<Self>,
+        writer: AdminModelsCatalogWriter,
+        operation: F,
+        changed: C,
+        committed_resource: R,
+    ) -> Result<T, AdminCatalogWriteError<E>>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: std::future::Future<Output = Result<T, E>> + Send + 'static,
+        C: FnOnce(&T) -> bool + Send + 'static,
+        R: FnOnce(&T) -> ModelsCatalogCommittedResource + Send + 'static,
+    {
+        let scope = writer.invalidation();
+        debug_assert!(scope.affects_models_catalog());
+        let catalog = Arc::clone(&self.catalog);
+        tokio::spawn(async move {
+            let fence = catalog.begin_models_catalog_mutation().await;
+            let value = match operation.await {
+                Ok(value) => value,
+                Err(error) => {
+                    if let Err(recovery_error) = catalog
+                        .finish_models_catalog_mutation_uncommitted(fence)
+                        .await
+                    {
+                        crate::warn_event!(
+                            "cache.models_catalog_writer_recovery_failed",
+                            mutation_kind = writer.kind(),
+                            failure_stage = recovery_error.stage.as_str(),
+                            error = recovery_error.source.to_string(),
+                        );
+                    }
+                    return Err(AdminCatalogWriteError::Operation(error));
+                }
+            };
+            if !changed(&value) {
+                catalog.finish_models_catalog_mutation_noop(fence).await;
+                return Ok(value);
+            }
+            let committed_resource = committed_resource(&value);
+            if let Err(source) = catalog
+                .finish_models_catalog_mutation_committed(fence, committed_resource.clone())
+                .await
+            {
+                return Err(AdminCatalogWriteError::RuntimeSync {
+                    committed_resource,
+                    source,
+                });
+            }
+            Ok(value)
+        })
+        .await
+        .map_err(|error| AdminCatalogWriteError::Internal(error.to_string()))?
+    }
+
+    pub(crate) async fn begin_models_catalog_mutation(
+        &self,
+        writer: AdminModelsCatalogWriter,
+    ) -> crate::service::catalog::ModelsCatalogMutationFence {
+        debug_assert!(writer.invalidation().affects_models_catalog());
+        let fence = self.catalog.begin_models_catalog_mutation().await;
+        #[cfg(test)]
+        self.wait_after_models_fence_for_test().await;
+        fence
     }
 
     pub(crate) async fn execute(&self, effects: &[AdminMutationEffect]) -> AdminMutationReport {
@@ -219,6 +378,34 @@ impl AdminMutationRunner {
             .lock()
             .expect("admin mutation test gate should lock") = Some(gate.clone());
         gate
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pause_after_models_fence_for_test(&self) -> AdminMutationTestGate {
+        let gate = AdminMutationTestGate {
+            reached: Arc::new(Notify::new()),
+            resume: Arc::new(Notify::new()),
+            completed: Arc::new(Notify::new()),
+        };
+        *self
+            .after_models_fence_gate
+            .lock()
+            .expect("admin mutation test gate should lock") = Some(gate.clone());
+        gate
+    }
+
+    #[cfg(test)]
+    async fn wait_after_models_fence_for_test(&self) {
+        let gate = self
+            .after_models_fence_gate
+            .lock()
+            .expect("admin mutation test gate should lock")
+            .take();
+        if let Some(gate) = gate {
+            gate.reached.notify_one();
+            gate.resume.notified().await;
+            gate.completed.notify_one();
+        }
     }
 
     #[cfg(test)]
@@ -344,4 +531,259 @@ impl AdminMutationRunner {
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+    use crate::service::cache::repository::SwitchableCacheRepository;
+    use crate::service::cache::types::CacheModelsCatalog;
+    use cyder_database::TestDatabase;
+    use tokio::time::{Duration, timeout};
+
+    #[test]
+    fn models_catalog_invalidation_classification_is_exhaustive() {
+        let writers = [
+            AdminModelsCatalogWriter::Provider { provider_id: 1 },
+            AdminModelsCatalogWriter::ModelCreate { provider_id: 1 },
+            AdminModelsCatalogWriter::Model { model_id: 1 },
+            AdminModelsCatalogWriter::Source { provider_id: 1 },
+            AdminModelsCatalogWriter::ModelSourceConfig { model_id: 1 },
+            AdminModelsCatalogWriter::RequestPatchSource { source_id: 1 },
+            AdminModelsCatalogWriter::RequestPatchModel { model_id: 1 },
+            AdminModelsCatalogWriter::ModelRateCardBinding { model_id: 1 },
+            AdminModelsCatalogWriter::LogicalModelCreate,
+            AdminModelsCatalogWriter::LogicalModel {
+                logical_model_id: 1,
+            },
+        ];
+        assert!(
+            writers
+                .iter()
+                .all(|writer| writer.invalidation().affects_models_catalog())
+        );
+        assert_eq!(
+            writers.map(AdminModelsCatalogWriter::kind),
+            [
+                "provider",
+                "model",
+                "model",
+                "source",
+                "model_source_config",
+                "request_patch_source",
+                "request_patch_model",
+                "model_rate_card_binding",
+                "logical_model",
+                "logical_model",
+            ]
+        );
+
+        let affected = [
+            AdminCatalogInvalidation::ModelsCatalog,
+            AdminCatalogInvalidation::Provider { id: 1, key: None },
+            AdminCatalogInvalidation::RequestPatchSource { source_id: 1 },
+            AdminCatalogInvalidation::Model {
+                id: 1,
+                name: None,
+                previous_name: None,
+            },
+            AdminCatalogInvalidation::RequestPatchModel { model_id: 1 },
+        ];
+        assert!(affected.iter().all(|value| value.affects_models_catalog()));
+
+        let independent = [
+            AdminCatalogInvalidation::ProviderApiKeys { provider_id: 1 },
+            AdminCatalogInvalidation::ApiKeyId { id: 1 },
+            AdminCatalogInvalidation::ApiKeyHash {
+                api_key_hash: "hash".to_string(),
+            },
+            AdminCatalogInvalidation::PromotionTimeline {
+                target: cyder_domain::cost::promotion::PromotionTarget::Provider { provider_id: 1 },
+            },
+            AdminCatalogInvalidation::RateCardTimeline { rate_card_id: 1 },
+            AdminCatalogInvalidation::PublishedRateCardVersion { version_id: 1 },
+        ];
+        assert!(
+            independent
+                .iter()
+                .all(|value| !value.affects_models_catalog())
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_writer_fences_before_work_publishes_once_and_exact_effects_do_not_republish() {
+        let database = TestDatabase::new_sqlite_default("r52-admin-writer-fence.sqlite").await;
+        let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
+        let mut catalog = CatalogService::new(database.runtime(), true).await;
+        catalog.set_models_catalog_cache_for_test(cache.clone());
+        let catalog = Arc::new(catalog);
+        catalog.get_models_catalog().await.unwrap();
+        let writes_before = cache.positive_write_count();
+        let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+        let started = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let task = {
+            let runner = Arc::clone(&runner);
+            let started = Arc::clone(&started);
+            let resume = Arc::clone(&resume);
+            tokio::spawn(async move {
+                runner
+                    .run_models_catalog_write(
+                        AdminModelsCatalogWriter::Provider { provider_id: 91 },
+                        async move {
+                            started.notify_one();
+                            resume.notified().await;
+                            Ok::<_, &'static str>(91_i64)
+                        },
+                        |_| true,
+                        |id| ModelsCatalogCommittedResource::new("provider", *id, None),
+                    )
+                    .await
+            })
+        };
+        started.notified().await;
+        assert_eq!(
+            catalog.models_catalog_trust_state_for_test().await,
+            "mutating"
+        );
+        assert!(catalog.get_models_catalog().await.is_err());
+        assert!(catalog.get_logical_models().await.is_err());
+        assert!(catalog.get_provider_by_id(91).await.is_err());
+        assert!(catalog.get_model_by_id(91).await.is_err());
+        resume.notify_one();
+        assert_eq!(task.await.unwrap().unwrap(), 91);
+        assert_eq!(cache.positive_write_count(), writes_before + 1);
+
+        runner
+            .execute(&[AdminMutationEffect::catalog_invalidation(
+                AdminCatalogInvalidation::Provider { id: 91, key: None },
+            )])
+            .await;
+        assert_eq!(cache.positive_write_count(), writes_before + 1);
+        assert_eq!(
+            catalog.models_catalog_trust_state_for_test().await,
+            "trusted"
+        );
+    }
+
+    #[tokio::test]
+    async fn catalog_writer_noop_rollback_and_caller_cancellation_recover_deterministically() {
+        let database = TestDatabase::new_sqlite_default("r52-admin-writer-recovery.sqlite").await;
+        let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
+        let mut catalog = CatalogService::new(database.runtime(), true).await;
+        catalog.set_models_catalog_cache_for_test(cache.clone());
+        let catalog = Arc::new(catalog);
+        catalog.get_models_catalog().await.unwrap();
+        let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+
+        let writes_before_noop = cache.positive_write_count();
+        let noop = runner
+            .run_models_catalog_write(
+                AdminModelsCatalogWriter::Model { model_id: 92 },
+                async { Ok::<_, &'static str>(92_i64) },
+                |_| false,
+                |id| ModelsCatalogCommittedResource::new("model", *id, None),
+            )
+            .await
+            .unwrap();
+        assert_eq!(noop, 92);
+        assert_eq!(cache.positive_write_count(), writes_before_noop);
+
+        let writes_before_rollback = cache.positive_write_count();
+        let rollback = runner
+            .run_models_catalog_write(
+                AdminModelsCatalogWriter::RequestPatchModel { model_id: 92 },
+                async { Err::<i64, _>("rolled_back") },
+                |_| true,
+                |id| ModelsCatalogCommittedResource::new("request_patch_variant", *id, None),
+            )
+            .await;
+        assert!(matches!(
+            rollback,
+            Err(AdminCatalogWriteError::Operation("rolled_back"))
+        ));
+        assert_eq!(cache.positive_write_count(), writes_before_rollback + 1);
+        assert_eq!(
+            catalog.models_catalog_trust_state_for_test().await,
+            "trusted"
+        );
+
+        let started = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let caller = {
+            let runner = Arc::clone(&runner);
+            let started = Arc::clone(&started);
+            let resume = Arc::clone(&resume);
+            tokio::spawn(async move {
+                runner
+                    .run_models_catalog_write(
+                        AdminModelsCatalogWriter::RequestPatchSource { source_id: 93 },
+                        async move {
+                            started.notify_one();
+                            resume.notified().await;
+                            Ok::<_, &'static str>(93_i64)
+                        },
+                        |_| true,
+                        |id| {
+                            ModelsCatalogCommittedResource::new("request_patch_variant", *id, None)
+                        },
+                    )
+                    .await
+            })
+        };
+        started.notified().await;
+        caller.abort();
+        resume.notify_one();
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if catalog.models_catalog_trust_state_for_test().await == "trusted" {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("detached catalog writer must finish after caller cancellation");
+        catalog.get_models_catalog().await.unwrap();
+
+        let started = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let writer = {
+            let runner = Arc::clone(&runner);
+            let started = Arc::clone(&started);
+            let resume = Arc::clone(&resume);
+            tokio::spawn(async move {
+                runner
+                    .run_models_catalog_write(
+                        AdminModelsCatalogWriter::Source { provider_id: 94 },
+                        async move {
+                            started.notify_one();
+                            resume.notified().await;
+                            Ok::<_, &'static str>(94_i64)
+                        },
+                        |_| true,
+                        |id| ModelsCatalogCommittedResource::new("upstream_source", *id, None),
+                    )
+                    .await
+            })
+        };
+        started.notified().await;
+        let reload = {
+            let catalog = Arc::clone(&catalog);
+            tokio::spawn(async move { catalog.reload().await })
+        };
+        let clear = {
+            let catalog = Arc::clone(&catalog);
+            tokio::spawn(async move { catalog.clear_cache().await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!reload.is_finished());
+        assert!(!clear.is_finished());
+        resume.notify_one();
+        timeout(Duration::from_secs(2), async {
+            writer.await.unwrap().unwrap();
+            reload.await.unwrap();
+            clear.await.unwrap();
+        })
+        .await
+        .expect("writer, reload and clear must share one lock without deadlock");
+        catalog.get_models_catalog().await.unwrap();
+    }
+}

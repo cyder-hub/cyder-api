@@ -519,6 +519,7 @@ mod tests {
             source_bindings: bindings,
             rate_card_binding: None,
             is_enabled: true,
+            is_direct_access_enabled: true,
         }
     }
 

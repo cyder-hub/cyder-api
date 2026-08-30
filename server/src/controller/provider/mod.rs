@@ -19,7 +19,7 @@ use axum::{
     Extension,
     extract::{Json, Path, State, rejection::JsonRejection}, // Added State
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
 };
 use cyder_database::{
     provider::BootstrapProviderResult, request_patch::RequestPatchVariantAggregate,
@@ -579,14 +579,6 @@ async fn update_provider(
     Ok(HttpResult::new(updated_provider.into()))
 }
 
-async fn delete_provider(
-    State(app_state): State<Arc<AppState>>,
-    Path(id): Path<i64>,
-) -> Result<HttpResult<()>, ManagerApiError> {
-    app_state.admin().provider.delete_provider(id).await?;
-    Ok(HttpResult::new(()))
-}
-
 async fn create_source(
     State(app_state): State<Arc<AppState>>,
     Path(provider_id): Path<i64>,
@@ -857,8 +849,15 @@ pub(super) fn create_provider_router() -> StateRouter {
                 post(preview_source_impact),
             )
             .route("/{id}/sources/{source_id}/check", post(check_provider))
-            .route("/{id}", delete(delete_provider))
             .route("/{id}", put(update_provider))
+            .route(
+                "/{id}/deletion/preview",
+                post(super::lifecycle::preview_provider_deletion),
+            )
+            .route(
+                "/{id}/deletion/apply",
+                post(super::lifecycle::apply_provider_deletion),
+            )
             // Provider API Key routes
             .route(
                 "/{id}/provider_keys",

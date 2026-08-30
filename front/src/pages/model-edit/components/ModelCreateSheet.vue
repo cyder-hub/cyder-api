@@ -115,6 +115,7 @@ const handleSave = async () => {
         billing_readiness: saved.billing_readiness,
         rate_card: saved.rate_card,
         is_enabled: saved.is_enabled,
+        is_direct_access_enabled: saved.is_direct_access_enabled,
         source_config: saved.source_config,
       });
       isOpen.value = false;
@@ -131,6 +132,7 @@ const handleSave = async () => {
       billing_readiness: detail.billing_readiness,
       rate_card: detail.rate_card,
       is_enabled: detail.model.is_enabled,
+      is_direct_access_enabled: detail.model.is_direct_access_enabled,
       source_config: detail.source_config,
     });
     isOpen.value = false;

@@ -8,6 +8,7 @@ export * from "./fxRates";
 export * from "./providers";
 export * from "./models";
 export * from "./logicalModels";
+export * from "./lifecycle";
 export * from "./providerRuntime";
 export * from "./requestPatch";
 export * from "./records";

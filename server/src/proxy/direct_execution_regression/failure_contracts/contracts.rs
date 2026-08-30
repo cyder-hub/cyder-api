@@ -710,27 +710,16 @@ fn typed_source_failure_is_protocol_stable_and_never_calls_upstream() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            cyder_database::provider::UpstreamSourceRepository::update(
-                &router.app_state.database(),
-                router.source_id,
-                router.provider_id,
-                &UpdateUpstreamSourceData {
+            router
+                .update_source_operation(UpdateUpstreamSourceData {
                     base_url: None,
                     use_proxy: None,
                     is_enabled: Some(false),
                     is_default: None,
                     updated_at: chrono::Utc::now().timestamp_millis(),
                     ..UpdateUpstreamSourceData::test_defaults()
-                },
-            )
-            .await
-            .expect("Source should be disabled");
-            router
-                .app_state
-                .catalog()
-                .invalidate_provider(router.provider_id, Some(&router.provider_key))
-                .await
-                .expect("provider cache should invalidate");
+                })
+                .await;
 
             let response = router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -850,24 +839,14 @@ fn four_public_downstream_metered_missing_binding_fails_before_upstream_send() {
             })
             .await;
             let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-            cyder_database::model::ModelRepository::update(
-                &router.app_state.database(),
-                router.model_id,
-                &UpdateModelData {
-                    model_name: None,
-                    real_model_name: None,
-                    billing_mode: Some(cyder_domain::enums::BillingMode::Metered),
-                    is_enabled: None,
-                },
-            )
-            .await
-            .expect("billing mode should update");
             router
-                .app_state
-                .catalog()
-                .invalidate_provider(router.provider_id, Some(&router.provider_key))
+                .update_model_runtime_fields(
+                    Some(cyder_domain::enums::BillingMode::Metered),
+                    None,
+                    None,
+                )
                 .await
-                .expect("billing mode update should invalidate catalog");
+                .expect("billing mode should update");
 
             for stream in [false, true] {
                 let response = router
@@ -1620,27 +1599,16 @@ fn direct_execution_legacy_invalid_base_url_fails_before_upstream_access() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
+        router
+            .update_source_operation_unchecked_for_test(UpdateUpstreamSourceData {
                 base_url: Some("http://user:secret@127.0.0.1:1/v1".to_string()),
                 use_proxy: None,
                 is_enabled: None,
                 is_default: None,
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("legacy invalid base URL should be seeded directly");
-        router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("provider cache should invalidate");
+            })
+            .await;
         router
             .app_state
             .secret_encryption()
@@ -1705,21 +1673,7 @@ fn direct_execution_missing_source_fails_before_upstream_access() {
         })
         .await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
-        cyder_database::provider::UpstreamSourceRepository::hard_delete_for_test(
-            &router.app_state.database(),
-            router.source_id,
-        )
-        .await
-        .expect("source should be removed for corruption fixture");
-        let invalidation = router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await;
-        assert!(
-            invalidation.is_ok(),
-            "zero-source provider aggregate should remain cacheable"
-        );
+        router.hard_delete_source_unchecked_for_test().await;
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -1795,27 +1749,16 @@ fn direct_execution_proxy_requirement_without_configuration_fails_closed() {
             .await,
         );
         router.app_state = Arc::new(app_state);
-        cyder_database::provider::UpstreamSourceRepository::update(
-            &router.app_state.database(),
-            router.source_id,
-            router.provider_id,
-            &UpdateUpstreamSourceData {
+        router
+            .update_source_operation(UpdateUpstreamSourceData {
                 base_url: None,
                 use_proxy: Some(true),
                 is_enabled: None,
                 is_default: None,
                 updated_at: chrono::Utc::now().timestamp_millis(),
                 ..UpdateUpstreamSourceData::test_defaults()
-            },
-        )
-        .await
-        .expect("proxy requirement should be seeded directly");
-        router
-            .app_state
-            .catalog()
-            .invalidate_provider(router.provider_id, Some(&router.provider_key))
-            .await
-            .expect("provider cache should invalidate");
+            })
+            .await;
         router
             .app_state
             .secret_encryption()

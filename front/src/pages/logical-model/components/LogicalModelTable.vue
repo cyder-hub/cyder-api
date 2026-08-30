@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Pencil } from "lucide-vue-next";
+import { Pencil, Repeat2, Trash2 } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,8 @@ defineProps<{
 
 defineEmits<{
   edit: [id: number];
+  switch: [item: LogicalModelDetail];
+  delete: [item: LogicalModelDetail];
 }>();
 </script>
 
@@ -89,15 +91,20 @@ defineEmits<{
             v{{ item.logical_model.revision }}
           </TableCell>
           <TableCell class="text-right">
-            <Button
-              variant="ghost"
-              size="sm"
-              :disabled="busyId === item.logical_model.id"
-              @click="$emit('edit', item.logical_model.id)"
-            >
-              <Pencil class="mr-1.5 h-3.5 w-3.5" />
-              {{ $t("common.edit") }}
-            </Button>
+            <div class="flex justify-end gap-1">
+              <Button variant="ghost" size="sm" :disabled="busyId === item.logical_model.id" @click="$emit('switch', item)">
+                <Repeat2 class="mr-1.5 h-3.5 w-3.5" />
+                {{ $t("lifecycle.switch.action") }}
+              </Button>
+              <Button variant="ghost" size="sm" :disabled="busyId === item.logical_model.id" @click="$emit('edit', item.logical_model.id)">
+                <Pencil class="mr-1.5 h-3.5 w-3.5" />
+                {{ $t("common.edit") }}
+              </Button>
+              <Button variant="ghost" size="sm" class="text-gray-400 hover:text-red-600" :disabled="busyId === item.logical_model.id" @click="$emit('delete', item)">
+                <Trash2 class="h-3.5 w-3.5" />
+                <span class="sr-only">{{ $t("common.delete") }}</span>
+              </Button>
+            </div>
           </TableCell>
         </TableRow>
       </TableBody>

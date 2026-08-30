@@ -2,7 +2,8 @@ use super::*;
 
 impl CatalogService {
     pub async fn reload(&self) {
-        let _logical_refresh_guard = self.logical_catalog_refresh_lock.lock().await;
+        let _models_catalog_refresh_guard = self.models_catalog_refresh_lock.lock().await;
+        *self.models_catalog_runtime_state.write().await = ModelsCatalogRuntimeState::Mutating;
         crate::info_event!("cache.reload_started");
         let mut failure_counts: HashMap<&'static str, usize> = HashMap::new();
         let mut catalog_providers = Vec::new();
@@ -15,7 +16,7 @@ impl CatalogService {
         let mut provider_api_key_count = 0usize;
         let mut provider_api_key_group_count = 0usize;
         let mut request_patch_variant_count = 0usize;
-        let mut logical_model_load_succeeded = false;
+        let mut models_catalog_load_succeeded = true;
 
         match cyder_database::api_key::ApiKeyRepository::list_all_active(&self.database).await {
             Ok(keys) => {
@@ -69,6 +70,7 @@ impl CatalogService {
             }
             Err(_) => {
                 increment_failure_counter(&mut failure_counts, "provider_list");
+                models_catalog_load_succeeded = false;
             }
         }
 
@@ -81,6 +83,7 @@ impl CatalogService {
                             &mut failure_counts,
                             "model_source_binding_snapshot",
                         );
+                        models_catalog_load_succeeded = false;
                         continue;
                     };
                     catalog_models.push(cache_item.clone());
@@ -105,6 +108,7 @@ impl CatalogService {
             }
             Err(_) => {
                 increment_failure_counter(&mut failure_counts, "model_list");
+                models_catalog_load_succeeded = false;
             }
         }
 
@@ -139,13 +143,13 @@ impl CatalogService {
             }
             Err(_) => {
                 increment_failure_counter(&mut failure_counts, "request_patch_variant_list");
+                models_catalog_load_succeeded = false;
             }
         }
 
         match LogicalModelRepository::list(&self.database, LogicalModelListFilter::default()).await
         {
             Ok(logical_models) => {
-                logical_model_load_succeeded = true;
                 catalog_logical_models = logical_models
                     .into_iter()
                     .map(CacheLogicalModel::from)
@@ -153,6 +157,7 @@ impl CatalogService {
             }
             Err(_) => {
                 increment_failure_counter(&mut failure_counts, "logical_model_list");
+                models_catalog_load_succeeded = false;
             }
         }
 
@@ -173,11 +178,11 @@ impl CatalogService {
         if !catalog_publish_succeeded {
             increment_failure_counter(&mut failure_counts, "models_catalog_publish");
         }
-        *self.logical_catalog_runtime_state.write().await =
-            if logical_model_load_succeeded && catalog_publish_succeeded {
-                LogicalCatalogRuntimeState::Trusted(Arc::new(catalog_logical_models))
+        *self.models_catalog_runtime_state.write().await =
+            if models_catalog_load_succeeded && catalog_publish_succeeded {
+                ModelsCatalogRuntimeState::Trusted(Arc::new(models_catalog))
             } else {
-                LogicalCatalogRuntimeState::Stale {
+                ModelsCatalogRuntimeState::Stale {
                     committed_resource: None,
                 }
             };
@@ -256,10 +261,10 @@ impl CatalogService {
     }
 
     pub async fn clear_cache(&self) {
-        let _logical_refresh_guard = self.logical_catalog_refresh_lock.lock().await;
+        let _models_catalog_refresh_guard = self.models_catalog_refresh_lock.lock().await;
         crate::info_event!("cache.clear_started");
 
-        *self.logical_catalog_runtime_state.write().await = LogicalCatalogRuntimeState::Stale {
+        *self.models_catalog_runtime_state.write().await = ModelsCatalogRuntimeState::Stale {
             committed_resource: None,
         };
 

@@ -160,6 +160,7 @@ diesel::table! {
         source_selection_mode -> Text,
         billing_mode -> BillingModeMapping,
         is_enabled -> Bool,
+        is_direct_access_enabled -> Bool,
         deleted_at -> Nullable<Int8>,
         created_at -> Int8,
         updated_at -> Int8,

@@ -123,6 +123,24 @@ fn explicit_config() -> ModelSourceConfig {
     }])
 }
 
+async fn apply_source_config(
+    service: &ModelAdminService,
+    model_id: i64,
+    config: ModelSourceConfig,
+) -> Result<ModelSourceConfig, ModelAdminError> {
+    let preview = service
+        .preview_model_source_config_replacement(model_id, config.clone())
+        .await?;
+    service
+        .apply_model_source_config_replacement(
+            model_id,
+            config,
+            preview.public_name_impact.contract_version(),
+            preview.state_fingerprint,
+        )
+        .await
+}
+
 async fn seed_admin_model_rate_card_binding(
     database: &TestDatabase,
     card_id: i64,
@@ -240,8 +258,7 @@ async fn admin_model_source_config_is_atomic_and_core_update_preserves_it() {
             explicit_config()
         );
 
-        service
-            .replace_model_source_config(model.id, ModelSourceConfig::inherit_all())
+        apply_source_config(&service, model.id, ModelSourceConfig::inherit_all())
             .await
             .expect("source config replacement should commit");
         let cached_after = catalog
@@ -414,8 +431,7 @@ async fn inherit_all_rejects_dormant_model_variant_without_effective_suffix_rule
         .await
         .expect("empty Model suffix should inherit Source Rules");
 
-        service
-            .replace_model_source_config(model.id, explicit_config())
+        apply_source_config(&service, model.id, explicit_config())
             .await
             .expect("switching to the primary explicit Source should make S2 dormant");
         RequestPatchVariantRepository::soft_delete(&database, source_variant.variant.id)
@@ -424,7 +440,10 @@ async fn inherit_all_rejects_dormant_model_variant_without_effective_suffix_rule
 
         assert!(
             service
-                .replace_model_source_config(model.id, ModelSourceConfig::inherit_all())
+                .preview_model_source_config_replacement(
+                    model.id,
+                    ModelSourceConfig::inherit_all(),
+                )
                 .await
                 .is_err(),
             "INHERIT_ALL must preflight the reactivated S2 Model Variant"

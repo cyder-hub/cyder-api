@@ -6,6 +6,7 @@ import { confirm, toastController } from "@/services/uiFeedback";
 import type { SourceImpactAction, SourceImpactReport, UpstreamSource } from "@/services/types";
 import type { EditingProviderData, EditingProviderSource } from "../types";
 import { summarizeSourceImpact } from "./sourceImpactViewModel";
+import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
 import {
   applySourceProfileDefaults,
   buildSourceCreatePayload,
@@ -109,6 +110,7 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
   };
 
   const recoverAfterMutationFailure = () => refreshSources().catch(() => undefined);
+  const sourceDeletionMutation = usePublicNameDialog(refreshSources);
 
   const closeDrawer = () => {
     isDrawerOpen.value = false;
@@ -293,29 +295,41 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
   const deleteSource = async (source: EditingProviderSource) => {
     const providerId = editingData.value.id;
     if (!providerId || busySourceId.value !== null) return;
-    const confirmed = await confirmSourceAction(
-      source,
-      "DELETE",
-      "providerEditPage.sources.confirmDelete",
-      "providerEditPage.sources.confirmDeleteFallback",
-    );
-    if (!confirmed) return;
-
-    busySourceId.value = source.id;
-    try {
-      await providerService.deleteProviderSource(providerId, source.id);
-      await refreshSources();
-      toastController.success(t("providerEditPage.sources.deleteSuccess"));
-    } catch (error) {
-      await recoverAfterMutationFailure();
-      toastController.error(
-        t("providerEditPage.sources.deleteFailed", {
-          error: (error as Error).message || t("common.unknownError"),
+    await sourceDeletionMutation.show({
+      title: t("providerEditPage.sources.confirmDelete", {
+        target: sourceTarget(source),
+      }),
+      description: t("providerEditPage.sources.deleteImpactDescription"),
+      confirmLabel: t("providerEditPage.sources.deleteAction"),
+      classification: "DESTRUCTIVE",
+      preview: async () => {
+        const report = await providerService.previewProviderSourceDeletion(
+          providerId,
+          source.id,
+        );
+        if (!report.public_name_impact || !report.state_fingerprint) {
+          throw new Error(t("providerEditPage.sources.deletePreviewInvalid"));
+        }
+        return {
+          impact: report.public_name_impact,
+          state_fingerprint: report.state_fingerprint,
+        };
+      },
+      apply: (preview) =>
+        providerService.applyProviderSourceDeletion(providerId, source.id, {
+          contract_version: preview.impact.contract_version,
+          state_fingerprint: preview.state_fingerprint,
         }),
-      );
-    } finally {
-      busySourceId.value = null;
-    }
+      onApplied: () => {
+        toastController.success(t("providerEditPage.sources.deleteSuccess"));
+      },
+      onCommitted: () => {
+        toastController.warn(
+          t("publicNameImpact.committedTitle"),
+          t("publicNameImpact.committedDescription"),
+        );
+      },
+    });
   };
 
   return {
@@ -326,6 +340,7 @@ export function useProviderSources(editingData: Ref<EditingProviderData>) {
     isEditing,
     isSaving,
     saveError,
+    sourceDeletionMutation,
     busySourceId,
     closeDrawer,
     deleteSource,

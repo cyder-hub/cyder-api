@@ -8,8 +8,10 @@ use cyder_database::provider::NewProvider;
 use cyder_database::provider::NewUpstreamSource;
 use cyder_database::request_patch::RequestPatchVariantRepository;
 use cyder_domain::enums::{
-    ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
+    BillingMode, ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
+    UpstreamProfileType,
 };
+use cyder_domain::logical_model::CreateLogicalModelInput;
 use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 
 fn variant_input(source_id: i64, target: &str) -> RequestPatchVariantInput {
@@ -150,4 +152,136 @@ async fn aggregate_mutations_invalidate_catalog_and_audit_without_rule_values() 
         );
     })
     .await;
+}
+
+#[tokio::test]
+async fn r53_destructive_suffix_mutations_use_admin_preview_apply_and_catalog_fence() {
+    let database = TestDatabase::new_sqlite_default("r53-admin-request-patch-apply.sqlite").await;
+    let runtime = database.runtime();
+    cyder_database::provider::ProviderRepository::create(
+        &runtime,
+        &NewProvider {
+            id: 9201,
+            provider_key: "r53-request-patch-admin".to_string(),
+            name: "R5.3 Request Patch Admin".to_string(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            provider_api_key_mode: ProviderApiKeyMode::Queue,
+        },
+        &NewUpstreamSource {
+            id: 9202,
+            provider_id: 9201,
+            profile_type: UpstreamProfileType::Openai,
+            base_url: "https://r53-request-patch-admin.example/v1".to_string(),
+            use_proxy: false,
+            is_enabled: true,
+            is_default: true,
+            created_at: 1,
+            updated_at: 1,
+            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+        },
+    )
+    .await
+    .unwrap();
+    let model = cyder_database::model::ModelRepository::create(
+        &runtime,
+        9201,
+        "physical-chat",
+        None,
+        ModelKind::Chat,
+        BillingMode::Metered,
+        true,
+    )
+    .await
+    .unwrap();
+    cyder_database::logical_model::LogicalModelRepository::create(
+        &runtime,
+        CreateLogicalModelInput {
+            name: "chat".to_string(),
+            description: None,
+            target_model_id: model.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
+    let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
+    let service = RequestPatchAdminService::new(Arc::clone(&runner));
+
+    let created = service
+        .create_source_variant(9202, variant_input(9202, "/options/temperature"))
+        .await
+        .unwrap();
+    runner.drain_audit_events();
+    let mut rule_only = variant_input(9202, "/options/top_p");
+    rule_only.expose_in_models = false;
+    service
+        .update_source_variant(9202, created.variant.id, rule_only)
+        .await
+        .expect("rule/expose-only Admin update should commit directly");
+    assert_eq!(
+        catalog
+            .get_models_catalog()
+            .await
+            .unwrap()
+            .request_patch_variants[0]
+            .rules[0]
+            .target,
+        "/options/top_p"
+    );
+
+    let mut renamed = variant_input(9202, "/options/top_p");
+    renamed.suffix = Some("slow".to_string());
+    assert!(matches!(
+        service
+            .update_source_variant(9202, created.variant.id, renamed.clone())
+            .await,
+        Err(super::RequestPatchAdminError::Mutation(
+            cyder_database::request_patch::RequestPatchMutationError::PreviewRequired { .. }
+        ))
+    ));
+    let preview = service
+        .preview_source_variant_public_name_mutation(9202, created.variant.id, renamed.clone())
+        .await
+        .unwrap();
+    let applied = service
+        .apply_source_variant_public_name_mutation(
+            9202,
+            created.variant.id,
+            renamed,
+            preview.impact.contract_version(),
+            preview.state_fingerprint,
+        )
+        .await
+        .unwrap();
+    assert_eq!(applied.variant.suffix.as_deref(), Some("slow"));
+    assert!(
+        runner
+            .drain_audit_events()
+            .iter()
+            .any(|event| { event.event_name() == "manager.source_request_patch_variant_updated" })
+    );
+
+    let preview = service
+        .preview_source_variant_deletion(9202, created.variant.id)
+        .await
+        .unwrap();
+    service
+        .apply_source_variant_deletion(
+            9202,
+            created.variant.id,
+            preview.impact.contract_version(),
+            preview.state_fingerprint,
+        )
+        .await
+        .unwrap();
+    assert!(service.list_source_variants(9202).await.unwrap().is_empty());
+    assert!(
+        runner
+            .drain_audit_events()
+            .iter()
+            .any(|event| { event.event_name() == "manager.source_request_patch_variant_deleted" })
+    );
 }

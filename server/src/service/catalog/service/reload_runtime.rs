@@ -9,6 +9,7 @@ impl CatalogService {
         let mut catalog_providers = Vec::new();
         let mut catalog_models = Vec::new();
         let mut catalog_logical_models = Vec::new();
+        let mut catalog_logical_public_names = Vec::new();
         let mut catalog_request_patch_variants = Vec::new();
         let mut api_key_count = 0usize;
         let mut provider_count = 0usize;
@@ -161,20 +162,34 @@ impl CatalogService {
             }
         }
 
+        match self.load_trusted_logical_public_names().await {
+            Ok(entries) => catalog_logical_public_names = entries,
+            Err(_) => {
+                increment_failure_counter(&mut failure_counts, "logical_public_name_registry");
+                models_catalog_load_succeeded = false;
+            }
+        }
+
         let models_catalog = CacheModelsCatalog {
             providers: catalog_providers.clone(),
             models: catalog_models.clone(),
             logical_models: catalog_logical_models.clone(),
+            logical_public_names: catalog_logical_public_names,
             request_patch_variants: catalog_request_patch_variants.clone(),
         };
-        let catalog_publish_succeeded = self
-            .models_catalog_cache
-            .set_positive(
-                &CacheKey::ModelsCatalog.to_compact_string(),
-                &models_catalog,
-            )
-            .await
-            .is_ok();
+        let cache_key = CacheKey::ModelsCatalog.to_compact_string();
+        let catalog_invalidate_succeeded =
+            self.models_catalog_cache.delete(&cache_key).await.is_ok();
+        if !catalog_invalidate_succeeded {
+            increment_failure_counter(&mut failure_counts, "models_catalog_invalidate");
+        }
+        let catalog_publish_succeeded = models_catalog_load_succeeded
+            && catalog_invalidate_succeeded
+            && self
+                .models_catalog_cache
+                .set_positive(&cache_key, &models_catalog)
+                .await
+                .is_ok();
         if !catalog_publish_succeeded {
             increment_failure_counter(&mut failure_counts, "models_catalog_publish");
         }

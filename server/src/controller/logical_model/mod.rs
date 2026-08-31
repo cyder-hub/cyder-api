@@ -13,10 +13,15 @@ use crate::{
     service::app_state::{AppState, StateRouter, create_state_router},
     utils::HttpResult,
 };
-use cyder_database::logical_model::{LogicalModelListFilter, StoredLogicalModelDetail};
+use cyder_database::logical_model::{
+    LogicalModelListFilter, LogicalModelRenamePreview, StoredLogicalModelDetail,
+};
 use cyder_domain::{
     enums::ModelKind,
-    logical_model::{CreateLogicalModelInput, UpdateLogicalModelInput},
+    logical_model::{
+        CreateLogicalModelInput, LogicalPublicNameImpactFingerprint, LogicalPublicNameRegistry,
+        RenameLogicalModelInput, UpdateLogicalModelInput,
+    },
 };
 
 use super::ManagerApiError;
@@ -87,13 +92,82 @@ async fn update_logical_model(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameLogicalModelApplyRequest {
+    name: String,
+    expected_revision: i64,
+    contract_version: u16,
+    state_fingerprint: String,
+}
+
+async fn get_public_name_registry(
+    State(app_state): State<Arc<AppState>>,
+) -> Result<HttpResult<LogicalPublicNameRegistry>, ManagerApiError> {
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .logical_model
+            .public_name_registry()
+            .await?,
+    ))
+}
+
+async fn preview_logical_model_rename(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    payload: Result<Json<RenameLogicalModelInput>, JsonRejection>,
+) -> Result<HttpResult<LogicalModelRenamePreview>, ManagerApiError> {
+    let Json(input) = payload.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!("invalid JSON body: {error}")))
+    })?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .logical_model
+            .preview_rename(id, input)
+            .await?,
+    ))
+}
+
+async fn apply_logical_model_rename(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    payload: Result<Json<RenameLogicalModelApplyRequest>, JsonRejection>,
+) -> Result<HttpResult<StoredLogicalModelDetail>, ManagerApiError> {
+    let Json(payload) = payload.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!("invalid JSON body: {error}")))
+    })?;
+    let state_fingerprint =
+        LogicalPublicNameImpactFingerprint::parse_hex(&payload.state_fingerprint)
+            .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .logical_model
+            .apply_rename(
+                id,
+                RenameLogicalModelInput {
+                    name: payload.name,
+                    expected_revision: payload.expected_revision,
+                },
+                payload.contract_version,
+                state_fingerprint,
+            )
+            .await?,
+    ))
+}
+
 pub(super) fn create_logical_model_router() -> StateRouter {
     create_state_router().nest(
         "/logical_model",
         create_state_router()
             .route("/", post(create_logical_model))
             .route("/list", get(list_logical_models))
+            .route("/public-name-registry", get(get_public_name_registry))
             .route("/{id}", get(get_logical_model).put(update_logical_model))
+            .route("/{id}/rename/preview", post(preview_logical_model_rename))
+            .route("/{id}/rename/apply", post(apply_logical_model_rename))
             .route(
                 "/{id}/target-switch/preview",
                 post(super::lifecycle::preview_target_switch),

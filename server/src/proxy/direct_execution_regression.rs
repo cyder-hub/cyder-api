@@ -58,8 +58,8 @@ use {
             fx_rate::RecordManualFxRateCommand,
             model::{CreateModelInput, QuickCreateRateCardAndBindCommand, UpdateModelInput},
             provider::{
-                BootstrapProviderCommand, ReplaceProviderApiKeyInput, UpstreamSourceCreateInput,
-                UpstreamSourceUpdateInput,
+                BootstrapProviderCommand, ReplaceProviderApiKeyInput, SourceImpactAction,
+                UpstreamSourceCreateInput, UpstreamSourceUpdateInput,
             },
         },
         app_state::{AppState, create_test_app_state},

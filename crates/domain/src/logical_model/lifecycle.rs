@@ -8,12 +8,14 @@ use crate::{
     enums::ModelKind,
     logical_model::{
         LogicalModel, LogicalModelTargetSwitchPlan, LogicalModelValidationError,
-        normalize_logical_model_name,
+        LogicalPublicNameImpactOperation, LogicalPublicNameImpactRootKind,
+        LogicalPublicNameImpactV1, normalize_logical_model_name,
     },
     model::Model,
 };
 
-pub const LIFECYCLE_CONTRACT_VERSION: u16 = 1;
+pub const LIFECYCLE_CONTRACT_VERSION: u16 = 2;
+pub const LIFECYCLE_V1_CONTRACT_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -211,11 +213,21 @@ impl LifecycleStateProjectionV1 {
         validate_acl_states(&input.acl_rules, &input.api_keys, &input.logical_models)?;
         validate_dependent_states(&input.dependents)?;
         validate_public_names(&input.public_names, &input.logical_models)?;
-        validate_root_presence(&input)?;
-        validate_target_transition(&input)?;
+        validate_root_presence(
+            &input.root,
+            &input.providers,
+            &input.physical_models,
+            &input.logical_models,
+        )?;
+        validate_target_transition(
+            &input.root,
+            input.target_transition.as_ref(),
+            &input.logical_models,
+            &input.physical_models,
+        )?;
 
         Ok(Self {
-            contract_version: LIFECYCLE_CONTRACT_VERSION,
+            contract_version: LIFECYCLE_V1_CONTRACT_VERSION,
             operation: input.operation,
             root: input.root,
             target_transition: input.target_transition,
@@ -292,6 +304,172 @@ impl LifecycleStateProjectionV1 {
         !self.logical_models.is_empty()
             || !self.acl_rules.is_empty()
             || !self.public_names.is_empty()
+    }
+
+    pub fn fingerprint(&self) -> Result<LifecycleStateFingerprint, LifecycleFingerprintError> {
+        let encoded = serde_json::to_vec(self).map_err(LifecycleFingerprintError::Serialize)?;
+        Ok(LifecycleStateFingerprint(Sha256::digest(encoded).into()))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LifecycleStateProjectionV2Input {
+    pub operation: LifecycleOperation,
+    pub root: LifecycleRoot,
+    pub target_transition: Option<LifecycleTargetTransition>,
+    pub providers: Vec<LifecycleProviderState>,
+    pub physical_models: Vec<LifecyclePhysicalModelState>,
+    pub logical_models: Vec<LifecycleLogicalModelState>,
+    pub api_keys: Vec<LifecycleApiKeyState>,
+    pub acl_rules: Vec<LifecycleAclRuleState>,
+    pub dependents: Vec<LifecycleDependentState>,
+    pub public_name_impact: LogicalPublicNameImpactV1,
+}
+
+/// Lifecycle contract V2. V1 remains a recognizable historical shape, but only
+/// this projection may be accepted by current Apply endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LifecycleStateProjectionV2 {
+    contract_version: u16,
+    operation: LifecycleOperation,
+    root: LifecycleRoot,
+    target_transition: Option<LifecycleTargetTransition>,
+    providers: Vec<LifecycleProviderState>,
+    physical_models: Vec<LifecyclePhysicalModelState>,
+    logical_models: Vec<LifecycleLogicalModelState>,
+    api_keys: Vec<LifecycleApiKeyState>,
+    acl_rules: Vec<LifecycleAclRuleState>,
+    dependents: Vec<LifecycleDependentState>,
+    public_name_impact: LogicalPublicNameImpactV1,
+}
+
+impl LifecycleStateProjectionV2 {
+    pub fn try_new(
+        mut input: LifecycleStateProjectionV2Input,
+    ) -> Result<Self, LifecycleValidationError> {
+        validate_positive_id("root.id", input.root.id)?;
+        validate_operation_root(
+            input.operation,
+            input.root.kind,
+            input.target_transition.as_ref(),
+        )?;
+
+        input.providers.sort_by_key(|value| value.id);
+        input.physical_models.sort_by_key(|value| value.id);
+        input.logical_models.sort_by_key(|value| value.id);
+        input.api_keys.sort_by_key(|value| value.id);
+        input.acl_rules.sort_by_key(|value| value.id);
+        input.dependents.sort_by_key(|value| {
+            (
+                value.kind.canonical_order(),
+                value.id,
+                value.owner_id,
+                value.related_id,
+            )
+        });
+
+        validate_provider_states(&input.providers)?;
+        validate_physical_model_states(&input.physical_models, &input.providers)?;
+        validate_logical_model_states(&input.logical_models, &input.physical_models)?;
+        validate_api_key_states(&input.api_keys)?;
+        validate_acl_states(&input.acl_rules, &input.api_keys, &input.logical_models)?;
+        validate_dependent_states(&input.dependents)?;
+        validate_root_presence(
+            &input.root,
+            &input.providers,
+            &input.physical_models,
+            &input.logical_models,
+        )?;
+        validate_target_transition(
+            &input.root,
+            input.target_transition.as_ref(),
+            &input.logical_models,
+            &input.physical_models,
+        )?;
+        validate_public_name_impact_alignment(
+            input.operation,
+            &input.root,
+            &input.public_name_impact,
+        )?;
+
+        Ok(Self {
+            contract_version: LIFECYCLE_CONTRACT_VERSION,
+            operation: input.operation,
+            root: input.root,
+            target_transition: input.target_transition,
+            providers: input.providers,
+            physical_models: input.physical_models,
+            logical_models: input.logical_models,
+            api_keys: input.api_keys,
+            acl_rules: input.acl_rules,
+            dependents: input.dependents,
+            public_name_impact: input.public_name_impact,
+        })
+    }
+
+    pub const fn contract_version(&self) -> u16 {
+        self.contract_version
+    }
+
+    pub const fn operation(&self) -> LifecycleOperation {
+        self.operation
+    }
+
+    pub const fn root(&self) -> &LifecycleRoot {
+        &self.root
+    }
+
+    pub const fn target_transition(&self) -> Option<&LifecycleTargetTransition> {
+        self.target_transition.as_ref()
+    }
+
+    pub fn providers(&self) -> &[LifecycleProviderState] {
+        &self.providers
+    }
+
+    pub fn physical_models(&self) -> &[LifecyclePhysicalModelState] {
+        &self.physical_models
+    }
+
+    pub fn logical_models(&self) -> &[LifecycleLogicalModelState] {
+        &self.logical_models
+    }
+
+    pub fn api_keys(&self) -> &[LifecycleApiKeyState] {
+        &self.api_keys
+    }
+
+    pub fn acl_rules(&self) -> &[LifecycleAclRuleState] {
+        &self.acl_rules
+    }
+
+    pub fn dependents(&self) -> &[LifecycleDependentState] {
+        &self.dependents
+    }
+
+    pub const fn public_name_impact(&self) -> &LogicalPublicNameImpactV1 {
+        &self.public_name_impact
+    }
+
+    pub fn acl_rule_count(&self) -> usize {
+        self.acl_rules.len()
+    }
+
+    pub fn enabled_acl_rule_count(&self) -> usize {
+        self.acl_rules
+            .iter()
+            .filter(|rule| rule.is_enabled && rule.deleted_at.is_none())
+            .count()
+    }
+
+    pub fn affected_api_key_count(&self) -> usize {
+        self.api_keys.len()
+    }
+
+    pub fn requires_expanded_confirmation(&self) -> bool {
+        !self.logical_models.is_empty()
+            || !self.acl_rules.is_empty()
+            || self.public_name_impact.families_changed()
     }
 
     pub fn fingerprint(&self) -> Result<LifecycleStateFingerprint, LifecycleFingerprintError> {
@@ -513,6 +691,8 @@ pub enum LifecycleValidationError {
     TargetModelDeleted,
     #[error("public_names must exactly match the affected Logical Model base names")]
     PublicNameMismatch,
+    #[error("lifecycle operation/root does not match public_name_impact")]
+    PublicNameImpactMismatch,
 }
 
 fn validate_operation_root(
@@ -539,6 +719,51 @@ fn validate_operation_root(
         Ok(())
     } else {
         Err(LifecycleValidationError::InvalidOperationRoot)
+    }
+}
+
+fn validate_public_name_impact_alignment(
+    operation: LifecycleOperation,
+    root: &LifecycleRoot,
+    impact: &LogicalPublicNameImpactV1,
+) -> Result<(), LifecycleValidationError> {
+    let (expected_operation, expected_root_kind) = match operation {
+        LifecycleOperation::TargetSwitch => (
+            LogicalPublicNameImpactOperation::TargetSwitch,
+            LogicalPublicNameImpactRootKind::LogicalModel,
+        ),
+        LifecycleOperation::DeleteLogicalModel => (
+            LogicalPublicNameImpactOperation::LogicalDelete,
+            LogicalPublicNameImpactRootKind::LogicalModel,
+        ),
+        LifecycleOperation::DeleteModel => (
+            LogicalPublicNameImpactOperation::ModelDelete,
+            LogicalPublicNameImpactRootKind::Model,
+        ),
+        LifecycleOperation::DeleteProvider => (
+            LogicalPublicNameImpactOperation::ProviderDelete,
+            LogicalPublicNameImpactRootKind::Provider,
+        ),
+        LifecycleOperation::QuickPublish => {
+            return Err(LifecycleValidationError::PublicNameImpactMismatch);
+        }
+    };
+    let expected_lifecycle_root_kind = match expected_root_kind {
+        LogicalPublicNameImpactRootKind::LogicalModel => LifecycleRootKind::LogicalModel,
+        LogicalPublicNameImpactRootKind::Model => LifecycleRootKind::Model,
+        LogicalPublicNameImpactRootKind::Provider => LifecycleRootKind::Provider,
+        LogicalPublicNameImpactRootKind::PatchVariant | LogicalPublicNameImpactRootKind::Source => {
+            return Err(LifecycleValidationError::PublicNameImpactMismatch);
+        }
+    };
+    if impact.operation() == expected_operation
+        && impact.root().kind == expected_root_kind
+        && impact.root().id == root.id
+        && root.kind == expected_lifecycle_root_kind
+    {
+        Ok(())
+    } else {
+        Err(LifecycleValidationError::PublicNameImpactMismatch)
     }
 }
 
@@ -702,21 +927,15 @@ fn validate_public_names(
 }
 
 fn validate_root_presence(
-    input: &LifecycleStateProjectionInput,
+    root: &LifecycleRoot,
+    providers: &[LifecycleProviderState],
+    physical_models: &[LifecyclePhysicalModelState],
+    logical_models: &[LifecycleLogicalModelState],
 ) -> Result<(), LifecycleValidationError> {
-    let present = match input.root.kind {
-        LifecycleRootKind::Provider => input
-            .providers
-            .iter()
-            .any(|value| value.id == input.root.id),
-        LifecycleRootKind::Model => input
-            .physical_models
-            .iter()
-            .any(|value| value.id == input.root.id),
-        LifecycleRootKind::LogicalModel => input
-            .logical_models
-            .iter()
-            .any(|value| value.id == input.root.id),
+    let present = match root.kind {
+        LifecycleRootKind::Provider => providers.iter().any(|value| value.id == root.id),
+        LifecycleRootKind::Model => physical_models.iter().any(|value| value.id == root.id),
+        LifecycleRootKind::LogicalModel => logical_models.iter().any(|value| value.id == root.id),
     };
     if present {
         Ok(())
@@ -726,9 +945,12 @@ fn validate_root_presence(
 }
 
 fn validate_target_transition(
-    input: &LifecycleStateProjectionInput,
+    root: &LifecycleRoot,
+    transition: Option<&LifecycleTargetTransition>,
+    logical_models: &[LifecycleLogicalModelState],
+    physical_models: &[LifecyclePhysicalModelState],
 ) -> Result<(), LifecycleValidationError> {
-    let Some(transition) = &input.target_transition else {
+    let Some(transition) = transition else {
         return Ok(());
     };
     validate_positive_id(
@@ -747,21 +969,19 @@ fn validate_target_transition(
         "target_transition.expected_revision",
         transition.expected_revision,
     )?;
-    let Some(logical) = input
-        .logical_models
+    let Some(logical) = logical_models
         .iter()
         .find(|value| value.id == transition.logical_model_id)
     else {
         return Err(LifecycleValidationError::InvalidTargetTransition);
     };
-    if transition.logical_model_id != input.root.id
+    if transition.logical_model_id != root.id
         || logical.target_model_id != transition.current_target_model_id
         || logical.revision != transition.expected_revision
     {
         return Err(LifecycleValidationError::InvalidTargetTransition);
     }
-    let Some(requested) = input
-        .physical_models
+    let Some(requested) = physical_models
         .iter()
         .find(|value| value.id == transition.requested_target_model_id)
     else {
@@ -846,7 +1066,14 @@ fn decode_nibble(value: u8) -> Result<u8, LifecycleFingerprintError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enums::BillingMode;
+    use crate::{
+        enums::BillingMode,
+        logical_model::{
+            LogicalPublicNameEntry, LogicalPublicNameFamily, LogicalPublicNameImpactInput,
+            LogicalPublicNameImpactPrecondition, LogicalPublicNameImpactRoot,
+            LogicalPublicNameRegistry,
+        },
+    };
 
     fn model(id: i64, provider_id: i64, kind: ModelKind) -> Model {
         Model {
@@ -1016,6 +1243,64 @@ mod tests {
         .unwrap()
     }
 
+    fn public_name_impact() -> LogicalPublicNameImpactV1 {
+        let entries = vec![LogicalPublicNameEntry {
+            public_name: "public-chat".to_string(),
+            logical_model_id: 30,
+            base_name: "public-chat".to_string(),
+            suffix: None,
+            provenance: Vec::new(),
+        }];
+        let registry = LogicalPublicNameRegistry {
+            families: vec![LogicalPublicNameFamily {
+                logical_model_id: 30,
+                base_name: "public-chat".to_string(),
+                declared_source_ids: Vec::new(),
+                entries: entries.clone(),
+            }],
+            entries,
+            diagnostics: Vec::new(),
+        };
+        LogicalPublicNameImpactV1::try_new(LogicalPublicNameImpactInput {
+            operation: LogicalPublicNameImpactOperation::TargetSwitch,
+            root: LogicalPublicNameImpactRoot {
+                kind: LogicalPublicNameImpactRootKind::LogicalModel,
+                id: 30,
+                affected_logical_model_ids: vec![30],
+                affected_source_ids: Vec::new(),
+                affected_variant_ids: Vec::new(),
+            },
+            preconditions: vec![LogicalPublicNameImpactPrecondition::LogicalModel {
+                id: 30,
+                name: "public-chat".to_string(),
+                target_model_id: 10,
+                revision: 4,
+                updated_at: 301,
+                deleted: false,
+            }],
+            before: registry.clone(),
+            after: registry,
+        })
+        .unwrap()
+    }
+
+    fn projection_v2(reverse: bool) -> LifecycleStateProjectionV2 {
+        let value = projection(reverse);
+        LifecycleStateProjectionV2::try_new(LifecycleStateProjectionV2Input {
+            operation: value.operation,
+            root: value.root,
+            target_transition: value.target_transition,
+            providers: value.providers,
+            physical_models: value.physical_models,
+            logical_models: value.logical_models,
+            api_keys: value.api_keys,
+            acl_rules: value.acl_rules,
+            dependents: value.dependents,
+            public_name_impact: public_name_impact(),
+        })
+        .unwrap()
+    }
+
     #[test]
     fn canonical_fingerprint_is_golden_stable_and_order_independent() {
         let ordered = projection(false);
@@ -1026,8 +1311,12 @@ mod tests {
             fingerprint.as_hex(),
             "98de97015924f9ce1054901ba2dab8669526a646c9f2cfd85fa8924a4d5f3a73"
         );
+        assert!(matches!(
+            LifecycleStateFingerprint::parse_for_contract(1, &fingerprint.as_hex()),
+            Err(LifecycleFingerprintError::UnsupportedContractVersion { actual: 1 })
+        ));
         assert_eq!(
-            LifecycleStateFingerprint::parse_for_contract(1, &fingerprint.as_hex()).unwrap(),
+            LifecycleStateFingerprint::parse_for_contract(2, &fingerprint.as_hex()).unwrap(),
             fingerprint
         );
         assert_eq!(fingerprint.as_hex().len(), 64);
@@ -1113,11 +1402,75 @@ mod tests {
         }
         assert!(matches!(
             LifecycleStateFingerprint::parse_for_contract(
-                2,
+                1,
                 "0000000000000000000000000000000000000000000000000000000000000000"
             ),
-            Err(LifecycleFingerprintError::UnsupportedContractVersion { actual: 2 })
+            Err(LifecycleFingerprintError::UnsupportedContractVersion { actual: 1 })
         ));
+    }
+
+    #[test]
+    fn r53_public_name_lifecycle_v2_is_canonical_and_rejects_v1_contract() {
+        let ordered = projection_v2(false);
+        let reordered = projection_v2(true);
+        let fingerprint = ordered.fingerprint().unwrap();
+        assert_eq!(ordered.contract_version(), 2);
+        assert_eq!(fingerprint, reordered.fingerprint().unwrap());
+        assert_eq!(
+            fingerprint.as_hex(),
+            "3fc36108edf2dee62c64e2c7146ab458549d49b61c20ab86009d131dffc74dc6"
+        );
+        let encoded = serde_json::to_vec(&ordered).unwrap();
+        assert!(encoded.starts_with(b"{\"contract_version\":2,"));
+        assert_eq!(
+            ordered.public_name_impact().operation(),
+            LogicalPublicNameImpactOperation::TargetSwitch
+        );
+        assert!(matches!(
+            LifecycleStateFingerprint::parse_for_contract(1, &fingerprint.as_hex()),
+            Err(LifecycleFingerprintError::UnsupportedContractVersion { actual: 1 })
+        ));
+        assert_eq!(
+            LifecycleStateFingerprint::parse_for_contract(2, &fingerprint.as_hex()).unwrap(),
+            fingerprint
+        );
+    }
+
+    #[test]
+    fn r53_public_name_lifecycle_v2_rejects_misaligned_impact() {
+        let value = projection(false);
+        let mut impact_input = LogicalPublicNameImpactInput {
+            operation: LogicalPublicNameImpactOperation::LogicalDelete,
+            root: LogicalPublicNameImpactRoot {
+                kind: LogicalPublicNameImpactRootKind::LogicalModel,
+                id: 30,
+                affected_logical_model_ids: vec![30],
+                affected_source_ids: Vec::new(),
+                affected_variant_ids: Vec::new(),
+            },
+            preconditions: Vec::new(),
+            before: LogicalPublicNameRegistry::default(),
+            after: LogicalPublicNameRegistry::default(),
+        };
+        let impact = LogicalPublicNameImpactV1::try_new(impact_input.clone()).unwrap();
+        assert_eq!(
+            LifecycleStateProjectionV2::try_new(LifecycleStateProjectionV2Input {
+                operation: value.operation,
+                root: value.root,
+                target_transition: value.target_transition,
+                providers: value.providers,
+                physical_models: value.physical_models,
+                logical_models: value.logical_models,
+                api_keys: value.api_keys,
+                acl_rules: value.acl_rules,
+                dependents: value.dependents,
+                public_name_impact: impact,
+            }),
+            Err(LifecycleValidationError::PublicNameImpactMismatch)
+        );
+
+        impact_input.operation = LogicalPublicNameImpactOperation::TargetSwitch;
+        assert!(LogicalPublicNameImpactV1::try_new(impact_input).is_ok());
     }
 
     #[test]

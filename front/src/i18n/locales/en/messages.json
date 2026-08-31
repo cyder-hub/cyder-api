@@ -87,7 +87,8 @@
       "nameHelp": "Leave blank to use the physical model name. If that name is invalid for the public namespace, enter a custom name.",
       "submit": "Publish",
       "created": "Logical Model {name} was created.",
-      "unchanged": "Logical Model {name} already targets this Model; nothing changed."
+      "unchanged": "Logical Model {name} already targets this Model; nothing changed.",
+      "publicNameConflict": "Public name {name} is already reserved by {owners}. Open the Logical Models Registry report and repair the owning base family instead of publishing a second Logical Model."
     },
     "switch": {
       "action": "Switch target",
@@ -119,6 +120,46 @@
       "title": "Delete Provider {name}?",
       "description": "The Provider and all owned Models, Sources, credentials, Logical Models, ACL rules, patches, and bindings shown below will be handled atomically. Historical evidence remains.",
       "confirm": "Delete Provider"
+    }
+  },
+  "publicNameImpact": {
+    "previewLoading": "Loading the authoritative public-name impact...",
+    "previewFailed": "The public-name impact could not be loaded. Nothing can be applied without a valid preview.",
+    "operation": "Registry operation",
+    "owner": "Owner {base} (Logical #{id})",
+    "suffix": "Suffix {suffix}",
+    "staleTitle": "The public-name preview is stale",
+    "staleDescription": "Registry inputs changed after this preview. Nothing was applied. Load a fresh preview before confirming again.",
+    "repreview": "Load fresh preview",
+    "committedTitle": "Database committed; Registry runtime is fail-closed",
+    "committedDescription": "The change is already saved, but the trusted Models Catalog could not be published. Saved state was refreshed and the operation will not be replayed.",
+    "refreshFailed": "The change was saved, but state refresh failed: {error}",
+    "classification": {
+      "FAMILY_UNCHANGED": "Family unchanged",
+      "PURE_ADDITION": "Pure addition",
+      "DESTRUCTIVE": "Names removed"
+    },
+    "counts": {
+      "added": "Added",
+      "removed": "Removed",
+      "retained": "Retained",
+      "diagnostics": "Diagnostics"
+    },
+    "sections": {
+      "added": "Added public names ({count})",
+      "removed": "Removed public names ({count})",
+      "retained": "Retained public names ({count})",
+      "diagnostics": "Diagnostics requiring repair ({count})"
+    },
+    "diagnostic": {
+      "invalid_base_name": "Invalid Logical base name",
+      "invalid_source_selection_mode": "Invalid Source selection mode",
+      "invalid_suffix": "Invalid Request Patch suffix",
+      "invalid_public_name": "Invalid derived public name",
+      "public_name_conflict": "Public name has multiple Logical owners",
+      "missing_target_model": "Logical target Model is missing",
+      "missing_declared_source": "Declared Source is missing",
+      "invalid_source_binding": "Model Source binding is invalid"
     }
   },
   "dashboard": {
@@ -2268,6 +2309,31 @@
     "actions": {
       "create": "Create Logical Model"
     },
+    "registry": {
+      "title": "Public-name Registry report",
+      "description": "Authoritative database-backed base and derived families. This report remains available while the runtime Catalog is fail-closed.",
+      "loading": "Loading Registry report...",
+      "loadFailed": "Failed to load the public-name Registry report.",
+      "untrusted": "The Registry contains diagnostics. Proxy model resolution remains fail-closed until the owning roots are repaired.",
+      "sourceCount": "{count} declared Sources",
+      "nameCount": "{count} public names",
+      "counts": {
+        "families": "Families",
+        "names": "Names",
+        "diagnostics": "Diagnostics"
+      }
+    },
+    "rename": {
+      "action": "Rename",
+      "title": "Rename Logical Model",
+      "description": "Renaming changes the complete base and derived public-name family. Metadata edits remain a separate operation.",
+      "help": "Enter the new base name. The server calculates every derived name and conflict.",
+      "review": "Review rename",
+      "impactTitle": "Rename Logical Model to {name}?",
+      "impactDescription": "Review names removed from the old family, names added to the new family, provenance, and diagnostics.",
+      "confirm": "Rename Logical Model",
+      "success": "Logical Model was renamed to {name}."
+    },
     "table": {
       "logical": "Logical name",
       "target": "Physical target",
@@ -2457,6 +2523,11 @@
       "toInheritAll": "The explicit bindings will be cleared from the draft. All future visible Sources will be included after saving.",
       "confirm": "Apply mode change"
     },
+    "impact": {
+      "title": "Replace Source Config?",
+      "description": "This Source selection change removes one or more public names. Review the complete server-owned family impact before applying.",
+      "confirm": "Replace Source Config"
+    },
     "alert": {
       "saveSuccess": "Source Config saved successfully.",
       "saveFailed": "Failed to save Source Config: {error}",
@@ -2497,6 +2568,11 @@
       "title": "Restore Request Patch inheritance?",
       "description": "Remove the disabled zero-rule override for Variant {variant} and allow the Source suffix to inherit again.",
       "confirm": "Restore inheritance"
+    },
+    "impact": {
+      "title": "Apply Request Patch identity change?",
+      "description": "This Variant mutation removes public names. Review the affected owner bases, suffixes, Sources, and Variants before applying.",
+      "confirm": "Apply Variant change"
     },
     "editor": {
       "addTitle": "Add Request Patch Variant",
@@ -3190,8 +3266,10 @@
       "deleteSuccess": "Source deleted successfully.",
       "saveFailed": "Failed to save Source: {error}",
       "deleteFailed": "Failed to delete Source: {error}",
-      "impactUnavailable": "Source impact preview failed: {error}. You may still continue after reviewing the normal confirmation.",
+      "impactUnavailable": "Source impact preview failed: {error}.",
       "impactDescription": "{changed} protocol selection(s) change; {unselectable} become unselectable. INHERIT_ALL models: {inheritAll}; explicit binding models: {explicit}; explicit defaults: {defaults}. Per protocol changed/unselectable: {protocols}",
+      "deleteImpactDescription": "Deletion requires a fresh server fingerprint. Review removed public names and their Logical, Source, and Variant owners; a failed preview cannot fall back to an ungoverned delete.",
+      "deletePreviewInvalid": "The Source deletion preview did not include the required public-name impact and fingerprint.",
       "confirmDisable": "Disable Source {target}?",
       "confirmDisableFallback": "Disabling this Source may make some models unavailable.",
       "confirmSetDefault": "Set Source {target} as the Provider default?",

@@ -1,7 +1,12 @@
 use super::*;
 use crate::TestDatabase;
 use crate::provider::{NewProvider, NewUpstreamSource};
-use cyder_domain::enums::{ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::enums::{
+    ModelKind, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement,
+    UpstreamProfileType,
+};
+use cyder_domain::logical_model::CreateLogicalModelInput;
+use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 
 fn provider_input(id: i64, key: &str) -> NewProvider {
     NewProvider {
@@ -28,6 +33,41 @@ fn source_input(id: i64, provider_id: i64, is_default: bool) -> NewUpstreamSourc
         updated_at: 1,
         ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
     }
+}
+
+async fn apply_source_config(
+    database: &DatabaseRuntime,
+    model_id: i64,
+    config: &ModelSourceConfig,
+) -> Result<ModelSourceConfig, ModelSourceConfigMutationError> {
+    let preview =
+        ModelSourceBindingRepository::preview_replace_for_model(database, model_id, config).await?;
+    ModelSourceBindingRepository::apply_replace_for_model(
+        database,
+        model_id,
+        config,
+        preview.public_name_impact.contract_version(),
+        preview.state_fingerprint,
+    )
+    .await
+}
+
+async fn apply_source_delete(
+    database: &DatabaseRuntime,
+    source_id: i64,
+    provider_id: i64,
+) -> Result<cyder_domain::provider::UpstreamSource, crate::provider::SourceDeletionError> {
+    let preview =
+        crate::provider::UpstreamSourceRepository::preview_delete(database, source_id, provider_id)
+            .await?;
+    crate::provider::UpstreamSourceRepository::apply_delete(
+        database,
+        source_id,
+        provider_id,
+        preview.public_name_impact.contract_version(),
+        preview.state_fingerprint,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -86,7 +126,7 @@ async fn repository_validates_and_atomically_replaces_model_sources() {
         source_id: 7102,
         is_default: false,
     }]);
-    ModelSourceBindingRepository::replace_for_model(runtime.as_ref(), model.id, &invalid)
+    apply_source_config(runtime.as_ref(), model.id, &invalid)
         .await
         .expect("valid replacement should succeed");
     assert!(
@@ -109,9 +149,15 @@ async fn repository_validates_and_atomically_replaces_model_sources() {
         },
     ]);
     assert!(matches!(
-        ModelSourceBindingRepository::replace_for_model(runtime.as_ref(), model.id, &duplicate)
-            .await,
-        Err(PersistenceError::ParamInvalid(_))
+        ModelSourceBindingRepository::preview_replace_for_model(
+            runtime.as_ref(),
+            model.id,
+            &duplicate,
+        )
+        .await,
+        Err(ModelSourceConfigMutationError::Persistence(
+            PersistenceError::ParamInvalid(_)
+        ))
     ));
     assert_eq!(
         ModelSourceBindingRepository::list_all_by_model_id(runtime.as_ref(), model.id)
@@ -121,7 +167,7 @@ async fn repository_validates_and_atomically_replaces_model_sources() {
         1
     );
 
-    ModelSourceBindingRepository::replace_for_model(
+    apply_source_config(
         runtime.as_ref(),
         model.id,
         &ModelSourceConfig::inherit_all(),
@@ -180,7 +226,7 @@ async fn disabled_sources_are_allowed_but_deleted_sources_are_not() {
     )
     .await
     .expect("disabled source should remain bindable");
-    crate::provider::UpstreamSourceRepository::delete(runtime.as_ref(), 7201, 7201)
+    apply_source_delete(runtime.as_ref(), 7201, 7201)
         .await
         .expect("source should be soft deleted");
     assert!(
@@ -191,7 +237,7 @@ async fn disabled_sources_are_allowed_but_deleted_sources_are_not() {
             .is_empty()
     );
     assert!(matches!(
-        ModelSourceBindingRepository::replace_for_model(
+        ModelSourceBindingRepository::preview_replace_for_model(
             runtime.as_ref(),
             model.id,
             &ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
@@ -200,13 +246,349 @@ async fn disabled_sources_are_allowed_but_deleted_sources_are_not() {
             }])
         )
         .await,
-        Err(PersistenceError::ParamInvalid(_))
+        Err(ModelSourceConfigMutationError::Persistence(
+            PersistenceError::ParamInvalid(_)
+        ))
     ));
-    assert_eq!(
+    assert!(
         ModelSourceBindingRepository::list_all_by_model_id(runtime.as_ref(), model.id)
             .await
-            .expect("hidden tombstone should remain")
-            .len(),
-        1
+            .expect("deleted Source bindings should load")
+            .is_empty(),
+        "Source deletion must remove every binding to the deleted Source"
+    );
+}
+
+#[tokio::test]
+async fn r53_source_config_and_source_delete_share_registry_preview_apply_contract() {
+    let database = TestDatabase::new_sqlite_default("r53-model-source-public-names.sqlite").await;
+    let runtime = database.runtime();
+    crate::provider::ProviderRepository::create_optional(
+        runtime.as_ref(),
+        &provider_input(7301, "provider-r53"),
+        Some(&source_input(7311, 7301, true)),
+    )
+    .await
+    .unwrap();
+    let mut second_source = source_input(7312, 7301, false);
+    second_source.profile_type = UpstreamProfileType::Anthropic;
+    second_source.chat_completions_enabled = None;
+    second_source.chat_completions_path_override = None;
+    second_source.embeddings_enabled = None;
+    second_source.embeddings_path_override = None;
+    second_source.rerank_enabled = None;
+    second_source.rerank_path_override = None;
+    crate::provider::UpstreamSourceRepository::create(runtime.as_ref(), &second_source)
+        .await
+        .unwrap();
+    let model = crate::model::ModelRepository::create(
+        runtime.as_ref(),
+        7301,
+        "physical-chat",
+        None,
+        ModelKind::Chat,
+        cyder_domain::enums::BillingMode::Metered,
+        true,
+    )
+    .await
+    .unwrap();
+    crate::logical_model::LogicalModelRepository::create(
+        runtime.as_ref(),
+        CreateLogicalModelInput {
+            name: "chat".to_string(),
+            description: None,
+            target_model_id: model.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    for (source_id, suffix) in [(7311, "fast"), (7312, "slow")] {
+        crate::request_patch::RequestPatchVariantRepository::create(
+            runtime.as_ref(),
+            &RequestPatchVariantInput {
+                source_id,
+                model_id: None,
+                suffix: Some(suffix.to_string()),
+                enabled: true,
+                expose_in_models: true,
+                rules: vec![RequestPatchRuleInput {
+                    placement: RequestPatchPlacement::Body,
+                    target: format!("/options/{suffix}"),
+                    operation: RequestPatchOperation::Set,
+                    value_json: Some(Some(serde_json::json!(true))),
+                    description: None,
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let explicit_first = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
+        source_id: 7311,
+        is_default: true,
+    }]);
+    assert!(matches!(
+        ModelSourceBindingRepository::replace_for_model(
+            runtime.as_ref(),
+            model.id,
+            &explicit_first,
+        )
+        .await,
+        Err(ModelSourceConfigMutationError::PreviewRequired { .. })
+    ));
+    let stale_preview = ModelSourceBindingRepository::preview_replace_for_model(
+        runtime.as_ref(),
+        model.id,
+        &explicit_first,
+    )
+    .await
+    .unwrap();
+    assert!(
+        stale_preview
+            .public_name_impact
+            .removed_entries()
+            .iter()
+            .any(|entry| entry.public_name == "chat-slow")
+    );
+    database
+        .execute_unbounded_fixture_batch(
+            "UPDATE upstream_source SET updated_at=updated_at+1 WHERE id=7312;",
+        )
+        .await;
+    assert!(matches!(
+        ModelSourceBindingRepository::apply_replace_for_model(
+            runtime.as_ref(),
+            model.id,
+            &explicit_first,
+            stale_preview.public_name_impact.contract_version(),
+            stale_preview.state_fingerprint,
+        )
+        .await,
+        Err(ModelSourceConfigMutationError::PublicName(
+            crate::logical_public_name::LogicalPublicNameRepositoryError::StateConflict { .. }
+        ))
+    ));
+    assert_eq!(
+        ModelSourceBindingRepository::get_config(runtime.as_ref(), model.id)
+            .await
+            .unwrap(),
+        ModelSourceConfig::inherit_all()
+    );
+    apply_source_config(runtime.as_ref(), model.id, &explicit_first)
+        .await
+        .unwrap();
+
+    let inherit_preview = ModelSourceBindingRepository::preview_replace_for_model(
+        runtime.as_ref(),
+        model.id,
+        &ModelSourceConfig::inherit_all(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        inherit_preview
+            .public_name_impact
+            .added_entries()
+            .iter()
+            .any(|entry| entry.public_name == "chat-slow")
+    );
+    ModelSourceBindingRepository::apply_replace_for_model(
+        runtime.as_ref(),
+        model.id,
+        &ModelSourceConfig::inherit_all(),
+        inherit_preview.public_name_impact.contract_version(),
+        inherit_preview.state_fingerprint,
+    )
+    .await
+    .unwrap();
+    let ordered = ModelSourceConfig::explicit(vec![
+        ModelSourceBindingInput {
+            source_id: 7311,
+            is_default: true,
+        },
+        ModelSourceBindingInput {
+            source_id: 7312,
+            is_default: false,
+        },
+    ]);
+    let reversed = ModelSourceConfig::explicit(vec![
+        ModelSourceBindingInput {
+            source_id: 7312,
+            is_default: false,
+        },
+        ModelSourceBindingInput {
+            source_id: 7311,
+            is_default: true,
+        },
+    ]);
+    let ordered_preview = ModelSourceBindingRepository::preview_replace_for_model(
+        runtime.as_ref(),
+        model.id,
+        &ordered,
+    )
+    .await
+    .unwrap();
+    let reversed_preview = ModelSourceBindingRepository::preview_replace_for_model(
+        runtime.as_ref(),
+        model.id,
+        &reversed,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ordered_preview.state_fingerprint, reversed_preview.state_fingerprint,
+        "binding input order must not change the canonical projection"
+    );
+    apply_source_config(runtime.as_ref(), model.id, &explicit_first)
+        .await
+        .unwrap();
+
+    let other_model = crate::model::ModelRepository::create_with_source_config(
+        runtime.as_ref(),
+        7301,
+        "physical-other",
+        None,
+        ModelKind::Chat,
+        cyder_domain::enums::BillingMode::Metered,
+        true,
+        Some(&ModelSourceConfig::explicit(vec![
+            ModelSourceBindingInput {
+                source_id: 7312,
+                is_default: true,
+            },
+        ])),
+    )
+    .await
+    .unwrap();
+    crate::logical_model::LogicalModelRepository::create(
+        runtime.as_ref(),
+        CreateLogicalModelInput {
+            name: "other".to_string(),
+            description: None,
+            target_model_id: other_model.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    crate::provider::UpstreamSourceRepository::update(
+        runtime.as_ref(),
+        7312,
+        7301,
+        &crate::provider::UpdateUpstreamSourceData {
+            is_enabled: Some(false),
+            is_default: Some(false),
+            updated_at: 20,
+            ..crate::provider::UpdateUpstreamSourceData::test_defaults()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        crate::logical_public_name::LogicalPublicNameRepository::report(runtime.as_ref())
+            .await
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.public_name == "other-slow"),
+        "disabled Source must remain declared"
+    );
+    assert!(matches!(
+        crate::provider::UpstreamSourceRepository::delete(runtime.as_ref(), 7312, 7301).await,
+        Err(crate::provider::SourceDeletionError::PreviewRequired { .. })
+    ));
+    let stale_delete =
+        crate::provider::UpstreamSourceRepository::preview_delete(runtime.as_ref(), 7312, 7301)
+            .await
+            .unwrap();
+    assert!(
+        stale_delete
+            .public_name_impact
+            .removed_entries()
+            .iter()
+            .any(|entry| entry.public_name == "other-slow")
+    );
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "UPDATE model_source_binding SET updated_at=updated_at+1 WHERE model_id={};",
+            other_model.id
+        ))
+        .await;
+    assert!(matches!(
+        crate::provider::UpstreamSourceRepository::apply_delete(
+            runtime.as_ref(),
+            7312,
+            7301,
+            stale_delete.public_name_impact.contract_version(),
+            stale_delete.state_fingerprint,
+        )
+        .await,
+        Err(crate::provider::SourceDeletionError::PublicName(
+            crate::logical_public_name::LogicalPublicNameRepositoryError::StateConflict { .. }
+        ))
+    ));
+    assert!(
+        crate::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
+            runtime.as_ref(),
+            7312,
+            7301,
+        )
+        .await
+        .is_ok()
+    );
+    let rollback_preview =
+        crate::provider::UpstreamSourceRepository::preview_delete(runtime.as_ref(), 7312, 7301)
+            .await
+            .unwrap();
+    database
+        .execute_sqlite_batch(
+            "CREATE TRIGGER fail_r53_source_variant_delete
+             BEFORE UPDATE ON request_patch_variant
+             WHEN OLD.source_id = 7312
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected Source deletion failure');
+             END;",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        crate::provider::UpstreamSourceRepository::apply_delete(
+            runtime.as_ref(),
+            7312,
+            7301,
+            rollback_preview.public_name_impact.contract_version(),
+            rollback_preview.state_fingerprint,
+        )
+        .await,
+        Err(crate::provider::SourceDeletionError::Persistence(
+            PersistenceError::DatabaseFatal(_)
+        ))
+    ));
+    assert!(
+        crate::provider::UpstreamSourceRepository::get_active_by_id_for_provider(
+            runtime.as_ref(),
+            7312,
+            7301,
+        )
+        .await
+        .is_ok(),
+        "a dependent write failure must roll back the Source soft-delete"
+    );
+    database
+        .execute_sqlite_batch("DROP TRIGGER fail_r53_source_variant_delete;")
+        .await
+        .unwrap();
+    apply_source_delete(runtime.as_ref(), 7312, 7301)
+        .await
+        .unwrap();
+    assert!(
+        !crate::logical_public_name::LogicalPublicNameRepository::report(runtime.as_ref())
+            .await
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.public_name == "other-slow")
     );
 }

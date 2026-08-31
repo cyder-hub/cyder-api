@@ -4,7 +4,7 @@ import {
   normalizeLifecycleError,
   type LifecycleClientError,
 } from "./lifecycleErrors.ts";
-import type { LifecycleRuntimeSyncResource } from "../services/types/lifecycle";
+import type { ManagerRuntimeSyncResource } from "../services/types/lifecycle";
 
 export type LifecycleMutationPhase =
   | "IDLE"
@@ -29,7 +29,7 @@ export function useLifecycleMutation<TPreview, TResult>(
   const preview = shallowRef<TPreview | null>(null);
   const result = shallowRef<TResult | null>(null);
   const error = shallowRef<LifecycleClientError | null>(null);
-  const committedRuntimeFailure = shallowRef<LifecycleRuntimeSyncResource | null>(
+  const committedRuntimeFailure = shallowRef<ManagerRuntimeSyncResource | null>(
     null,
   );
   const refreshError = ref<string | null>(null);

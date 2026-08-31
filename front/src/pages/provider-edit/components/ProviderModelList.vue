@@ -632,7 +632,14 @@ async function submitQuickPublish(name: string | undefined): Promise<void> {
         console.error("Failed to refresh after committed quick publish:", refreshError);
       });
     } else {
-      quickPublishError.value = normalized.message;
+      quickPublishError.value = normalized.publicNameConflict
+        ? $t("lifecycle.quickPublish.publicNameConflict", {
+            name: normalized.publicNameConflict.publicName,
+            owners: normalized.publicNameConflict.owners
+              .map((owner) => `${owner.base_name} (#${owner.logical_model_id})`)
+              .join(", "),
+          })
+        : normalized.message;
     }
   } finally {
     quickPublishPending.value = false;

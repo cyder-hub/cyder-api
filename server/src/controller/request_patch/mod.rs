@@ -10,14 +10,15 @@ use serde::{Deserialize, Serialize};
 use {
     crate::service::{
         admin::request_patch::{
-            RequestPatchAdminVariantAggregate, RequestPatchAdminVariantPreview,
+            RequestPatchAdminPublicNameMutationPreview, RequestPatchAdminVariantAggregate,
         },
         app_state::{AppState, StateRouter, create_state_router},
-        request_patch::{cache_variant_from_preview_input, resolve_request_patch_plan},
+        request_patch::resolve_request_patch_plan,
     },
     crate::utils::HttpResult,
-    cyder_domain::request_patch::{
-        RequestPatchEvaluation, RequestPatchRuleInput, RequestPatchVariantInput,
+    cyder_domain::{
+        logical_model::LogicalPublicNameImpactFingerprint,
+        request_patch::{RequestPatchEvaluation, RequestPatchVariantInput},
     },
 };
 
@@ -58,35 +59,55 @@ struct ModelRequestPatchOverviewResponse {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RequestPatchPreviewPayload {
-    variant_id: Option<i64>,
-    source_id: i64,
-    model_id: Option<i64>,
-    suffix: Option<String>,
-    enabled: bool,
-    expose_in_models: bool,
-    rules: Vec<RequestPatchRuleInput>,
+#[serde(
+    tag = "operation",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+enum RequestPatchMutationPreviewPayload {
+    Create {
+        input: RequestPatchVariantInput,
+    },
+    Replace {
+        variant_id: i64,
+        input: RequestPatchVariantInput,
+    },
+    Delete {
+        variant_id: i64,
+    },
 }
 
-impl From<RequestPatchPreviewPayload> for RequestPatchVariantInput {
-    fn from(value: RequestPatchPreviewPayload) -> Self {
-        Self {
-            source_id: value.source_id,
-            model_id: value.model_id,
-            suffix: value.suffix,
-            enabled: value.enabled,
-            expose_in_models: value.expose_in_models,
-            rules: value.rules,
-        }
-    }
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "operation",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+enum RequestPatchMutationApplyPayload {
+    Create {
+        variant_id: i64,
+        input: RequestPatchVariantInput,
+        contract_version: u16,
+        state_fingerprint: String,
+    },
+    Replace {
+        variant_id: i64,
+        input: RequestPatchVariantInput,
+        contract_version: u16,
+        state_fingerprint: String,
+    },
+    Delete {
+        variant_id: i64,
+        contract_version: u16,
+        state_fingerprint: String,
+    },
 }
 
-#[derive(Debug, Serialize)]
-struct RequestPatchPreviewResponse {
-    historical_snapshot: bool,
-    preview: RequestPatchAdminVariantPreview,
-    evaluation: Option<RequestPatchEvaluation>,
+fn parse_state_fingerprint(
+    value: &str,
+) -> Result<LogicalPublicNameImpactFingerprint, ManagerApiError> {
+    LogicalPublicNameImpactFingerprint::parse_hex(value)
+        .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -169,46 +190,97 @@ async fn update_source_request_patch_variant(
     ))
 }
 
-async fn delete_source_request_patch_variant(
+async fn preview_source_request_patch_variant(
     State(app_state): State<Arc<AppState>>,
-    Path((provider_id, source_id, variant_id)): Path<(i64, i64, i64)>,
+    Path((provider_id, source_id)): Path<(i64, i64)>,
+    Json(payload): Json<RequestPatchMutationPreviewPayload>,
+) -> Result<HttpResult<RequestPatchAdminPublicNameMutationPreview>, ManagerApiError> {
+    app_state
+        .admin()
+        .request_patch
+        .validate_source_route(provider_id, source_id)
+        .await?;
+    let service = &app_state.admin().request_patch;
+    let preview = match payload {
+        RequestPatchMutationPreviewPayload::Create { input } => {
+            service
+                .preview_source_variant_creation(source_id, input)
+                .await?
+        }
+        RequestPatchMutationPreviewPayload::Replace { variant_id, input } => {
+            service
+                .preview_source_variant_public_name_mutation(source_id, variant_id, input)
+                .await?
+        }
+        RequestPatchMutationPreviewPayload::Delete { variant_id } => {
+            service
+                .preview_source_variant_deletion(source_id, variant_id)
+                .await?
+        }
+    };
+    Ok(HttpResult::new(preview))
+}
+
+async fn apply_source_request_patch_variant(
+    State(app_state): State<Arc<AppState>>,
+    Path((provider_id, source_id)): Path<(i64, i64)>,
+    Json(payload): Json<RequestPatchMutationApplyPayload>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
     app_state
         .admin()
         .request_patch
         .validate_source_route(provider_id, source_id)
         .await?;
-    Ok(HttpResult::new(
-        app_state
-            .admin()
-            .request_patch
-            .delete_source_variant(source_id, variant_id)
-            .await?,
-    ))
-}
-
-async fn preview_source_request_patch_variant(
-    State(app_state): State<Arc<AppState>>,
-    Path((provider_id, source_id)): Path<(i64, i64)>,
-    Json(payload): Json<RequestPatchPreviewPayload>,
-) -> Result<HttpResult<RequestPatchPreviewResponse>, ManagerApiError> {
-    app_state
-        .admin()
-        .request_patch
-        .validate_source_route(provider_id, source_id)
-        .await?;
-    let variant_id = payload.variant_id;
-    let input: RequestPatchVariantInput = payload.into();
-    let preview = app_state
-        .admin()
-        .request_patch
-        .preview_source_variant(source_id, input, variant_id)
-        .await?;
-    Ok(HttpResult::new(RequestPatchPreviewResponse {
-        historical_snapshot: false,
-        preview,
-        evaluation: None,
-    }))
+    let service = &app_state.admin().request_patch;
+    let aggregate = match payload {
+        RequestPatchMutationApplyPayload::Create {
+            variant_id,
+            input,
+            contract_version,
+            state_fingerprint,
+        } => {
+            service
+                .apply_source_variant_creation(
+                    source_id,
+                    variant_id,
+                    input,
+                    contract_version,
+                    parse_state_fingerprint(&state_fingerprint)?,
+                )
+                .await?
+        }
+        RequestPatchMutationApplyPayload::Replace {
+            variant_id,
+            input,
+            contract_version,
+            state_fingerprint,
+        } => {
+            service
+                .apply_source_variant_public_name_mutation(
+                    source_id,
+                    variant_id,
+                    input,
+                    contract_version,
+                    parse_state_fingerprint(&state_fingerprint)?,
+                )
+                .await?
+        }
+        RequestPatchMutationApplyPayload::Delete {
+            variant_id,
+            contract_version,
+            state_fingerprint,
+        } => {
+            service
+                .apply_source_variant_deletion(
+                    source_id,
+                    variant_id,
+                    contract_version,
+                    parse_state_fingerprint(&state_fingerprint)?,
+                )
+                .await?
+        }
+    };
+    Ok(HttpResult::new(aggregate))
 }
 
 async fn explain_source_request_patch_variants(
@@ -284,57 +356,92 @@ async fn update_model_source_request_patch_variant(
     ))
 }
 
-async fn delete_model_source_request_patch_variant(
-    State(app_state): State<Arc<AppState>>,
-    Path((model_id, source_id, variant_id)): Path<(i64, i64, i64)>,
-) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
-    Ok(HttpResult::new(
-        app_state
-            .admin()
-            .request_patch
-            .delete_model_source_variant(model_id, source_id, variant_id)
-            .await?,
-    ))
-}
-
 async fn preview_model_source_request_patch_variant(
     State(app_state): State<Arc<AppState>>,
     Path((model_id, source_id)): Path<(i64, i64)>,
-    Json(payload): Json<RequestPatchPreviewPayload>,
-) -> Result<HttpResult<RequestPatchPreviewResponse>, ManagerApiError> {
-    let variant_id = payload.variant_id;
-    let input: RequestPatchVariantInput = payload.into();
-    let preview = app_state
-        .admin()
-        .request_patch
-        .preview_model_source_variant(model_id, source_id, input.clone(), variant_id)
-        .await?;
-    let candidate = cache_variant_from_preview_input(&input, variant_id)?;
-    let mut variants = app_state
-        .catalog()
-        .get_request_patch_variants()
-        .await?
-        .as_ref()
-        .clone();
-    variants.retain(|variant| {
-        variant.id != candidate.id
-            && !(variant.source_id == candidate.source_id
-                && variant.model_id == candidate.model_id
-                && variant.suffix == candidate.suffix)
-    });
-    let suffix = candidate.suffix.clone();
-    variants.push(candidate);
-    let evaluation = resolve_request_patch_plan(
-        variants.as_slice(),
-        source_id,
-        Some(model_id),
-        suffix.as_deref(),
-    );
-    Ok(HttpResult::new(RequestPatchPreviewResponse {
-        historical_snapshot: false,
-        preview,
-        evaluation: Some(evaluation),
-    }))
+    Json(payload): Json<RequestPatchMutationPreviewPayload>,
+) -> Result<HttpResult<RequestPatchAdminPublicNameMutationPreview>, ManagerApiError> {
+    let service = &app_state.admin().request_patch;
+    let preview = match payload {
+        RequestPatchMutationPreviewPayload::Create { input } => {
+            service
+                .preview_model_source_variant_creation(model_id, source_id, input)
+                .await?
+        }
+        RequestPatchMutationPreviewPayload::Replace { variant_id, input } => {
+            service
+                .preview_model_source_variant_public_name_mutation(
+                    model_id, source_id, variant_id, input,
+                )
+                .await?
+        }
+        RequestPatchMutationPreviewPayload::Delete { variant_id } => {
+            service
+                .preview_model_source_variant_deletion(model_id, source_id, variant_id)
+                .await?
+        }
+    };
+    Ok(HttpResult::new(preview))
+}
+
+async fn apply_model_source_request_patch_variant(
+    State(app_state): State<Arc<AppState>>,
+    Path((model_id, source_id)): Path<(i64, i64)>,
+    Json(payload): Json<RequestPatchMutationApplyPayload>,
+) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
+    let service = &app_state.admin().request_patch;
+    let aggregate = match payload {
+        RequestPatchMutationApplyPayload::Create {
+            variant_id,
+            input,
+            contract_version,
+            state_fingerprint,
+        } => {
+            service
+                .apply_model_source_variant_creation(
+                    model_id,
+                    source_id,
+                    variant_id,
+                    input,
+                    contract_version,
+                    parse_state_fingerprint(&state_fingerprint)?,
+                )
+                .await?
+        }
+        RequestPatchMutationApplyPayload::Replace {
+            variant_id,
+            input,
+            contract_version,
+            state_fingerprint,
+        } => {
+            service
+                .apply_model_source_variant_public_name_mutation(
+                    model_id,
+                    source_id,
+                    variant_id,
+                    input,
+                    contract_version,
+                    parse_state_fingerprint(&state_fingerprint)?,
+                )
+                .await?
+        }
+        RequestPatchMutationApplyPayload::Delete {
+            variant_id,
+            contract_version,
+            state_fingerprint,
+        } => {
+            service
+                .apply_model_source_variant_deletion(
+                    model_id,
+                    source_id,
+                    variant_id,
+                    contract_version,
+                    parse_state_fingerprint(&state_fingerprint)?,
+                )
+                .await?
+        }
+    };
+    Ok(HttpResult::new(aggregate))
 }
 
 async fn explain_model_source_request_patch_variants(
@@ -380,12 +487,16 @@ pub(super) fn create_request_patch_router() -> StateRouter {
             post(preview_source_request_patch_variant),
         )
         .route(
+            "/provider/{provider_id}/sources/{source_id}/request_patch/apply",
+            post(apply_source_request_patch_variant),
+        )
+        .route(
             "/provider/{provider_id}/sources/{source_id}/request_patch/explain",
             get(explain_source_request_patch_variants),
         )
         .route(
             "/provider/{provider_id}/sources/{source_id}/request_patch/variants/{variant_id}",
-            put(update_source_request_patch_variant).delete(delete_source_request_patch_variant),
+            put(update_source_request_patch_variant),
         )
         .route(
             "/model/{model_id}/request_patch",
@@ -404,13 +515,16 @@ pub(super) fn create_request_patch_router() -> StateRouter {
             post(preview_model_source_request_patch_variant),
         )
         .route(
+            "/model/{model_id}/sources/{source_id}/request_patch/apply",
+            post(apply_model_source_request_patch_variant),
+        )
+        .route(
             "/model/{model_id}/sources/{source_id}/request_patch/explain",
             get(explain_model_source_request_patch_variants),
         )
         .route(
             "/model/{model_id}/sources/{source_id}/request_patch/variants/{variant_id}",
-            put(update_model_source_request_patch_variant)
-                .delete(delete_model_source_request_patch_variant),
+            put(update_model_source_request_patch_variant),
         )
 }
 

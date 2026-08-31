@@ -107,68 +107,28 @@
         <div v-if="previewResponse" class="space-y-3 rounded-lg border border-gray-200 bg-gray-50/60 p-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 class="text-sm font-semibold text-gray-900">{{ t("requestPatchVariant.preview.title") }}</h3>
-            <Badge :variant="previewResponse.preview.valid ? 'secondary' : 'destructive'" class="font-mono text-[10px]">
-              {{ previewResponse.preview.valid ? t("requestPatchVariant.preview.valid") : t("requestPatchVariant.preview.invalid") }}
+            <Badge :variant="previewResponse.classification === 'DESTRUCTIVE' ? 'destructive' : 'outline'" class="font-mono text-[10px]">
+              {{ t(`publicNameImpact.classification.${previewResponse.classification}`) }}
             </Badge>
           </div>
           <div class="grid gap-3 text-xs text-gray-600 sm:grid-cols-3">
             <div>
-              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.preview.ruleCount") }}</p>
-              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.preview.rule_count }}</p>
+              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("publicNameImpact.counts.added") }}</p>
+              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.impact.added_entries.length }}</p>
             </div>
             <div>
-              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.preview.affectedModels") }}</p>
-              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.preview.affected_model_count }}</p>
+              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("publicNameImpact.counts.removed") }}</p>
+              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.impact.removed_entries.length }}</p>
             </div>
             <div>
-              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.preview.conflicts") }}</p>
-              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.preview.conflicts.length }}</p>
+              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("publicNameImpact.counts.diagnostics") }}</p>
+              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.impact.diagnostics_after.length }}</p>
             </div>
           </div>
-          <p v-if="previewResponse.preview.failure_reason" class="text-xs leading-5 text-red-700">
-            {{ previewResponse.preview.failure_reason }}
-          </p>
-          <div v-if="previewResponse.preview.conflicts.length > 0" class="space-y-2 text-xs text-red-700">
-            <p v-for="conflict in previewResponse.preview.conflicts" :key="`${conflict.existing_variant_id}-${conflict.candidate_target}-${conflict.existing_target}`">
-              {{ conflict.reason }}
-            </p>
-          </div>
-          <div v-if="previewResponse.evaluation" class="space-y-3 rounded-md border border-gray-200 bg-white p-3">
-            <p class="text-xs font-medium uppercase tracking-wide text-gray-500">
-              {{ t("requestPatchVariant.preview.layers") }}
-            </p>
-            <div class="flex flex-wrap gap-1.5">
-              <Badge
-                v-for="layer in previewResponse.evaluation.layers"
-                :key="`${layer.origin}-${layer.variant_id}`"
-                :variant="statusVariant(layer.status)"
-                class="font-mono text-[10px]"
-                :title="layer.reason ?? undefined"
-              >
-                {{ t(`requestPatchVariant.origins.${layer.origin}`) }} · {{ t(`requestPatchVariant.status.${layer.status}`) }}
-              </Badge>
-            </div>
-            <div class="grid gap-3 text-xs text-gray-600 sm:grid-cols-3">
-              <div>
-                <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.preview.effectiveRules") }}</p>
-                <p class="mt-1 font-mono text-gray-900">{{ previewResponse.evaluation.effective_rules.length }}</p>
-              </div>
-              <div>
-                <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.preview.executable") }}</p>
-                <p class="mt-1 font-medium text-gray-900">
-                  {{ previewResponse.evaluation.executable ? t("requestPatchVariant.preview.yes") : t("requestPatchVariant.preview.no") }}
-                </p>
-              </div>
-              <div>
-                <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("requestPatchVariant.preview.exposed") }}</p>
-                <p class="mt-1 font-medium text-gray-900">
-                  {{ previewResponse.evaluation.exposed_in_models ? t("requestPatchVariant.preview.yes") : t("requestPatchVariant.preview.no") }}
-                </p>
-              </div>
-            </div>
-            <p v-if="previewResponse.evaluation.failure_reason" class="text-xs leading-5 text-red-700">
-              {{ previewResponse.evaluation.failure_reason }}
-            </p>
+          <div class="flex flex-wrap gap-1.5">
+            <Badge v-for="entry in [...previewResponse.impact.removed_entries, ...previewResponse.impact.added_entries]" :key="entry.public_name" variant="outline" class="max-w-full break-all font-mono text-[10px]">
+              {{ entry.public_name }}
+            </Badge>
           </div>
         </div>
 
@@ -303,15 +263,12 @@ import {
   variantEditorStateFromAggregate,
 } from "@/utils/requestPatch";
 import type {
-  RequestPatchExplainStatus,
+  RequestPatchMutationPreview,
   RequestPatchOperation,
   RequestPatchPlacement,
-  RequestPatchPreviewResponse,
   RequestPatchVariantAggregate,
   RequestPatchVariantInput,
 } from "@/services/types";
-
-type PreviewPayload = RequestPatchVariantInput & { variant_id?: number | null };
 
 const props = defineProps<{
   open: boolean;
@@ -321,8 +278,8 @@ const props = defineProps<{
   variant: RequestPatchVariantAggregate | null;
   readOnlyRules?: boolean;
   requireSuffix?: boolean;
-  onPreview: (payload: PreviewPayload) => Promise<RequestPatchPreviewResponse>;
-  onSave: (payload: RequestPatchVariantInput) => Promise<boolean>;
+  onPreview: (payload: RequestPatchVariantInput) => Promise<RequestPatchMutationPreview>;
+  onSave: (payload: RequestPatchVariantInput, preview: RequestPatchMutationPreview) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
@@ -339,13 +296,7 @@ const isPreviewing = ref(false);
 const isSaving = ref(false);
 const formError = ref<string | null>(null);
 const ruleError = ref<string | null>(null);
-const previewResponse = ref<RequestPatchPreviewResponse | null>(null);
-
-function statusVariant(status: RequestPatchExplainStatus) {
-  if (status === "Conflicted") return "destructive" as const;
-  if (status === "Effective") return "secondary" as const;
-  return "outline" as const;
-}
+const previewResponse = ref<RequestPatchMutationPreview | null>(null);
 
 const suffixText = computed({
   get: () => draft.value.suffix ?? "",
@@ -457,14 +408,11 @@ function buildPayload(): { payload: RequestPatchVariantInput | null; error: stri
   return buildRequestPatchVariantPayload(state);
 }
 
-async function runPreview(payload: RequestPatchVariantInput): Promise<RequestPatchPreviewResponse | null> {
+async function runPreview(payload: RequestPatchVariantInput): Promise<RequestPatchMutationPreview | null> {
   isPreviewing.value = true;
   formError.value = null;
   try {
-    const result = await props.onPreview({
-      ...payload,
-      variant_id: props.variant?.variant.id ?? null,
-    });
+    const result = await props.onPreview(payload);
     previewResponse.value = result;
     return result;
   } catch (error: unknown) {
@@ -492,18 +440,14 @@ async function handleSave() {
   }
   const preview = await runPreview(result.payload);
   if (!preview) return;
-  if (!preview.preview.valid) {
-    formError.value = preview.preview.failure_reason || t("requestPatchVariant.errors.previewInvalid");
-    return;
-  }
-  await commit(result.payload);
+  await commit(result.payload, preview);
 }
 
-async function commit(payload: RequestPatchVariantInput) {
+async function commit(payload: RequestPatchVariantInput, preview: RequestPatchMutationPreview) {
   isSaving.value = true;
   formError.value = null;
   try {
-    const saved = await props.onSave(payload);
+    const saved = await props.onSave(payload, preview);
     if (saved) {
       emit("update:open", false);
     }

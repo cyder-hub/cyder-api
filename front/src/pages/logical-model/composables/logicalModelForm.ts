@@ -89,13 +89,13 @@ export function buildLogicalModelPayload(
     throw new Error("Logical Model form is invalid");
   }
   const common = {
-    name: draft.name.trim(),
     description: draft.description.trim() || null,
     is_enabled: draft.is_enabled,
   };
   if (mode === "create") {
     return {
       ...common,
+      name: draft.name.trim(),
       target_model_id: parseTargetId(draft.target_model_id) as number,
     };
   }

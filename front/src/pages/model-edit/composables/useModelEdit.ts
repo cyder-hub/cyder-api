@@ -6,6 +6,9 @@ import * as modelService from "@/services/models";
 import * as providerService from "@/services/providers";
 import { normalizeError } from "@/utils/error";
 import { toastController } from "@/services/uiFeedback";
+import { normalizeLifecycleError } from "@/composables/lifecycleErrors";
+import { classifyPublicNameImpact } from "@/composables/publicNameImpactViewModel";
+import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
 import { useProviderStore } from "@/store/providerStore";
 import { useModelStore } from "@/store/modelStore";
 import type {
@@ -167,6 +170,8 @@ export function useModelEdit(
     }
   };
 
+  const sourceConfigMutation = usePublicNameDialog(fetchData);
+
   const handleSaveModel = async (): Promise<boolean> => {
     if (!editingData.value || isSaving.value) return false;
 
@@ -242,26 +247,77 @@ export function useModelEdit(
     if (!editingData.value || isSourceConfigSaving.value) return false;
     if (!isSourceConfigDirty.value) return true;
 
+    const sourceConfig = toSourceConfigPayload(sourceConfigDraft.value);
     isSourceConfigSaving.value = true;
     sourceConfigError.value = null;
     try {
-      const summary = await modelService.updateModelSourceConfig(
+      const preview = await modelService.previewModelSourceConfig(
         editingData.value.id,
-        toSourceConfigPayload(sourceConfigDraft.value),
+        sourceConfig,
       );
+      const classification = classifyPublicNameImpact(preview.public_name_impact);
+
+      const applyPreview = () =>
+        modelService.applyModelSourceConfig(editingData.value!.id, {
+          source_config: sourceConfig,
+          contract_version: preview.public_name_impact.contract_version,
+          state_fingerprint: preview.state_fingerprint,
+        });
+
+      if (classification === "DESTRUCTIVE") {
+        await sourceConfigMutation.show({
+          title: t("modelSourceConfig.impact.title"),
+          description: t("modelSourceConfig.impact.description"),
+          confirmLabel: t("modelSourceConfig.impact.confirm"),
+          classification,
+          preview: async () => {
+            const next = await modelService.previewModelSourceConfig(
+              editingData.value!.id,
+              sourceConfig,
+            );
+            return {
+              impact: next.public_name_impact,
+              state_fingerprint: next.state_fingerprint,
+            };
+          },
+          apply: (accepted) =>
+            modelService.applyModelSourceConfig(editingData.value!.id, {
+              source_config: sourceConfig,
+              contract_version: accepted.impact.contract_version,
+              state_fingerprint: accepted.state_fingerprint,
+            }),
+          onApplied: () => {
+            toastController.success(t("modelSourceConfig.alert.saveSuccess"));
+          },
+          onCommitted: () => {
+            toastController.warn(
+              t("publicNameImpact.committedTitle"),
+              t("publicNameImpact.committedDescription"),
+            );
+          },
+        });
+        return false;
+      }
+
+      const summary = await applyPreview();
       sourceConfigSummary.value = summary;
       sourceConfigDraft.value = createSourceConfigDraft(summary, providerSources.value);
       sourceConfigOriginal.value = toSourceConfigPayload(sourceConfigDraft.value);
-      if (modelDetail.value) {
-        modelDetail.value = { ...modelDetail.value, source_config: summary };
-      }
+      if (modelDetail.value) modelDetail.value = { ...modelDetail.value, source_config: summary };
       sourceConfigExplain.value = null;
       toastController.success(t("modelSourceConfig.alert.saveSuccess"));
-      void Promise.all([providerStore.fetchProviders(), modelStore.fetchModels()]).catch(
-        (error) => console.error("Failed to refresh stores after Source Config save:", error),
-      );
+      await Promise.all([providerStore.fetchProviders(), modelStore.fetchModels()]);
       return true;
     } catch (error: unknown) {
+      const mutationError = normalizeLifecycleError(error, t("common.unknownError"));
+      if (mutationError.committedRuntimeFailure) {
+        await fetchData();
+        toastController.warn(
+          t("publicNameImpact.committedTitle"),
+          t("publicNameImpact.committedDescription"),
+        );
+        return true;
+      }
       const normalizedError = normalizeError(error, t("common.unknownError"));
       sourceConfigError.value = normalizedError.message;
       toastController.error(
@@ -322,6 +378,7 @@ export function useModelEdit(
     isSourceConfigSaving,
     sourceConfigError,
     sourceConfigExplain,
+    sourceConfigMutation,
     currentProvider,
     fetchData,
     refreshRateCard,

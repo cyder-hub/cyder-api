@@ -12,6 +12,7 @@ import ModelRequestPatchPanel from "./components/ModelRequestPatchPanel.vue";
 import ModelRateCardPanel from "./components/ModelRateCardPanel.vue";
 import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
 import ModelSourceConfigEditor from "@/components/model-source-config/ModelSourceConfigEditor.vue";
+import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
 import { useModelEdit } from "./composables/useModelEdit";
 import { buildModelBillingReadinessView } from "@/pages/model/composables/modelBillingViewModel";
 
@@ -29,6 +30,7 @@ const {
   isSourceConfigSaving,
   sourceConfigError,
   sourceConfigExplain,
+  sourceConfigMutation,
   currentProvider,
   fetchData,
   refreshRateCard,
@@ -206,6 +208,22 @@ const openRateCardSetup = () => {
           }}</Button>
         </div>
       </div>
+
+      <PublicNameImpactDialog
+        :open="sourceConfigMutation.open.value"
+        :title="sourceConfigMutation.intent.value?.title ?? ''"
+        :description="sourceConfigMutation.intent.value?.description ?? ''"
+        :confirm-label="sourceConfigMutation.intent.value?.confirmLabel ?? ''"
+        :classification="sourceConfigMutation.intent.value?.classification"
+        :preview="sourceConfigMutation.mutation.preview.value"
+        :phase="sourceConfigMutation.mutation.phase.value"
+        :error="sourceConfigMutation.mutation.error.value"
+        :committed-runtime-failure="sourceConfigMutation.mutation.committedRuntimeFailure.value"
+        :refresh-error="sourceConfigMutation.mutation.refreshError.value"
+        @cancel="sourceConfigMutation.close"
+        @confirm="sourceConfigMutation.confirm"
+        @repreview="sourceConfigMutation.repreview"
+      />
     </div>
   </div>
 

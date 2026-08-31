@@ -16,7 +16,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 const distRoot = join(here, "..", "..", "dist");
 const chromeBinary = process.env.CHROME_BIN || "/usr/bin/google-chrome";
 const chromeProfile = mkdtempSync(join(tmpdir(), "cyder-r52-chrome-"));
-const screenshotRoot = process.env.CYDER_R52_SCREENSHOT_ROOT || "/tmp";
+const ownedScreenshotRoot = process.env.CYDER_R52_SCREENSHOT_ROOT
+  ? null
+  : mkdtempSync(join(tmpdir(), "cyder-r52-screenshots-"));
+const screenshotRoot =
+  process.env.CYDER_R52_SCREENSHOT_ROOT || ownedScreenshotRoot;
 const screenshots = {
   desktopDirect: join(screenshotRoot, "cyder-r52-ui-desktop-direct.png"),
   desktopImpact: join(screenshotRoot, "cyder-r52-ui-desktop-impact.png"),
@@ -265,9 +269,29 @@ function lifecycleLogical() {
 }
 
 function preview(operation, root, { expanded = true, transition = null } = {}) {
+  const publicEntry = {
+    public_name: "stable-chat",
+    logical_model_id: 41,
+    base_name: "stable-chat",
+    suffix: null,
+    provenance: [],
+  };
+  const publicFamily = {
+    logical_model_id: 41,
+    base_name: "stable-chat",
+    declared_source_ids: [],
+    entries: [publicEntry],
+  };
+  const deleting = operation.startsWith("DELETE");
+  const impactOperation = {
+    DELETE_LOGICAL_MODEL: "LOGICAL_DELETE",
+    DELETE_MODEL: "MODEL_DELETE",
+    DELETE_PROVIDER: "PROVIDER_DELETE",
+    TARGET_SWITCH: "TARGET_SWITCH",
+  }[operation];
   return {
     projection: {
-      contract_version: 1,
+      contract_version: 2,
       operation,
       root,
       target_transition: transition,
@@ -305,7 +329,25 @@ function preview(operation, root, { expanded = true, transition = null } = {}) {
           deleted_at: null,
         },
       ],
-      public_names: ["stable-chat"],
+      public_name_impact: {
+        contract_version: 1,
+        operation: impactOperation,
+        root: {
+          kind: root.kind,
+          id: root.id,
+          affected_logical_model_ids: [41],
+          affected_source_ids: [],
+          affected_variant_ids: [],
+        },
+        preconditions: [],
+        before_families: [publicFamily],
+        after_families: deleting ? [] : [publicFamily],
+        added_entries: [],
+        removed_entries: deleting ? [publicEntry] : [],
+        retained_entries: deleting ? [] : [publicEntry],
+        diagnostics_before: [],
+        diagnostics_after: [],
+      },
     },
     state_fingerprint: state.logicalRevision % 2 === 0 ? "b".repeat(64) : "a".repeat(64),
     requires_expanded_confirmation: expanded,
@@ -1118,4 +1160,12 @@ try {
     maxRetries: 5,
     retryDelay: 100,
   });
+  if (ownedScreenshotRoot) {
+    rmSync(ownedScreenshotRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
+  }
 }

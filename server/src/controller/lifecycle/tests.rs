@@ -166,7 +166,7 @@ async fn lifecycle_routes_cover_quick_switch_and_three_deletion_families() {
         Some(json!({
             "target_model_id": 21,
             "expected_revision": 0,
-            "contract_version": 1,
+            "contract_version": 2,
             "state_fingerprint": switch_fingerprint
         })),
     )
@@ -196,7 +196,7 @@ async fn lifecycle_routes_cover_quick_switch_and_three_deletion_families() {
             Method::POST,
             format!("/{root}/{id}/deletion/apply"),
             Some(json!({
-                "contract_version": 1,
+                "contract_version": 2,
                 "state_fingerprint": fingerprint
             })),
         )
@@ -225,7 +225,7 @@ async fn lifecycle_routes_cover_quick_switch_and_three_deletion_families() {
         Method::POST,
         "/logical_model/40/deletion/apply",
         Some(json!({
-            "contract_version": 1,
+            "contract_version": 2,
             "state_fingerprint": fingerprint
         })),
     )
@@ -297,7 +297,7 @@ async fn lifecycle_routes_are_strict_and_root_delete_is_retired_without_writes()
         Method::POST,
         "/logical_model/40/deletion/apply",
         Some(json!({
-            "contract_version": 1,
+            "contract_version": 2,
             "state_fingerprint": fingerprint
         })),
     )
@@ -325,7 +325,7 @@ async fn lifecycle_routes_are_strict_and_root_delete_is_retired_without_writes()
         Method::POST,
         "/logical_model/40/deletion/apply",
         Some(json!({
-            "contract_version": 1,
+            "contract_version": 2,
             "state_fingerprint": "A".repeat(64)
         })),
     )

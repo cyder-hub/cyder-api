@@ -11,7 +11,9 @@ use crate::service::source_selector::{
 };
 use cyder_database::error::PersistenceError;
 use cyder_database::model::UpdateModelData;
-use cyder_database::model_source_binding::ModelSourceBindingRepository;
+use cyder_database::model_source_binding::{
+    ModelSourceBindingRepository, ModelSourceConfigMutationError, ModelSourceConfigMutationPreview,
+};
 use cyder_database::rate_card::RateCardRepository;
 use cyder_database::rate_card::lifecycle::{
     ModelRateCardBindingWriteReceipt, PublishDraftAndBindInput,
@@ -27,6 +29,7 @@ use cyder_domain::cost::rate_card::{
 use cyder_domain::enums::{
     BillingMode, DownstreamProtocol, ModelKind, UpstreamProfileType, UpstreamProtocol,
 };
+use cyder_domain::logical_model::LogicalPublicNameImpactFingerprint;
 use cyder_domain::model::{Model, ModelSourceConfig, ModelSummaryItem};
 use cyder_domain::provider::Provider;
 use cyder_domain::usage::UsageMeter;
@@ -52,6 +55,8 @@ pub struct ModelAdminCommitReceipt {
 pub enum ModelAdminError {
     #[error("Model persistence operation failed")]
     Persistence(#[from] PersistenceError),
+    #[error(transparent)]
+    SourceConfigMutation(#[from] ModelSourceConfigMutationError),
     #[error("Model {model_id} is still referenced by active Logical Models")]
     LogicalModelReferences {
         model_id: i64,
@@ -118,6 +123,40 @@ pub use query::*;
 
 pub struct ModelAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
+}
+
+async fn validate_model_source_config_reactivation(
+    database: &DatabaseRuntime,
+    model_id: i64,
+    source_config: &ModelSourceConfig,
+) -> Result<(), ModelAdminError> {
+    let model = cyder_database::model::ModelRepository::get_by_id(database, model_id).await?;
+    let source_ids = if source_config.source_selection_mode == "EXPLICIT" {
+        source_config
+            .bindings
+            .iter()
+            .map(|binding| binding.source_id)
+            .collect::<Vec<_>>()
+    } else if source_config.source_selection_mode == "INHERIT_ALL" {
+        cyder_database::provider::UpstreamSourceRepository::list_active_by_provider_id(
+            database,
+            model.provider_id,
+        )
+        .await?
+        .into_iter()
+        .filter(|source| source.is_enabled)
+        .map(|source| source.id)
+        .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    for source_id in source_ids {
+        RequestPatchVariantRepository::validate_model_source_reactivation(
+            database, model_id, source_id,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 impl ModelAdminService {
@@ -423,6 +462,82 @@ impl ModelAdminService {
         ])
         .await;
 
+        Ok(replaced)
+    }
+
+    pub async fn preview_model_source_config_replacement(
+        &self,
+        model_id: i64,
+        source_config: ModelSourceConfig,
+    ) -> Result<ModelSourceConfigMutationPreview, ModelAdminError> {
+        let database = self.mutation_runner.database();
+        validate_model_source_config_reactivation(&database, model_id, &source_config).await?;
+        Ok(ModelSourceBindingRepository::preview_replace_for_model(
+            &database,
+            model_id,
+            &source_config,
+        )
+        .await?)
+    }
+
+    pub async fn apply_model_source_config_replacement(
+        &self,
+        model_id: i64,
+        source_config: ModelSourceConfig,
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+    ) -> Result<ModelSourceConfig, ModelAdminError> {
+        let database = self.mutation_runner.database();
+        let (model, provider, replaced) = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::ModelSourceConfig { model_id },
+                async move {
+                    let model =
+                        cyder_database::model::ModelRepository::get_by_id(&database, model_id)
+                            .await?;
+                    let provider = cyder_database::provider::ProviderRepository::get_by_id(
+                        &database,
+                        model.provider_id,
+                    )
+                    .await?;
+                    validate_model_source_config_reactivation(&database, model_id, &source_config)
+                        .await?;
+                    let replaced = ModelSourceBindingRepository::apply_replace_for_model(
+                        &database,
+                        model_id,
+                        &source_config,
+                        contract_version,
+                        state_fingerprint,
+                    )
+                    .await?;
+                    Ok((model, provider, replaced))
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "model_source_config",
+                        model_id,
+                        None,
+                    )
+                },
+            )
+            .await?;
+
+        self.run_post_commit_effects(vec![
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
+                id: model.id,
+                name: Some(model_cache_name(&provider, &model.model_name)),
+                previous_name: None,
+            }),
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
+                id: provider.id,
+                key: Some(provider.provider_key.clone()),
+            }),
+            AdminMutationEffect::audit(model_source_config_audit_event(
+                "replace", &model, &replaced,
+            )),
+        ])
+        .await;
         Ok(replaced)
     }
 

@@ -2,18 +2,133 @@ use std::collections::HashMap;
 
 use chrono::Utc;
 use diesel::prelude::*;
+use serde::Serialize;
+use thiserror::Error;
 
 use crate::error::PersistenceError;
+use crate::logical_public_name::{
+    LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError,
+    logical_public_name_transaction, upsert_impact_precondition, validate_final_state,
+    validate_projected_final_state, verify_impact_contract_version, verify_impact_fingerprint,
+};
 use crate::model::{ModelRepository, NewModel};
 use crate::schema::db_enum::{DbBillingMode, DbModelKind};
 use crate::{
     DbResult,
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
+use cyder_domain::logical_model::{
+    LogicalPublicNameBindingState, LogicalPublicNameImpactFingerprint,
+    LogicalPublicNameImpactOperation, LogicalPublicNameImpactPrecondition,
+    LogicalPublicNameImpactRoot, LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV1,
+    LogicalPublicNameRegistry,
+};
 use cyder_domain::model::{
     Model, ModelSourceBinding, ModelSourceBindingInput, ModelSourceConfig, SourceBindingCandidate,
     validate_binding_sources,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelSourceConfigMutationPreview {
+    pub source_config: ModelSourceConfig,
+    pub public_name_impact: LogicalPublicNameImpactV1,
+    pub state_fingerprint: LogicalPublicNameImpactFingerprint,
+}
+
+#[derive(Debug, Error)]
+pub enum ModelSourceConfigMutationError {
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+    #[error(transparent)]
+    PublicName(#[from] LogicalPublicNameRepositoryError),
+    #[error("Model {model_id} Source Config replacement requires Preview/Apply")]
+    PreviewRequired { model_id: i64 },
+}
+
+impl From<diesel::result::Error> for ModelSourceConfigMutationError {
+    fn from(source: diesel::result::Error) -> Self {
+        db_error("Model Source Config transaction", source)
+    }
+}
+
+fn db_error(
+    operation: &'static str,
+    source: diesel::result::Error,
+) -> ModelSourceConfigMutationError {
+    ModelSourceConfigMutationError::PublicName(LogicalPublicNameRepositoryError::Database {
+        operation,
+        source,
+    })
+}
+
+fn build_model_source_config_impact(
+    before: &LogicalPublicNameDatabaseSnapshot,
+    model_id: i64,
+    config: &ModelSourceConfig,
+) -> Result<LogicalPublicNameImpactV1, ModelSourceConfigMutationError> {
+    let mut after = before.clone();
+    let target = after
+        .state
+        .target_models
+        .iter_mut()
+        .find(|target| target.model_id == model_id)
+        .ok_or_else(|| PersistenceError::NotFound(Some(format!("model {model_id} not found"))))?;
+    target.source_selection_mode = config.source_selection_mode.clone();
+    after
+        .state
+        .bindings
+        .retain(|binding| binding.model_id != model_id);
+    after
+        .state
+        .bindings
+        .extend(
+            config
+                .bindings
+                .iter()
+                .map(|binding| LogicalPublicNameBindingState {
+                    model_id,
+                    source_id: binding.source_id,
+                }),
+        );
+    after.registry = LogicalPublicNameRegistry::build(&after.state);
+
+    let affected_logical_model_ids = before
+        .state
+        .logical_models
+        .iter()
+        .filter(|logical| !logical.deleted && logical.target_model_id == model_id)
+        .map(|logical| logical.logical_model_id)
+        .collect::<Vec<_>>();
+    let mut affected_source_ids = std::collections::BTreeSet::new();
+    let mut affected_variant_ids = std::collections::BTreeSet::new();
+    for family in before
+        .registry
+        .families
+        .iter()
+        .chain(after.registry.families.iter())
+        .filter(|family| affected_logical_model_ids.contains(&family.logical_model_id))
+    {
+        affected_source_ids.extend(family.declared_source_ids.iter().copied());
+        for provenance in family.entries.iter().flat_map(|entry| &entry.provenance) {
+            affected_source_ids.insert(provenance.source_id);
+            affected_variant_ids.insert(provenance.variant_id);
+        }
+    }
+    affected_source_ids.extend(config.bindings.iter().map(|binding| binding.source_id));
+    let root = LogicalPublicNameImpactRoot {
+        kind: LogicalPublicNameImpactRootKind::Model,
+        id: model_id,
+        affected_logical_model_ids,
+        affected_source_ids: affected_source_ids.into_iter().collect(),
+        affected_variant_ids: affected_variant_ids.into_iter().collect(),
+    };
+    validate_final_state(&root, before, &after)?;
+    Ok(before.build_impact(
+        LogicalPublicNameImpactOperation::ModelSourceConfigReplace,
+        root,
+        &after,
+    )?)
+}
 
 macro_rules! binding_rows {
     ($module:ident, $schema:ident) => {
@@ -153,6 +268,103 @@ macro_rules! insert_model_source_bindings_async {
     }};
 }
 
+macro_rules! augment_model_source_preconditions_async {
+    ($conn:expr, $snapshot:expr, $model_id:expr, $requested_source_ids:expr) => {{
+        let query = model::table.filter(model::dsl::id.eq($model_id)).select((
+            model::dsl::provider_id,
+            model::dsl::source_selection_mode,
+            model::dsl::deleted_at,
+            model::dsl::updated_at,
+        ));
+        let (provider_id, source_selection_mode, deleted_at, updated_at) =
+            diesel_async::RunQueryDsl::first::<(i64, String, Option<i64>, i64)>(query, &mut *$conn)
+                .await
+                .map_err(|error| {
+                    PersistenceError::DatabaseFatal(Some(format!(
+                        "failed to load Model Source Config fingerprint root: {error}"
+                    )))
+                })?;
+        upsert_impact_precondition(
+            $snapshot,
+            LogicalPublicNameImpactPrecondition::TargetModel {
+                id: $model_id,
+                provider_id,
+                source_selection_mode,
+                updated_at,
+                deleted: deleted_at.is_some(),
+            },
+        );
+        let query = model_source_binding::table
+            .filter(model_source_binding::dsl::model_id.eq($model_id))
+            .select((
+                model_source_binding::dsl::model_id,
+                model_source_binding::dsl::source_id,
+                model_source_binding::dsl::is_default,
+                model_source_binding::dsl::updated_at,
+            ));
+        let binding_rows =
+            diesel_async::RunQueryDsl::load::<(i64, i64, bool, i64)>(query, &mut *$conn)
+                .await
+                .map_err(|error| {
+                    PersistenceError::DatabaseFatal(Some(format!(
+                        "failed to load Model Source Config binding fingerprint: {error}"
+                    )))
+                })?;
+        let mut source_ids = binding_rows
+            .iter()
+            .map(|(_, source_id, _, _)| *source_id)
+            .chain($requested_source_ids.iter().copied())
+            .collect::<std::collections::BTreeSet<_>>();
+        for (model_id, source_id, is_default, updated_at) in binding_rows {
+            upsert_impact_precondition(
+                $snapshot,
+                LogicalPublicNameImpactPrecondition::ModelSourceBinding {
+                    model_id,
+                    source_id,
+                    is_default,
+                    updated_at,
+                },
+            );
+        }
+        if !source_ids.is_empty() {
+            let query = upstream_source::table
+                .filter(upstream_source::dsl::id.eq_any(source_ids.iter().copied()))
+                .select((
+                    upstream_source::dsl::id,
+                    upstream_source::dsl::provider_id,
+                    upstream_source::dsl::is_enabled,
+                    upstream_source::dsl::deleted_at,
+                    upstream_source::dsl::updated_at,
+                ));
+            let source_rows =
+                diesel_async::RunQueryDsl::load::<(i64, i64, bool, Option<i64>, i64)>(
+                    query,
+                    &mut *$conn,
+                )
+                .await
+                .map_err(|error| {
+                    PersistenceError::DatabaseFatal(Some(format!(
+                        "failed to load Model Source Config Source fingerprint: {error}"
+                    )))
+                })?;
+            for (id, provider_id, enabled, deleted_at, updated_at) in source_rows {
+                upsert_impact_precondition(
+                    $snapshot,
+                    LogicalPublicNameImpactPrecondition::Source {
+                        id,
+                        provider_id,
+                        enabled,
+                        updated_at,
+                        deleted: deleted_at.is_some(),
+                    },
+                );
+                source_ids.remove(&id);
+            }
+        }
+        Ok::<(), PersistenceError>(())
+    }};
+}
+
 pub struct ModelSourceBindingRepository;
 
 impl ModelSourceBindingRepository {
@@ -231,23 +443,35 @@ impl ModelSourceBindingRepository {
     }
 
     pub async fn replace_for_model(
+        _database: &DatabaseRuntime,
+        model_id_value: i64,
+        _config: &ModelSourceConfig,
+    ) -> Result<ModelSourceConfig, ModelSourceConfigMutationError> {
+        Err(ModelSourceConfigMutationError::PreviewRequired {
+            model_id: model_id_value,
+        })
+    }
+
+    pub async fn preview_replace_for_model(
         database: &DatabaseRuntime,
         model_id_value: i64,
         config: &ModelSourceConfig,
-    ) -> DbResult<ModelSourceConfig> {
+    ) -> Result<ModelSourceConfigMutationPreview, ModelSourceConfigMutationError> {
         let normalized = normalize_config(config)?;
         let source_ids = normalized
             .bindings
             .iter()
             .map(|binding| binding.source_id)
             .collect::<Vec<_>>();
-        let now = Utc::now().timestamp_millis();
         database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
+                    logical_public_name_transaction!(
+                        connection as conn,
+                        load_public_names,
+                        caller_models,
+                        {
+                            let mut before = load_public_names!();
                             let query = model::table
                                 .filter(model::dsl::id.eq(model_id_value))
                                 .select((model::dsl::provider_id, model::dsl::deleted_at));
@@ -275,11 +499,105 @@ impl ModelSourceBindingRepository {
                                 return Err(PersistenceError::NotFound(Some(format!(
                                     "model {} is deleted",
                                     model_id_value
-                                ))));
+                                )))
+                                .into());
                             }
                             load_provider_status_async!(conn, provider_id)?;
                             let source_rows = load_source_rows_async!(conn, &source_ids)?;
                             validate_loaded_sources(provider_id, &normalized, &source_rows)?;
+                            augment_model_source_preconditions_async!(
+                                conn,
+                                &mut before,
+                                model_id_value,
+                                &source_ids
+                            )?;
+                            let public_name_impact = build_model_source_config_impact(
+                                &before,
+                                model_id_value,
+                                &normalized,
+                            )?;
+                            let state_fingerprint = public_name_impact
+                                .fingerprint()
+                                .map_err(LogicalPublicNameRepositoryError::from)?;
+                            Ok(ModelSourceConfigMutationPreview {
+                                source_config: normalized,
+                                public_name_impact,
+                                state_fingerprint,
+                            })
+                        }
+                    )
+                })
+            })
+            .await
+    }
+
+    pub async fn apply_replace_for_model(
+        database: &DatabaseRuntime,
+        model_id_value: i64,
+        config: &ModelSourceConfig,
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+    ) -> Result<ModelSourceConfig, ModelSourceConfigMutationError> {
+        let normalized = normalize_config(config)?;
+        let source_ids = normalized
+            .bindings
+            .iter()
+            .map(|binding| binding.source_id)
+            .collect::<Vec<_>>();
+        let now = Utc::now().timestamp_millis();
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    logical_public_name_transaction!(
+                        connection as conn,
+                        load_public_names,
+                        caller_models,
+                        {
+                            verify_impact_contract_version(contract_version)?;
+                            let mut before = load_public_names!();
+                            let query = model::table
+                                .filter(model::dsl::id.eq(model_id_value))
+                                .select((model::dsl::provider_id, model::dsl::deleted_at));
+                            let (provider_id, deleted_at) = diesel_async::RunQueryDsl::first::<(
+                                i64,
+                                Option<i64>,
+                            )>(query, &mut *conn)
+                            .await
+                            .optional()
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "failed to load model {} for source config replacement: {error}",
+                                    model_id_value
+                                )))
+                            })?
+                            .ok_or_else(|| {
+                                PersistenceError::NotFound(Some(format!(
+                                    "model {} not found",
+                                    model_id_value
+                                )))
+                            })?;
+                            if deleted_at.is_some() {
+                                return Err(PersistenceError::NotFound(Some(format!(
+                                    "model {} is deleted",
+                                    model_id_value
+                                )))
+                                .into());
+                            }
+                            load_provider_status_async!(conn, provider_id)?;
+                            let source_rows = load_source_rows_async!(conn, &source_ids)?;
+                            validate_loaded_sources(provider_id, &normalized, &source_rows)?;
+                            augment_model_source_preconditions_async!(
+                                conn,
+                                &mut before,
+                                model_id_value,
+                                &source_ids
+                            )?;
+                            let public_name_impact = build_model_source_config_impact(
+                                &before,
+                                model_id_value,
+                                &normalized,
+                            )?;
+                            verify_impact_fingerprint(state_fingerprint, &public_name_impact)?;
                             let query = diesel::delete(
                                 model_source_binding::table
                                     .filter(model_source_binding::dsl::model_id.eq(model_id_value)),
@@ -314,10 +632,11 @@ impl ModelSourceBindingRepository {
                                 normalized,
                                 now
                             )?;
+                            let after = load_public_names!();
+                            validate_projected_final_state(&public_name_impact, &after)?;
                             Ok(normalized)
-                        })
-                        .await
-                    })
+                        }
+                    )
                 })
             })
             .await

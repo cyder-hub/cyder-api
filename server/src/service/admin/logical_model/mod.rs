@@ -1,10 +1,16 @@
 use std::sync::Arc;
 
 use cyder_database::logical_model::{
-    LogicalModelListFilter, LogicalModelRepository, LogicalModelRepositoryError,
-    StoredLogicalModelDetail,
+    LogicalModelListFilter, LogicalModelRenamePreview, LogicalModelRepository,
+    LogicalModelRepositoryError, StoredLogicalModelDetail,
 };
-use cyder_domain::logical_model::{CreateLogicalModelInput, UpdateLogicalModelInput};
+use cyder_database::logical_public_name::{
+    LogicalPublicNameRepository, LogicalPublicNameRepositoryError,
+};
+use cyder_domain::logical_model::{
+    CreateLogicalModelInput, LogicalPublicNameImpactFingerprint, LogicalPublicNameRegistry,
+    RenameLogicalModelInput, UpdateLogicalModelInput,
+};
 
 use crate::service::catalog::{CatalogSyncError, ModelsCatalogCommittedResource};
 
@@ -18,6 +24,8 @@ use super::{
 pub enum LogicalModelAdminError {
     #[error(transparent)]
     Repository(#[from] LogicalModelRepositoryError),
+    #[error(transparent)]
+    PublicNameRepository(#[from] LogicalPublicNameRepositoryError),
     #[error(
         "Logical Model mutation was committed, but its runtime snapshot could not be synchronized"
     )]
@@ -111,6 +119,14 @@ impl LogicalModelAdminService {
         Ok(LogicalModelRepository::get_by_id(&self.mutation_runner.database(), id).await?)
     }
 
+    /// Loads the repair/report view directly from persistence so it remains
+    /// available while the Models Catalog is intentionally fail-closed.
+    pub async fn public_name_registry(
+        &self,
+    ) -> Result<LogicalPublicNameRegistry, LogicalModelAdminError> {
+        Ok(LogicalPublicNameRepository::report(&self.mutation_runner.database()).await?)
+    }
+
     pub async fn update(
         &self,
         id: i64,
@@ -171,6 +187,91 @@ impl LogicalModelAdminService {
         Ok(updated.detail)
     }
 
+    pub async fn preview_rename(
+        &self,
+        id: i64,
+        input: RenameLogicalModelInput,
+    ) -> Result<LogicalModelRenamePreview, LogicalModelAdminError> {
+        Ok(
+            LogicalModelRepository::preview_rename(&self.mutation_runner.database(), id, input)
+                .await?,
+        )
+    }
+
+    pub async fn apply_rename(
+        &self,
+        id: i64,
+        input: RenameLogicalModelInput,
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+    ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
+        let service = self.clone();
+        await_cancellation_safe(async move {
+            service
+                .apply_rename_owned(id, input, contract_version, state_fingerprint)
+                .await
+        })
+        .await
+        .map_err(|_| LogicalModelAdminError::Internal)?
+    }
+
+    async fn apply_rename_owned(
+        &self,
+        id: i64,
+        input: RenameLogicalModelInput,
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+    ) -> Result<StoredLogicalModelDetail, LogicalModelAdminError> {
+        let catalog = self.mutation_runner.catalog();
+        let fence = self
+            .mutation_runner
+            .begin_models_catalog_mutation(AdminModelsCatalogWriter::LogicalModel {
+                logical_model_id: id,
+            })
+            .await;
+        let renamed = match LogicalModelRepository::apply_rename(
+            &self.mutation_runner.database(),
+            id,
+            input,
+            contract_version,
+            state_fingerprint,
+        )
+        .await
+        {
+            Ok(renamed) => renamed,
+            Err(error) => {
+                recover_uncommitted(&catalog, fence, Some(id)).await;
+                return Err(error.into());
+            }
+        };
+        if !renamed.changed {
+            catalog.finish_models_catalog_mutation_noop(fence).await;
+            return Ok(renamed.detail);
+        }
+
+        let logical_model = &renamed.detail.logical_model;
+        let sync_result = catalog
+            .finish_models_catalog_mutation_committed(
+                fence,
+                ModelsCatalogCommittedResource::new(
+                    "logical_model",
+                    logical_model.id,
+                    Some(logical_model.revision),
+                ),
+            )
+            .await;
+        self.emit_audit(logical_model_audit_event("rename", &renamed.detail))
+            .await;
+        if let Err(source) = sync_result {
+            return Err(LogicalModelAdminError::RuntimeSync {
+                id: logical_model.id,
+                revision: logical_model.revision,
+                source,
+            });
+        }
+        Ok(renamed.detail)
+    }
+
     async fn emit_audit(&self, event: AdminAuditEvent) {
         let _ = self
             .mutation_runner
@@ -205,6 +306,7 @@ fn logical_model_audit_event(
     let event_name = match action {
         "create" => "manager.logical_model_created",
         "update" => "manager.logical_model_updated",
+        "rename" => "manager.logical_model_renamed",
         _ => unreachable!("unsupported Logical Model audit action: {action}"),
     };
     AdminAuditEvent::with_fields(

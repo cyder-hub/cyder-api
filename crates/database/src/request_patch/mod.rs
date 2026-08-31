@@ -1,6 +1,7 @@
 use chrono::Utc;
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use super::{
     DbResult,
@@ -8,9 +9,20 @@ use super::{
 };
 use crate::db_object;
 use crate::error::PersistenceError;
+use crate::logical_public_name::{
+    LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError,
+    logical_public_name_transaction, validate_final_state, validate_projected_final_state,
+    verify_impact_contract_version, verify_impact_fingerprint,
+};
 use cyder_domain::enums::{RequestPatchOperation, RequestPatchPlacement};
+use cyder_domain::logical_model::{
+    LogicalPublicNameImpactFingerprint, LogicalPublicNameImpactOperation,
+    LogicalPublicNameImpactRoot, LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV1,
+    LogicalPublicNamePatchVariantState, LogicalPublicNameRegistry,
+};
 use cyder_domain::request_patch::{
-    NormalizedRequestPatchRule, RequestPatchValidationError, RequestPatchVariantInput,
+    NormalizedRequestPatchRule, RequestPatchPublicNameMutationClass, RequestPatchValidationError,
+    RequestPatchVariantInput, classify_request_patch_public_name_mutation,
     is_body_ancestor_or_descendant, normalize_target, normalize_variant_input,
     normalize_variant_input_for_replace, validate_reserved_target,
 };
@@ -109,6 +121,178 @@ pub struct RequestPatchVariantPreview {
     pub failure_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RequestPatchPublicNameMutationOperation {
+    Create,
+    Replace,
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RequestPatchPublicNameMutationPreview {
+    pub operation: RequestPatchPublicNameMutationOperation,
+    pub classification: RequestPatchPublicNameMutationClass,
+    pub impact: LogicalPublicNameImpactV1,
+    pub state_fingerprint: LogicalPublicNameImpactFingerprint,
+}
+
+#[derive(Debug, Error)]
+pub enum RequestPatchMutationError {
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+    #[error(transparent)]
+    PublicName(#[from] LogicalPublicNameRepositoryError),
+    #[error(
+        "request patch Variant {variant_id} {operation:?} changes reserved public names and requires Preview/Apply"
+    )]
+    PreviewRequired {
+        operation: RequestPatchPublicNameMutationOperation,
+        variant_id: i64,
+    },
+}
+
+impl From<diesel::result::Error> for RequestPatchMutationError {
+    fn from(source: diesel::result::Error) -> Self {
+        db_error("request patch mutation transaction", source)
+    }
+}
+
+pub type RequestPatchMutationResult<T> = Result<T, RequestPatchMutationError>;
+
+fn db_error(operation: &'static str, source: diesel::result::Error) -> RequestPatchMutationError {
+    RequestPatchMutationError::PublicName(LogicalPublicNameRepositoryError::Database {
+        operation,
+        source,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RequestPatchMutationConfirmation {
+    Direct,
+    Confirmed {
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+    },
+}
+
+fn patch_variant_impact_root(
+    before: &LogicalPublicNameDatabaseSnapshot,
+    after: &LogicalPublicNameDatabaseSnapshot,
+    variant_id: i64,
+    source_id: i64,
+    model_id: Option<i64>,
+) -> LogicalPublicNameImpactRoot {
+    let target_by_logical = before
+        .state
+        .logical_models
+        .iter()
+        .chain(after.state.logical_models.iter())
+        .map(|logical| (logical.logical_model_id, logical.target_model_id))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let affected_logical_model_ids = before
+        .registry
+        .families
+        .iter()
+        .chain(after.registry.families.iter())
+        .filter(|family| {
+            family.declared_source_ids.contains(&source_id)
+                && model_id.is_none_or(|model_id| {
+                    target_by_logical.get(&family.logical_model_id) == Some(&model_id)
+                })
+        })
+        .map(|family| family.logical_model_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    LogicalPublicNameImpactRoot {
+        kind: LogicalPublicNameImpactRootKind::PatchVariant,
+        id: variant_id,
+        affected_logical_model_ids,
+        affected_source_ids: vec![source_id],
+        affected_variant_ids: vec![variant_id],
+    }
+}
+
+fn build_patch_variant_impact(
+    before: &LogicalPublicNameDatabaseSnapshot,
+    operation: RequestPatchPublicNameMutationOperation,
+    variant_id: i64,
+    source_id: i64,
+    model_id: Option<i64>,
+    suffix: Option<String>,
+    enabled: bool,
+) -> RequestPatchMutationResult<LogicalPublicNameImpactV1> {
+    let mut after = before.clone();
+    after
+        .state
+        .patch_variants
+        .retain(|variant| variant.variant_id != variant_id);
+    if operation != RequestPatchPublicNameMutationOperation::Delete {
+        after
+            .state
+            .patch_variants
+            .push(LogicalPublicNamePatchVariantState {
+                variant_id,
+                source_id,
+                model_id,
+                suffix,
+                enabled,
+            });
+    }
+    after.registry = LogicalPublicNameRegistry::build(&after.state);
+    let root = patch_variant_impact_root(before, &after, variant_id, source_id, model_id);
+    validate_final_state(&root, before, &after)?;
+    let impact_operation = if operation == RequestPatchPublicNameMutationOperation::Delete {
+        LogicalPublicNameImpactOperation::PatchVariantDelete
+    } else {
+        LogicalPublicNameImpactOperation::PatchVariantUpdate
+    };
+    Ok(before.build_impact(impact_operation, root, &after)?)
+}
+
+fn mutation_preview(
+    operation: RequestPatchPublicNameMutationOperation,
+    impact: LogicalPublicNameImpactV1,
+) -> RequestPatchMutationResult<RequestPatchPublicNameMutationPreview> {
+    let classification = classify_request_patch_public_name_mutation(&impact);
+    let state_fingerprint = impact
+        .fingerprint()
+        .map_err(LogicalPublicNameRepositoryError::from)?;
+    Ok(RequestPatchPublicNameMutationPreview {
+        operation,
+        classification,
+        impact,
+        state_fingerprint,
+    })
+}
+
+fn authorize_public_name_mutation(
+    preview: &RequestPatchPublicNameMutationPreview,
+    variant_id: i64,
+    confirmation: RequestPatchMutationConfirmation,
+) -> RequestPatchMutationResult<()> {
+    match confirmation {
+        RequestPatchMutationConfirmation::Direct
+            if preview.classification == RequestPatchPublicNameMutationClass::Destructive =>
+        {
+            Err(RequestPatchMutationError::PreviewRequired {
+                operation: preview.operation,
+                variant_id,
+            })
+        }
+        RequestPatchMutationConfirmation::Direct => Ok(()),
+        RequestPatchMutationConfirmation::Confirmed {
+            contract_version,
+            state_fingerprint,
+        } => {
+            verify_impact_contract_version(contract_version)?;
+            verify_impact_fingerprint(state_fingerprint, &preview.impact)?;
+            Ok(())
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct VariantSnapshot {
     variant: RequestPatchVariant,
@@ -159,7 +343,8 @@ macro_rules! validate_owner_async {
             return Err(PersistenceError::NotFound(Some(format!(
                 "upstream source {} is deleted",
                 $source_id
-            ))));
+            )))
+            .into());
         }
         if let Some(model_id) = $model_id {
             let query = model::table.filter(model::dsl::id.eq(model_id)).select((
@@ -180,13 +365,15 @@ macro_rules! validate_owner_async {
             if model_row.1.is_some() {
                 return Err(PersistenceError::NotFound(Some(format!(
                     "model {model_id} is deleted"
-                ))));
+                )))
+                .into());
             }
             if model_row.0 != source_row.1 {
                 return Err(PersistenceError::ParamInvalid(Some(format!(
                     "model {model_id} and Source {} must belong to the same Provider",
                     $source_id
-                ))));
+                )))
+                .into());
             }
             if model_row.2 == "EXPLICIT" {
                 let query = model_source_binding::table
@@ -203,12 +390,14 @@ macro_rules! validate_owner_async {
                     return Err(PersistenceError::ParamInvalid(Some(format!(
                         "model {model_id} is not explicitly bound to Source {}",
                         $source_id
-                    ))));
+                    )))
+                    .into());
                 }
             } else if model_row.2 != "INHERIT_ALL" {
                 return Err(PersistenceError::DatabaseFatal(Some(format!(
                     "model {model_id} has invalid source selection mode"
-                ))));
+                )))
+                .into());
             }
         }
         Ok::<(), PersistenceError>(())
@@ -373,7 +562,8 @@ macro_rules! validate_model_suffix_inheritance_async {
                 return Err(PersistenceError::ParamInvalid(Some(
                     "an enabled empty Model suffix Variant requires an enabled Source suffix with Rules"
                         .to_string(),
-                )));
+                ))
+                .into());
             };
             let query = request_patch_rule::table
                 .filter(request_patch_rule::dsl::variant_id.eq(source_variant_id))
@@ -389,7 +579,8 @@ macro_rules! validate_model_suffix_inheritance_async {
                 return Err(PersistenceError::ParamInvalid(Some(
                     "an enabled empty Model suffix Variant requires an effective Source Rule"
                         .to_string(),
-                )));
+                ))
+                .into());
             }
         }
         Ok::<(), PersistenceError>(())

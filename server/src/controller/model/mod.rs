@@ -2,6 +2,7 @@ use axum::{
     extract::{Json, Path, State, rejection::JsonRejection}, // Added State
     routing::{get, post, put},
 };
+use cyder_database::model_source_binding::ModelSourceConfigMutationPreview;
 use serde::Deserialize;
 use std::sync::Arc;
 use {
@@ -21,6 +22,7 @@ use {
     crate::utils::HttpResult, // Import HttpResult
     cyder_domain::cost::rate_card::BindingExpectation,
     cyder_domain::enums::{BillingMode, ModelKind},
+    cyder_domain::logical_model::LogicalPublicNameImpactFingerprint,
     cyder_domain::model::{Model, ModelSourceConfig, ModelSummaryItem},
 }; // Added Arc
 
@@ -339,15 +341,57 @@ async fn get_model_source_config(
     ))
 }
 
-async fn put_model_source_config(
+async fn preview_model_source_config_replacement(
     State(app_state): State<Arc<AppState>>,
     Path(id): Path<i64>,
-    Json(source_config): Json<ModelSourceConfig>,
+    payload: Result<Json<ModelSourceConfig>, JsonRejection>,
+) -> Result<HttpResult<ModelSourceConfigMutationPreview>, ManagerApiError> {
+    let Json(source_config) = payload.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!(
+            "invalid Model Source Config payload: {}",
+            error.body_text()
+        )))
+    })?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .model
+            .preview_model_source_config_replacement(id, source_config)
+            .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyModelSourceConfigRequest {
+    source_config: ModelSourceConfig,
+    contract_version: u16,
+    state_fingerprint: String,
+}
+
+async fn apply_model_source_config_replacement(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    payload: Result<Json<ApplyModelSourceConfigRequest>, JsonRejection>,
 ) -> Result<HttpResult<ModelSourceConfigSummary>, ManagerApiError> {
+    let Json(payload) = payload.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!(
+            "invalid Model Source Config Apply payload: {}",
+            error.body_text()
+        )))
+    })?;
+    let state_fingerprint =
+        LogicalPublicNameImpactFingerprint::parse_hex(&payload.state_fingerprint)
+            .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?;
     app_state
         .admin()
         .model
-        .replace_model_source_config(id, source_config)
+        .apply_model_source_config_replacement(
+            id,
+            payload.source_config,
+            payload.contract_version,
+            state_fingerprint,
+        )
         .await?;
     Ok(HttpResult::new(
         app_state
@@ -534,9 +578,14 @@ pub(super) fn create_model_controller_router() -> StateRouter {
             .route("/", post(insert_model))
             .route("/summary/list", get(list_model_summaries))
             .route("/list", get(list_models))
+            .route("/{id}/source-config", get(get_model_source_config))
             .route(
-                "/{id}/source-config",
-                get(get_model_source_config).put(put_model_source_config),
+                "/{id}/source-config/preview",
+                post(preview_model_source_config_replacement),
+            )
+            .route(
+                "/{id}/source-config/apply",
+                post(apply_model_source_config_replacement),
             )
             .route(
                 "/{id}/source-config/explain",

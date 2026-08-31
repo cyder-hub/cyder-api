@@ -120,25 +120,21 @@
     :on-save="saveVariant"
   />
 
-  <Dialog :open="isDeleteDialogOpen" @update:open="(open) => (isDeleteDialogOpen = open)">
-    <DialogContent class="border border-gray-200 bg-white sm:max-w-lg">
-      <DialogHeader>
-        <DialogTitle>{{ deletingIsTombstone ? t("requestPatchVariant.restore.title") : t("requestPatchVariant.delete.title") }}</DialogTitle>
-        <DialogDescription>
-          {{ deletingIsTombstone
-            ? t("requestPatchVariant.restore.description", { variant: deletingVariant ? variantLabel(deletingVariant) : "" })
-            : t("requestPatchVariant.delete.description", { variant: deletingVariant ? variantLabel(deletingVariant) : "" }) }}
-        </DialogDescription>
-      </DialogHeader>
-      <DialogFooter>
-        <Button variant="ghost" class="text-gray-600" :disabled="isDeleting" @click="isDeleteDialogOpen = false">{{ t("common.cancel") }}</Button>
-        <Button :variant="deletingIsTombstone ? 'default' : 'destructive'" :disabled="isDeleting" @click="deleteVariant">
-          <Loader2 v-if="isDeleting" class="mr-1.5 h-4 w-4 animate-spin" />
-          {{ deletingIsTombstone ? t("requestPatchVariant.restore.confirm") : t("common.delete") }}
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+  <PublicNameImpactDialog
+    :open="publicNameMutation.open.value"
+    :title="publicNameMutation.intent.value?.title ?? ''"
+    :description="publicNameMutation.intent.value?.description ?? ''"
+    :confirm-label="publicNameMutation.intent.value?.confirmLabel ?? ''"
+    :classification="publicNameMutation.intent.value?.classification"
+    :preview="publicNameMutation.mutation.preview.value"
+    :phase="publicNameMutation.mutation.phase.value"
+    :error="publicNameMutation.mutation.error.value"
+    :committed-runtime-failure="publicNameMutation.mutation.committedRuntimeFailure.value"
+    :refresh-error="publicNameMutation.mutation.refreshError.value"
+    @cancel="publicNameMutation.close"
+    @confirm="publicNameMutation.confirm"
+    @repreview="publicNameMutation.repreview"
+  />
 </template>
 
 <script setup lang="ts">
@@ -146,14 +142,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import {
   Table,
@@ -165,9 +154,13 @@ import {
 } from "@/components/ui/table";
 import { normalizeError } from "@/utils/error";
 import { toastController } from "@/services/uiFeedback";
+import { normalizeLifecycleError } from "@/composables/lifecycleErrors";
+import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
 import * as requestPatchService from "@/services/requestPatch";
 import type {
-  RequestPatchPreviewResponse,
+  RequestPatchMutationApplyPayload,
+  RequestPatchMutationPreview,
+  RequestPatchMutationPreviewPayload,
   RequestPatchVariantAggregate,
   RequestPatchVariantInput,
 } from "@/services/types";
@@ -190,13 +183,7 @@ const isRefreshing = ref(false);
 const loadError = ref<string | null>(null);
 const isEditorOpen = ref(false);
 const editingVariant = ref<RequestPatchVariantAggregate | null>(null);
-const isDeleteDialogOpen = ref(false);
-const deletingVariant = ref<RequestPatchVariantAggregate | null>(null);
-const isDeleting = ref(false);
 const busyIds = ref(new Set<number>());
-const deletingIsTombstone = computed(() =>
-  deletingVariant.value ? isDisabledTombstone(deletingVariant.value) : false,
-);
 
 const suffixVariants = computed(() => variants.value.filter((item) => item.variant.suffix !== null));
 const ruleCount = computed(() => variants.value.reduce((total, item) => total + item.rules.length, 0));
@@ -250,66 +237,167 @@ function openEdit(item: RequestPatchVariantAggregate) {
   isEditorOpen.value = true;
 }
 
-function askDelete(item: RequestPatchVariantAggregate) {
-  deletingVariant.value = item;
-  isDeleteDialogOpen.value = true;
+function mutationIntent(
+  payload: RequestPatchVariantInput,
+): RequestPatchMutationPreviewPayload {
+  return editingVariant.value
+    ? {
+        operation: "REPLACE",
+        variant_id: editingVariant.value.variant.id,
+        input: payload,
+      }
+    : { operation: "CREATE", input: payload };
 }
 
-async function deleteVariant() {
-  if (!deletingVariant.value) return;
-  const id = deletingVariant.value.variant.id;
-  const restoring = isDisabledTombstone(deletingVariant.value);
-  busyIds.value = new Set(busyIds.value).add(id);
-  isDeleting.value = true;
-  try {
-    if (props.mode === "source") {
-      await requestPatchService.deleteSourceRequestPatchVariant(props.providerId!, props.sourceId, id);
-    } else {
-      await requestPatchService.deleteModelSourceRequestPatchVariant(props.modelId!, props.sourceId, id);
-    }
-    toastController.success(t(restoring ? "requestPatchVariant.alert.restored" : "requestPatchVariant.alert.deleted"));
-    isDeleteDialogOpen.value = false;
-    await refresh();
-  } catch (error: unknown) {
-    toastController.error(t("requestPatchVariant.alert.deleteFailed", { error: normalizeError(error, t("common.unknownError")).message }));
-  } finally {
-    isDeleting.value = false;
-    const next = new Set(busyIds.value);
-    next.delete(id);
-    busyIds.value = next;
-  }
+function previewMutation(
+  payload: RequestPatchMutationPreviewPayload,
+): Promise<RequestPatchMutationPreview> {
+  return props.mode === "source"
+    ? requestPatchService.previewSourceRequestPatchMutation(
+        props.providerId!,
+        props.sourceId,
+        payload,
+      )
+    : requestPatchService.previewModelSourceRequestPatchMutation(
+        props.modelId!,
+        props.sourceId,
+        payload,
+      );
+}
+
+function applyMutation(
+  payload: RequestPatchMutationApplyPayload,
+) {
+  return props.mode === "source"
+    ? requestPatchService.applySourceRequestPatchMutation(
+        props.providerId!,
+        props.sourceId,
+        payload,
+      )
+    : requestPatchService.applyModelSourceRequestPatchMutation(
+        props.modelId!,
+        props.sourceId,
+        payload,
+      );
+}
+
+function applyPayload(
+  intent: RequestPatchMutationPreviewPayload,
+  preview: RequestPatchMutationPreview,
+): RequestPatchMutationApplyPayload {
+  const common = {
+    contract_version: preview.impact.contract_version,
+    state_fingerprint: preview.state_fingerprint,
+  } as const;
+  if (intent.operation === "DELETE") return { ...intent, ...common };
+  return {
+    ...intent,
+    variant_id:
+      intent.operation === "CREATE" ? preview.impact.root.id : intent.variant_id,
+    ...common,
+  };
+}
+
+const publicNameMutation = usePublicNameDialog(refresh);
+
+async function showMutationImpact(
+  intent: RequestPatchMutationPreviewPayload,
+  title: string,
+  description: string,
+  confirmLabel: string,
+  classification?: RequestPatchMutationPreview["classification"],
+  successKey = "requestPatchVariant.alert.updated",
+): Promise<void> {
+  await publicNameMutation.show({
+    title,
+    description,
+    confirmLabel,
+    classification,
+    preview: () => previewMutation(intent),
+    apply: (accepted) =>
+      applyMutation(
+        applyPayload(intent, {
+          operation: intent.operation,
+          classification: classification ?? "DESTRUCTIVE",
+          impact: accepted.impact,
+          state_fingerprint: accepted.state_fingerprint,
+        }),
+      ),
+    onApplied: () => {
+      isEditorOpen.value = false;
+      toastController.success(t(successKey));
+    },
+    onCommitted: () => {
+      isEditorOpen.value = false;
+      toastController.warn(
+        t("publicNameImpact.committedTitle"),
+        t("publicNameImpact.committedDescription"),
+      );
+    },
+  });
+}
+
+async function askDelete(item: RequestPatchVariantAggregate) {
+  const restoring = isDisabledTombstone(item);
+  const intent: RequestPatchMutationPreviewPayload = {
+    operation: "DELETE",
+    variant_id: item.variant.id,
+  };
+  await showMutationImpact(
+    intent,
+    t(restoring ? "requestPatchVariant.restore.title" : "requestPatchVariant.delete.title"),
+    t(restoring ? "requestPatchVariant.restore.description" : "requestPatchVariant.delete.description", {
+      variant: variantLabel(item),
+    }),
+    t(restoring ? "requestPatchVariant.restore.confirm" : "common.delete"),
+    undefined,
+    restoring ? "requestPatchVariant.alert.restored" : "requestPatchVariant.alert.deleted",
+  );
 }
 
 async function restoreVariant(item: RequestPatchVariantAggregate) {
-  askDelete(item);
+  await askDelete(item);
 }
 
-function previewVariant(payload: RequestPatchVariantInput & { variant_id?: number | null }): Promise<RequestPatchPreviewResponse> {
-  return props.mode === "source"
-    ? requestPatchService.previewSourceRequestPatchVariant(props.providerId!, props.sourceId, payload)
-    : requestPatchService.previewModelSourceRequestPatchVariant(props.modelId!, props.sourceId, payload);
+function previewVariant(payload: RequestPatchVariantInput): Promise<RequestPatchMutationPreview> {
+  return previewMutation(mutationIntent(payload));
 }
 
-async function saveVariant(payload: RequestPatchVariantInput): Promise<boolean> {
+async function saveVariant(
+  payload: RequestPatchVariantInput,
+  preview: RequestPatchMutationPreview,
+): Promise<boolean> {
+  const intent = mutationIntent(payload);
+  if (preview.classification === "DESTRUCTIVE") {
+    await showMutationImpact(
+      intent,
+      t("requestPatchVariant.impact.title"),
+      t("requestPatchVariant.impact.description"),
+      t("requestPatchVariant.impact.confirm"),
+      preview.classification,
+      editingVariant.value
+        ? "requestPatchVariant.alert.updated"
+        : "requestPatchVariant.alert.created",
+    );
+    return false;
+  }
   try {
-    if (editingVariant.value) {
-      if (props.mode === "source") {
-        await requestPatchService.updateSourceRequestPatchVariant(props.providerId!, props.sourceId, editingVariant.value.variant.id, payload);
-      } else {
-        await requestPatchService.updateModelSourceRequestPatchVariant(props.modelId!, props.sourceId, editingVariant.value.variant.id, payload);
-      }
-      toastController.success(t("requestPatchVariant.alert.updated"));
-    } else {
-      if (props.mode === "source") {
-        await requestPatchService.createSourceRequestPatchVariant(props.providerId!, props.sourceId, payload);
-      } else {
-        await requestPatchService.createModelSourceRequestPatchVariant(props.modelId!, props.sourceId, payload);
-      }
-      toastController.success(t("requestPatchVariant.alert.created"));
-    }
+    await applyMutation(applyPayload(intent, preview));
+    toastController.success(
+      t(editingVariant.value ? "requestPatchVariant.alert.updated" : "requestPatchVariant.alert.created"),
+    );
     await refresh();
     return true;
   } catch (error: unknown) {
+    const mutationError = normalizeLifecycleError(error);
+    if (mutationError.committedRuntimeFailure) {
+      await refresh();
+      toastController.warn(
+        t("publicNameImpact.committedTitle"),
+        t("publicNameImpact.committedDescription"),
+      );
+      return true;
+    }
     toastController.error(t("requestPatchVariant.alert.saveFailed", { error: normalizeError(error, t("common.unknownError")).message }));
     return false;
   }

@@ -17,6 +17,7 @@ import type {
   LifecyclePreviewData,
   SourceImpactAction,
   SourceImpactReport,
+  PublicNameApplyPayload,
   ProviderSummaryItem,
   ProviderUpdatePayload,
   UpstreamSource,
@@ -89,12 +90,24 @@ export function updateProviderSource(
   );
 }
 
-export function deleteProviderSource(
+export function previewProviderSourceDeletion(
   providerId: number | string,
   sourceId: number | string,
+): Promise<SourceImpactReport> {
+  return request.post(
+    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/deletion/preview`,
+    {},
+  );
+}
+
+export function applyProviderSourceDeletion(
+  providerId: number | string,
+  sourceId: number | string,
+  payload: PublicNameApplyPayload,
 ): Promise<void> {
-  return request.delete(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}`,
+  return request.post(
+    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/deletion/apply`,
+    payload,
   );
 }
 

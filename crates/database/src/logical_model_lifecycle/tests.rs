@@ -105,14 +105,17 @@ async fn seed_lifecycle_graph(database: &TestDatabase) {
                 id, provider_id, profile_type, reported_cost_profile, base_url, use_proxy,
                 chat_completions_enabled, embeddings_enabled, rerank_enabled,
                 is_enabled, is_default, created_at, updated_at
-             ) VALUES (
-                1200, 12, 'OPENAI_COMPATIBLE', 'NONE', 'https://provider-delete.example/v1',
-                FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, 1, 1
-             );
+             ) VALUES
+                (1000, 10, 'OPENAI_COMPATIBLE', 'NONE', 'https://provider-a.example/v1',
+                 FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, 1, 1),
+                (1200, 12, 'OPENAI_COMPATIBLE', 'NONE', 'https://provider-delete.example/v1',
+                 FALSE, TRUE, FALSE, FALSE, TRUE, TRUE, 1, 1);
              INSERT INTO request_patch_variant (
                 id, source_id, model_id, suffix, enabled, expose_in_models,
                 deleted_at, created_at, updated_at
-             ) VALUES (1300, 1200, 120, 'fast', TRUE, TRUE, NULL, 1, 1);
+             ) VALUES
+                (1001, 1000, 21, 'batch', TRUE, TRUE, NULL, 1, 1),
+                (1300, 1200, 120, 'fast', TRUE, TRUE, NULL, 1, 1);
              INSERT INTO request_patch_rule (
                 id, variant_id, placement, target, operation, value_json,
                 description, deleted_at, created_at, updated_at
@@ -176,6 +179,26 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
     assert!(logical_model.is_enabled);
     assert_eq!(logical_model.description, None);
     assert_eq!(logical_model.revision, 0);
+
+    let derived_conflict = LogicalModelLifecycleRepository::quick_publish(
+        runtime.as_ref(),
+        20,
+        Some("DeleteProvider-fast".to_string()),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        derived_conflict,
+        LifecycleRepositoryError::PublicName(
+            crate::logical_public_name::LogicalPublicNameRepositoryError::NameConflict {
+                public_name,
+                owners,
+            }
+        ) if public_name == "DeleteProvider-fast"
+            && owners.len() == 1
+            && owners[0].logical_model_id == 140
+            && owners[0].base_name == "DeleteProvider"
+    ));
 
     let unchanged = LogicalModelLifecycleRepository::quick_publish_at(
         runtime.as_ref(),
@@ -266,7 +289,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
         40,
         20,
         0,
-        1,
+        LIFECYCLE_CONTRACT_VERSION,
         same_preview.state_fingerprint,
         20,
     )
@@ -292,7 +315,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
         40,
         30,
         0,
-        1,
+        LIFECYCLE_CONTRACT_VERSION,
         switch_preview.state_fingerprint,
         21,
     )
@@ -319,7 +342,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
             40,
             20,
             1,
-            1,
+            LIFECYCLE_CONTRACT_VERSION,
             stale_preview.state_fingerprint,
             23,
         )
@@ -372,13 +395,13 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
         LogicalModelLifecycleRepository::apply_delete_logical_model_at(
             runtime.as_ref(),
             50,
-            2,
+            1,
             logical_delete.state_fingerprint,
             99,
         )
         .await,
         Err(LifecycleRepositoryError::Fingerprint(
-            LifecycleFingerprintError::UnsupportedContractVersion { actual: 2 }
+            LifecycleFingerprintError::UnsupportedContractVersion { actual: 1 }
         ))
     ));
     database
@@ -388,7 +411,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
         LogicalModelLifecycleRepository::apply_delete_logical_model_at(
             runtime.as_ref(),
             50,
-            1,
+            LIFECYCLE_CONTRACT_VERSION,
             logical_delete.state_fingerprint,
             100,
         )
@@ -410,7 +433,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
     LogicalModelLifecycleRepository::apply_delete_logical_model_at(
         runtime.as_ref(),
         50,
-        1,
+        LIFECYCLE_CONTRACT_VERSION,
         logical_delete.state_fingerprint,
         100,
     )
@@ -445,9 +468,37 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
         .await
         .unwrap();
     assert_eq!(model_delete.projection.logical_models().len(), 2);
+    let public_names = model_delete
+        .projection
+        .public_name_impact()
+        .before_families()
+        .iter()
+        .filter(|family| {
+            model_delete
+                .projection
+                .public_name_impact()
+                .root()
+                .affected_logical_model_ids
+                .contains(&family.logical_model_id)
+        })
+        .flat_map(|family| family.entries.iter())
+        .filter(|entry| entry.suffix.is_none())
+        .map(|entry| entry.public_name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(public_names, ["DeleteModelA", "DeleteModelB"]);
+    let derived_public_names = model_delete
+        .projection
+        .public_name_impact()
+        .before_families()
+        .iter()
+        .filter(|family| [60, 61].contains(&family.logical_model_id))
+        .flat_map(|family| family.entries.iter())
+        .filter(|entry| entry.suffix.as_deref() == Some("batch"))
+        .map(|entry| entry.public_name.as_str())
+        .collect::<Vec<_>>();
     assert_eq!(
-        model_delete.projection.public_names(),
-        ["DeleteModelA", "DeleteModelB"]
+        derived_public_names,
+        ["DeleteModelA-batch", "DeleteModelB-batch"]
     );
     assert_eq!(model_delete.projection.acl_rule_count(), 2);
     database
@@ -459,7 +510,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
         LogicalModelLifecycleRepository::apply_delete_model_at(
             runtime.as_ref(),
             21,
-            1,
+            LIFECYCLE_CONTRACT_VERSION,
             model_delete.state_fingerprint,
             200,
         )
@@ -480,7 +531,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
     LogicalModelLifecycleRepository::apply_delete_model_at(
         runtime.as_ref(),
         21,
-        1,
+        LIFECYCLE_CONTRACT_VERSION,
         model_delete.state_fingerprint,
         200,
     )
@@ -534,6 +585,29 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
     assert_eq!(provider_delete.projection.physical_models().len(), 2);
     assert_eq!(provider_delete.projection.logical_models().len(), 1);
     assert_eq!(provider_delete.projection.acl_rule_count(), 1);
+    let provider_public_name_impact = provider_delete.projection.public_name_impact();
+    assert!(
+        provider_public_name_impact
+            .before_families()
+            .iter()
+            .find(|family| family.logical_model_id == 140)
+            .is_some_and(|family| family.entries.iter().any(|entry| {
+                entry.public_name == "DeleteProvider-fast"
+                    && entry.suffix.as_deref() == Some("fast")
+            }))
+    );
+    assert!(
+        provider_public_name_impact
+            .root()
+            .affected_source_ids
+            .contains(&1200)
+    );
+    assert!(
+        provider_public_name_impact
+            .root()
+            .affected_variant_ids
+            .contains(&1300)
+    );
     assert!(
         provider_delete
             .projection
@@ -548,7 +622,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
         LogicalModelLifecycleRepository::apply_delete_provider_at(
             runtime.as_ref(),
             12,
-            1,
+            LIFECYCLE_CONTRACT_VERSION,
             provider_delete.state_fingerprint,
             300,
         )
@@ -574,7 +648,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
         LogicalModelLifecycleRepository::apply_delete_provider_at(
             runtime.as_ref(),
             12,
-            1,
+            LIFECYCLE_CONTRACT_VERSION,
             provider_delete.state_fingerprint,
             300,
         )
@@ -596,7 +670,7 @@ async fn exercise_lifecycle_contract(database: &TestDatabase) {
     LogicalModelLifecycleRepository::apply_delete_provider_at(
         runtime.as_ref(),
         12,
-        1,
+        LIFECYCLE_CONTRACT_VERSION,
         provider_delete.state_fingerprint,
         300,
     )
@@ -715,7 +789,7 @@ async fn sqlite_lifecycle_apply_failure_rolls_back_every_write() {
         LogicalModelLifecycleRepository::apply_delete_model_at(
             database.runtime().as_ref(),
             21,
-            1,
+            LIFECYCLE_CONTRACT_VERSION,
             preview.state_fingerprint,
             400,
         )
@@ -790,7 +864,7 @@ async fn exercise_postgres_transaction_rollback(database: &TestDatabase) {
         LogicalModelLifecycleRepository::apply_delete_model_at(
             database.runtime().as_ref(),
             99,
-            1,
+            LIFECYCLE_CONTRACT_VERSION,
             preview.state_fingerprint,
             500,
         )

@@ -17,7 +17,7 @@ import type { LifecycleClientError } from "@/composables/lifecycleErrors";
 import type { LifecycleMutationPhase } from "@/composables/useLifecycleMutation";
 import type {
   LifecyclePreviewData,
-  LifecycleRuntimeSyncResource,
+  ManagerRuntimeSyncResource,
 } from "@/services/types";
 
 const props = withDefaults(
@@ -29,7 +29,7 @@ const props = withDefaults(
     preview: DeepReadonly<LifecyclePreviewData> | null;
     phase: LifecycleMutationPhase;
     error: DeepReadonly<LifecycleClientError> | null;
-    committedRuntimeFailure: DeepReadonly<LifecycleRuntimeSyncResource> | null;
+    committedRuntimeFailure: DeepReadonly<ManagerRuntimeSyncResource> | null;
     refreshError: string | null;
     danger?: boolean;
   }>(),
@@ -44,6 +44,9 @@ const emit = defineEmits<{
 }>();
 
 const projection = computed(() => props.preview?.projection ?? null);
+const publicNameImpact = computed(
+  () => projection.value?.public_name_impact ?? null,
+);
 const enabledAclCount = computed(
   () => projection.value?.acl_rules.filter((rule) => rule.is_enabled).length ?? 0,
 );
@@ -118,7 +121,7 @@ function handleOpenChange(open: boolean): void {
                 {{ $t("lifecycle.committedDescription") }}
               </p>
               <p
-                v-if="committedRuntimeFailure"
+                v-if="committedRuntimeFailure?.type === 'LIFECYCLE'"
                 class="mt-2 break-all font-mono text-xs text-amber-800"
               >
                 {{ committedRuntimeFailure.receipt.kind }} ·
@@ -285,18 +288,21 @@ function handleOpenChange(open: boolean): void {
               </div>
             </section>
 
-            <section v-if="projection.public_names.length" class="space-y-2">
+            <section
+              v-if="publicNameImpact && (publicNameImpact.added_entries.length || publicNameImpact.removed_entries.length || publicNameImpact.retained_entries.length)"
+              class="space-y-2"
+            >
               <h3 class="text-sm font-semibold text-gray-900">
                 {{ $t("lifecycle.sections.publicNames") }}
               </h3>
               <div class="flex flex-wrap gap-2">
                 <Badge
-                  v-for="name in projection.public_names"
-                  :key="name"
+                  v-for="entry in [...publicNameImpact.added_entries, ...publicNameImpact.removed_entries, ...publicNameImpact.retained_entries]"
+                  :key="`${entry.public_name}-${entry.logical_model_id}`"
                   variant="outline"
                   class="font-mono text-[11px]"
                 >
-                  {{ name }}
+                  {{ entry.public_name }}
                 </Badge>
               </div>
             </section>

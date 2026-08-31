@@ -375,8 +375,8 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         ManagerApiError::ProviderRuntimeRefreshFailed => {
             "provider configuration was committed, but runtime refresh failed".to_string()
         }
-        ManagerApiError::LogicalModelNameConflict { .. } => {
-            "Logical Model name is already in use".to_string()
+        ManagerApiError::LogicalPublicNameConflict { .. } => {
+            "Logical public name is already in use".to_string()
         }
         ManagerApiError::LogicalModelRevisionConflict { .. } => {
             "Logical Model revision is stale".to_string()
@@ -386,6 +386,12 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         }
         ManagerApiError::LifecycleStateConflict { .. } => {
             "lifecycle state changed after preview".to_string()
+        }
+        ManagerApiError::PublicNameStateConflict { .. } => {
+            "public-name state changed after preview".to_string()
+        }
+        ManagerApiError::PublicNamePreviewRequired { .. } => {
+            "public-name mutation requires Preview/Apply".to_string()
         }
         ManagerApiError::RuntimeSyncFailed(_) => {
             "database mutation committed, but runtime synchronization failed".to_string()

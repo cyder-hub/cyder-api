@@ -631,20 +631,38 @@ fn direct_execution_exact_default_and_zero_source_have_stable_call_counts() {
         );
         router.wait_for_api_key_lease_release().await;
 
-        router
-            .app_state
-            .admin()
-            .provider
-            .delete_source(router.provider_id, router.source_id)
-            .await
-            .expect("exact Source should be soft deleted through Admin");
-        router
-            .app_state
-            .admin()
-            .provider
-            .delete_source(router.provider_id, default_source.id)
-            .await
-            .expect("default Source should be soft deleted through Admin");
+        for (source_id, description) in [
+            (router.source_id, "exact Source"),
+            (default_source.id, "default Source"),
+        ] {
+            let preview = router
+                .app_state
+                .admin()
+                .provider
+                .preview_source_impact(router.provider_id, source_id, SourceImpactAction::Delete)
+                .await
+                .unwrap_or_else(|error| panic!("{description} deletion should preview: {error}"));
+            let contract_version = preview
+                .public_name_impact
+                .as_ref()
+                .expect("Source deletion preview must include public-name impact")
+                .contract_version();
+            let state_fingerprint = preview
+                .state_fingerprint
+                .expect("Source deletion preview must include a fingerprint");
+            router
+                .app_state
+                .admin()
+                .provider
+                .apply_source_deletion(
+                    router.provider_id,
+                    source_id,
+                    contract_version,
+                    state_fingerprint,
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{description} should be deleted: {error}"));
+        }
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)
@@ -716,19 +734,29 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             request_id
         };
 
+        let source_config = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
+            source_id: alternate_source.id,
+            is_default: false,
+        }]);
+        let source_config_preview = router
+            .app_state
+            .admin()
+            .model
+            .preview_model_source_config_replacement(router.model_id, source_config.clone())
+            .await
+            .expect("singleton explicit Source should preview through Admin");
         router
             .app_state
             .admin()
             .model
-            .replace_model_source_config(
+            .apply_model_source_config_replacement(
                 router.model_id,
-                ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-                    source_id: alternate_source.id,
-                    is_default: false,
-                }]),
+                source_config,
+                source_config_preview.public_name_impact.contract_version(),
+                source_config_preview.state_fingerprint,
             )
             .await
-            .expect("singleton explicit Source should publish through Admin");
+            .expect("singleton explicit Source should apply through Admin");
         let request_id = assert_configuration_failure(
             router
                 .send(&fixture, false, &fixture.request.downstream)
@@ -769,11 +797,24 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
         assert_eq!(diagnostics.sources[0].eligible_count, 1);
         assert_eq!(diagnostics.sources[0].protocol_match_count, 0);
 
+        let empty_config = ModelSourceConfig::explicit(Vec::new());
+        let empty_preview = router
+            .app_state
+            .admin()
+            .model
+            .preview_model_source_config_replacement(router.model_id, empty_config.clone())
+            .await
+            .expect("explicit empty Source Config should preview through Admin");
         router
             .app_state
             .admin()
             .model
-            .replace_model_source_config(router.model_id, ModelSourceConfig::explicit(Vec::new()))
+            .apply_model_source_config_replacement(
+                router.model_id,
+                empty_config,
+                empty_preview.public_name_impact.contract_version(),
+                empty_preview.state_fingerprint,
+            )
             .await
             .expect("explicit empty Source Config should publish through Admin");
         let request_id = assert_configuration_failure(
@@ -790,15 +831,26 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
         let database = router.app_state.database();
         router
             .run_models_catalog_fixture_mutation("model", router.model_id, async {
-                ModelSourceBindingRepository::replace_for_model(
+                let source_config = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
+                    source_id: alternate_source.id,
+                    is_default: true,
+                }]);
+                let preview = ModelSourceBindingRepository::preview_replace_for_model(
                     &database,
                     router.model_id,
-                    &ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-                        source_id: alternate_source.id,
-                        is_default: true,
-                    }]),
+                    &source_config,
                 )
-                .await?;
+                .await
+                .expect("explicit Source Config should preview");
+                ModelSourceBindingRepository::apply_replace_for_model(
+                    &database,
+                    router.model_id,
+                    &source_config,
+                    preview.public_name_impact.contract_version(),
+                    preview.state_fingerprint,
+                )
+                .await
+                .expect("explicit Source Config should apply");
                 cyder_database::provider::UpstreamSourceRepository::update(
                     &database,
                     alternate_source.id,
@@ -828,14 +880,23 @@ fn direct_execution_explicit_scope_is_closed_and_fail_closed() {
             .expect("disabled explicit Source failure should persist by canonical request ID");
 
         let database = router.app_state.database();
+        let source_delete = cyder_database::provider::UpstreamSourceRepository::preview_delete(
+            &database,
+            alternate_source.id,
+            router.provider_id,
+        )
+        .await
+        .expect("alternate Source deletion should preview");
         router
             .run_models_catalog_fixture_mutation(
                 "upstream_source",
                 alternate_source.id,
-                cyder_database::provider::UpstreamSourceRepository::delete(
+                cyder_database::provider::UpstreamSourceRepository::apply_delete(
                     &database,
                     alternate_source.id,
                     router.provider_id,
+                    source_delete.public_name_impact.contract_version(),
+                    source_delete.state_fingerprint,
                 ),
             )
             .await;

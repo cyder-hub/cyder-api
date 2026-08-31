@@ -87,7 +87,8 @@
       "nameHelp": "留空时使用物理模型名称；如果该名称不符合公开命名规则，请填写自定义名称。",
       "submit": "发布",
       "created": "已创建 Logical Model {name}。",
-      "unchanged": "Logical Model {name} 已指向当前 Model，没有发生修改。"
+      "unchanged": "Logical Model {name} 已指向当前 Model，没有发生修改。",
+      "publicNameConflict": "公开名称 {name} 已由 {owners} 保留。请打开 Logical Model Registry 报告并修复所属 base family，不要发布第二个 Logical Model。"
     },
     "switch": {
       "action": "切换目标",
@@ -119,6 +120,46 @@
       "title": "删除 Provider {name}？",
       "description": "该 Provider 及其 Model、Source、凭据、Logical Model、ACL、Patch 和绑定会按下方影响原子处理；历史证据继续保留。",
       "confirm": "删除 Provider"
+    }
+  },
+  "publicNameImpact": {
+    "previewLoading": "正在加载权威公开名称影响…",
+    "previewFailed": "无法加载公开名称影响；没有有效预览时不能执行修改。",
+    "operation": "Registry 操作",
+    "owner": "所属 {base}（Logical #{id}）",
+    "suffix": "后缀 {suffix}",
+    "staleTitle": "公开名称预览已过期",
+    "staleDescription": "生成预览后 Registry 输入已变化。本次没有执行修改，请重新加载预览后再确认。",
+    "repreview": "重新加载预览",
+    "committedTitle": "数据库已提交，Registry Runtime 正在 fail closed",
+    "committedDescription": "变更已经保存，但可信 Models Catalog 发布失败。界面已刷新保存状态，并且不会自动重放操作。",
+    "refreshFailed": "变更已保存，但刷新状态失败：{error}",
+    "classification": {
+      "FAMILY_UNCHANGED": "Family 不变",
+      "PURE_ADDITION": "仅新增",
+      "DESTRUCTIVE": "移除名称"
+    },
+    "counts": {
+      "added": "新增",
+      "removed": "移除",
+      "retained": "保留",
+      "diagnostics": "诊断"
+    },
+    "sections": {
+      "added": "新增公开名称（{count}）",
+      "removed": "移除公开名称（{count}）",
+      "retained": "保留公开名称（{count}）",
+      "diagnostics": "需要修复的诊断（{count}）"
+    },
+    "diagnostic": {
+      "invalid_base_name": "Logical base 名称无效",
+      "invalid_source_selection_mode": "Source 选择模式无效",
+      "invalid_suffix": "Request Patch 后缀无效",
+      "invalid_public_name": "派生公开名称无效",
+      "public_name_conflict": "公开名称存在多个 Logical 所有者",
+      "missing_target_model": "Logical 目标 Model 缺失",
+      "missing_declared_source": "声明的 Source 缺失",
+      "invalid_source_binding": "Model Source binding 无效"
     }
   },
   "dashboard": {
@@ -2263,6 +2304,31 @@
     "actions": {
       "create": "创建逻辑模型"
     },
+    "registry": {
+      "title": "公开名称 Registry 报告",
+      "description": "数据库权威的 base 与派生 family；即使 Runtime Catalog fail closed，本报告仍可使用。",
+      "loading": "正在加载 Registry 报告…",
+      "loadFailed": "加载公开名称 Registry 报告失败。",
+      "untrusted": "Registry 含有诊断；修复所属根资源前，代理模型解析会保持 fail closed。",
+      "sourceCount": "{count} 个声明 Source",
+      "nameCount": "{count} 个公开名称",
+      "counts": {
+        "families": "Family",
+        "names": "名称",
+        "diagnostics": "诊断"
+      }
+    },
+    "rename": {
+      "action": "改名",
+      "title": "Logical Model 改名",
+      "description": "改名会改变完整 base 与派生公开名称 family；元数据编辑仍是独立操作。",
+      "help": "输入新的 base 名称；全部派生名称和冲突均由服务端计算。",
+      "review": "查看改名影响",
+      "impactTitle": "将 Logical Model 改名为 {name}？",
+      "impactDescription": "请核对旧 family 移除的名称、新 family 新增的名称、来源和诊断。",
+      "confirm": "改名 Logical Model",
+      "success": "Logical Model 已改名为 {name}。"
+    },
     "table": {
       "logical": "逻辑名称",
       "target": "物理目标",
@@ -2452,6 +2518,11 @@
       "toInheritAll": "显式 binding 会从草稿中清除；保存后未来所有可见 Source 都会自动加入。",
       "confirm": "应用模式变更"
     },
+    "impact": {
+      "title": "替换 Source 配置？",
+      "description": "本次 Source 选择变更会移除一个或多个公开名称。应用前请核对完整的服务端 family 影响。",
+      "confirm": "替换 Source 配置"
+    },
     "alert": {
       "saveSuccess": "Source 配置已保存。",
       "saveFailed": "保存 Source 配置失败：{error}",
@@ -2492,6 +2563,11 @@
       "title": "恢复请求改写继承？",
       "description": "移除 Variant {variant} 的停用无规则覆盖，让 Source 后缀重新可以被继承。",
       "confirm": "恢复继承"
+    },
+    "impact": {
+      "title": "应用 Request Patch 身份变更？",
+      "description": "本次 Variant 修改会移除公开名称。应用前请核对所属 base、后缀、Source 和 Variant。",
+      "confirm": "应用 Variant 变更"
     },
     "editor": {
       "addTitle": "新增请求改写 Variant",
@@ -3185,8 +3261,10 @@
       "deleteSuccess": "Source 删除成功。",
       "saveFailed": "保存 Source 失败：{error}",
       "deleteFailed": "删除 Source 失败：{error}",
-      "impactUnavailable": "Source 影响预检失败：{error}。仍可查看普通确认并继续。",
+      "impactUnavailable": "Source 影响预检失败：{error}。",
       "impactDescription": "{changed} 个协议选择会变化；{unselectable} 个会变为不可选择。INHERIT_ALL 模型：{inheritAll}；显式 binding 模型：{explicit}；显式默认模型：{defaults}。各协议变化/不可选择：{protocols}",
+      "deleteImpactDescription": "删除必须使用新的服务端 fingerprint。请核对移除的公开名称及其 Logical、Source 和 Variant 所有者；预览失败时不会降级为无治理删除。",
+      "deletePreviewInvalid": "Source 删除预览缺少必需的公开名称影响和 fingerprint。",
       "confirmDisable": "停用 Source {target}？",
       "confirmDisableFallback": "停用该 Source 可能使部分模型不可用。",
       "confirmSetDefault": "将 Source {target} 设为 Provider 默认？",

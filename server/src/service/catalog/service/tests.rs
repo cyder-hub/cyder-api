@@ -13,18 +13,49 @@ use crate::service::cache::types::{
 };
 use crate::service::catalog::keys::CacheKey;
 use chrono::Utc;
-use cyder_database::TestDatabase;
 use cyder_database::provider::NewProvider;
 use cyder_database::provider::NewUpstreamSource;
 use cyder_database::request_patch::RequestPatchVariantRepository;
+use cyder_database::{
+    TestDatabase,
+    logical_model::{LogicalModelRepository, LogicalModelWriteResult},
+    logical_public_name::LogicalPublicNameRepository,
+    runtime::DatabaseRuntime,
+};
 use cyder_domain::enums::{
     Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope,
     UpstreamProfileType,
 };
-use cyder_domain::logical_model::{CreateLogicalModelInput, UpdateLogicalModelInput};
+use cyder_domain::logical_model::{
+    CreateLogicalModelInput, RenameLogicalModelInput, UpdateLogicalModelInput,
+};
 use cyder_domain::provider::ProviderAggregate;
 use cyder_domain::request_patch::{RequestPatchRuleInput, RequestPatchVariantInput};
 use std::{sync::Arc, time::Duration};
+
+async fn rename_logical_model(
+    runtime: &DatabaseRuntime,
+    logical_model_id: i64,
+    name: &str,
+    expected_revision: i64,
+) -> LogicalModelWriteResult {
+    let input = RenameLogicalModelInput {
+        name: name.to_string(),
+        expected_revision,
+    };
+    let preview = LogicalModelRepository::preview_rename(runtime, logical_model_id, input.clone())
+        .await
+        .unwrap();
+    LogicalModelRepository::apply_rename(
+        runtime,
+        logical_model_id,
+        input,
+        preview.impact.contract_version(),
+        preview.state_fingerprint,
+    )
+    .await
+    .unwrap()
+}
 
 async fn seed_rate_card_cache_fixture(
     database: &TestDatabase,
@@ -202,10 +233,165 @@ fn catalog_cache_backend_status_exposes_test_isolation() {
 }
 
 #[test]
-fn catalog_cache_schema_uses_r52_and_retires_r51_and_r315() {
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r52:");
-    assert_eq!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES, &["r51:", "r315:"]);
+fn catalog_cache_schema_uses_r53_and_retires_r52_r51_and_r315() {
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r53:");
+    assert_eq!(
+        RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES,
+        &["r52:", "r51:", "r315:"]
+    );
     assert!(!RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&CATALOG_CACHE_SCHEMA_PREFIX));
+}
+
+#[test]
+fn r52_models_catalog_payload_is_not_decoded_as_r53() {
+    #[derive(bincode::Encode)]
+    struct R52CacheModelsCatalog {
+        providers: Vec<crate::service::cache::types::CacheProvider>,
+        models: Vec<CacheModel>,
+        logical_models: Vec<CacheLogicalModel>,
+        request_patch_variants: Vec<cyder_domain::request_patch::CatalogRequestPatchVariant>,
+    }
+
+    let encoded = bincode::encode_to_vec(
+        R52CacheModelsCatalog {
+            providers: vec![],
+            models: vec![],
+            logical_models: vec![],
+            request_patch_variants: vec![],
+        },
+        bincode::config::standard(),
+    )
+    .unwrap();
+    assert!(
+        bincode::decode_from_slice::<CacheModelsCatalog, _>(&encoded, bincode::config::standard())
+            .is_err(),
+        "the r53 DTO must not accept an r52 payload missing logical_public_names"
+    );
+}
+
+#[tokio::test]
+async fn r53_models_catalog_invalid_startup_repairs_progressively_and_restores_trust() {
+    let database = TestDatabase::new_sqlite_default("r53-models-catalog-repair.sqlite").await;
+    let runtime = database.runtime();
+    let provider = seed_provider(&runtime, 88_001, "r53-repair-provider").await;
+    let target = seed_model(&runtime, provider.id, "r53-repair-target").await;
+    let source_id = provider.upstream_sources[0].id;
+    RequestPatchVariantRepository::create(
+        &runtime,
+        &RequestPatchVariantInput {
+            source_id,
+            model_id: None,
+            suffix: Some("fast".to_string()),
+            enabled: true,
+            expose_in_models: true,
+            rules: vec![RequestPatchRuleInput {
+                placement: RequestPatchPlacement::Body,
+                target: "/temperature".to_string(),
+                operation: RequestPatchOperation::Set,
+                value_json: Some(Some(serde_json::json!(0.2))),
+                description: None,
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "INSERT INTO logical_model (
+                id, name, description, model_kind, target_model_id,
+                is_enabled, revision, deleted_at, created_at, updated_at
+             ) VALUES
+                (88101, 'alpha', NULL, 'CHAT', {}, TRUE, 0, NULL, 1, 1),
+                (88102, 'alpha-fast', NULL, 'CHAT', {}, TRUE, 0, NULL, 1, 1),
+                (88103, 'beta', NULL, 'CHAT', {}, TRUE, 0, NULL, 1, 1),
+                (88104, 'beta-fast', NULL, 'CHAT', {}, TRUE, 0, NULL, 1, 1);",
+            target.id, target.id, target.id, target.id
+        ))
+        .await;
+    assert_eq!(
+        LogicalPublicNameRepository::report(&runtime)
+            .await
+            .unwrap()
+            .diagnostics
+            .len(),
+        2
+    );
+
+    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
+    let mut catalog = CatalogService::new(Arc::clone(&runtime), true).await;
+    catalog.set_models_catalog_cache_for_test(cache.clone());
+    catalog.reload().await;
+    assert_eq!(catalog.models_catalog_trust_state_for_test().await, "stale");
+    assert!(catalog.get_models_catalog().await.is_err());
+    assert!(catalog.get_provider_by_id(provider.id).await.is_err());
+    assert!(catalog.get_model_by_id(target.id).await.is_err());
+    assert!(catalog.get_logical_models().await.is_err());
+    assert!(catalog.get_request_patch_variants().await.is_err());
+    assert!(catalog.get_logical_public_name("alpha").await.is_err());
+
+    let first_repair_fence = catalog.begin_models_catalog_mutation().await;
+    let first_repair = rename_logical_model(&runtime, 88_102, "alpha-tail", 0).await;
+    let first_sync = catalog
+        .finish_models_catalog_mutation_committed(
+            first_repair_fence,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                first_repair.detail.logical_model.id,
+                Some(first_repair.detail.logical_model.revision),
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(first_sync.stage, super::CatalogSyncStage::Load);
+    assert_eq!(catalog.models_catalog_trust_state_for_test().await, "stale");
+    assert_eq!(
+        LogicalPublicNameRepository::report(&runtime)
+            .await
+            .unwrap()
+            .diagnostics
+            .len(),
+        1
+    );
+    assert!(catalog.get_models_catalog().await.is_err());
+
+    let final_repair_fence = catalog.begin_models_catalog_mutation().await;
+    let final_repair = rename_logical_model(&runtime, 88_104, "beta-tail", 0).await;
+    catalog
+        .finish_models_catalog_mutation_committed(
+            final_repair_fence,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                final_repair.detail.logical_model.id,
+                Some(final_repair.detail.logical_model.revision),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog.models_catalog_trust_state_for_test().await,
+        "trusted"
+    );
+
+    let report = LogicalPublicNameRepository::report(&runtime).await.unwrap();
+    assert!(report.is_trusted());
+    let snapshot = catalog.get_models_catalog().await.unwrap();
+    assert_eq!(snapshot.logical_public_names, report.entries);
+    assert_eq!(
+        catalog
+            .get_logical_public_name("alpha-fast")
+            .await
+            .unwrap()
+            .unwrap()
+            .logical_model_id,
+        88_101
+    );
+    assert!(
+        catalog
+            .get_logical_public_name("missing")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -255,18 +441,8 @@ async fn models_catalog_memory_fence_publishes_create_rename_disable_and_recover
     );
 
     let rename_fence = catalog.begin_models_catalog_mutation().await;
-    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
-        &runtime,
-        created.detail.logical_model.id,
-        UpdateLogicalModelInput {
-            name: "renamed-chat".to_string(),
-            description: None,
-            is_enabled: true,
-            expected_revision: 0,
-        },
-    )
-    .await
-    .unwrap();
+    let renamed =
+        rename_logical_model(&runtime, created.detail.logical_model.id, "renamed-chat", 0).await;
     catalog
         .finish_models_catalog_mutation_committed(
             rename_fence,
@@ -300,7 +476,6 @@ async fn models_catalog_memory_fence_publishes_create_rename_disable_and_recover
         &runtime,
         created.detail.logical_model.id,
         UpdateLogicalModelInput {
-            name: "renamed-chat".to_string(),
             description: None,
             is_enabled: false,
             expected_revision: 1,
@@ -390,18 +565,8 @@ async fn models_catalog_failures_stay_closed_and_concurrent_reads_singleflight_s
     );
 
     let invalidate_fence = catalog.begin_models_catalog_mutation().await;
-    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
-        &runtime,
-        created.detail.logical_model.id,
-        UpdateLogicalModelInput {
-            name: "fault-two".to_string(),
-            description: None,
-            is_enabled: true,
-            expected_revision: 0,
-        },
-    )
-    .await
-    .unwrap();
+    let renamed =
+        rename_logical_model(&runtime, created.detail.logical_model.id, "fault-two", 0).await;
     cache.fail(InjectedCacheOperation::Delete);
     let error = catalog
         .finish_models_catalog_mutation_committed(
@@ -439,18 +604,8 @@ async fn models_catalog_failures_stay_closed_and_concurrent_reads_singleflight_s
     assert_eq!(cache.positive_write_count(), writes_before_heal + 1);
 
     let publish_fence = catalog.begin_models_catalog_mutation().await;
-    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
-        &runtime,
-        created.detail.logical_model.id,
-        UpdateLogicalModelInput {
-            name: "fault-three".to_string(),
-            description: None,
-            is_enabled: true,
-            expected_revision: 1,
-        },
-    )
-    .await
-    .unwrap();
+    let renamed =
+        rename_logical_model(&runtime, created.detail.logical_model.id, "fault-three", 1).await;
     cache.fail(InjectedCacheOperation::Set);
     let error = catalog
         .finish_models_catalog_mutation_committed(
@@ -478,18 +633,8 @@ async fn models_catalog_failures_stay_closed_and_concurrent_reads_singleflight_s
     );
 
     let load_fence = catalog.begin_models_catalog_mutation().await;
-    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
-        &runtime,
-        created.detail.logical_model.id,
-        UpdateLogicalModelInput {
-            name: "fault-four".to_string(),
-            description: None,
-            is_enabled: true,
-            expected_revision: 2,
-        },
-    )
-    .await
-    .unwrap();
+    let renamed =
+        rename_logical_model(&runtime, created.detail.logical_model.id, "fault-four", 2).await;
     database
         .execute_unbounded_fixture_batch(format!(
             "UPDATE logical_model SET model_kind = 'EMBEDDING' WHERE id = {};",
@@ -1056,26 +1201,27 @@ async fn rate_card_cache_reload_and_model_invalidation_refresh_binding_snapshot(
 }
 
 #[tokio::test]
-#[ignore = "requires CYDER_TEST_REDIS_URL"]
-async fn r5_2_redis_external() {
+#[ignore = "requires an isolated Redis 7 CYDER_R53_REDIS_URL instance"]
+async fn r53_models_catalog_redis_contract() {
     use crate::service::cache::{
         memory::MemoryCacheBackend, redis::RedisCacheBackend, repository::CacheRepository,
     };
     use bb8::Pool;
     use bb8_redis::RedisConnectionManager;
 
-    let url = std::env::var("CYDER_TEST_REDIS_URL")
-        .expect("CYDER_TEST_REDIS_URL must be set for this ignored test");
+    let url = std::env::var("CYDER_R53_REDIS_URL")
+        .expect("CYDER_R53_REDIS_URL must be set for this ignored test");
     let manager = RedisConnectionManager::new(url.as_str()).unwrap();
     let pool = Pool::builder().max_size(2).build(manager).await.unwrap();
     let unique = format!(
-        "cyder:test:r52:{}:{}:",
+        "cyder:test:r53:{}:{}:",
         std::process::id(),
         Utc::now().timestamp_micros()
     );
     let current_prefix = format!("{unique}{CATALOG_CACHE_SCHEMA_PREFIX}");
-    let retired_r51_prefix = format!("{unique}{}", RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES[0]);
-    let retired_r315_prefix = format!("{unique}{}", RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES[1]);
+    let retired_r52_prefix = format!("{unique}{}", RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES[0]);
+    let retired_r51_prefix = format!("{unique}{}", RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES[1]);
+    let retired_r315_prefix = format!("{unique}{}", RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES[2]);
     let unrelated_prefix = format!("{unique}unrelated:");
 
     let redis: CacheRepository<CacheRateCardTimeline, _> = CacheRepository::new(
@@ -1106,6 +1252,10 @@ async fn r5_2_redis_external() {
         RedisCacheBackend::new(pool.clone(), current_prefix.clone()),
         None,
     ));
+    let retired_r52: CacheRepository<CacheRateCardTimeline, _> = CacheRepository::new(
+        RedisCacheBackend::new(pool.clone(), retired_r52_prefix),
+        None,
+    );
     let retired_r51: CacheRepository<CacheRateCardTimeline, _> = CacheRepository::new(
         RedisCacheBackend::new(pool.clone(), retired_r51_prefix),
         None,
@@ -1256,6 +1406,10 @@ async fn r5_2_redis_external() {
     ));
 
     redis.set_positive("kept", &timeline).await.unwrap();
+    retired_r52
+        .set_positive("retired", &timeline)
+        .await
+        .unwrap();
     retired_r51
         .set_positive("retired", &timeline)
         .await
@@ -1265,8 +1419,10 @@ async fn r5_2_redis_external() {
         .await
         .unwrap();
     unrelated.set_positive("kept", &timeline).await.unwrap();
+    retired_r52.clear().await.unwrap();
     retired_r51.clear().await.unwrap();
     retired_r315.clear().await.unwrap();
+    assert!(retired_r52.get("retired").await.unwrap().is_none());
     assert!(retired_r51.get("retired").await.unwrap().is_none());
     assert!(retired_r315.get("retired").await.unwrap().is_none());
     assert!(redis.get("kept").await.unwrap().is_some());
@@ -1317,18 +1473,13 @@ async fn r5_2_redis_external() {
     );
 
     let rename_fence = catalog.begin_models_catalog_mutation().await;
-    let renamed = cyder_database::logical_model::LogicalModelRepository::update(
+    let renamed = rename_logical_model(
         &runtime,
         created.detail.logical_model.id,
-        UpdateLogicalModelInput {
-            name: "redis-renamed".to_string(),
-            description: None,
-            is_enabled: true,
-            expected_revision: 0,
-        },
+        "redis-renamed",
+        0,
     )
-    .await
-    .unwrap();
+    .await;
     catalog
         .finish_models_catalog_mutation_committed(
             rename_fence,
@@ -1353,7 +1504,6 @@ async fn r5_2_redis_external() {
         &runtime,
         created.detail.logical_model.id,
         UpdateLogicalModelInput {
-            name: "redis-renamed".to_string(),
             description: None,
             is_enabled: false,
             expected_revision: 1,
@@ -1381,7 +1531,162 @@ async fn r5_2_redis_external() {
             .is_enabled
     );
 
+    redis_catalog.clear().await.unwrap();
+    let repair_database =
+        TestDatabase::new_sqlite_default("r53-models-catalog-redis-repair.sqlite").await;
+    let repair_runtime = repair_database.runtime();
+    let repair_provider = seed_provider(&repair_runtime, 89_001, "r53-redis-repair-provider").await;
+    let repair_target = seed_model(
+        &repair_runtime,
+        repair_provider.id,
+        "r53-redis-repair-target",
+    )
+    .await;
+    let repair_source_id = repair_provider.upstream_sources[0].id;
+    RequestPatchVariantRepository::create(
+        &repair_runtime,
+        &RequestPatchVariantInput {
+            source_id: repair_source_id,
+            model_id: None,
+            suffix: Some("fast".to_string()),
+            enabled: true,
+            expose_in_models: true,
+            rules: vec![RequestPatchRuleInput {
+                placement: RequestPatchPlacement::Body,
+                target: "/temperature".to_string(),
+                operation: RequestPatchOperation::Set,
+                value_json: Some(Some(serde_json::json!(0.2))),
+                description: None,
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    repair_database
+        .execute_unbounded_fixture_batch(format!(
+            "INSERT INTO logical_model (
+                id, name, description, model_kind, target_model_id,
+                is_enabled, revision, deleted_at, created_at, updated_at
+             ) VALUES
+                (89101, 'alpha', NULL, 'CHAT', {}, TRUE, 0, NULL, 1, 1),
+                (89102, 'alpha-fast', NULL, 'CHAT', {}, TRUE, 0, NULL, 1, 1),
+                (89103, 'beta', NULL, 'CHAT', {}, TRUE, 0, NULL, 1, 1),
+                (89104, 'beta-fast', NULL, 'CHAT', {}, TRUE, 0, NULL, 1, 1);",
+            repair_target.id, repair_target.id, repair_target.id, repair_target.id
+        ))
+        .await;
+    assert_eq!(
+        LogicalPublicNameRepository::report(&repair_runtime)
+            .await
+            .unwrap()
+            .diagnostics
+            .len(),
+        2
+    );
+
+    let mut repair_catalog = CatalogService::new(Arc::clone(&repair_runtime), true).await;
+    repair_catalog.set_models_catalog_cache_for_test(redis_catalog.clone());
+    repair_catalog.reload().await;
+    assert_eq!(
+        repair_catalog.models_catalog_trust_state_for_test().await,
+        "stale"
+    );
+    assert!(repair_catalog.get_models_catalog().await.is_err());
+    assert!(
+        repair_catalog
+            .get_provider_by_id(repair_provider.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        repair_catalog
+            .get_model_by_id(repair_target.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        repair_catalog
+            .get_logical_public_name("alpha")
+            .await
+            .is_err()
+    );
+    assert!(
+        redis_catalog
+            .get(&CacheKey::ModelsCatalog.to_compact_string())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let first_repair_fence = repair_catalog.begin_models_catalog_mutation().await;
+    let first_repair = rename_logical_model(&repair_runtime, 89_102, "alpha-tail", 0).await;
+    let first_sync = repair_catalog
+        .finish_models_catalog_mutation_committed(
+            first_repair_fence,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                first_repair.detail.logical_model.id,
+                Some(first_repair.detail.logical_model.revision),
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(first_sync.stage, super::CatalogSyncStage::Load);
+    assert_eq!(
+        repair_catalog.models_catalog_trust_state_for_test().await,
+        "stale"
+    );
+    assert_eq!(
+        LogicalPublicNameRepository::report(&repair_runtime)
+            .await
+            .unwrap()
+            .diagnostics
+            .len(),
+        1
+    );
+    assert!(repair_catalog.get_models_catalog().await.is_err());
+
+    let final_repair_fence = repair_catalog.begin_models_catalog_mutation().await;
+    let final_repair = rename_logical_model(&repair_runtime, 89_104, "beta-tail", 0).await;
+    repair_catalog
+        .finish_models_catalog_mutation_committed(
+            final_repair_fence,
+            ModelsCatalogCommittedResource::new(
+                "logical_model",
+                final_repair.detail.logical_model.id,
+                Some(final_repair.detail.logical_model.revision),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repair_catalog.models_catalog_trust_state_for_test().await,
+        "trusted"
+    );
+    let repair_report = LogicalPublicNameRepository::report(&repair_runtime)
+        .await
+        .unwrap();
+    assert!(repair_report.is_trusted());
+    assert_eq!(
+        repair_catalog
+            .get_models_catalog()
+            .await
+            .unwrap()
+            .logical_public_names,
+        repair_report.entries
+    );
+    assert!(
+        redis_catalog
+            .get(&CacheKey::ModelsCatalog.to_compact_string())
+            .await
+            .unwrap()
+            .is_some()
+    );
+
     redis.clear().await.unwrap();
+    retired_r52.clear().await.unwrap();
+    retired_r51.clear().await.unwrap();
+    retired_r315.clear().await.unwrap();
     unrelated.clear().await.unwrap();
 }
 
@@ -1444,7 +1749,7 @@ async fn reload_preheats_source_bound_request_patch_variants_and_roundtrips_cata
         .await
         .expect("model request patch Variant should be persisted");
 
-        let catalog = CatalogService::new(runtime, true).await;
+        let catalog = CatalogService::new(Arc::clone(&runtime), true).await;
         catalog.reload().await;
         let snapshot = catalog
             .get_models_catalog()
@@ -1472,6 +1777,26 @@ async fn reload_preheats_source_bound_request_patch_variants_and_roundtrips_cata
             }]
         );
         assert_eq!(snapshot.request_patch_variants.len(), 2);
+        assert_eq!(
+            snapshot
+                .logical_public_names
+                .iter()
+                .map(|entry| entry.public_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["catalog-logical", "catalog-logical-fast"]
+        );
+        let database_registry = LogicalPublicNameRepository::report(&runtime).await.unwrap();
+        assert_eq!(snapshot.logical_public_names, database_registry.entries);
+        assert_eq!(
+            catalog
+                .get_logical_public_name("catalog-logical-fast")
+                .await
+                .unwrap()
+                .unwrap()
+                .suffix
+                .as_deref(),
+            Some("fast")
+        );
         assert!(
             snapshot
                 .request_patch_variants
@@ -1489,6 +1814,7 @@ async fn reload_preheats_source_bound_request_patch_variants_and_roundtrips_cata
             snapshot.request_patch_variants
         );
         assert_eq!(decoded.logical_models, snapshot.logical_models);
+        assert_eq!(decoded.logical_public_names, snapshot.logical_public_names);
     })
     .await;
 }

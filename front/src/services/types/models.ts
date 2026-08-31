@@ -1,5 +1,6 @@
 import type { RequestPatchVariantAggregate } from "./requestPatch";
 import type { ModelRateCardSummary } from "./rateCards";
+import type { LogicalPublicNameImpact } from "./publicNames";
 
 export type ModelSourceSelectionMode = "INHERIT_ALL" | "EXPLICIT";
 export type ModelKind = "CHAT" | "EMBEDDING" | "RERANK";
@@ -18,6 +19,18 @@ export interface ModelSourceBindingPayload {
 export interface ModelSourceConfigPayload {
   source_selection_mode: ModelSourceSelectionMode;
   bindings: ModelSourceBindingPayload[];
+}
+
+export interface ModelSourceConfigMutationPreview {
+  source_config: ModelSourceConfigPayload;
+  public_name_impact: LogicalPublicNameImpact;
+  state_fingerprint: string;
+}
+
+export interface ModelSourceConfigApplyPayload {
+  source_config: ModelSourceConfigPayload;
+  contract_version: 1;
+  state_fingerprint: string;
 }
 
 export interface ModelSourceBindingSummary extends ModelSourceBindingPayload {

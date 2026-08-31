@@ -266,6 +266,129 @@ async fn source_reactivation_validates_variants_and_refreshes_catalog() {
 }
 
 #[tokio::test]
+async fn r53_source_deletion_preview_merges_selection_and_public_name_impact_before_apply() {
+    let database = TestDatabase::new_sqlite_default("r53-admin-source-deletion.sqlite").await;
+    let runtime = database.runtime();
+    cyder_database::provider::ProviderRepository::create(
+        &runtime,
+        &NewProvider {
+            id: 9301,
+            provider_key: "r53-source-delete".to_string(),
+            name: "R5.3 Source Delete".to_string(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            provider_api_key_mode: ProviderApiKeyMode::Queue,
+        },
+        &NewUpstreamSource {
+            id: 9302,
+            provider_id: 9301,
+            profile_type: UpstreamProfileType::Openai,
+            base_url: "https://r53-source-delete.example/v1".to_string(),
+            use_proxy: false,
+            is_enabled: true,
+            is_default: true,
+            created_at: 1,
+            updated_at: 1,
+            ..NewUpstreamSource::test_defaults(UpstreamProfileType::Openai)
+        },
+    )
+    .await
+    .unwrap();
+    let model = cyder_database::model::ModelRepository::create(
+        &runtime,
+        9301,
+        "physical-chat",
+        None,
+        ModelKind::Chat,
+        cyder_domain::enums::BillingMode::Metered,
+        true,
+    )
+    .await
+    .unwrap();
+    cyder_database::logical_model::LogicalModelRepository::create(
+        &runtime,
+        CreateLogicalModelInput {
+            name: "chat".to_string(),
+            description: None,
+            target_model_id: model.id,
+            is_enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    RequestPatchVariantRepository::create(
+        &runtime,
+        &RequestPatchVariantInput {
+            source_id: 9302,
+            model_id: None,
+            suffix: Some("fast".to_string()),
+            enabled: true,
+            expose_in_models: true,
+            rules: vec![RequestPatchRuleInput {
+                placement: RequestPatchPlacement::Body,
+                target: "/options/temperature".to_string(),
+                operation: RequestPatchOperation::Set,
+                value_json: Some(Some(json!(0.2))),
+                description: None,
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
+    let (runner, service) = provider_admin_service(Arc::clone(&catalog));
+
+    assert!(matches!(
+        service.delete_source(9301, 9302).await,
+        Err(ProviderAdminError::SourceDeletion(
+            cyder_database::provider::SourceDeletionError::PreviewRequired { .. }
+        ))
+    ));
+    let preview = service
+        .preview_source_impact(9301, 9302, SourceImpactAction::Delete)
+        .await
+        .unwrap();
+    assert_eq!(preview.inherit_all_model_count, 1);
+    assert!(
+        preview
+            .protocols
+            .iter()
+            .any(|protocol| protocol.would_become_unselectable_count == 1)
+    );
+    let public_name_impact = preview.public_name_impact.as_ref().unwrap();
+    assert!(
+        public_name_impact
+            .removed_entries()
+            .iter()
+            .any(|entry| entry.public_name == "chat-fast")
+    );
+    service
+        .apply_source_deletion(
+            9301,
+            9302,
+            public_name_impact.contract_version(),
+            preview.state_fingerprint.unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        runner
+            .drain_audit_events()
+            .iter()
+            .any(|event| { event.event_name() == "manager.provider_source_deleted" })
+    );
+    assert!(
+        catalog
+            .get_models_catalog()
+            .await
+            .unwrap()
+            .request_patch_variants
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn reported_cost_profile_flows_through_admin_and_exact_catalog_invalidation() {
     let database =
         TestDatabase::new_sqlite_default("admin-source-reported-cost-profile-cache.sqlite").await;

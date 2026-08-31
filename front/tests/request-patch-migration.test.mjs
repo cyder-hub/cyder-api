@@ -31,7 +31,7 @@ test("legacy custom fields and global Request Patch products are absent", async 
   assert.equal(modelEditSource.includes("RuntimeFeatureConfigPanel"), false);
 });
 
-test("Source and Model Request Patch services expose only aggregate Variant routes", async () => {
+test("Source and Model Request Patch services expose aggregate lists and governed mutations", async () => {
   const [serviceSource, typesSource, managerSource, modelPanelSource, overviewSource] = await Promise.all([
     readSource("src/services/requestPatch.ts"),
     readSource("src/services/types/requestPatch.ts"),
@@ -42,11 +42,16 @@ test("Source and Model Request Patch services expose only aggregate Variant rout
 
   assert.match(serviceSource, /listSourceRequestPatchVariants/);
   assert.match(serviceSource, /listModelSourceRequestPatchVariants/);
-  assert.match(serviceSource, /previewModelSourceRequestPatchVariant/);
+  assert.match(serviceSource, /previewSourceRequestPatchMutation/);
+  assert.match(serviceSource, /applySourceRequestPatchMutation/);
+  assert.match(serviceSource, /previewModelSourceRequestPatchMutation/);
+  assert.match(serviceSource, /applyModelSourceRequestPatchMutation/);
+  assert.doesNotMatch(serviceSource, /request_patch\/variants/);
   assert.equal(serviceSource.includes("reasoning_config"), false);
   assert.equal(serviceSource.includes("/provider/\${providerId}/request_patch"), false);
   assert.match(typesSource, /source_id: number;/);
   assert.match(typesSource, /export interface RequestPatchVariantInput/);
+  assert.match(typesSource, /"CREATE" \| "REPLACE" \| "DELETE"/);
   assert.equal(typesSource.includes("RequestPatchScopeKind"), false);
   assert.match(managerSource, /RequestPatchVariantEditor/);
   assert.match(modelPanelSource, /addModelSuffix/);

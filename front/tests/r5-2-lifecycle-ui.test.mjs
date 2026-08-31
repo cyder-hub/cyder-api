@@ -17,7 +17,7 @@ test("shared lifecycle dialog renders only server preview facts with responsive 
   assert.match(dialog, /physical_models/);
   assert.match(dialog, /logical_models/);
   assert.match(dialog, /acl_rules/);
-  assert.match(dialog, /public_names/);
+  assert.match(dialog, /public_name_impact/);
   assert.match(dialog, /dependents/);
   assert.match(dialog, /api_key_id/);
   assert.match(dialog, /path: '\/api_key'/);

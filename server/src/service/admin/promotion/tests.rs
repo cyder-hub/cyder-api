@@ -58,6 +58,7 @@ fn promotion_list_projects_duplicate_and_expired_targets_from_one_catalog_snapsh
             is_direct_access_enabled: true,
         }],
         logical_models: vec![],
+        logical_public_names: vec![],
         request_patch_variants: vec![],
     };
     let responses = project_list_views(

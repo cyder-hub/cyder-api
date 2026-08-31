@@ -306,8 +306,8 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
         let wrong_owner_response = send(
             &app_state,
             empty_request(
-                Method::DELETE,
-                &format!("/provider/{second_provider_id}/sources/{source_id}"),
+                Method::POST,
+                &format!("/provider/{second_provider_id}/sources/{source_id}/deletion/preview"),
             ),
         )
         .await;
@@ -357,11 +357,37 @@ async fn provider_http_source_routes_are_explicit_and_ownership_scoped() {
             );
         }
 
-        let delete_response = send(
+        let direct_delete = send(
             &app_state,
             empty_request(
                 Method::DELETE,
                 &format!("/provider/{provider_id}/sources/{source_id}"),
+            ),
+        )
+        .await;
+        assert_eq!(direct_delete.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let delete_preview = send(
+            &app_state,
+            empty_request(
+                Method::POST,
+                &format!("/provider/{provider_id}/sources/{source_id}/deletion/preview"),
+            ),
+        )
+        .await;
+        assert_eq!(delete_preview.status(), StatusCode::OK);
+        let delete_preview = response_json(delete_preview).await;
+        assert_eq!(delete_preview["data"]["action"], "DELETE");
+        let delete_response = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &format!("/provider/{provider_id}/sources/{source_id}/deletion/apply"),
+                json!({
+                    "contract_version": delete_preview["data"]["public_name_impact"]
+                        ["contract_version"],
+                    "state_fingerprint": delete_preview["data"]["state_fingerprint"]
+                }),
             ),
         )
         .await;

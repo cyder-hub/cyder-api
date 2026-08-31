@@ -9,6 +9,7 @@ use cyder_domain::enums::{
     Action, BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, RuleScope,
     UpstreamProfileType,
 };
+use cyder_domain::logical_model::LogicalPublicNameEntry;
 use cyder_domain::model::ModelSourceBinding;
 use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 use serde::{Deserialize, Serialize, de};
@@ -437,6 +438,9 @@ pub struct CacheModelsCatalog {
     pub providers: Vec<CacheProvider>,
     pub models: Vec<CacheModel>,
     pub logical_models: Vec<CacheLogicalModel>,
+    /// Trusted, deterministic Registry projection sorted by exact public name.
+    /// A Catalog snapshot is never published when Registry diagnostics exist.
+    pub logical_public_names: Vec<LogicalPublicNameEntry>,
     pub request_patch_variants: Vec<CatalogRequestPatchVariant>,
 }
 

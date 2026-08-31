@@ -111,6 +111,42 @@ async fn send(app_state: &Arc<AppState>, request: Request<Body>) -> axum::respon
         .expect("model router should respond")
 }
 
+async fn preview_and_apply_source_config(
+    app_state: &Arc<AppState>,
+    model_id: i64,
+    source_config: Value,
+) -> axum::response::Response {
+    let preview = send(
+        app_state,
+        json_request(
+            Method::POST,
+            &format!("/model/{model_id}/source-config/preview"),
+            source_config.clone(),
+        ),
+    )
+    .await;
+    let status = preview.status();
+    let preview = response_json(preview).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "Source Config Preview failed: {preview}"
+    );
+    send(
+        app_state,
+        json_request(
+            Method::POST,
+            &format!("/model/{model_id}/source-config/apply"),
+            json!({
+                "source_config": source_config,
+                "contract_version": preview["data"]["public_name_impact"]["contract_version"],
+                "state_fingerprint": preview["data"]["state_fingerprint"]
+            }),
+        ),
+    )
+    .await
+}
+
 fn json_request(method: Method, uri: &str, payload: Value) -> Request<Body> {
     Request::builder()
         .method(method)
@@ -394,16 +430,21 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
             "runtime_validation_required"
         );
 
-        let replace_empty = send(
+        let direct_replace = send(
             &app_state,
             json_request(
                 Method::PUT,
                 &format!("/model/{model_id}/source-config"),
-                json!({
-                    "source_selection_mode": "EXPLICIT",
-                    "bindings": []
-                }),
+                json!({"source_selection_mode": "EXPLICIT", "bindings": []}),
             ),
+        )
+        .await;
+        assert_eq!(direct_replace.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let replace_empty = preview_and_apply_source_config(
+            &app_state,
+            model_id,
+            json!({"source_selection_mode": "EXPLICIT", "bindings": []}),
         )
         .await;
         assert_eq!(replace_empty.status(), StatusCode::OK);
@@ -489,16 +530,13 @@ async fn source_config_http_lifecycle_is_atomic_and_explain_survives_disabled_en
             json!(["explicit_empty"])
         );
 
-        let restore_config = send(
+        let restore_config = preview_and_apply_source_config(
             &app_state,
-            json_request(
-                Method::PUT,
-                &format!("/model/{model_id}/source-config"),
-                json!({
-                    "source_selection_mode": "EXPLICIT",
-                    "bindings": [{"source_id": 24102, "is_default": true}]
-                }),
-            ),
+            model_id,
+            json!({
+                "source_selection_mode": "EXPLICIT",
+                "bindings": [{"source_id": 24102, "is_default": true}]
+            }),
         )
         .await;
         assert_eq!(restore_config.status(), StatusCode::OK);

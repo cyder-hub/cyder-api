@@ -48,9 +48,12 @@ test("provider checks use one dialog, enabled automatic candidates, and impact p
   assert.match(dialog, /providerEditPage\.checkDialog\.description/);
   assert.match(impact, /summarizeSourceImpact/);
   assert.match(sourceState, /confirmSourceAction/);
-  for (const action of ["DISABLE", "DELETE", "SET_DEFAULT", "UNSET_DEFAULT"]) {
+  for (const action of ["DISABLE", "SET_DEFAULT", "UNSET_DEFAULT"]) {
     assert.match(sourceState, new RegExp(`"${action}"`));
   }
+  assert.match(sourceState, /previewProviderSourceDeletion/);
+  assert.match(sourceState, /applyProviderSourceDeletion/);
+  assert.match(sourceState, /deletePreviewInvalid/);
   assert.match(sourceState, /impactUnavailable/);
 });
 
@@ -127,13 +130,16 @@ test("Source rows expose a Source-bound Request Patch action", async () => {
   assert.match(panel, /emit\('requestPatch'/);
 });
 
-test("Source mutations reconcile committed state after post-commit failures", async () => {
+test("Source mutations reconcile direct failures and governed deletion commits", async () => {
   const [sources, sourceList] = await Promise.all([
     readSource("src/pages/provider-edit/composables/useProviderSources.ts"),
     readSource("src/pages/provider-edit/components/ProviderSourceList.vue"),
   ]);
   assert.match(sources, /const recoverAfterMutationFailure = \(\) => refreshSources\(\)\.catch/);
-  assert.equal((sources.match(/await recoverAfterMutationFailure\(\)/g) || []).length, 3);
+  assert.equal((sources.match(/await recoverAfterMutationFailure\(\)/g) || []).length, 2);
+  assert.match(sources, /usePublicNameDialog\(refreshSources\)/);
+  assert.match(sources, /onCommitted/);
+  assert.match(sourceList, /sourceDeletionMutation\.mutation\.committedRuntimeFailure/);
   assert.match(sourceList, /getProviderRuntimeSnapshot/);
   assert.match(sourceList, /sourceRuntime\(source\.id\)/);
   assert.doesNotMatch(sourceList, /circuitUnavailable/);

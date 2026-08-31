@@ -24,6 +24,7 @@ use axum::{
 use cyder_database::{
     provider::BootstrapProviderResult, request_patch::RequestPatchVariantAggregate,
 };
+use cyder_domain::logical_model::LogicalPublicNameImpactFingerprint;
 use cyder_domain::model::Model;
 use cyder_domain::provider::{
     ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
@@ -628,14 +629,44 @@ async fn update_source(
     Ok(HttpResult::new(source.into()))
 }
 
-async fn delete_source(
+async fn preview_source_deletion(
     State(app_state): State<Arc<AppState>>,
     Path((provider_id, source_id)): Path<(i64, i64)>,
+) -> Result<HttpResult<SourceImpactReport>, ManagerApiError> {
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .provider
+            .preview_source_impact(provider_id, source_id, SourceImpactAction::Delete)
+            .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplySourceDeletionRequest {
+    contract_version: u16,
+    state_fingerprint: String,
+}
+
+async fn apply_source_deletion(
+    State(app_state): State<Arc<AppState>>,
+    Path((provider_id, source_id)): Path<(i64, i64)>,
+    payload: Result<Json<ApplySourceDeletionRequest>, JsonRejection>,
 ) -> Result<HttpResult<()>, ManagerApiError> {
+    let payload = provider_json_payload(payload)?;
+    let state_fingerprint =
+        LogicalPublicNameImpactFingerprint::parse_hex(&payload.state_fingerprint)
+            .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?;
     app_state
         .admin()
         .provider
-        .delete_source(provider_id, source_id)
+        .apply_source_deletion(
+            provider_id,
+            source_id,
+            payload.contract_version,
+            state_fingerprint,
+        )
         .await?;
     Ok(HttpResult::new(()))
 }
@@ -840,13 +871,18 @@ pub(super) fn create_provider_router() -> StateRouter {
             .route("/{id}", get(get_provider))
             .route("/{id}/detail", get(get_provider_detail))
             .route("/{id}/sources", post(create_source))
-            .route(
-                "/{id}/sources/{source_id}",
-                put(update_source).delete(delete_source),
-            )
+            .route("/{id}/sources/{source_id}", put(update_source))
             .route(
                 "/{id}/sources/{source_id}/model-impact",
                 post(preview_source_impact),
+            )
+            .route(
+                "/{id}/sources/{source_id}/deletion/preview",
+                post(preview_source_deletion),
+            )
+            .route(
+                "/{id}/sources/{source_id}/deletion/apply",
+                post(apply_source_deletion),
             )
             .route("/{id}/sources/{source_id}/check", post(check_provider))
             .route("/{id}", put(update_provider))

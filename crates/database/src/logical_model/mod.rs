@@ -8,13 +8,20 @@ use thiserror::Error;
 use crate::{
     db_object_no_default,
     error::PersistenceError,
+    logical_public_name::{
+        LogicalPublicNameRepositoryError, build_logical_rename_impact,
+        ensure_public_name_available, logical_public_name_transaction, validate_final_state,
+        validate_projected_final_state, verify_impact_contract_version, verify_impact_fingerprint,
+    },
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 use cyder_domain::{
     enums::{BillingMode, ModelKind},
     logical_model::{
-        CreateLogicalModelInput, LogicalModel, LogicalModelUpdatePlan, LogicalModelValidationError,
-        UpdateLogicalModelInput,
+        CreateLogicalModelInput, LogicalModel, LogicalModelRenamePlan, LogicalModelUpdatePlan,
+        LogicalModelValidationError, LogicalPublicNameImpactFingerprint,
+        LogicalPublicNameImpactRoot, LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV1,
+        RenameLogicalModelInput, UpdateLogicalModelInput,
     },
     model::Model,
 };
@@ -158,6 +165,12 @@ pub struct LogicalModelWriteResult {
     pub changed: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LogicalModelRenamePreview {
+    pub impact: LogicalPublicNameImpactV1,
+    pub state_fingerprint: LogicalPublicNameImpactFingerprint,
+}
+
 #[derive(Debug, Error)]
 pub enum LogicalModelRepositoryError {
     #[error(transparent)]
@@ -187,6 +200,8 @@ pub enum LogicalModelRepositoryError {
         #[source]
         source: diesel::result::Error,
     },
+    #[error(transparent)]
+    PublicName(#[from] LogicalPublicNameRepositoryError),
     #[error(transparent)]
     Persistence(#[from] PersistenceError),
 }
@@ -230,6 +245,16 @@ fn map_update_validation(
             }
         }
         other => LogicalModelRepositoryError::Validation(other),
+    }
+}
+
+fn logical_public_name_root(logical_model_id: i64) -> LogicalPublicNameImpactRoot {
+    LogicalPublicNameImpactRoot {
+        kind: LogicalPublicNameImpactRootKind::LogicalModel,
+        id: logical_model_id,
+        affected_logical_model_ids: vec![logical_model_id],
+        affected_source_ids: Vec::new(),
+        affected_variant_ids: Vec::new(),
     }
 }
 
@@ -385,18 +410,6 @@ macro_rules! lock_create_target {
     }};
 }
 
-macro_rules! serialize_sqlite_write {
-    ($conn:expr) => {{
-        diesel_async::RunQueryDsl::execute(
-            diesel::update(logical_model::table.filter(logical_model::dsl::id.eq(i64::MIN)))
-                .set(logical_model::dsl::id.eq(i64::MIN)),
-            &mut *$conn,
-        )
-        .await
-        .map_err(|source| db_error("serialize Logical Model write transaction", source))?;
-    }};
-}
-
 pub struct LogicalModelRepository;
 
 impl LogicalModelRepository {
@@ -425,9 +438,12 @@ impl LogicalModelRepository {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
+                    logical_public_name_transaction!(
+                        connection as conn,
+                        load_public_names,
+                        caller_models,
+                        {
+                            let before = load_public_names!();
                             let (target_row, provider_row) =
                                 lock_create_target!(conn, input.target_model_id);
                             let target_model = Model::from(target_row.clone());
@@ -439,6 +455,7 @@ impl LogicalModelRepository {
                                 &target_model,
                                 now,
                             )?;
+                            ensure_public_name_available(&before, &logical_model.name, None)?;
                             let row = LogicalModelRow::from(&logical_model);
                             let query = diesel::insert_into(logical_model::table)
                                 .values(LogicalModelRowDb::to_db(&row));
@@ -453,13 +470,18 @@ impl LogicalModelRepository {
                                     reason: "create did not affect exactly one row".to_string(),
                                 });
                             }
+                            let after = load_public_names!();
+                            validate_final_state(
+                                &logical_public_name_root(logical_model_id),
+                                &before,
+                                &after,
+                            )?;
                             Ok(LogicalModelWriteResult {
                                 detail: decode_detail(row, target_row, provider_row)?,
                                 changed: true,
                             })
-                        })
-                        .await
-                    })
+                        }
+                    )
                 })
             })
             .await
@@ -656,17 +678,18 @@ impl LogicalModelRepository {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
-                            serialize_sqlite_write!(conn);
+                    logical_public_name_transaction!(
+                        connection as conn,
+                        load_public_names,
+                        caller_models,
+                        {
+                            let before = load_public_names!();
                             let current = load_detail!(conn, logical_model_id);
                             let plan = current
                                 .logical_model
                                 .plan_update(input.clone())
                                 .map_err(|error| map_update_validation(logical_model_id, error))?;
                             let LogicalModelUpdatePlan::Changed {
-                                name,
                                 description,
                                 is_enabled,
                                 next_revision,
@@ -679,6 +702,7 @@ impl LogicalModelRepository {
                             };
                             let now =
                                 forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
+                            let name = current.logical_model.name.clone();
                             let affected = diesel_async::RunQueryDsl::execute(
                                 diesel::update(
                                     logical_model::table
@@ -690,7 +714,6 @@ impl LogicalModelRepository {
                                         .filter(logical_model::dsl::deleted_at.is_null()),
                                 )
                                 .set((
-                                    logical_model::dsl::name.eq(&name),
                                     logical_model::dsl::description.eq(&description),
                                     logical_model::dsl::is_enabled.eq(is_enabled),
                                     logical_model::dsl::revision.eq(next_revision),
@@ -701,6 +724,12 @@ impl LogicalModelRepository {
                             .await
                             .map_err(|source| write_error("update Logical Model", &name, source))?;
                             if affected == 1 {
+                                let after = load_public_names!();
+                                validate_final_state(
+                                    &logical_public_name_root(logical_model_id),
+                                    &before,
+                                    &after,
+                                )?;
                                 return Ok(LogicalModelWriteResult {
                                     detail: load_detail!(conn, logical_model_id),
                                     changed: true,
@@ -708,7 +737,6 @@ impl LogicalModelRepository {
                             }
                             let latest = load_detail!(conn, logical_model_id);
                             if latest.logical_model.revision == next_revision
-                                && latest.logical_model.name == name
                                 && latest.logical_model.description == description
                                 && latest.logical_model.is_enabled == is_enabled
                             {
@@ -722,9 +750,174 @@ impl LogicalModelRepository {
                                 expected: input.expected_revision,
                                 actual: latest.logical_model.revision,
                             })
-                        })
-                        .await
-                    })
+                        }
+                    )
+                })
+            })
+            .await
+    }
+
+    pub async fn preview_rename(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        input: RenameLogicalModelInput,
+    ) -> Result<LogicalModelRenamePreview, LogicalModelRepositoryError> {
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    logical_public_name_transaction!(
+                        connection as conn,
+                        load_public_names,
+                        caller_models,
+                        {
+                            let before = load_public_names!();
+                            let current = load_detail!(conn, logical_model_id);
+                            let plan = current
+                                .logical_model
+                                .plan_rename(input)
+                                .map_err(|error| map_update_validation(logical_model_id, error))?;
+                            let name = match plan {
+                                LogicalModelRenamePlan::Unchanged => {
+                                    current.logical_model.name.clone()
+                                }
+                                LogicalModelRenamePlan::Changed { name, .. } => name,
+                            };
+                            let impact =
+                                build_logical_rename_impact(&before, logical_model_id, name)?;
+                            let state_fingerprint = impact
+                                .fingerprint()
+                                .map_err(LogicalPublicNameRepositoryError::from)?;
+                            Ok(LogicalModelRenamePreview {
+                                impact,
+                                state_fingerprint,
+                            })
+                        }
+                    )
+                })
+            })
+            .await
+    }
+
+    pub async fn apply_rename(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        input: RenameLogicalModelInput,
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+    ) -> Result<LogicalModelWriteResult, LogicalModelRepositoryError> {
+        Self::apply_rename_with_time(
+            database,
+            logical_model_id,
+            input,
+            contract_version,
+            state_fingerprint,
+            None,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    async fn apply_rename_at(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        input: RenameLogicalModelInput,
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+        now: i64,
+    ) -> Result<LogicalModelWriteResult, LogicalModelRepositoryError> {
+        Self::apply_rename_with_time(
+            database,
+            logical_model_id,
+            input,
+            contract_version,
+            state_fingerprint,
+            Some(now),
+        )
+        .await
+    }
+
+    async fn apply_rename_with_time(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        input: RenameLogicalModelInput,
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+        forced_now: Option<i64>,
+    ) -> Result<LogicalModelWriteResult, LogicalModelRepositoryError> {
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    logical_public_name_transaction!(
+                        connection as conn,
+                        load_public_names,
+                        caller_models,
+                        {
+                            verify_impact_contract_version(contract_version)?;
+                            let before = load_public_names!();
+                            let current = load_detail!(conn, logical_model_id);
+                            let expected_revision = input.expected_revision;
+                            let plan = current
+                                .logical_model
+                                .plan_rename(input)
+                                .map_err(|error| map_update_validation(logical_model_id, error))?;
+                            let (name, next_revision) = match plan {
+                                LogicalModelRenamePlan::Unchanged => {
+                                    let impact = build_logical_rename_impact(
+                                        &before,
+                                        logical_model_id,
+                                        current.logical_model.name.clone(),
+                                    )?;
+                                    verify_impact_fingerprint(state_fingerprint, &impact)?;
+                                    return Ok(LogicalModelWriteResult {
+                                        detail: current,
+                                        changed: false,
+                                    });
+                                }
+                                LogicalModelRenamePlan::Changed {
+                                    name,
+                                    next_revision,
+                                } => (name, next_revision),
+                            };
+                            let impact = build_logical_rename_impact(
+                                &before,
+                                logical_model_id,
+                                name.clone(),
+                            )?;
+                            verify_impact_fingerprint(state_fingerprint, &impact)?;
+                            let now =
+                                forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
+                            let affected = diesel_async::RunQueryDsl::execute(
+                                diesel::update(
+                                    logical_model::table
+                                        .filter(logical_model::dsl::id.eq(logical_model_id))
+                                        .filter(logical_model::dsl::revision.eq(expected_revision))
+                                        .filter(logical_model::dsl::deleted_at.is_null()),
+                                )
+                                .set((
+                                    logical_model::dsl::name.eq(&name),
+                                    logical_model::dsl::revision.eq(next_revision),
+                                    logical_model::dsl::updated_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(|source| write_error("rename Logical Model", &name, source))?;
+                            if affected != 1 {
+                                let latest = load_detail!(conn, logical_model_id);
+                                return Err(LogicalModelRepositoryError::RevisionConflict {
+                                    logical_model_id,
+                                    expected: expected_revision,
+                                    actual: latest.logical_model.revision,
+                                });
+                            }
+                            let after = load_public_names!();
+                            validate_projected_final_state(&impact, &after)?;
+                            Ok(LogicalModelWriteResult {
+                                detail: load_detail!(conn, logical_model_id),
+                                changed: true,
+                            })
+                        }
+                    )
                 })
             })
             .await

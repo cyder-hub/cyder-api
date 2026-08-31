@@ -163,9 +163,19 @@ async fn assert_rate_card_binding_cleanup_contract(database: &TestDatabase) {
     )
     .await;
 
-    crate::provider::UpstreamSourceRepository::delete(&runtime, 62_101, 62_001)
-        .await
-        .unwrap();
+    let source_delete =
+        crate::provider::UpstreamSourceRepository::preview_delete(&runtime, 62_101, 62_001)
+            .await
+            .unwrap();
+    crate::provider::UpstreamSourceRepository::apply_delete(
+        &runtime,
+        62_101,
+        62_001,
+        source_delete.public_name_impact.contract_version(),
+        source_delete.state_fingerprint,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         RateCardRepository::load_bindings_for_models(&runtime, &[model_1.id])
             .await

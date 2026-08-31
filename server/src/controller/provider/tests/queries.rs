@@ -167,7 +167,7 @@ async fn provider_model_details_expose_server_owned_billing_readiness() {
 }
 
 #[tokio::test]
-async fn manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
+async fn r53_logical_suffix_manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
     use axum::response::IntoResponse;
 
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
@@ -175,7 +175,7 @@ async fn manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
     ))
     .expect("manager Provider OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.6"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.7"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
@@ -235,8 +235,12 @@ async fn manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
         ("/ai/manager/api/provider/{id}/sources", "post"),
         ("/ai/manager/api/provider/{id}/sources/{source_id}", "put"),
         (
-            "/ai/manager/api/provider/{id}/sources/{source_id}",
-            "delete",
+            "/ai/manager/api/provider/{id}/sources/{source_id}/deletion/preview",
+            "post",
+        ),
+        (
+            "/ai/manager/api/provider/{id}/sources/{source_id}/deletion/apply",
+            "post",
         ),
         (
             "/ai/manager/api/provider/{id}/sources/{source_id}/model-impact",
@@ -288,7 +292,8 @@ async fn manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
         ("/ai/manager/api/model/{id}", "put"),
         ("/ai/manager/api/model/{id}/detail", "get"),
         ("/ai/manager/api/model/{id}/source-config", "get"),
-        ("/ai/manager/api/model/{id}/source-config", "put"),
+        ("/ai/manager/api/model/{id}/source-config/preview", "post"),
+        ("/ai/manager/api/model/{id}/source-config/apply", "post"),
         ("/ai/manager/api/model/{id}/source-config/explain", "get"),
     ];
     for (path, method) in model_operations {
@@ -310,11 +315,30 @@ async fn manager_provider_openapi_matches_routes_safe_dtos_and_errors() {
     for (path, method) in [
         ("/ai/manager/api/model", "post"),
         ("/ai/manager/api/model/{id}", "put"),
-        ("/ai/manager/api/model/{id}/source-config", "put"),
     ] {
         assert_eq!(
             document["paths"][path][method]["responses"]["503"]["$ref"].as_str(),
             Some("#/components/responses/ModelRuntimeSyncFailed")
+        );
+    }
+    assert!(document["paths"]["/ai/manager/api/model/{id}/source-config"]["put"].is_null());
+    assert!(
+        document["paths"]["/ai/manager/api/provider/{id}/sources/{source_id}"]["delete"].is_null()
+    );
+    for schema in [
+        "ModelSourceConfigApply",
+        "PublicNameApply",
+        "RequestPatchMutationPreviewCreate",
+        "RequestPatchMutationPreviewReplace",
+        "RequestPatchMutationPreviewDelete",
+        "RequestPatchMutationApplyCreate",
+        "RequestPatchMutationApplyReplace",
+        "RequestPatchMutationApplyDelete",
+    ] {
+        assert_eq!(
+            document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
+            Some(false),
+            "{schema} must be strict"
         );
     }
     assert_eq!(

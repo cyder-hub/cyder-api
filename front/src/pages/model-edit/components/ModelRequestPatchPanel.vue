@@ -102,25 +102,21 @@
     :on-save="saveEditingVariant"
   />
 
-  <Dialog :open="deletingVariant !== null" @update:open="(open) => { if (!open) deletingVariant = null }">
-    <DialogContent class="border-gray-200 bg-white sm:max-w-lg">
-      <DialogHeader>
-        <DialogTitle>{{ t("requestPatchVariant.delete.title") }}</DialogTitle>
-        <DialogDescription>
-          {{ t("requestPatchVariant.delete.description", { variant: deletingVariantLabel }) }}
-        </DialogDescription>
-      </DialogHeader>
-      <DialogFooter>
-        <Button variant="ghost" class="w-full text-gray-600 sm:w-auto" :disabled="isDeleting" @click="deletingVariant = null">
-          {{ t("common.cancel") }}
-        </Button>
-        <Button variant="destructive" class="w-full sm:w-auto" :disabled="isDeleting" @click="confirmDelete">
-          <Loader2 v-if="isDeleting" class="mr-1.5 h-4 w-4 animate-spin" />
-          {{ t("common.delete") }}
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+  <PublicNameImpactDialog
+    :open="publicNameMutation.open.value"
+    :title="publicNameMutation.intent.value?.title ?? ''"
+    :description="publicNameMutation.intent.value?.description ?? ''"
+    :confirm-label="publicNameMutation.intent.value?.confirmLabel ?? ''"
+    :classification="publicNameMutation.intent.value?.classification"
+    :preview="publicNameMutation.mutation.preview.value"
+    :phase="publicNameMutation.mutation.phase.value"
+    :error="publicNameMutation.mutation.error.value"
+    :committed-runtime-failure="publicNameMutation.mutation.committedRuntimeFailure.value"
+    :refresh-error="publicNameMutation.mutation.refreshError.value"
+    @cancel="publicNameMutation.close"
+    @confirm="publicNameMutation.confirm"
+    @repreview="publicNameMutation.repreview"
+  />
 </template>
 
 <script setup lang="ts">
@@ -131,24 +127,22 @@ import { Loader2, Plus, RefreshCw } from "lucide-vue-next";
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
 import RequestPatchVariantEditor from "@/components/request-patch/RequestPatchVariantEditor.vue";
 import PatchVariantOverview from "./PatchVariantOverview.vue";
 import type {
   ModelSourceConfigSummary,
-  RequestPatchPreviewResponse,
+  RequestPatchMutationPreview,
+  RequestPatchMutationPreviewPayload,
   RequestPatchVariantAggregate,
   RequestPatchVariantInput,
   UpstreamSource,
 } from "@/services/types";
 import { useModelRequestPatch, type ModelRequestPatchSourceState } from "../composables/useModelRequestPatch";
+import { normalizeLifecycleError } from "@/composables/lifecycleErrors";
+import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
+import { toastController } from "@/services/uiFeedback";
+import { normalizeError } from "@/utils/error";
 
 const props = defineProps<{
   modelId: number | null;
@@ -170,23 +164,16 @@ const {
   loadError,
   sourceStates,
   refresh,
-  previewVariant,
-  saveVariant,
-  deleteVariant,
+  previewMutation,
+  applyMutation,
 } = useModelRequestPatch(modelIdRef, providerIdRef, sourcesRef, sourceConfigRef);
+const publicNameMutation = usePublicNameDialog(refresh);
 
 const isEditorOpen = ref(false);
 const editingSourceId = ref(0);
 const editingSuffix = ref<string | null>(null);
 const editingVariant = ref<RequestPatchVariantAggregate | null>(null);
 const editingRequiresSuffix = ref(false);
-const deletingSourceId = ref<number | null>(null);
-const deletingVariant = ref<RequestPatchVariantAggregate | null>(null);
-const isDeleting = ref(false);
-
-const deletingVariantLabel = computed(() =>
-  deletingVariant.value?.variant.suffix ?? t("requestPatchVariant.states.base"),
-);
 
 const allConflictCount = computed(() =>
   sourceStates.value.reduce(
@@ -238,47 +225,114 @@ function openNewSuffix(sourceId: number) {
 
 async function toggleInherited(sourceId: number, suffix: string | null, allowed: boolean) {
   if (allowed || !props.modelId) return;
-  await saveVariant(sourceId, null, {
+  const input: RequestPatchVariantInput = {
     source_id: sourceId,
     model_id: props.modelId,
     suffix,
     enabled: false,
     expose_in_models: false,
     rules: [],
-  });
+  };
+  const intent: RequestPatchMutationPreviewPayload = { operation: "CREATE", input };
+  const preview = await previewMutation(sourceId, intent);
+  await applyGovernedMutation(sourceId, intent, preview, "requestPatchVariant.alert.created");
 }
 
 async function restoreVariant(sourceId: number, variant: RequestPatchVariantAggregate) {
-  await deleteVariant(sourceId, variant.variant.id);
+  await requestDelete(sourceId, variant);
 }
 
-function requestDelete(sourceId: number, variant: RequestPatchVariantAggregate) {
-  deletingSourceId.value = sourceId;
-  deletingVariant.value = variant;
+function editIntent(payload: RequestPatchVariantInput): RequestPatchMutationPreviewPayload {
+  return editingVariant.value
+    ? { operation: "REPLACE", variant_id: editingVariant.value.variant.id, input: payload }
+    : { operation: "CREATE", input: payload };
 }
 
-async function confirmDelete() {
-  if (deletingSourceId.value === null || deletingVariant.value === null) return;
-  isDeleting.value = true;
+async function showGovernedMutation(
+  sourceId: number,
+  intent: RequestPatchMutationPreviewPayload,
+  successKey: string,
+  classification?: RequestPatchMutationPreview["classification"],
+): Promise<void> {
+  await publicNameMutation.show({
+    title: t(intent.operation === "DELETE" ? "requestPatchVariant.delete.title" : "requestPatchVariant.impact.title"),
+    description: t(intent.operation === "DELETE" ? "requestPatchVariant.delete.description" : "requestPatchVariant.impact.description", {
+      variant: intent.operation === "DELETE" ? `#${intent.variant_id}` : "",
+    }),
+    confirmLabel: t(intent.operation === "DELETE" ? "common.delete" : "requestPatchVariant.impact.confirm"),
+    classification,
+    preview: () => previewMutation(sourceId, intent),
+    apply: (accepted) =>
+      applyMutation(sourceId, intent, {
+        operation: intent.operation,
+        classification: classification ?? "DESTRUCTIVE",
+        impact: accepted.impact,
+        state_fingerprint: accepted.state_fingerprint,
+      }),
+    onApplied: () => {
+      isEditorOpen.value = false;
+      toastController.success(t(successKey));
+    },
+    onCommitted: () => {
+      isEditorOpen.value = false;
+      toastController.warn(t("publicNameImpact.committedTitle"), t("publicNameImpact.committedDescription"));
+    },
+  });
+}
+
+async function requestDelete(sourceId: number, variant: RequestPatchVariantAggregate) {
+  await showGovernedMutation(
+    sourceId,
+    { operation: "DELETE", variant_id: variant.variant.id },
+    "requestPatchVariant.alert.deleted",
+  );
+}
+
+function previewEditingVariant(payload: RequestPatchVariantInput): Promise<RequestPatchMutationPreview> {
+  return previewMutation(editingSourceId.value, editIntent(payload));
+}
+
+async function applyGovernedMutation(
+  sourceId: number,
+  intent: RequestPatchMutationPreviewPayload,
+  preview: RequestPatchMutationPreview,
+  successKey: string,
+): Promise<boolean> {
+  if (preview.classification === "DESTRUCTIVE") {
+    await showGovernedMutation(sourceId, intent, successKey, preview.classification);
+    return false;
+  }
   try {
-    const deleted = await deleteVariant(
-      deletingSourceId.value,
-      deletingVariant.value.variant.id,
-    );
-    if (deleted) {
-      deletingVariant.value = null;
-      deletingSourceId.value = null;
+    await applyMutation(sourceId, intent, preview);
+    toastController.success(t(successKey));
+    return true;
+  } catch (error) {
+    const normalized = normalizeLifecycleError(error);
+    if (normalized.committedRuntimeFailure) {
+      await refresh();
+      toastController.warn(t("publicNameImpact.committedTitle"), t("publicNameImpact.committedDescription"));
+      return true;
     }
-  } finally {
-    isDeleting.value = false;
+    toastController.error(
+      t("requestPatchVariant.alert.saveFailed", {
+        error: normalizeError(error, t("common.unknownError")).message,
+      }),
+    );
+    return false;
   }
 }
 
-function previewEditingVariant(payload: RequestPatchVariantInput & { variant_id?: number | null }): Promise<RequestPatchPreviewResponse> {
-  return previewVariant(editingSourceId.value, payload);
-}
-
-function saveEditingVariant(payload: RequestPatchVariantInput): Promise<boolean> {
-  return saveVariant(editingSourceId.value, editingVariant.value?.variant.id ?? null, payload);
+function saveEditingVariant(
+  payload: RequestPatchVariantInput,
+  preview: RequestPatchMutationPreview,
+): Promise<boolean> {
+  return applyGovernedMutation(
+    editingSourceId.value,
+    editIntent(payload),
+    preview,
+    editingVariant.value
+      ? "requestPatchVariant.alert.updated"
+      : "requestPatchVariant.alert.created",
+  );
 }
 </script>

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Logical Provider Living Contract
-  version: 1.0.0-pre.6
-  description: Logical Provider, physical Model, zero-to-many Upstream Source aggregate, deterministic Source selection, safe lifecycle deletion, and Provider-owned opaque credential contract for the single-manager gateway.
+  version: 1.0.0-pre.7
+  description: Logical Provider, physical Model, zero-to-many Upstream Source aggregate, public-name-aware Preview/Apply governance, deterministic Source selection, safe lifecycle deletion, and Provider-owned opaque credential contract for the single-manager gateway.
 servers:
   - url: /
 security:
@@ -99,18 +99,37 @@ paths:
       operationId: getModelSourceConfig
       responses:
         "200": { $ref: "#/components/responses/ModelSourceConfig" }
-    put:
-      operationId: replaceModelSourceConfig
-      description: Atomically replaces the complete Model Source Config. INHERIT_ALL requires an empty bindings array; EXPLICIT may be empty and may contain at most one default.
+  /ai/manager/api/model/{id}/source-config/preview:
+    parameters:
+      - $ref: "#/components/parameters/ModelId"
+    post:
+      operationId: previewModelSourceConfigReplacement
+      description: Validates a complete Model Source Config replacement and returns its canonical V1 public-name impact without mutation.
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ModelSourceConfig" }
       responses:
-        "200": { $ref: "#/components/responses/ModelSourceConfig" }
+        "200": { $ref: "#/components/responses/ModelSourceConfigMutationPreview" }
         "422": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ModelRuntimeSyncFailed" }
+  /ai/manager/api/model/{id}/source-config/apply:
+    parameters:
+      - $ref: "#/components/parameters/ModelId"
+    post:
+      operationId: applyModelSourceConfigReplacement
+      description: Recomputes and atomically replaces the complete Model Source Config only when the Preview fingerprint still matches.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1214, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ModelSourceConfigApply" }
+      responses:
+        "200": { $ref: "#/components/responses/ModelSourceConfig" }
+        "409": { $ref: "#/components/responses/PublicNameConflict" }
+        "422": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
   /ai/manager/api/model/{id}/source-config/explain:
     parameters:
       - $ref: "#/components/parameters/ModelId"
@@ -160,6 +179,8 @@ paths:
       - $ref: "#/components/parameters/RequestPatchVariantId"
     put:
       operationId: updateModelSourceRequestPatchVariant
+      description: Allows family-preserving or pure-addition replacement only. Destructive public-name changes return 1215 and require the mutation Preview/Apply route.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1215]
       requestBody:
         required: true
         content:
@@ -168,26 +189,39 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
         "422": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteModelSourceRequestPatchVariant
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/preview:
     parameters:
       - $ref: "#/components/parameters/ModelRouteId"
       - $ref: "#/components/parameters/SourceId"
     post:
-      operationId: previewModelSourceRequestPatchVariant
-      description: Validates and reports dangerous targets, cross-layer conflicts, and affected model count without mutation, audit, or cache invalidation.
+      operationId: previewModelSourceRequestPatchMutation
+      description: Validates a typed CREATE, REPLACE, or DELETE intent and returns the canonical V1 public-name impact without mutation, audit, or cache invalidation.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/RequestPatchPreviewInput" }
+            schema: { $ref: "#/components/schemas/RequestPatchMutationPreview" }
       responses:
-        "200": { $ref: "#/components/responses/RequestPatchPreview" }
+        "200": { $ref: "#/components/responses/RequestPatchMutationPreview" }
         "422": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/apply:
+    parameters:
+      - $ref: "#/components/parameters/ModelRouteId"
+      - $ref: "#/components/parameters/SourceId"
+    post:
+      operationId: applyModelSourceRequestPatchMutation
+      description: Applies a typed CREATE, REPLACE, or DELETE intent only when the V1 public-name fingerprint still matches.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1214]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RequestPatchMutationApply" }
+      responses:
+        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
+        "409": { $ref: "#/components/responses/PublicNameConflict" }
+        "422": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
   /ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/explain:
     parameters:
       - $ref: "#/components/parameters/ModelRouteId"
@@ -231,6 +265,8 @@ paths:
       - $ref: "#/components/parameters/RequestPatchVariantId"
     put:
       operationId: updateSourceRequestPatchVariant
+      description: Allows family-preserving or pure-addition replacement only. Destructive public-name changes return 1215 and require the mutation Preview/Apply route.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1215]
       requestBody:
         required: true
         content:
@@ -239,26 +275,39 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
         "422": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteSourceRequestPatchVariant
-      responses:
-        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
-        "422": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/preview:
     parameters:
       - $ref: "#/components/parameters/ProviderRouteId"
       - $ref: "#/components/parameters/SourceId"
     post:
-      operationId: previewSourceRequestPatchVariant
-      description: Validates and reports dangerous targets, cross-layer conflicts, and affected model count without mutation, audit, or cache invalidation.
+      operationId: previewSourceRequestPatchMutation
+      description: Validates a typed CREATE, REPLACE, or DELETE intent and returns the canonical V1 public-name impact without mutation, audit, or cache invalidation.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/RequestPatchPreviewInput" }
+            schema: { $ref: "#/components/schemas/RequestPatchMutationPreview" }
       responses:
-        "200": { $ref: "#/components/responses/RequestPatchPreview" }
+        "200": { $ref: "#/components/responses/RequestPatchMutationPreview" }
         "422": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/apply:
+    parameters:
+      - $ref: "#/components/parameters/ProviderRouteId"
+      - $ref: "#/components/parameters/SourceId"
+    post:
+      operationId: applySourceRequestPatchMutation
+      description: Applies a typed CREATE, REPLACE, or DELETE intent only when the V1 public-name fingerprint still matches.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1214]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RequestPatchMutationApply" }
+      responses:
+        "200": { $ref: "#/components/responses/RequestPatchVariantAggregate" }
+        "409": { $ref: "#/components/responses/PublicNameConflict" }
+        "422": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
   /ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/explain:
     parameters:
       - $ref: "#/components/parameters/ProviderRouteId"
@@ -419,11 +468,41 @@ paths:
         "404": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
         "503": { $ref: "#/components/responses/ManagerError" }
-    delete:
-      operationId: deleteProviderSource
-      description: Soft-deletes the addressed Source, including the final or default Source; no replacement is required.
+  /ai/manager/api/provider/{id}/sources/{source_id}/deletion/preview:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+      - $ref: "#/components/parameters/SourceId"
+    post:
+      operationId: previewProviderSourceDeletion
+      description: Returns Source selection counts plus the canonical V1 public-name impact without mutation.
+      x-cyder-error-codes: [1002, 1100, 1210, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200": { $ref: "#/components/responses/SourceImpact" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/PublicNameConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/provider/{id}/sources/{source_id}/deletion/apply:
+    parameters:
+      - $ref: "#/components/parameters/ProviderId"
+      - $ref: "#/components/parameters/SourceId"
+    post:
+      operationId: applyProviderSourceDeletion
+      description: Recomputes and atomically soft-deletes the addressed Source only when the V1 public-name fingerprint still matches.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1214, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PublicNameApply" }
       responses:
         "200": { $ref: "#/components/responses/Empty" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/PublicNameConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
   /ai/manager/api/provider/{id}/sources/{source_id}/model-impact:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -976,6 +1055,33 @@ components:
         bindings:
           type: array
           items: { $ref: "#/components/schemas/ModelSourceBinding" }
+    PublicNameApply:
+      type: object
+      additionalProperties: false
+      required: [contract_version, state_fingerprint]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactFingerprint"
+    ModelSourceConfigApply:
+      type: object
+      additionalProperties: false
+      required: [source_config, contract_version, state_fingerprint]
+      properties:
+        source_config: { $ref: "#/components/schemas/ModelSourceConfig" }
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactFingerprint"
+    ModelSourceConfigMutationPreviewData:
+      type: object
+      additionalProperties: false
+      required: [source_config, public_name_impact, state_fingerprint]
+      properties:
+        source_config: { $ref: "#/components/schemas/ModelSourceConfig" }
+        public_name_impact:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactV1"
+        state_fingerprint:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactFingerprint"
     ModelSourceConfigSummary:
       type: object
       additionalProperties: false
@@ -1168,6 +1274,74 @@ components:
         rules:
           type: array
           items: { $ref: "#/components/schemas/RequestPatchRuleInput" }
+    RequestPatchMutationPreviewCreate:
+      type: object
+      additionalProperties: false
+      required: [operation, input]
+      properties:
+        operation: { type: string, const: CREATE }
+        input: { $ref: "#/components/schemas/RequestPatchVariantInput" }
+    RequestPatchMutationPreviewReplace:
+      type: object
+      additionalProperties: false
+      required: [operation, variant_id, input]
+      properties:
+        operation: { type: string, const: REPLACE }
+        variant_id: { type: integer, format: int64, minimum: 1 }
+        input: { $ref: "#/components/schemas/RequestPatchVariantInput" }
+    RequestPatchMutationPreviewDelete:
+      type: object
+      additionalProperties: false
+      required: [operation, variant_id]
+      properties:
+        operation: { type: string, const: DELETE }
+        variant_id: { type: integer, format: int64, minimum: 1 }
+    RequestPatchMutationPreview:
+      oneOf:
+        - { $ref: "#/components/schemas/RequestPatchMutationPreviewCreate" }
+        - { $ref: "#/components/schemas/RequestPatchMutationPreviewReplace" }
+        - { $ref: "#/components/schemas/RequestPatchMutationPreviewDelete" }
+      discriminator:
+        propertyName: operation
+    RequestPatchMutationApplyCreate:
+      type: object
+      additionalProperties: false
+      required: [operation, variant_id, input, contract_version, state_fingerprint]
+      properties:
+        operation: { type: string, const: CREATE }
+        variant_id: { type: integer, format: int64, minimum: 1 }
+        input: { $ref: "#/components/schemas/RequestPatchVariantInput" }
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactFingerprint"
+    RequestPatchMutationApplyReplace:
+      type: object
+      additionalProperties: false
+      required: [operation, variant_id, input, contract_version, state_fingerprint]
+      properties:
+        operation: { type: string, const: REPLACE }
+        variant_id: { type: integer, format: int64, minimum: 1 }
+        input: { $ref: "#/components/schemas/RequestPatchVariantInput" }
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactFingerprint"
+    RequestPatchMutationApplyDelete:
+      type: object
+      additionalProperties: false
+      required: [operation, variant_id, contract_version, state_fingerprint]
+      properties:
+        operation: { type: string, const: DELETE }
+        variant_id: { type: integer, format: int64, minimum: 1 }
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactFingerprint"
+    RequestPatchMutationApply:
+      oneOf:
+        - { $ref: "#/components/schemas/RequestPatchMutationApplyCreate" }
+        - { $ref: "#/components/schemas/RequestPatchMutationApplyReplace" }
+        - { $ref: "#/components/schemas/RequestPatchMutationApplyDelete" }
+      discriminator:
+        propertyName: operation
     RequestPatchPreviewInput:
       type: object
       additionalProperties: false
@@ -1373,6 +1547,17 @@ components:
           oneOf:
             - $ref: "#/components/schemas/RequestPatchEvaluation"
             - type: "null"
+    RequestPatchMutationPreviewData:
+      type: object
+      additionalProperties: false
+      required: [operation, classification, impact, state_fingerprint]
+      properties:
+        operation: { type: string, enum: [CREATE, REPLACE, DELETE] }
+        classification: { type: string, enum: [FAMILY_UNCHANGED, PURE_ADDITION, DESTRUCTIVE] }
+        impact:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactV1"
+        state_fingerprint:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactFingerprint"
     RequestPatchExplainData:
       type: object
       additionalProperties: false
@@ -1421,7 +1606,7 @@ components:
     SourceImpactReport:
       type: object
       additionalProperties: false
-      required: [action, provider_id, source_id, inherit_all_model_count, explicit_binding_model_count, explicit_default_model_count, protocols]
+      required: [action, provider_id, source_id, inherit_all_model_count, explicit_binding_model_count, explicit_default_model_count, source_variant_count, model_variant_count, request_patch_rule_count, protocols]
       properties:
         action: { $ref: "#/components/schemas/SourceImpactAction" }
         provider_id: { type: integer, format: int64 }
@@ -1429,11 +1614,18 @@ components:
         inherit_all_model_count: { type: integer, minimum: 0 }
         explicit_binding_model_count: { type: integer, minimum: 0 }
         explicit_default_model_count: { type: integer, minimum: 0 }
+        source_variant_count: { type: integer, minimum: 0 }
+        model_variant_count: { type: integer, minimum: 0 }
+        request_patch_rule_count: { type: integer, minimum: 0 }
         protocols:
           type: array
           minItems: 4
           maxItems: 4
           items: { $ref: "#/components/schemas/SourceImpactProtocolSummary" }
+        public_name_impact:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactV1"
+        state_fingerprint:
+          $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameImpactFingerprint"
     BootstrapCheckResult:
       type: object
       additionalProperties: false
@@ -1562,6 +1754,13 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/RequestPatchPreviewData" }
+    RequestPatchMutationPreviewEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/RequestPatchMutationPreviewData" }
     RequestPatchExplainEnvelope:
       type: object
       additionalProperties: false
@@ -1576,6 +1775,13 @@ components:
       properties:
         code: { type: integer, const: 0 }
         data: { $ref: "#/components/schemas/ModelSourceConfigSummary" }
+    ModelSourceConfigMutationPreviewEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/ModelSourceConfigMutationPreviewData" }
     ModelSourceExplainEnvelope:
       type: object
       additionalProperties: false
@@ -1709,7 +1915,7 @@ components:
       additionalProperties: false
       required: [contract_version, state_fingerprint]
       properties:
-        contract_version: { type: integer, const: 1 }
+        contract_version: { type: integer, const: 2 }
         state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
     LogicalModelTargetReference:
       type: object
@@ -1802,6 +2008,13 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/RequestPatchPreviewEnvelope" }
+    RequestPatchMutationPreview:
+      description: Side-effect-free typed Request Patch mutation public-name impact preview.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/RequestPatchMutationPreviewEnvelope" }
     RequestPatchExplain:
       description: Side-effect-free bounded four-layer Request Patch evaluation and explanation.
       headers:
@@ -1816,6 +2029,13 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ModelSourceConfigEnvelope" }
+    ModelSourceConfigMutationPreview:
+      description: Side-effect-free complete Source Config replacement and public-name impact preview.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ModelSourceConfigMutationPreviewEnvelope" }
     ModelSourceExplain:
       description: Deterministic four-protocol Source selection explanation with bounded trace and failure reasons.
       headers:
@@ -1932,6 +2152,24 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    PublicNameConflict:
+      description: Public-name conflict or authoritative state change; nothing was committed.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "./manager-logical-model.openapi.yaml#/components/schemas/LogicalPublicNameConflictError"
+              - $ref: "./manager-logical-model.openapi.yaml#/components/schemas/PublicNameStateConflictError"
+    RuntimeSyncFailed:
+      description: The database mutation committed, but the authoritative runtime snapshot remains fail-closed. Do not replay automatically.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            $ref: "./manager-logical-model.openapi.yaml#/components/schemas/RuntimeSyncFailedError"
     LifecyclePreview:
       description: Stateless canonical V1 preview with complete server-owned impact and no secret material.
       headers:

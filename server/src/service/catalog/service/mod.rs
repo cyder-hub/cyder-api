@@ -22,6 +22,7 @@ use crate::service::cache::types::{
 use crate::service::redis::{self, RedisPool};
 use cyder_database::error::PersistenceError;
 use cyder_database::logical_model::{LogicalModelListFilter, LogicalModelRepository};
+use cyder_database::logical_public_name::LogicalPublicNameRepository;
 use cyder_database::model_source_binding::ModelSourceBindingRepository;
 use cyder_database::promotion::PromotionRepository;
 use cyder_database::provider::ProviderApiKeyRepository;
@@ -29,6 +30,9 @@ use cyder_database::rate_card::RateCardRepository;
 use cyder_database::request_patch::RequestPatchVariantRepository;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::api_key::ApiKey;
+use cyder_domain::logical_model::{
+    LogicalPublicNameDiagnostic, LogicalPublicNameEntry, LogicalPublicNameRegistry,
+};
 use cyder_domain::model::Model;
 use cyder_domain::request_patch::CatalogRequestPatchVariant;
 
@@ -43,8 +47,8 @@ mod timeline;
 mod trust;
 
 type CacheRepo<T> = Arc<dyn DynCacheRepo<T>>;
-const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r52:";
-const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] = &["r51:", "r315:"];
+const CATALOG_CACHE_SCHEMA_PREFIX: &str = "r53:";
+const RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES: &[&str] = &["r52:", "r51:", "r315:"];
 type ProviderApiKeysInvalidationHook = Arc<
     dyn Fn(i64) -> Pin<Box<dyn Future<Output = Result<(), AppStoreError>> + Send + 'static>>
         + Send

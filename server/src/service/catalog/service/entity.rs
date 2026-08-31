@@ -372,6 +372,18 @@ impl CatalogService {
         ))
     }
 
+    pub async fn get_logical_public_name(
+        &self,
+        public_name: &str,
+    ) -> Result<Option<Arc<LogicalPublicNameEntry>>, AppStoreError> {
+        let catalog = self.get_models_catalog().await?;
+        Ok(catalog
+            .logical_public_names
+            .binary_search_by(|entry| entry.public_name.as_str().cmp(public_name))
+            .ok()
+            .map(|index| Arc::new(catalog.logical_public_names[index].clone())))
+    }
+
     pub async fn invalidate_request_patch_source(
         &self,
         _source_id: i64,
@@ -440,12 +452,58 @@ impl CatalogService {
                 .into_iter()
                 .map(CacheLogicalModel::from)
                 .collect();
+        let logical_public_names = self.load_trusted_logical_public_names().await?;
 
         Ok(CacheModelsCatalog {
             providers,
             models,
             logical_models,
+            logical_public_names,
             request_patch_variants,
         })
     }
+
+    pub(super) async fn load_trusted_logical_public_names(
+        &self,
+    ) -> Result<Vec<LogicalPublicNameEntry>, AppStoreError> {
+        let registry = LogicalPublicNameRepository::report(&self.database)
+            .await
+            .map_err(|error| {
+                AppStoreError::DatabaseError(format!(
+                    "failed to load logical public-name Registry: {error}"
+                ))
+            })?;
+        if registry.is_trusted() {
+            return Ok(registry.entries);
+        }
+
+        Self::log_untrusted_public_name_registry(&registry);
+        Err(AppStoreError::CacheError(format!(
+            "logical public-name Registry is untrusted (diagnostic_count={})",
+            registry.diagnostics.len()
+        )))
+    }
+
+    fn log_untrusted_public_name_registry(registry: &LogicalPublicNameRegistry) {
+        crate::warn_event!(
+            "cache.models_catalog_registry_untrusted",
+            diagnostic_count = registry.diagnostics.len(),
+        );
+        for LogicalPublicNameDiagnostic { key, .. } in &registry.diagnostics {
+            let logical_model_ids = format_stable_ids(&key.logical_model_ids);
+            let source_ids = format_stable_ids(&key.source_ids);
+            let variant_ids = format_stable_ids(&key.variant_ids);
+            crate::warn_event!(
+                "cache.models_catalog_registry_diagnostic",
+                diagnostic_kind = format!("{:?}", key.kind),
+                logical_model_ids = logical_model_ids,
+                source_ids = source_ids,
+                variant_ids = variant_ids,
+            );
+        }
+    }
+}
+
+fn format_stable_ids(ids: &[i64]) -> String {
+    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }

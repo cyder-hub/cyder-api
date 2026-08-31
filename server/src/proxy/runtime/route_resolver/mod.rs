@@ -11,6 +11,7 @@ use {
         },
         provider_http::normalize_provider_base_url,
         request_evidence::RequestEvidenceHandle,
+        request_patch::resolve_request_patch_plan,
         source_selector::{
             SourceSelection, SourceSelectionFailure, SourceSelectionMode,
             select_source as select_model_source,
@@ -19,13 +20,13 @@ use {
     crate::utils::acl::{AclDecision, AclDecisionOrigin},
     cyder_domain::enums::{Action, DownstreamProtocol, ModelKind, RuleScope, UpstreamProtocol},
     cyder_domain::{
+        logical_model::LogicalPublicNameEntry,
         request_evidence::{
             AclDecisionDetailV1, AclEffectV1, AclRuleScopeV1, DiagnosticDetailV3,
             LogicalModelSnapshot, ModelSnapshot, ProviderSnapshot, SourceSelectedDetailV1,
             SourceSelectionFailedDetailV1, SourceSelectionFailureV1, SourceSelectionModeV1,
             SourceSelectionReason, SourceSelectionReasonV1, SourceSnapshot, normalize_url,
         },
-        request_patch::CatalogRequestPatchVariant,
     },
 };
 
@@ -33,6 +34,7 @@ use super::super::{
     requested_model::{enabled_patch_suffixes, parse_patch_suffix},
     util::determine_upstream_protocol,
 };
+use super::request_patch::{RuntimeRequestPatchTrace, runtime_request_patch_trace_from_plan};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ExecutionTarget {
@@ -76,7 +78,7 @@ pub(crate) struct ExecutionPlan {
     pub logical_model: Option<LogicalExecutionIdentity>,
     pub public_model_identity: Option<String>,
     pub target: ExecutionTarget,
-    pub(crate) request_patch_variants: Arc<Vec<CatalogRequestPatchVariant>>,
+    pub(crate) request_patch_trace: Option<RuntimeRequestPatchTrace>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,9 +130,9 @@ fn classify_requested_model_namespace(
     if requested_name.contains('/') {
         return Ok(RequestedModelNamespace::Direct);
     }
-    cyder_domain::logical_model::validate_logical_model_name(requested_name).map_err(|error| {
+    cyder_domain::logical_model::validate_logical_public_name(requested_name).map_err(|error| {
         ExecutionPlanBuildError::InvalidModelFormat(format!(
-            "Invalid logical model name '{requested_name}': {error}."
+            "Invalid logical public name '{requested_name}': {error}."
         ))
     })?;
     Ok(RequestedModelNamespace::Logical)
@@ -219,22 +221,58 @@ fn ensure_logical_model_kind(
 
 fn resolve_logical_catalog_model(
     catalog: &CacheModelsCatalog,
+    public_name: &LogicalPublicNameEntry,
     logical_model: &CacheLogicalModel,
 ) -> Result<ResolvedCatalogModel, ExecutionPlanBuildError> {
+    if public_name.logical_model_id != logical_model.id
+        || public_name.base_name != logical_model.name
+        || public_name.public_name
+            != public_name.suffix.as_deref().map_or_else(
+                || public_name.base_name.clone(),
+                |suffix| format!("{}-{suffix}", public_name.base_name),
+            )
+    {
+        return Err(ExecutionPlanBuildError::TargetInvariant(format!(
+            "Logical public-name Registry entry '{}' does not match Logical Model {}.",
+            public_name.public_name, logical_model.id
+        )));
+    }
     let (provider, model) = resolve_logical_physical_target(catalog, logical_model)?;
 
     Ok(ResolvedCatalogModel {
         provider: provider.clone(),
         model: model.clone(),
-        requested_name: logical_model.name.clone(),
-        base_requested_name: logical_model.name.clone(),
-        requested_patch_suffix: None,
+        requested_name: public_name.public_name.clone(),
+        base_requested_name: public_name.base_name.clone(),
+        requested_patch_suffix: public_name.suffix.clone(),
         logical_model: Some(LogicalExecutionIdentity {
             id: logical_model.id,
             name: logical_model.name.clone(),
             revision: logical_model.revision,
         }),
     })
+}
+
+fn resolve_logical_public_name<'a>(
+    catalog: &'a CacheModelsCatalog,
+    requested_name: &str,
+) -> Result<(&'a LogicalPublicNameEntry, &'a CacheLogicalModel), ExecutionPlanBuildError> {
+    let entry_index = catalog
+        .logical_public_names
+        .binary_search_by(|entry| entry.public_name.as_str().cmp(requested_name))
+        .map_err(|_| logical_unavailable(requested_name))?;
+    let entry = &catalog.logical_public_names[entry_index];
+    let logical_model = catalog
+        .logical_models
+        .iter()
+        .find(|logical_model| logical_model.id == entry.logical_model_id)
+        .ok_or_else(|| {
+            ExecutionPlanBuildError::TargetInvariant(format!(
+                "Logical public-name Registry entry '{}' references a missing Logical Model.",
+                requested_name
+            ))
+        })?;
+    Ok((entry, logical_model))
 }
 
 pub(crate) fn resolve_logical_physical_target<'a>(
@@ -346,6 +384,24 @@ fn execution_plan_from_selection(
     selection: SourceSelection,
 ) -> ExecutionPlan {
     let upstream_source = Arc::new(selection.source);
+    let request_patch_trace = include_request_patches.then(|| {
+        let plan = resolve_request_patch_plan(
+            &catalog.request_patch_variants,
+            upstream_source.id,
+            Some(resolved.model.id),
+            resolved.requested_patch_suffix.as_deref(),
+        );
+        runtime_request_patch_trace_from_plan(
+            &upstream_source,
+            Some(resolved.model.id),
+            resolved.requested_patch_suffix.clone(),
+            plan,
+        )
+    });
+    let public_model_identity = resolved
+        .logical_model
+        .as_ref()
+        .map(|_| resolved.requested_name.clone());
     ExecutionPlan {
         requested_name: resolved.requested_name,
         base_requested_name: resolved.base_requested_name,
@@ -355,10 +411,7 @@ fn execution_plan_from_selection(
         } else {
             RequestedModelNamespace::Direct
         },
-        public_model_identity: resolved
-            .logical_model
-            .as_ref()
-            .map(|identity| identity.name.clone()),
+        public_model_identity,
         logical_model: resolved.logical_model,
         target: ExecutionTarget {
             provider: Arc::new(resolved.provider),
@@ -369,11 +422,7 @@ fn execution_plan_from_selection(
             selection_reason: selection.reason,
             requested_patch_suffix: resolved.requested_patch_suffix,
         },
-        request_patch_variants: Arc::new(if include_request_patches {
-            catalog.request_patch_variants.clone()
-        } else {
-            Vec::new()
-        }),
+        request_patch_trace,
     }
 }
 
@@ -650,13 +699,20 @@ pub(crate) async fn build_execution_plan(
             resolved
         }
         RequestedModelNamespace::Logical => {
-            let logical_model = catalog
-                .logical_models
-                .iter()
-                .find(|logical_model| logical_model.name == requested_name)
-                .cloned()
-                .map(Arc::new)
-                .ok_or_else(|| logical_unavailable(requested_name))?;
+            let (public_name, logical_model) =
+                resolve_logical_public_name(catalog.as_ref(), requested_name)?;
+            let public_name = public_name.clone();
+            let logical_model = Arc::new(logical_model.clone());
+            if !evidence.record_requested_model(
+                &public_name.public_name,
+                &public_name.base_name,
+                public_name.suffix.as_deref(),
+            ) {
+                return Err(ExecutionPlanBuildError::TargetInvariant(
+                    "Logical public-name resolution could not be frozen for this request."
+                        .to_string(),
+                ));
+            }
             let logical_snapshot = LogicalModelSnapshot::try_new(
                 logical_model.id,
                 logical_model.name.clone(),
@@ -683,19 +739,26 @@ pub(crate) async fn build_execution_plan(
                     "Access denied by api key access control: {reason}"
                 )));
             }
+            if public_name.suffix.is_some() && !allow_patch_suffix {
+                return Err(ExecutionPlanBuildError::ModelKindMismatch(format!(
+                    "Logical derived model '{}' is only supported for generation requests.",
+                    requested_name
+                )));
+            }
             ensure_logical_model_kind(&logical_model, required_model_kind)?;
 
-            let resolved = resolve_logical_catalog_model(catalog.as_ref(), &logical_model)
-                .inspect_err(|error| {
-                    if matches!(error, ExecutionPlanBuildError::TargetInvariant(_)) {
-                        crate::error_event!(
-                            "proxy.logical_model_target_invariant_failed",
-                            logical_model_id = logical_model.id,
-                            logical_model_revision = logical_model.revision,
-                            error = error.to_string(),
-                        );
-                    }
-                })?;
+            let resolved =
+                resolve_logical_catalog_model(catalog.as_ref(), &public_name, &logical_model)
+                    .inspect_err(|error| {
+                        if matches!(error, ExecutionPlanBuildError::TargetInvariant(_)) {
+                            crate::error_event!(
+                                "proxy.logical_model_target_invariant_failed",
+                                logical_model_id = logical_model.id,
+                                logical_model_revision = logical_model.revision,
+                                error = error.to_string(),
+                            );
+                        }
+                    })?;
             record_resolved_target(evidence, &resolved);
             resolved
         }

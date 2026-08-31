@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Logical Model Living Contract
-  version: 1.0.0-pre.6
-  description: Single-target Logical Model management, quick publication, target switching, and lifecycle deletion contract for the single-manager gateway control plane.
+  version: 1.0.0-pre.7
+  description: Single-target Logical Model management, public-name Registry governance, explicit rename Preview/Apply, target switching, and lifecycle deletion contract for the single-manager gateway control plane.
 servers:
   - url: /
 security:
@@ -85,6 +85,15 @@ paths:
           $ref: "#/components/responses/ManagerError"
         "503":
           $ref: "#/components/responses/ManagerError"
+  /ai/manager/api/logical_model/public-name-registry:
+    get:
+      operationId: getLogicalPublicNameRegistry
+      description: Loads the authoritative DB-backed Registry report even while the runtime Models Catalog is stale. It performs no Source selection or upstream request.
+      x-cyder-error-codes: [1100, 1431, 1432, 1433, 1434, 1435, 1436]
+      responses:
+        "200": { $ref: "#/components/responses/LogicalPublicNameRegistry" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "500": { $ref: "#/components/responses/ManagerError" }
   /ai/manager/api/logical_model/{id}:
     parameters:
       - $ref: "#/components/parameters/LogicalModelId"
@@ -111,8 +120,8 @@ paths:
           $ref: "#/components/responses/ManagerError"
     put:
       operationId: updateLogicalModel
-      description: Renames, edits the Manager-only description, or enables/disables the Logical Model with optimistic revision control. The physical target and Model kind cannot change. A 1202 response means the database mutation committed and must not be replayed automatically.
-      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1211, 1431, 1432, 1433, 1434, 1435, 1436]
+      description: Edits the Manager-only description or enables/disables the Logical Model with optimistic revision control. Rename is available only through the explicit rename Preview/Apply routes. The physical target and Model kind cannot change. A 1202 response means the database mutation committed and must not be replayed automatically.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1211, 1431, 1432, 1433, 1434, 1435, 1436]
       requestBody:
         required: true
         content:
@@ -141,6 +150,45 @@ paths:
           $ref: "#/components/responses/ManagerError"
         "503":
           $ref: "#/components/responses/RuntimeSyncFailed"
+  /ai/manager/api/logical_model/{id}/rename/preview:
+    parameters:
+      - $ref: "#/components/parameters/LogicalModelId"
+    post:
+      operationId: previewLogicalModelRename
+      description: Returns a stateless canonical public-name impact and fingerprint. No mutation occurs.
+      x-cyder-error-codes: [1001, 1002, 1100, 1210, 1211, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LogicalModelRenamePreviewRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/LogicalModelRenamePreview" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LogicalModelConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+  /ai/manager/api/logical_model/{id}/rename/apply:
+    parameters:
+      - $ref: "#/components/parameters/LogicalModelId"
+    post:
+      operationId: applyLogicalModelRename
+      description: Recomputes the authoritative public-name state and commits only when the V1 fingerprint still matches.
+      x-cyder-error-codes: [1001, 1002, 1100, 1202, 1210, 1211, 1214, 1431, 1432, 1433, 1434, 1435, 1436]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LogicalModelRenameApplyRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/LogicalModelDetail" }
+        "400": { $ref: "#/components/responses/ManagerError" }
+        "401": { $ref: "#/components/responses/ManagerError" }
+        "404": { $ref: "#/components/responses/ManagerError" }
+        "409": { $ref: "#/components/responses/LogicalModelConflict" }
+        "500": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/RuntimeSyncFailed" }
   /ai/manager/api/model/{id}/logical-model/quick-publish:
     parameters:
       - $ref: "#/components/parameters/ModelId"
@@ -289,10 +337,8 @@ components:
     UpdateLogicalModelRequest:
       type: object
       additionalProperties: false
-      required: [name, description, is_enabled, expected_revision]
+      required: [description, is_enabled, expected_revision]
       properties:
-        name:
-          $ref: "#/components/schemas/LogicalModelName"
         description:
           type: [string, "null"]
           maxLength: 500
@@ -302,6 +348,22 @@ components:
           type: integer
           format: int64
           minimum: 0
+    LogicalModelRenamePreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [name, expected_revision]
+      properties:
+        name: { $ref: "#/components/schemas/LogicalModelName" }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+    LogicalModelRenameApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [name, expected_revision, contract_version, state_fingerprint]
+      properties:
+        name: { $ref: "#/components/schemas/LogicalModelName" }
+        expected_revision: { type: integer, format: int64, minimum: 0 }
+        contract_version: { type: integer, const: 1 }
+        state_fingerprint: { $ref: "#/components/schemas/LogicalPublicNameImpactFingerprint" }
     QuickPublishRequest:
       type: object
       additionalProperties: false
@@ -322,20 +384,148 @@ components:
       properties:
         target_model_id: { type: integer, format: int64, minimum: 1 }
         expected_revision: { type: integer, format: int64, minimum: 0 }
-        contract_version: { type: integer, const: 1 }
+        contract_version: { type: integer, const: 2 }
         state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
     LifecycleApplyRequest:
       type: object
       additionalProperties: false
       required: [contract_version, state_fingerprint]
       properties:
-        contract_version: { type: integer, const: 1 }
+        contract_version: { type: integer, const: 2 }
         state_fingerprint: { $ref: "#/components/schemas/LifecycleFingerprint" }
     LifecycleFingerprint:
       type: string
       minLength: 64
       maxLength: 64
       pattern: "^[0-9a-f]{64}$"
+    LogicalPublicNameImpactFingerprint:
+      type: string
+      minLength: 64
+      maxLength: 64
+      pattern: "^[0-9a-f]{64}$"
+    LogicalPublicNameProvenance:
+      type: object
+      additionalProperties: false
+      required: [source_id, variant_id, kind]
+      properties:
+        source_id: { type: integer, format: int64, minimum: 1 }
+        variant_id: { type: integer, format: int64, minimum: 1 }
+        kind: { type: string, enum: [source_suffix, model_suffix] }
+    LogicalPublicNameEntry:
+      type: object
+      additionalProperties: false
+      required: [public_name, logical_model_id, base_name, suffix, provenance]
+      properties:
+        public_name: { type: string }
+        logical_model_id: { type: integer, format: int64, minimum: 1 }
+        base_name: { type: string }
+        suffix: { type: [string, "null"] }
+        provenance:
+          type: array
+          items: { $ref: "#/components/schemas/LogicalPublicNameProvenance" }
+    LogicalPublicNameFamily:
+      type: object
+      additionalProperties: false
+      required: [logical_model_id, base_name, declared_source_ids, entries]
+      properties:
+        logical_model_id: { type: integer, format: int64, minimum: 1 }
+        base_name: { type: string }
+        declared_source_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        entries: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameEntry" } }
+    LogicalPublicNameDiagnosticKey:
+      type: object
+      additionalProperties: false
+      required: [kind, public_name, logical_model_ids, suffixes, source_ids, variant_ids]
+      properties:
+        kind: { type: string, enum: [invalid_base_name, invalid_source_selection_mode, invalid_suffix, invalid_public_name, public_name_conflict, missing_target_model, missing_declared_source, invalid_source_binding] }
+        public_name: { type: [string, "null"] }
+        logical_model_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        suffixes: { type: array, items: { type: [string, "null"] } }
+        source_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        variant_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+    LogicalPublicNameDiagnostic:
+      type: object
+      additionalProperties: false
+      required: [key, reason]
+      properties:
+        key: { $ref: "#/components/schemas/LogicalPublicNameDiagnosticKey" }
+        reason:
+          type: object
+          description: Typed safe diagnostic reason; contains only validation facts and stable IDs, never Patch values or credentials.
+    LogicalPublicNameRegistryData:
+      type: object
+      additionalProperties: false
+      required: [families, entries, diagnostics]
+      properties:
+        families: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameFamily" } }
+        entries: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameEntry" } }
+        diagnostics: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameDiagnostic" } }
+    LogicalPublicNameRegistryEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/LogicalPublicNameRegistryData" }
+    LogicalPublicNameImpactRoot:
+      type: object
+      additionalProperties: false
+      required: [kind, id, affected_logical_model_ids, affected_source_ids, affected_variant_ids]
+      properties:
+        kind: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER, PATCH_VARIANT, SOURCE] }
+        id: { type: integer, format: int64, minimum: 1 }
+        affected_logical_model_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_source_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        affected_variant_ids: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+    LogicalPublicNameImpactPrecondition:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [LOGICAL_MODEL, TARGET_MODEL, PROVIDER, SOURCE, MODEL_SOURCE_BINDING, PATCH_VARIANT] }
+        id: { type: integer, format: int64, minimum: 1 }
+        model_id: { type: [integer, "null"], format: int64 }
+        source_id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        name: { type: string }
+        target_model_id: { type: integer, format: int64, minimum: 1 }
+        source_selection_mode: { type: string }
+        suffix: { type: [string, "null"] }
+        revision: { type: integer, format: int64, minimum: 0 }
+        updated_at: { type: integer, format: int64, minimum: 0 }
+        enabled: { type: boolean }
+        is_default: { type: boolean }
+        deleted: { type: boolean }
+    LogicalPublicNameImpactV1:
+      type: object
+      additionalProperties: false
+      required: [contract_version, operation, root, preconditions, before_families, after_families, added_entries, removed_entries, retained_entries, diagnostics_before, diagnostics_after]
+      properties:
+        contract_version: { type: integer, const: 1 }
+        operation: { type: string, enum: [LOGICAL_RENAME, TARGET_SWITCH, LOGICAL_DELETE, MODEL_DELETE, PROVIDER_DELETE, MODEL_SOURCE_CONFIG_REPLACE, PATCH_VARIANT_UPDATE, PATCH_VARIANT_DELETE, SOURCE_DELETE] }
+        root: { $ref: "#/components/schemas/LogicalPublicNameImpactRoot" }
+        preconditions: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameImpactPrecondition" } }
+        before_families: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameFamily" } }
+        after_families: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameFamily" } }
+        added_entries: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameEntry" } }
+        removed_entries: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameEntry" } }
+        retained_entries: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameEntry" } }
+        diagnostics_before: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameDiagnostic" } }
+        diagnostics_after: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameDiagnostic" } }
+    LogicalModelRenamePreviewData:
+      type: object
+      additionalProperties: false
+      required: [impact, state_fingerprint]
+      properties:
+        impact: { $ref: "#/components/schemas/LogicalPublicNameImpactV1" }
+        state_fingerprint: { $ref: "#/components/schemas/LogicalPublicNameImpactFingerprint" }
+    LogicalModelRenamePreviewEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/LogicalModelRenamePreviewData" }
     LogicalModel:
       type: object
       additionalProperties: false
@@ -485,9 +675,9 @@ components:
     LifecycleProjection:
       type: object
       additionalProperties: false
-      required: [contract_version, operation, root, target_transition, providers, physical_models, logical_models, api_keys, acl_rules, dependents, public_names]
+      required: [contract_version, operation, root, target_transition, providers, physical_models, logical_models, api_keys, acl_rules, dependents, public_name_impact]
       properties:
-        contract_version: { type: integer, const: 1 }
+        contract_version: { type: integer, const: 2 }
         operation: { type: string, enum: [QUICK_PUBLISH, TARGET_SWITCH, DELETE_LOGICAL_MODEL, DELETE_MODEL, DELETE_PROVIDER] }
         root: { $ref: "#/components/schemas/LifecycleRoot" }
         target_transition:
@@ -500,7 +690,7 @@ components:
         api_keys: { type: array, items: { $ref: "#/components/schemas/LifecycleApiKeyState" } }
         acl_rules: { type: array, items: { $ref: "#/components/schemas/LifecycleAclRuleState" } }
         dependents: { type: array, items: { $ref: "#/components/schemas/LifecycleDependentState" } }
-        public_names: { type: array, items: { type: string } }
+        public_name_impact: { $ref: "#/components/schemas/LogicalPublicNameImpactV1" }
     LifecyclePreviewData:
       type: object
       additionalProperties: false
@@ -589,15 +779,23 @@ components:
       properties:
         code: { type: integer }
         msg: { type: string }
-    LogicalModelNameConflictError:
+    LogicalPublicNameConflictOwner:
       type: object
       additionalProperties: false
-      required: [code, symbol, msg, name]
+      required: [logical_model_id, base_name]
+      properties:
+        logical_model_id: { type: integer, format: int64, minimum: 1 }
+        base_name: { type: string }
+    LogicalPublicNameConflictError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, public_name, owners]
       properties:
         code: { type: integer, const: 1210 }
-        symbol: { type: string, const: LOGICAL_MODEL_NAME_CONFLICT }
-        msg: { type: string, const: Logical Model name is already in use }
-        name: { $ref: "#/components/schemas/LogicalModelName" }
+        symbol: { type: string, const: LOGICAL_PUBLIC_NAME_CONFLICT }
+        msg: { type: string, const: logical public name is already reserved }
+        public_name: { type: string }
+        owners: { type: array, items: { $ref: "#/components/schemas/LogicalPublicNameConflictOwner" } }
     LogicalModelRevisionConflictError:
       type: object
       additionalProperties: false
@@ -626,6 +824,38 @@ components:
           properties:
             type: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER] }
             id: { type: integer, format: int64, minimum: 1 }
+    PublicNameStateConflictError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, reason, root]
+      properties:
+        code: { type: integer, const: 1214 }
+        symbol: { type: string, const: PUBLIC_NAME_STATE_CONFLICT }
+        msg: { type: string, const: public-name state changed after preview }
+        reason: { type: string, const: STATE_CHANGED }
+        root:
+          type: object
+          additionalProperties: false
+          required: [type, id]
+          properties:
+            type: { type: string, enum: [LOGICAL_MODEL, MODEL, PROVIDER, PATCH_VARIANT, SOURCE] }
+            id: { type: integer, format: int64, minimum: 1 }
+    PublicNamePreviewRequiredError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg, required_operation, root]
+      properties:
+        code: { type: integer, const: 1215 }
+        symbol: { type: string, const: PUBLIC_NAME_PREVIEW_REQUIRED }
+        msg: { type: string, const: public-name mutation requires Preview/Apply }
+        required_operation: { type: string, enum: [MODEL_SOURCE_CONFIG_REPLACE, PATCH_VARIANT_CREATE, PATCH_VARIANT_UPDATE, PATCH_VARIANT_DELETE, SOURCE_DELETE] }
+        root:
+          type: object
+          additionalProperties: false
+          required: [type, id]
+          properties:
+            type: { type: string, enum: [MODEL, PATCH_VARIANT, SOURCE] }
+            id: { type: integer, format: int64, minimum: 1 }
     LogicalModelRuntimeSyncResource:
       type: object
       additionalProperties: false
@@ -649,6 +879,28 @@ components:
       properties:
         type: { type: string, const: MODEL }
         receipt: { $ref: "#/components/schemas/ModelCommitReceipt" }
+    AdminCommitReceipt:
+      type: object
+      additionalProperties: false
+      required: [resource_kind, resource_id, revision]
+      properties:
+        resource_kind: { type: string }
+        resource_id: { type: integer, format: int64, minimum: 1 }
+        revision: { type: [integer, "null"], format: int64, minimum: 0 }
+    ProviderRuntimeSyncResource:
+      type: object
+      additionalProperties: false
+      required: [type, receipt]
+      properties:
+        type: { type: string, const: PROVIDER }
+        receipt: { $ref: "#/components/schemas/AdminCommitReceipt" }
+    RequestPatchRuntimeSyncResource:
+      type: object
+      additionalProperties: false
+      required: [type, receipt]
+      properties:
+        type: { type: string, const: REQUEST_PATCH }
+        receipt: { $ref: "#/components/schemas/AdminCommitReceipt" }
     LifecycleRuntimeSyncResource:
       type: object
       additionalProperties: false
@@ -722,6 +974,8 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/LogicalModelRuntimeSyncResource" }
             - { $ref: "#/components/schemas/ModelRuntimeSyncResource" }
+            - { $ref: "#/components/schemas/ProviderRuntimeSyncResource" }
+            - { $ref: "#/components/schemas/RequestPatchRuntimeSyncResource" }
             - { $ref: "#/components/schemas/LifecycleRuntimeSyncResource" }
   responses:
     ManagerError:
@@ -741,9 +995,11 @@ components:
         application/json:
           schema:
             oneOf:
-              - { $ref: "#/components/schemas/LogicalModelNameConflictError" }
+              - { $ref: "#/components/schemas/LogicalPublicNameConflictError" }
               - { $ref: "#/components/schemas/LogicalModelRevisionConflictError" }
               - { $ref: "#/components/schemas/LifecycleStateConflictError" }
+              - { $ref: "#/components/schemas/PublicNameStateConflictError" }
+              - { $ref: "#/components/schemas/PublicNamePreviewRequiredError" }
     LifecycleStateConflict:
       description: Nothing was committed because the authoritative lifecycle state changed after preview. The response deliberately contains no fresh fingerprint; request a new preview.
       headers:
@@ -768,6 +1024,30 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/LifecyclePreviewEnvelope" }
+    LogicalPublicNameRegistry:
+      description: Authoritative DB-backed Registry report, including safe repair diagnostics when untrusted.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LogicalPublicNameRegistryEnvelope" }
+    LogicalModelRenamePreview:
+      description: Stateless public-name rename impact and canonical fingerprint.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LogicalModelRenamePreviewEnvelope" }
+    LogicalModelDetail:
+      description: Current Logical Model detail.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LogicalModelDetailEnvelope" }
     LifecycleApply:
       description: Committed lifecycle result or exact no-op.
       headers:

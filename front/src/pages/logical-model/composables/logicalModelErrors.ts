@@ -55,8 +55,8 @@ export function normalizeLogicalModelError(
     code,
     message,
     nameConflict:
-      status === 409 && code === 1210 && typeof data?.name === "string"
-        ? data.name
+      status === 409 && code === 1210 && typeof data?.public_name === "string"
+        ? data.public_name
         : null,
     revisionConflict:
       status === 409 &&

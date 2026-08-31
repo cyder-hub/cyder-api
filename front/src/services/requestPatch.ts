@@ -2,9 +2,10 @@ import { request } from "./http";
 import type {
   ModelRequestPatchOverviewResponse,
   RequestPatchExplainResponse,
-  RequestPatchPreviewResponse,
+  RequestPatchMutationApplyPayload,
+  RequestPatchMutationPreview,
+  RequestPatchMutationPreviewPayload,
   RequestPatchVariantAggregate,
-  RequestPatchVariantInput,
   RequestPatchVariantListResponse,
 } from "./types";
 
@@ -17,46 +18,24 @@ export function listSourceRequestPatchVariants(
   );
 }
 
-export function createSourceRequestPatchVariant(
+export function previewSourceRequestPatchMutation(
   providerId: number,
   sourceId: number,
-  payload: RequestPatchVariantInput,
-): Promise<RequestPatchVariantAggregate> {
-  return request.post(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/variants`,
-    payload,
-  );
-}
-
-export function updateSourceRequestPatchVariant(
-  providerId: number,
-  sourceId: number,
-  variantId: number,
-  payload: RequestPatchVariantInput,
-): Promise<RequestPatchVariantAggregate> {
-  return request.put(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/variants/${variantId}`,
-    payload,
-  );
-}
-
-export function deleteSourceRequestPatchVariant(
-  providerId: number,
-  sourceId: number,
-  variantId: number,
-): Promise<RequestPatchVariantAggregate> {
-  return request.delete(
-    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/variants/${variantId}`,
-  );
-}
-
-export function previewSourceRequestPatchVariant(
-  providerId: number,
-  sourceId: number,
-  payload: RequestPatchVariantInput & { variant_id?: number | null },
-): Promise<RequestPatchPreviewResponse> {
+  payload: RequestPatchMutationPreviewPayload,
+): Promise<RequestPatchMutationPreview> {
   return request.post(
     `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/preview`,
+    payload,
+  );
+}
+
+export function applySourceRequestPatchMutation(
+  providerId: number,
+  sourceId: number,
+  payload: RequestPatchMutationApplyPayload,
+): Promise<RequestPatchVariantAggregate> {
+  return request.post(
+    `/ai/manager/api/provider/${providerId}/sources/${sourceId}/request_patch/apply`,
     payload,
   );
 }
@@ -87,46 +66,24 @@ export function listModelSourceRequestPatchVariants(
   );
 }
 
-export function createModelSourceRequestPatchVariant(
+export function previewModelSourceRequestPatchMutation(
   modelId: number,
   sourceId: number,
-  payload: RequestPatchVariantInput,
-): Promise<RequestPatchVariantAggregate> {
-  return request.post(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/variants`,
-    payload,
-  );
-}
-
-export function updateModelSourceRequestPatchVariant(
-  modelId: number,
-  sourceId: number,
-  variantId: number,
-  payload: RequestPatchVariantInput,
-): Promise<RequestPatchVariantAggregate> {
-  return request.put(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/variants/${variantId}`,
-    payload,
-  );
-}
-
-export function deleteModelSourceRequestPatchVariant(
-  modelId: number,
-  sourceId: number,
-  variantId: number,
-): Promise<RequestPatchVariantAggregate> {
-  return request.delete(
-    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/variants/${variantId}`,
-  );
-}
-
-export function previewModelSourceRequestPatchVariant(
-  modelId: number,
-  sourceId: number,
-  payload: RequestPatchVariantInput & { variant_id?: number | null },
-): Promise<RequestPatchPreviewResponse> {
+  payload: RequestPatchMutationPreviewPayload,
+): Promise<RequestPatchMutationPreview> {
   return request.post(
     `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/preview`,
+    payload,
+  );
+}
+
+export function applyModelSourceRequestPatchMutation(
+  modelId: number,
+  sourceId: number,
+  payload: RequestPatchMutationApplyPayload,
+): Promise<RequestPatchVariantAggregate> {
+  return request.post(
+    `/ai/manager/api/model/${modelId}/sources/${sourceId}/request_patch/apply`,
     payload,
   );
 }

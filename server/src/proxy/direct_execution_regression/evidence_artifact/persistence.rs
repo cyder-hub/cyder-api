@@ -1306,19 +1306,29 @@ fn direct_execution_model_default_selection_reason_is_persisted_after_flush() {
             )
             .await
             .expect("model default Source should be created through Admin");
+        let source_config = ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
+            source_id: model_default_source.id,
+            is_default: true,
+        }]);
+        let source_config_preview = router
+            .app_state
+            .admin()
+            .model
+            .preview_model_source_config_replacement(router.model_id, source_config.clone())
+            .await
+            .expect("model Source Config should preview through Admin");
         router
             .app_state
             .admin()
             .model
-            .replace_model_source_config(
+            .apply_model_source_config_replacement(
                 router.model_id,
-                ModelSourceConfig::explicit(vec![ModelSourceBindingInput {
-                    source_id: model_default_source.id,
-                    is_default: true,
-                }]),
+                source_config,
+                source_config_preview.public_name_impact.contract_version(),
+                source_config_preview.state_fingerprint,
             )
             .await
-            .expect("model Source Config should publish through Admin");
+            .expect("model Source Config should apply through Admin");
 
         let response = router
             .send(&fixture, false, &fixture.request.downstream)

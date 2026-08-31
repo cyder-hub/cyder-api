@@ -121,6 +121,7 @@ fn catalog() -> CacheModelsCatalog {
             is_direct_access_enabled: true,
         }],
         logical_models: vec![],
+        logical_public_names: vec![],
         request_patch_variants: Vec::new(),
     }
 }
@@ -140,6 +141,23 @@ fn logical_model(
         target_model_id,
         is_enabled,
         revision,
+    }
+}
+
+fn logical_public_name(
+    logical_model_id: i64,
+    base_name: &str,
+    suffix: Option<&str>,
+) -> LogicalPublicNameEntry {
+    LogicalPublicNameEntry {
+        public_name: suffix.map_or_else(
+            || base_name.to_string(),
+            |suffix| format!("{base_name}-{suffix}"),
+        ),
+        logical_model_id,
+        base_name: base_name.to_string(),
+        suffix: suffix.map(str::to_string),
+        provenance: Vec::new(),
     }
 }
 
@@ -166,6 +184,172 @@ fn namespace_classifier_is_slash_strict_and_logical_names_are_canonical() {
         classify_requested_model_namespace("qwen3").unwrap()
     );
     assert_ne!("Qwen3", "qwen3");
+
+    let maximum = format!("a{}z", "b".repeat(191));
+    assert_eq!(maximum.len(), 193);
+    assert_eq!(
+        classify_requested_model_namespace(&maximum).unwrap(),
+        RequestedModelNamespace::Logical
+    );
+    assert!(matches!(
+        classify_requested_model_namespace(&format!("{maximum}x")),
+        Err(ExecutionPlanBuildError::InvalidModelFormat(_))
+    ));
+}
+
+#[test]
+fn r53_logical_suffix_registry_lookup_is_binary_exact_case_sensitive_and_never_falls_back() {
+    let mut catalog = catalog();
+    catalog.logical_models.push(logical_model(
+        41,
+        "public-chat",
+        3,
+        ModelKind::Chat,
+        true,
+        7,
+    ));
+    catalog.logical_public_names = vec![
+        logical_public_name(41, "public-chat", None),
+        logical_public_name(41, "public-chat", Some("fast")),
+    ];
+
+    let (base, base_owner) = resolve_logical_public_name(&catalog, "public-chat").unwrap();
+    assert_eq!(base.suffix, None);
+    assert_eq!(base_owner.id, 41);
+    let (derived, derived_owner) =
+        resolve_logical_public_name(&catalog, "public-chat-fast").unwrap();
+    assert_eq!(derived.suffix.as_deref(), Some("fast"));
+    assert_eq!(derived_owner.id, 41);
+
+    for miss in [
+        "Public-chat",
+        "public-chat-unknown",
+        "public-chat-fast-extra",
+    ] {
+        assert!(matches!(
+            resolve_logical_public_name(&catalog, miss),
+            Err(ExecutionPlanBuildError::TargetNotFound(_))
+        ));
+    }
+    assert_eq!(
+        classify_requested_model_namespace("public-chat/fast").unwrap(),
+        RequestedModelNamespace::Direct,
+        "slash names remain wholly owned by the direct namespace"
+    );
+}
+
+#[test]
+fn r53_logical_suffix_execution_plan_freezes_full_and_base_identity_selected_source_and_trace() {
+    let mut catalog = catalog();
+    let logical = logical_model(41, "public-chat", 3, ModelKind::Chat, true, 7);
+    let public_name = logical_public_name(41, "public-chat", Some("fast"));
+    catalog.logical_models.push(logical.clone());
+    catalog.logical_public_names = vec![
+        logical_public_name(41, "public-chat", None),
+        public_name.clone(),
+    ];
+    catalog.request_patch_variants = vec![suffix_variant(9, None, "fast", true)];
+
+    let resolved = resolve_logical_catalog_model(&catalog, &public_name, &logical).unwrap();
+    let plan =
+        finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap();
+    assert_eq!(plan.requested_name, "public-chat-fast");
+    assert_eq!(plan.base_requested_name, "public-chat");
+    assert_eq!(plan.resolved_patch_suffix.as_deref(), Some("fast"));
+    assert_eq!(
+        plan.public_model_identity.as_deref(),
+        Some("public-chat-fast")
+    );
+    assert_eq!(plan.logical_model.as_ref().map(|item| item.id), Some(41));
+    assert_eq!(
+        plan.logical_model.as_ref().map(|item| item.name.as_str()),
+        Some("public-chat")
+    );
+    assert_eq!(plan.target.provider.id, 1);
+    assert_eq!(plan.target.model.id, 3);
+    assert_eq!(plan.target.upstream_source.id, 2);
+    assert_eq!(plan.target.requested_patch_suffix.as_deref(), Some("fast"));
+    let trace = plan
+        .request_patch_trace
+        .as_ref()
+        .expect("generation plan must freeze the selected Source evaluator result");
+    assert_eq!(trace.source_id, 2);
+    assert_eq!(trace.model_id, Some(3));
+    assert_eq!(trace.suffix.as_deref(), Some("fast"));
+    assert!(trace.executable);
+    assert_eq!(trace.applied_rules.len(), 1);
+
+    catalog.logical_models[0].name = "renamed-after-plan".to_string();
+    catalog.providers[0].upstream_sources.clear();
+    catalog.request_patch_variants.clear();
+    assert_eq!(plan.requested_name, "public-chat-fast");
+    assert_eq!(plan.base_requested_name, "public-chat");
+    assert_eq!(plan.target.upstream_source.id, 2);
+    assert_eq!(
+        plan.request_patch_trace
+            .as_ref()
+            .map(|trace| trace.applied_rules.len()),
+        Some(1)
+    );
+}
+
+#[test]
+fn r53_logical_suffix_selected_source_evaluator_failures_are_frozen_without_fallback() {
+    let build = |variants: Vec<CatalogRequestPatchVariant>| {
+        let mut catalog = catalog();
+        let logical = logical_model(41, "public-chat", 3, ModelKind::Chat, true, 7);
+        let public_name = logical_public_name(41, "public-chat", Some("fast"));
+        catalog.logical_models.push(logical.clone());
+        catalog.logical_public_names = vec![public_name.clone()];
+        catalog.request_patch_variants = variants;
+        let resolved = resolve_logical_catalog_model(&catalog, &public_name, &logical).unwrap();
+        finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap()
+    };
+
+    let mut other_source = suffix_variant(30, None, "fast", true);
+    other_source.source_id = 99;
+    let missing = build(vec![other_source]);
+    let missing_trace = missing.request_patch_trace.as_ref().unwrap();
+    assert_eq!(missing_trace.source_id, 2);
+    assert!(!missing_trace.executable);
+    assert!(!missing_trace.has_conflicts);
+    assert!(
+        missing_trace
+            .failure_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("no effective"))
+    );
+    assert!(missing_trace.execution_error("openai", "gpt-4o").is_some());
+
+    let masked = build(vec![
+        suffix_variant(31, None, "fast", true),
+        suffix_variant(32, Some(3), "fast", false),
+    ]);
+    let masked_trace = masked.request_patch_trace.as_ref().unwrap();
+    assert!(!masked_trace.executable);
+    assert!(!masked_trace.has_conflicts);
+    assert!(
+        masked_trace
+            .failure_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("masks"))
+    );
+    assert!(masked_trace.execution_error("openai", "gpt-4o").is_some());
+
+    let mut source = suffix_variant(33, None, "fast", true);
+    source.rules[0].target = "/options".to_string();
+    let mut model = suffix_variant(34, Some(3), "fast", true);
+    model.rules[0].target = "/options/temperature".to_string();
+    let conflicted = build(vec![source, model]);
+    let conflicted_trace = conflicted.request_patch_trace.as_ref().unwrap();
+    assert!(!conflicted_trace.executable);
+    assert!(conflicted_trace.has_conflicts);
+    assert_eq!(conflicted_trace.conflicts.len(), 1);
+    assert!(
+        conflicted_trace
+            .execution_error("openai", "gpt-4o")
+            .is_some()
+    );
 }
 
 #[test]
@@ -173,9 +357,11 @@ fn logical_resolution_freezes_public_identity_and_one_physical_target() {
     let mut catalog = catalog();
     let logical = logical_model(41, "public-chat", 3, ModelKind::Chat, true, 7);
     catalog.logical_models.push(logical.clone());
+    let public_name = logical_public_name(41, "public-chat", None);
+    catalog.logical_public_names.push(public_name.clone());
 
     ensure_logical_model_kind(&logical, ModelKind::Chat).unwrap();
-    let resolved = resolve_logical_catalog_model(&catalog, &logical).unwrap();
+    let resolved = resolve_logical_catalog_model(&catalog, &public_name, &logical).unwrap();
     let plan =
         finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap();
 
@@ -215,6 +401,8 @@ fn direct_access_flag_blocks_base_and_suffix_but_not_logical_target_resolution()
     catalog.request_patch_variants = vec![suffix_variant(9, None, "fast", true)];
     let logical = logical_model(41, "public-chat", 3, ModelKind::Chat, true, 7);
     catalog.logical_models.push(logical.clone());
+    let public_name = logical_public_name(41, "public-chat", None);
+    catalog.logical_public_names.push(public_name.clone());
 
     for requested_name in ["openai/gpt-4o", "openai/gpt-4o-fast"] {
         assert!(matches!(
@@ -223,7 +411,7 @@ fn direct_access_flag_blocks_base_and_suffix_but_not_logical_target_resolution()
         ));
     }
 
-    let resolved = resolve_logical_catalog_model(&catalog, &logical)
+    let resolved = resolve_logical_catalog_model(&catalog, &public_name, &logical)
         .expect("Logical target resolution must ignore the physical direct-access flag");
     let plan =
         finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap();
@@ -244,7 +432,7 @@ fn logical_kind_availability_and_target_invariants_fail_in_distinct_steps() {
 
     let missing = logical_model(42, "missing", 999, ModelKind::Chat, true, 0);
     assert!(matches!(
-        resolve_logical_catalog_model(&base, &missing),
+        resolve_logical_catalog_model(&base, &logical_public_name(42, "missing", None), &missing),
         Err(ExecutionPlanBuildError::TargetInvariant(_))
     ));
 
@@ -252,14 +440,23 @@ fn logical_kind_availability_and_target_invariants_fail_in_distinct_steps() {
     kind_corrupt.models[0].model_kind = ModelKind::Embedding;
     let logical = logical_model(43, "corrupt", 3, ModelKind::Chat, true, 0);
     assert!(matches!(
-        resolve_logical_catalog_model(&kind_corrupt, &logical),
+        resolve_logical_catalog_model(
+            &kind_corrupt,
+            &logical_public_name(43, "corrupt", None),
+            &logical
+        ),
         Err(ExecutionPlanBuildError::TargetInvariant(_))
     ));
 
     let mut disabled = base;
     disabled.models[0].is_enabled = false;
     let logical = logical_model(44, "disabled-target", 3, ModelKind::Chat, true, 0);
-    let error = resolve_logical_catalog_model(&disabled, &logical).unwrap_err();
+    let error = resolve_logical_catalog_model(
+        &disabled,
+        &logical_public_name(44, "disabled-target", None),
+        &logical,
+    )
+    .unwrap_err();
     assert!(matches!(error, ExecutionPlanBuildError::TargetNotFound(_)));
     assert!(!error.to_string().contains("gpt-4o"));
 }
@@ -416,7 +613,7 @@ fn model_kind_is_checked_before_source_selection_and_suffixes_are_chat_only() {
 }
 
 #[test]
-fn utility_execution_plan_drops_request_patch_variants() {
+fn utility_execution_plan_drops_request_patch_trace() {
     let mut catalog = catalog();
     catalog.models[0].model_kind = ModelKind::Embedding;
     catalog.request_patch_variants = vec![suffix_variant(30, None, "fast", true)];
@@ -426,7 +623,7 @@ fn utility_execution_plan_drops_request_patch_variants() {
     let plan = finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, false)
         .expect("utility execution plan should resolve");
 
-    assert!(plan.request_patch_variants.is_empty());
+    assert!(plan.request_patch_trace.is_none());
     assert!(plan.resolved_patch_suffix.is_none());
     assert_eq!(plan.resolution_namespace, RequestedModelNamespace::Direct);
     assert!(plan.logical_model.is_none());

@@ -56,7 +56,7 @@ export function useLifecycleDialog(refresh: () => Promise<unknown> | unknown) {
       intent.value = null;
     } else if (
       mutation.phase.value === "COMMITTED" &&
-      mutation.committedRuntimeFailure.value
+      mutation.committedRuntimeFailure.value?.type === "LIFECYCLE"
     ) {
       await activeIntent?.onCommitted?.(
         mutation.committedRuntimeFailure.value,

@@ -137,6 +137,7 @@ watch(
             <Input
               id="logical-model-name"
               v-model="draft.name"
+              :disabled="mode === 'edit'"
               maxlength="128"
               autofocus
               autocomplete="off"

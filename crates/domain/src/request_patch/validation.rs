@@ -4,14 +4,39 @@ use serde_json::Value;
 
 use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
 
+pub const MAX_REQUEST_PATCH_SUFFIX_BYTES: usize = 64;
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    bincode::Encode,
+    bincode::Decode,
+    thiserror::Error,
+)]
+pub enum RequestPatchSuffixValidationError {
+    #[error("request patch suffix must not be empty")]
+    Empty,
+    #[error("request patch suffix must contain at most 64 ASCII bytes")]
+    TooLong,
+    #[error("request patch suffix must match [a-z0-9]+(?:-[a-z0-9]+)*")]
+    InvalidFormat,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestPatchValidationError {
+    Suffix(RequestPatchSuffixValidationError),
     ParamInvalid(Option<String>),
 }
 
 impl std::fmt::Display for RequestPatchValidationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Suffix(error) => error.fmt(formatter),
             Self::ParamInvalid(message) => {
                 formatter.write_str(message.as_deref().unwrap_or("invalid Request Patch input"))
             }
@@ -24,6 +49,7 @@ impl std::error::Error for RequestPatchValidationError {}
 impl RequestPatchValidationError {
     pub fn into_message(self) -> Option<String> {
         match self {
+            Self::Suffix(error) => Some(error.to_string()),
             Self::ParamInvalid(message) => message,
         }
     }
@@ -192,22 +218,32 @@ pub fn normalize_target(
     }
 }
 
-pub fn normalize_suffix(suffix: Option<&str>) -> RequestPatchValidationResult<Option<String>> {
-    let Some(suffix) = suffix else {
-        return Ok(None);
-    };
-    if suffix.is_empty()
-        || suffix.starts_with('-')
+pub fn validate_request_patch_suffix(
+    suffix: &str,
+) -> Result<(), RequestPatchSuffixValidationError> {
+    if suffix.is_empty() {
+        return Err(RequestPatchSuffixValidationError::Empty);
+    }
+    if suffix.len() > MAX_REQUEST_PATCH_SUFFIX_BYTES {
+        return Err(RequestPatchSuffixValidationError::TooLong);
+    }
+    if suffix.starts_with('-')
         || suffix.ends_with('-')
         || suffix.contains("--")
         || suffix.chars().any(|character| {
             !character.is_ascii_lowercase() && !character.is_ascii_digit() && character != '-'
         })
     {
-        return Err(RequestPatchValidationError::ParamInvalid(Some(
-            "request patch suffix must match [a-z0-9]+(?:-[a-z0-9]+)*".to_string(),
-        )));
+        return Err(RequestPatchSuffixValidationError::InvalidFormat);
     }
+    Ok(())
+}
+
+pub fn normalize_suffix(suffix: Option<&str>) -> RequestPatchValidationResult<Option<String>> {
+    let Some(suffix) = suffix else {
+        return Ok(None);
+    };
+    validate_request_patch_suffix(suffix).map_err(RequestPatchValidationError::Suffix)?;
     Ok(Some(suffix.to_string()))
 }
 

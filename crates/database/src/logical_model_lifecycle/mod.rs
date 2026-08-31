@@ -3,12 +3,14 @@ use cyder_domain::{
     enums::ModelKind,
     logical_model::{
         LogicalModel, LogicalModelTargetSwitchPlan, LogicalModelValidationError,
+        LogicalPublicNameImpactOperation, LogicalPublicNameImpactRoot,
+        LogicalPublicNameImpactRootKind, LogicalPublicNameRegistry,
         lifecycle::{
             LIFECYCLE_CONTRACT_VERSION, LifecycleAclRuleState, LifecycleApiKeyState,
             LifecycleApplyReceipt, LifecycleDependentKind, LifecycleDependentState,
             LifecycleFingerprintError, LifecycleLogicalModelState, LifecycleOperation,
             LifecyclePhysicalModelState, LifecycleProviderState, LifecycleRoot, LifecycleRootKind,
-            LifecycleStateFingerprint, LifecycleStateProjectionInput, LifecycleStateProjectionV1,
+            LifecycleStateFingerprint, LifecycleStateProjectionV2, LifecycleStateProjectionV2Input,
             LifecycleTargetTransition, LifecycleValidationError, QuickPublishPlan,
             plan_quick_publish,
         },
@@ -23,6 +25,11 @@ use thiserror::Error;
 use crate::{
     db_object_no_default,
     error::PersistenceError,
+    logical_public_name::{
+        LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError,
+        ensure_public_name_available, load_logical_public_name_snapshot_async,
+        validate_final_state, validate_projected_final_state,
+    },
     runtime::{DatabaseRuntime, DatabaseWorkload},
 };
 
@@ -281,13 +288,13 @@ impl LifecycleModelRow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LifecyclePreview {
-    pub projection: LifecycleStateProjectionV1,
+    pub projection: LifecycleStateProjectionV2,
     pub state_fingerprint: LifecycleStateFingerprint,
 }
 
 impl LifecyclePreview {
-    fn try_new(input: LifecycleStateProjectionInput) -> Result<Self, LifecycleRepositoryError> {
-        let projection = LifecycleStateProjectionV1::try_new(input)?;
+    fn try_new(input: LifecycleStateProjectionV2Input) -> Result<Self, LifecycleRepositoryError> {
+        let projection = LifecycleStateProjectionV2::try_new(input)?;
         let state_fingerprint = projection.fingerprint()?;
         Ok(Self {
             projection,
@@ -353,6 +360,8 @@ pub enum LifecycleRepositoryError {
     },
     #[error(transparent)]
     Persistence(#[from] PersistenceError),
+    #[error(transparent)]
+    PublicName(#[from] LogicalPublicNameRepositoryError),
 }
 
 impl From<diesel::result::Error> for LifecycleRepositoryError {
@@ -423,7 +432,7 @@ fn missing_root_or_conflict(
 fn lifecycle_receipt(
     operation: LifecycleOperation,
     root: LifecycleRoot,
-    projection: &LifecycleStateProjectionV1,
+    projection: &LifecycleStateProjectionV2,
     resulting_logical_revision: Option<i64>,
     committed_at: i64,
 ) -> Result<LifecycleApplyReceipt, LifecycleRepositoryError> {
@@ -458,7 +467,7 @@ fn lifecycle_receipt(
 }
 
 fn ensure_logical_revisions_can_advance(
-    projection: &LifecycleStateProjectionV1,
+    projection: &LifecycleStateProjectionV2,
 ) -> Result<(), LifecycleRepositoryError> {
     for logical in projection.logical_models() {
         logical
@@ -467,6 +476,164 @@ fn ensure_logical_revisions_can_advance(
             .ok_or(LogicalModelValidationError::RevisionOverflow)?;
     }
     Ok(())
+}
+
+fn logical_public_name_mutation_root(logical_model_id: i64) -> LogicalPublicNameImpactRoot {
+    LogicalPublicNameImpactRoot {
+        kind: LogicalPublicNameImpactRootKind::LogicalModel,
+        id: logical_model_id,
+        affected_logical_model_ids: vec![logical_model_id],
+        affected_source_ids: Vec::new(),
+        affected_variant_ids: Vec::new(),
+    }
+}
+
+fn build_lifecycle_public_name_impact(
+    operation: LifecycleOperation,
+    root: &LifecycleRoot,
+    target_transition: Option<&LifecycleTargetTransition>,
+    before: &LogicalPublicNameDatabaseSnapshot,
+) -> Result<cyder_domain::logical_model::LogicalPublicNameImpactV1, LifecycleRepositoryError> {
+    let impact_operation = match operation {
+        LifecycleOperation::TargetSwitch => LogicalPublicNameImpactOperation::TargetSwitch,
+        LifecycleOperation::DeleteLogicalModel => LogicalPublicNameImpactOperation::LogicalDelete,
+        LifecycleOperation::DeleteModel => LogicalPublicNameImpactOperation::ModelDelete,
+        LifecycleOperation::DeleteProvider => LogicalPublicNameImpactOperation::ProviderDelete,
+        LifecycleOperation::QuickPublish => {
+            return Err(LifecycleRepositoryError::Invariant {
+                reason: "QuickPublish create/no-op does not use a destructive lifecycle impact"
+                    .to_string(),
+            });
+        }
+    };
+    let impact_root_kind = match root.kind {
+        LifecycleRootKind::LogicalModel => LogicalPublicNameImpactRootKind::LogicalModel,
+        LifecycleRootKind::Model => LogicalPublicNameImpactRootKind::Model,
+        LifecycleRootKind::Provider => LogicalPublicNameImpactRootKind::Provider,
+    };
+
+    let mut after = before.clone();
+    match operation {
+        LifecycleOperation::TargetSwitch => {
+            let transition =
+                target_transition.ok_or_else(|| LifecycleRepositoryError::Invariant {
+                    reason: "target switch public-name impact is missing its transition"
+                        .to_string(),
+                })?;
+            let logical = after
+                .state
+                .logical_models
+                .iter_mut()
+                .find(|logical| logical.logical_model_id == transition.logical_model_id)
+                .ok_or_else(|| LifecycleRepositoryError::Invariant {
+                    reason: format!(
+                        "target switch public-name state is missing Logical Model {}",
+                        transition.logical_model_id
+                    ),
+                })?;
+            logical.target_model_id = transition.requested_target_model_id;
+        }
+        LifecycleOperation::DeleteLogicalModel => {
+            if let Some(logical) = after
+                .state
+                .logical_models
+                .iter_mut()
+                .find(|logical| logical.logical_model_id == root.id)
+            {
+                logical.deleted = true;
+            }
+        }
+        LifecycleOperation::DeleteModel => {
+            for logical in &mut after.state.logical_models {
+                if logical.target_model_id == root.id {
+                    logical.deleted = true;
+                }
+            }
+        }
+        LifecycleOperation::DeleteProvider => {
+            let model_ids = after
+                .state
+                .target_models
+                .iter()
+                .filter(|model| model.provider_id == root.id)
+                .map(|model| model.model_id)
+                .collect::<std::collections::BTreeSet<_>>();
+            for logical in &mut after.state.logical_models {
+                if model_ids.contains(&logical.target_model_id) {
+                    logical.deleted = true;
+                }
+            }
+            for source in &mut after.state.sources {
+                if source.provider_id == root.id {
+                    source.deleted = true;
+                }
+            }
+        }
+        LifecycleOperation::QuickPublish => unreachable!("handled above"),
+    }
+    after.registry = LogicalPublicNameRegistry::build(&after.state);
+
+    let mut affected_logical_model_ids = std::collections::BTreeSet::new();
+    if root.kind == LifecycleRootKind::LogicalModel {
+        affected_logical_model_ids.insert(root.id);
+    }
+    let before_families = before
+        .registry
+        .families
+        .iter()
+        .map(|family| (family.logical_model_id, family))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let after_families = after
+        .registry
+        .families
+        .iter()
+        .map(|family| (family.logical_model_id, family))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for logical_model_id in before_families
+        .keys()
+        .chain(after_families.keys())
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if before_families.get(&logical_model_id) != after_families.get(&logical_model_id) {
+            affected_logical_model_ids.insert(logical_model_id);
+        }
+    }
+    let mut affected_source_ids = std::collections::BTreeSet::new();
+    let mut affected_variant_ids = std::collections::BTreeSet::new();
+    for family in before
+        .registry
+        .families
+        .iter()
+        .chain(after.registry.families.iter())
+        .filter(|family| affected_logical_model_ids.contains(&family.logical_model_id))
+    {
+        affected_source_ids.extend(family.declared_source_ids.iter().copied());
+        for provenance in family
+            .entries
+            .iter()
+            .flat_map(|entry| entry.provenance.iter())
+        {
+            affected_source_ids.insert(provenance.source_id);
+            affected_variant_ids.insert(provenance.variant_id);
+        }
+    }
+
+    before
+        .build_impact(
+            impact_operation,
+            LogicalPublicNameImpactRoot {
+                kind: impact_root_kind,
+                id: root.id,
+                affected_logical_model_ids: affected_logical_model_ids.into_iter().collect(),
+                affected_source_ids: affected_source_ids.into_iter().collect(),
+                affected_variant_ids: affected_variant_ids.into_iter().collect(),
+            },
+            &after,
+        )
+        .map_err(|error| LifecycleRepositoryError::Invariant {
+            reason: format!("failed to build Lifecycle V2 public-name impact: {error}"),
+        })
 }
 
 fn build_preview(
@@ -479,12 +646,9 @@ fn build_preview(
     api_keys: Vec<LifecycleApiKeyRow>,
     acl_rules: Vec<LifecycleAclRuleRow>,
     dependents: Vec<LifecycleDependentState>,
+    public_name_impact: cyder_domain::logical_model::LogicalPublicNameImpactV1,
 ) -> Result<LifecyclePreview, LifecycleRepositoryError> {
-    let public_names = logical_models
-        .iter()
-        .map(|value| value.name.clone())
-        .collect();
-    LifecyclePreview::try_new(LifecycleStateProjectionInput {
+    LifecyclePreview::try_new(LifecycleStateProjectionV2Input {
         operation,
         root,
         target_transition,
@@ -497,7 +661,7 @@ fn build_preview(
             .map(TryInto::try_into)
             .collect::<Result<Vec<_>, _>>()?,
         dependents,
-        public_names,
+        public_name_impact,
     })
 }
 
@@ -779,21 +943,31 @@ macro_rules! load_target_switch_snapshot {
             ));
         }
         let (acl_rows, api_key_rows) = load_acl_and_api_keys!($conn, vec![$logical_model_id]);
+        let transition = LifecycleTargetTransition {
+            logical_model_id: $logical_model_id,
+            current_target_model_id: logical_row.target_model_id,
+            requested_target_model_id: $target_model_id,
+            expected_revision: logical_row.revision,
+        };
+        let public_name_before =
+            load_logical_public_name_snapshot_async!(&mut *$conn, lifecycle_load_locked);
+        let public_name_impact = build_lifecycle_public_name_impact(
+            operation,
+            &root,
+            Some(&transition),
+            &public_name_before,
+        )?;
         let preview = build_preview(
             operation,
             root,
-            Some(LifecycleTargetTransition {
-                logical_model_id: $logical_model_id,
-                current_target_model_id: logical_row.target_model_id,
-                requested_target_model_id: $target_model_id,
-                expected_revision: logical_row.revision,
-            }),
+            Some(transition),
             provider_rows,
             model_rows.clone(),
             logical_rows,
             api_key_rows,
             acl_rows,
             Vec::new(),
+            public_name_impact,
         )?;
         (preview, logical_row, requested_model)
     }};
@@ -895,6 +1069,10 @@ macro_rules! load_logical_delete_snapshot {
             });
         }
         let (acl_rows, api_key_rows) = load_acl_and_api_keys!($conn, vec![$logical_model_id]);
+        let public_name_before =
+            load_logical_public_name_snapshot_async!(&mut *$conn, lifecycle_load_locked);
+        let public_name_impact =
+            build_lifecycle_public_name_impact(operation, &root, None, &public_name_before)?;
         build_preview(
             operation,
             root,
@@ -905,6 +1083,7 @@ macro_rules! load_logical_delete_snapshot {
             api_key_rows,
             acl_rows,
             Vec::new(),
+            public_name_impact,
         )?
     }};
 }
@@ -1000,6 +1179,10 @@ macro_rules! load_model_delete_snapshot {
         .into_iter()
         .map(LifecycleRateCardBindingRowDb::from_db)
         .collect::<Vec<_>>();
+        let public_name_before =
+            load_logical_public_name_snapshot_async!(&mut *$conn, lifecycle_load_locked);
+        let public_name_impact =
+            build_lifecycle_public_name_impact(operation, &root, None, &public_name_before)?;
         build_preview(
             operation,
             root,
@@ -1010,6 +1193,7 @@ macro_rules! load_model_delete_snapshot {
             api_key_rows,
             acl_rows,
             dependent_states(Vec::new(), Vec::new(), Vec::new(), Vec::new(), binding_rows),
+            public_name_impact,
         )?
     }};
 }
@@ -1151,6 +1335,10 @@ macro_rules! load_provider_delete_snapshot {
             .map(LifecyclePatchRuleRowDb::from_db)
             .collect::<Vec<_>>()
         };
+        let public_name_before =
+            load_logical_public_name_snapshot_async!(&mut *$conn, lifecycle_load_locked);
+        let public_name_impact =
+            build_lifecycle_public_name_impact(operation, &root, None, &public_name_before)?;
         build_preview(
             operation,
             root,
@@ -1167,6 +1355,7 @@ macro_rules! load_provider_delete_snapshot {
                 rule_rows,
                 binding_rows,
             ),
+            public_name_impact,
         )?
     }};
 }
@@ -1263,6 +1452,10 @@ impl LogicalModelLifecycleRepository {
                 Box::pin(async move {
                     lifecycle_transaction!(connection as conn, {
                         let operation = LifecycleOperation::QuickPublish;
+                        let public_name_before = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
                         let target_hint = diesel_async::RunQueryDsl::first::<LifecycleModelRowDb>(
                             model::table
                                 .filter(model::dsl::id.eq(target_model_id))
@@ -1363,6 +1556,8 @@ impl LogicalModelLifecycleRepository {
                             };
                         }
 
+                        ensure_public_name_available(&public_name_before, &name, None)?;
+
                         let now =
                             forced_now.unwrap_or_else(|| Utc::now().timestamp_millis().max(0));
                         let logical_model = LogicalModel::try_create(
@@ -1388,6 +1583,15 @@ impl LogicalModelLifecycleRepository {
                             db_error("create quick-published Logical Model", source)
                         })?;
                         if inserted == 1 {
+                            let public_name_after = load_logical_public_name_snapshot_async!(
+                                &mut *conn,
+                                lifecycle_load_locked
+                            );
+                            validate_final_state(
+                                &logical_public_name_mutation_root(logical_model_id),
+                                &public_name_before,
+                                &public_name_after,
+                            )?;
                             return Ok(QuickPublishRepositoryOutcome::Created { logical_model });
                         }
 
@@ -1618,6 +1822,14 @@ impl LogicalModelLifecycleRepository {
                                 (true, next_revision, changed_model)
                             }
                         };
+                        let public_name_after = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
+                        validate_projected_final_state(
+                            preview.projection.public_name_impact(),
+                            &public_name_after,
+                        )?;
                         let receipt = lifecycle_receipt(
                             LifecycleOperation::TargetSwitch,
                             LifecycleRoot {
@@ -1799,6 +2011,14 @@ impl LogicalModelLifecycleRepository {
                                 });
                             }
                         }
+                        let public_name_after = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
+                        validate_projected_final_state(
+                            preview.projection.public_name_impact(),
+                            &public_name_after,
+                        )?;
                         let receipt = lifecycle_receipt(
                             LifecycleOperation::DeleteLogicalModel,
                             LifecycleRoot {
@@ -1987,6 +2207,14 @@ impl LogicalModelLifecycleRepository {
                                 },
                             });
                         }
+                        let public_name_after = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
+                        validate_projected_final_state(
+                            preview.projection.public_name_impact(),
+                            &public_name_after,
+                        )?;
                         let receipt = lifecycle_receipt(
                             LifecycleOperation::DeleteModel,
                             LifecycleRoot {
@@ -2340,6 +2568,14 @@ impl LogicalModelLifecycleRepository {
                                 });
                             }
                         }
+                        let public_name_after = load_logical_public_name_snapshot_async!(
+                            &mut *conn,
+                            lifecycle_load_locked
+                        );
+                        validate_projected_final_state(
+                            preview.projection.public_name_impact(),
+                            &public_name_after,
+                        )?;
                         let receipt = lifecycle_receipt(
                             LifecycleOperation::DeleteProvider,
                             LifecycleRoot {

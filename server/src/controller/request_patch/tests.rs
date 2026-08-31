@@ -15,6 +15,7 @@ use cyder_database::provider::NewUpstreamSource;
 use cyder_domain::enums::{
     ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, UpstreamProfileType,
 };
+use cyder_domain::logical_model::CreateLogicalModelInput;
 use cyder_domain::model::Model;
 use cyder_domain::provider::Provider;
 
@@ -24,7 +25,7 @@ fn request_patch_router_registers_only_aggregate_routes() {
 }
 
 #[test]
-fn request_patch_openapi_matches_aggregate_routes_and_current_detail_shapes() {
+fn r53_logical_suffix_request_patch_openapi_matches_mutation_routes_and_current_detail_shapes() {
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../../../docs/openapi/manager-provider.openapi.yaml"
     ))
@@ -51,14 +52,14 @@ fn request_patch_openapi_matches_aggregate_routes_and_current_detail_shapes() {
             "RequestPatchVariantAggregate",
         ),
         (
-            "/ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/variants/{variant_id}",
-            "delete",
-            "RequestPatchVariantAggregate",
-        ),
-        (
             "/ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/preview",
             "post",
-            "RequestPatchPreview",
+            "RequestPatchMutationPreview",
+        ),
+        (
+            "/ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/apply",
+            "post",
+            "RequestPatchVariantAggregate",
         ),
         (
             "/ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/explain",
@@ -86,14 +87,14 @@ fn request_patch_openapi_matches_aggregate_routes_and_current_detail_shapes() {
             "RequestPatchVariantAggregate",
         ),
         (
-            "/ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/variants/{variant_id}",
-            "delete",
-            "RequestPatchVariantAggregate",
-        ),
-        (
             "/ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/preview",
             "post",
-            "RequestPatchPreview",
+            "RequestPatchMutationPreview",
+        ),
+        (
+            "/ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/apply",
+            "post",
+            "RequestPatchVariantAggregate",
         ),
         (
             "/ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/explain",
@@ -121,7 +122,12 @@ fn request_patch_openapi_matches_aggregate_routes_and_current_detail_shapes() {
     for schema in [
         "RequestPatchRuleInput",
         "RequestPatchVariantInput",
-        "RequestPatchPreviewInput",
+        "RequestPatchMutationPreviewCreate",
+        "RequestPatchMutationPreviewReplace",
+        "RequestPatchMutationPreviewDelete",
+        "RequestPatchMutationApplyCreate",
+        "RequestPatchMutationApplyReplace",
+        "RequestPatchMutationApplyDelete",
         "RequestPatchVariant",
         "RequestPatchRule",
         "RequestPatchVariantAggregate",
@@ -150,12 +156,14 @@ fn request_patch_openapi_matches_aggregate_routes_and_current_detail_shapes() {
     assert!(
         !rule_input_properties.contains_key(serde_yaml::Value::from(retired_confirmation_field))
     );
-    let retired_preview_field = ["dangerous", "targets"].join("_");
-    let preview_properties =
-        document["components"]["schemas"]["RequestPatchPreviewData"]["properties"]
-            .as_mapping()
-            .expect("Preview response properties should exist");
-    assert!(!preview_properties.contains_key(serde_yaml::Value::from(retired_preview_field)));
+    assert_eq!(
+        document["components"]["schemas"]["RequestPatchMutationPreview"]["discriminator"]["propertyName"],
+        "operation"
+    );
+    assert_eq!(
+        document["components"]["schemas"]["RequestPatchMutationApply"]["discriminator"]["propertyName"],
+        "operation"
+    );
 
     let model_detail = &document["components"]["schemas"]["ModelDetail"];
     let model_detail_properties = model_detail["properties"]
@@ -164,12 +172,12 @@ fn request_patch_openapi_matches_aggregate_routes_and_current_detail_shapes() {
     assert!(
         model_detail_properties.contains_key(serde_yaml::Value::from("request_patch_variants",))
     );
-    assert!(
-        document["components"]["schemas"]["RequestPatchPreviewData"]["required"]
-            .as_sequence()
-            .expect("Preview response required fields should exist")
-            .contains(&serde_yaml::Value::from("evaluation"))
-    );
+    for path in [
+        "/ai/manager/api/provider/{provider_id}/sources/{source_id}/request_patch/variants/{variant_id}",
+        "/ai/manager/api/model/{model_id}/sources/{source_id}/request_patch/variants/{variant_id}",
+    ] {
+        assert!(document["paths"][path]["delete"].is_null());
+    }
     for forbidden in [
         "request_patches",
         "inherited_request_patches",
@@ -348,10 +356,16 @@ async fn responses_stateless_targets_are_rejected_by_preview_and_save_routes() {
                     "description": null
                 }]
             });
-            for uri in [format!("{base}/preview"), format!("{base}/variants")] {
+            for (uri, request_payload) in [
+                (
+                    format!("{base}/preview"),
+                    json!({"operation": "CREATE", "input": payload.clone()}),
+                ),
+                (format!("{base}/variants"), payload.clone()),
+            ] {
                 let response = send(
                     &app_state,
-                    json_request(Method::POST, &uri, payload.clone()),
+                    json_request(Method::POST, &uri, request_payload),
                 )
                 .await;
                 assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri} {target}");
@@ -372,6 +386,22 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
         let (provider, model) = seed_provider(&database, 8501, 8511).await;
         let app_state = create_test_app_state(database.clone()).await;
         let source_id = 8511;
+        app_state
+            .admin()
+            .logical_model
+            .create(CreateLogicalModelInput {
+                name: "RequestPatchLogical".to_string(),
+                description: None,
+                target_model_id: model.id,
+                is_enabled: true,
+            })
+            .await
+            .expect("Logical Model should make suffix family impact observable");
+        app_state
+            .admin()
+            .request_patch
+            .mutation_runner()
+            .drain_audit_events();
         let base = format!(
             "/provider/{}/sources/{source_id}/request_patch",
             provider.id
@@ -430,18 +460,21 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
                 Method::POST,
                 &format!("{base}/preview"),
                 json!({
-                    "source_id": source_id,
-                    "model_id": null,
-                    "suffix": "secret",
-                    "enabled": true,
-                    "expose_in_models": true,
-                    "rules": [{
-                        "placement": "HEADER",
-                        "target": "Authorization",
-                        "operation": "SET",
-                        "value_json": "would-not-be-saved",
-                        "description": null
-                    }]
+                    "operation": "CREATE",
+                    "input": {
+                        "source_id": source_id,
+                        "model_id": null,
+                        "suffix": "secret",
+                        "enabled": true,
+                        "expose_in_models": true,
+                        "rules": [{
+                            "placement": "HEADER",
+                            "target": "Authorization",
+                            "operation": "SET",
+                            "value_json": "would-not-be-saved",
+                            "description": null
+                        }]
+                    }
                 }),
             ),
         )
@@ -480,12 +513,15 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
                 Method::POST,
                 &format!("{base}/preview"),
                 json!({
-                    "source_id": source_id,
-                    "model_id": null,
-                    "suffix": "secret",
-                    "enabled": true,
-                    "expose_in_models": true,
-                    "rules": [legacy_rule]
+                    "operation": "CREATE",
+                    "input": {
+                        "source_id": source_id,
+                        "model_id": null,
+                        "suffix": "secret",
+                        "enabled": true,
+                        "expose_in_models": true,
+                        "rules": [legacy_rule]
+                    }
                 }),
             ),
         )
@@ -557,13 +593,58 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
         assert_eq!(updated_body["data"]["variant"]["id"], variant_id);
         assert_eq!(updated_body["data"]["rules"][0]["target"], "/options/top_p");
 
-        let deleted = send(
+        let destructive_update = send(
+            &app_state,
+            json_request(
+                Method::PUT,
+                &format!("{variants}/{variant_id}"),
+                source_variant_payload(source_id, "slow", "/options/top_p"),
+            ),
+        )
+        .await;
+        assert_eq!(destructive_update.status(), StatusCode::CONFLICT);
+        let destructive_update = response_json(destructive_update).await;
+        assert_eq!(destructive_update["code"], 1215);
+        assert_eq!(
+            destructive_update["required_operation"],
+            "PATCH_VARIANT_UPDATE"
+        );
+
+        let direct_delete = send(
             &app_state,
             Request::builder()
                 .method(Method::DELETE)
                 .uri(format!("{variants}/{variant_id}"))
                 .body(Body::empty())
                 .expect("delete request should build"),
+        )
+        .await;
+        assert_eq!(direct_delete.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let delete_preview = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &format!("{base}/preview"),
+                json!({"operation": "DELETE", "variant_id": variant_id}),
+            ),
+        )
+        .await;
+        assert_eq!(delete_preview.status(), StatusCode::OK);
+        let delete_preview = response_json(delete_preview).await;
+        assert_eq!(delete_preview["data"]["operation"], "DELETE");
+        let deleted = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &format!("{base}/apply"),
+                json!({
+                    "operation": "DELETE",
+                    "variant_id": variant_id,
+                    "contract_version": delete_preview["data"]["impact"]["contract_version"],
+                    "state_fingerprint": delete_preview["data"]["state_fingerprint"]
+                }),
+            ),
         )
         .await;
         assert_eq!(deleted.status(), StatusCode::OK);
@@ -695,33 +776,24 @@ async fn aggregate_model_source_routes_cover_crud_overview_tombstone_preview_exp
                 Method::POST,
                 &format!("{base}/preview"),
                 json!({
+                    "operation": "REPLACE",
                     "variant_id": variant_id,
-                    "source_id": 8711,
-                    "model_id": model.id,
-                    "suffix": "fast",
-                    "enabled": true,
-                    "expose_in_models": true,
-                    "rules": []
+                    "input": {
+                        "source_id": 8711,
+                        "model_id": model.id,
+                        "suffix": "fast",
+                        "enabled": true,
+                        "expose_in_models": true,
+                        "rules": []
+                    }
                 }),
             ),
         )
         .await;
         assert_eq!(preview.status(), StatusCode::OK);
         let preview_body = response_json(preview).await;
-        assert_eq!(preview_body["data"]["preview"]["valid"], true);
-        assert_eq!(preview_body["data"]["preview"]["rule_count"], 0);
-        assert_eq!(
-            preview_body["data"]["evaluation"]["layers"]
-                .as_array()
-                .map(Vec::len),
-            Some(4)
-        );
-        assert_eq!(
-            preview_body["data"]["evaluation"]["effective_rules"]
-                .as_array()
-                .map(Vec::len),
-            Some(1)
-        );
+        assert_eq!(preview_body["data"]["operation"], "REPLACE");
+        assert_eq!(preview_body["data"]["classification"], "FAMILY_UNCHANGED");
 
         let explained = send(
             &app_state,
@@ -790,13 +862,40 @@ async fn aggregate_model_source_routes_cover_crud_overview_tombstone_preview_exp
             false
         );
 
-        let deleted = send(
+        let direct_delete = send(
             &app_state,
             Request::builder()
                 .method(Method::DELETE)
                 .uri(format!("{variants}/{variant_id}"))
                 .body(Body::empty())
                 .expect("Model+Source delete request should build"),
+        )
+        .await;
+        assert_eq!(direct_delete.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let delete_preview = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &format!("{base}/preview"),
+                json!({"operation": "DELETE", "variant_id": variant_id}),
+            ),
+        )
+        .await;
+        assert_eq!(delete_preview.status(), StatusCode::OK);
+        let delete_preview = response_json(delete_preview).await;
+        let deleted = send(
+            &app_state,
+            json_request(
+                Method::POST,
+                &format!("{base}/apply"),
+                json!({
+                    "operation": "DELETE",
+                    "variant_id": variant_id,
+                    "contract_version": delete_preview["data"]["impact"]["contract_version"],
+                    "state_fingerprint": delete_preview["data"]["state_fingerprint"]
+                }),
+            ),
         )
         .await;
         assert_eq!(deleted.status(), StatusCode::OK);

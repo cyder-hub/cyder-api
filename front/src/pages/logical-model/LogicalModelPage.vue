@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { Boxes, Loader2, Plus, RefreshCcw, Search } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
@@ -10,11 +10,15 @@ import * as logicalModelService from "@/services/logicalModels";
 import type { LogicalModelDetail } from "@/services/types";
 import { toastController } from "@/services/uiFeedback";
 import LifecycleImpactDialog from "@/components/lifecycle/LifecycleImpactDialog.vue";
+import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
 import LogicalTargetSwitchDialog from "@/components/lifecycle/LogicalTargetSwitchDialog.vue";
 import { useLifecycleDialog } from "@/composables/useLifecycleDialog";
 import { useLifecycleStoreRefresh } from "@/composables/useLifecycleStoreRefresh";
+import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
 import LogicalModelCards from "./components/LogicalModelCards.vue";
 import LogicalModelFormDrawer from "./components/LogicalModelFormDrawer.vue";
+import LogicalModelRenameDialog from "./components/LogicalModelRenameDialog.vue";
+import LogicalPublicNameRegistryPanel from "./components/LogicalPublicNameRegistryPanel.vue";
 import LogicalModelTable from "./components/LogicalModelTable.vue";
 import { normalizeLogicalModelError } from "./composables/logicalModelErrors";
 import {
@@ -43,10 +47,41 @@ const formDetail = ref<LogicalModelDetail | null>(null);
 const formSaving = ref(false);
 const formServerError = ref<string | null>(null);
 const busyId = ref<number | null>(null);
+const registry = ref<Awaited<ReturnType<typeof logicalModelService.getLogicalPublicNameRegistry>> | null>(null);
+const registryLoading = ref(false);
+const registryError = ref<string | null>(null);
+const renameOpen = ref(false);
+const renameDetail = ref<LogicalModelDetail | null>(null);
+const renameName = ref("");
+const renameExpectedRevision = ref(0);
 const switchOpen = ref(false);
 const switchDetail = ref<LogicalModelDetail | null>(null);
 const { refreshLifecycleStores } = useLifecycleStoreRefresh();
 const lifecycle = useLifecycleDialog(refreshLifecycleStores);
+async function loadRegistry(): Promise<void> {
+  registryLoading.value = true;
+  registryError.value = null;
+  try {
+    registry.value = await logicalModelService.getLogicalPublicNameRegistry();
+  } catch (error) {
+    registryError.value = normalizeLogicalModelError(
+      error,
+      t("logicalModelPage.registry.loadFailed"),
+    ).message;
+  } finally {
+    registryLoading.value = false;
+  }
+}
+
+async function refreshPublicNameState(): Promise<void> {
+  await Promise.all([loadList(), loadRegistry(), refreshLifecycleStores()]);
+}
+
+async function refreshAll(): Promise<void> {
+  await Promise.all([refresh(), loadRegistry()]);
+}
+
+const publicNameDialog = usePublicNameDialog(refreshPublicNameState);
 const lifecycleDanger = computed(() =>
   lifecycle.mutation.preview.value?.projection.operation.startsWith("DELETE") ?? false,
 );
@@ -180,6 +215,54 @@ async function submitForm(): Promise<void> {
   }
 }
 
+function openRename(item: LogicalModelDetail): void {
+  renameDetail.value = item;
+  renameOpen.value = true;
+}
+
+async function reviewRename(name: string): Promise<void> {
+  const id = renameDetail.value?.logical_model.id;
+  if (!id) return;
+  renameName.value = name;
+  renameOpen.value = false;
+  await publicNameDialog.show({
+    title: t("logicalModelPage.rename.impactTitle", { name }),
+    description: t("logicalModelPage.rename.impactDescription"),
+    confirmLabel: t("logicalModelPage.rename.confirm"),
+    classification: "DESTRUCTIVE",
+    preview: async () => {
+      const current = await logicalModelService.getLogicalModel(id);
+      renameDetail.value = current;
+      renameExpectedRevision.value = current.logical_model.revision;
+      return logicalModelService.previewLogicalModelRename(id, {
+        name: renameName.value,
+        expected_revision: renameExpectedRevision.value,
+      });
+    },
+    apply: (preview) =>
+      logicalModelService.applyLogicalModelRename(id, {
+        name: renameName.value,
+        expected_revision: renameExpectedRevision.value,
+        contract_version: preview.impact.contract_version,
+        state_fingerprint: preview.state_fingerprint,
+      }),
+    onApplied: () => {
+      toastController.success(t("logicalModelPage.rename.success", { name }));
+      renameDetail.value = null;
+    },
+    onCommitted: () => {
+      toastController.warn(
+        t("publicNameImpact.committedTitle"),
+        t("publicNameImpact.committedDescription"),
+      );
+    },
+  });
+}
+
+onMounted(() => {
+  void loadRegistry();
+});
+
 function openTargetSwitch(item: LogicalModelDetail): void {
   switchDetail.value = item;
   switchOpen.value = true;
@@ -249,7 +332,7 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
     content-class="space-y-4"
   >
     <template #actions>
-      <Button variant="outline" class="w-full sm:w-auto" @click="refresh">
+      <Button variant="outline" class="w-full sm:w-auto" @click="refreshAll">
         <RefreshCcw class="mr-1.5 h-4 w-4" />
         {{ $t("common.refresh") }}
       </Button>
@@ -283,6 +366,13 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
       </div>
     </template>
 
+    <LogicalPublicNameRegistryPanel
+      :report="registry"
+      :loading="registryLoading"
+      :error="registryError"
+      @refresh="loadRegistry"
+    />
+
     <div class="relative">
       <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
       <Input
@@ -310,6 +400,7 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
         :items="pageState.items"
         :busy-id="busyId"
         @edit="openEdit"
+        @rename="openRename"
         @switch="openTargetSwitch"
         @delete="deleteLogicalModel"
       />
@@ -318,6 +409,7 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
         :items="pageState.items"
         :busy-id="busyId"
         @edit="openEdit"
+        @rename="openRename"
         @switch="openTargetSwitch"
         @delete="deleteLogicalModel"
       />
@@ -345,6 +437,11 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
         :providers="logicalModelStore.providers"
         @submit="previewTargetSwitch"
       />
+      <LogicalModelRenameDialog
+        v-model:open="renameOpen"
+        :detail="renameDetail"
+        @submit="reviewRename"
+      />
       <LifecycleImpactDialog
         :open="lifecycle.open.value"
         :title="lifecycle.intent.value?.title ?? ''"
@@ -359,6 +456,21 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
         @cancel="lifecycle.close"
         @confirm="lifecycle.confirm"
         @repreview="lifecycle.repreview"
+      />
+      <PublicNameImpactDialog
+        :open="publicNameDialog.open.value"
+        :title="publicNameDialog.intent.value?.title ?? ''"
+        :description="publicNameDialog.intent.value?.description ?? ''"
+        :confirm-label="publicNameDialog.intent.value?.confirmLabel ?? ''"
+        :classification="publicNameDialog.intent.value?.classification"
+        :preview="publicNameDialog.mutation.preview.value"
+        :phase="publicNameDialog.mutation.phase.value"
+        :error="publicNameDialog.mutation.error.value"
+        :committed-runtime-failure="publicNameDialog.mutation.committedRuntimeFailure.value"
+        :refresh-error="publicNameDialog.mutation.refreshError.value"
+        @cancel="publicNameDialog.close"
+        @confirm="publicNameDialog.confirm"
+        @repreview="publicNameDialog.repreview"
       />
     </template>
   </CrudPageLayout>

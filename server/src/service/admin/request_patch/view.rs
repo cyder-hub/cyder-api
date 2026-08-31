@@ -3,6 +3,7 @@ use serde::Serialize;
 use {
     cyder_database::request_patch::{
         RequestPatchPreviewConflict as PersistedRequestPatchPreviewConflict,
+        RequestPatchPublicNameMutationPreview as PersistedPublicNameMutationPreview,
         RequestPatchRule as PersistedRequestPatchRule,
         RequestPatchVariant as PersistedRequestPatchVariant,
         RequestPatchVariantAggregate as PersistedRequestPatchVariantAggregate,
@@ -22,6 +23,25 @@ pub struct RequestPatchAdminVariant {
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RequestPatchAdminPublicNameMutationPreview {
+    pub operation: cyder_database::request_patch::RequestPatchPublicNameMutationOperation,
+    pub classification: cyder_domain::request_patch::RequestPatchPublicNameMutationClass,
+    pub impact: cyder_domain::logical_model::LogicalPublicNameImpactV1,
+    pub state_fingerprint: cyder_domain::logical_model::LogicalPublicNameImpactFingerprint,
+}
+
+impl From<PersistedPublicNameMutationPreview> for RequestPatchAdminPublicNameMutationPreview {
+    fn from(preview: PersistedPublicNameMutationPreview) -> Self {
+        Self {
+            operation: preview.operation,
+            classification: preview.classification,
+            impact: preview.impact,
+            state_fingerprint: preview.state_fingerprint,
+        }
+    }
 }
 
 impl From<PersistedRequestPatchVariant> for RequestPatchAdminVariant {

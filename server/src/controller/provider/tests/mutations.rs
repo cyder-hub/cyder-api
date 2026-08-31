@@ -403,7 +403,7 @@ async fn provider_http_write_paths_update_response_database_and_cache() {
                 Method::POST,
                 &format!("/provider/{provider_id}/deletion/apply"),
                 json!({
-                    "contract_version": 1,
+                    "contract_version": 2,
                     "state_fingerprint": fingerprint,
                 }),
             ),

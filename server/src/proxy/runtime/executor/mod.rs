@@ -29,9 +29,7 @@ use {
                 materialize_generation_request, materialize_utility_request,
                 preflight_generation_request,
             },
-            request_patch::{
-                record_runtime_request_patch_diagnostics, runtime_request_patch_trace_from_plan,
-            },
+            request_patch::record_runtime_request_patch_diagnostics,
             route_resolver::ExecutionPlan,
             transport::send_materialized_request,
         },
@@ -47,7 +45,6 @@ use {
         },
         provider_http::normalize_provider_base_url,
         request_evidence::RequestEvidenceHandle,
-        request_patch::resolve_request_patch_plan,
         runtime::{GroupItemSelectionStrategy, ProviderKeySelectionFailure},
         upstream_profile::{SourceOperationError, UpstreamOperation, resolve_source_operation_url},
     },
@@ -424,18 +421,10 @@ pub(in crate::proxy) async fn execute_request(
 
     cancellation.set_stage(ExecutionStage::Patch);
     let request_patches = if matches!(&kind, RequestExecutionKind::Generation { .. }) {
-        let request_patch_plan = resolve_request_patch_plan(
-            execution_plan.request_patch_variants.as_slice(),
-            target.upstream_source.id,
-            Some(target.model.id),
-            target.requested_patch_suffix.as_deref(),
-        );
-        let request_patch_trace = runtime_request_patch_trace_from_plan(
-            &target.upstream_source,
-            Some(target.model.id),
-            target.requested_patch_suffix.clone(),
-            request_patch_plan,
-        );
+        let request_patch_trace = execution_plan
+            .request_patch_trace
+            .clone()
+            .expect("generation ExecutionPlan must freeze a Request Patch trace");
         debug_assert_eq!(request_patch_trace.source_id, target.upstream_source.id);
         debug_assert_eq!(request_patch_trace.model_id, Some(target.model.id));
         debug_assert_eq!(
@@ -475,8 +464,8 @@ pub(in crate::proxy) async fn execute_request(
         request_patch_trace.applied_rules
     } else {
         debug_assert!(
-            execution_plan.request_patch_variants.is_empty(),
-            "Utility plans must not carry Request Patch variants"
+            execution_plan.request_patch_trace.is_none(),
+            "Utility plans must not carry a Request Patch trace"
         );
         Vec::new()
     };

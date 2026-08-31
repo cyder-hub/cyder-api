@@ -46,7 +46,7 @@ function detail(overrides = {}) {
   };
 }
 
-test("Logical Model form emits explicit create fields and immutable-target updates", () => {
+test("Logical Model form emits explicit create fields and immutable name/target updates", () => {
   const createDraft = {
     ...createLogicalModelFormDraft(),
     name: " public-chat ",
@@ -65,11 +65,11 @@ test("Logical Model form emits explicit create fields and immutable-target updat
   editDraft.name = "renamed-chat";
   editDraft.target_model_id = "999";
   assert.deepEqual(buildLogicalModelPayload(editDraft, "edit"), {
-    name: "renamed-chat",
     description: "operator note",
     is_enabled: true,
     expected_revision: 3,
   });
+  assert.equal("name" in buildLogicalModelPayload(editDraft, "edit"), false);
   assert.equal("target_model_id" in buildLogicalModelPayload(editDraft, "edit"), false);
 });
 
@@ -114,7 +114,7 @@ test("Logical Model errors preserve conflict and committed partial-success facts
   const nameConflict = normalizeLogicalModelError({
     response: {
       status: 409,
-      data: { code: 1210, name: "public-chat", msg: "conflict" },
+      data: { code: 1210, public_name: "public-chat", msg: "conflict" },
     },
   });
   assert.equal(nameConflict.nameConflict, "public-chat");

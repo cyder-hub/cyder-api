@@ -39,7 +39,7 @@ Current code already provides:
 - Ollama deployments connect through the ordinary `OPENAI_COMPATIBLE` Source recipe; native Ollama endpoints are not a Cyder gateway contract
 - deep request/response transformation, including streaming, tool calls, reasoning, and multimodal content
 - provider, model, and downstream API key management
-- single-target Logical Model management with renameable public names, independent API key ACL, four-protocol directory/execution, and one frozen physical target per request
+- single-target Logical Model management with renameable base names, dynamically inherited suffix families, strict public-name uniqueness, independent API key ACL, four-protocol directory/execution, and one frozen physical target per request
 - API key governance: expiry, RPM, concurrency, and daily/monthly request and token quotas
 - immutable UsageFact evidence for supported billable operations
 - versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
@@ -171,13 +171,27 @@ Default `base_path` is `/ai`.
 
 ### Logical Models
 
-R5.1—R5.2 provide a single-target Logical Model namespace for stable downstream
+R5.1—R5.3 provide a single-target Logical Model namespace for stable downstream
 names. Names containing `/` remain direct `provider/model` requests; valid names
-without `/` resolve only as Logical Models and never fall back to direct
-resolution. Each Logical Model has one physical target, its own `LOGICAL_MODEL`
-API-key ACL scope, and a monotonic revision. The four public protocols expose
-and execute the same base Logical names, while upstream requests, UsageFact,
-CostFact, credit settlement, and upstream Artifacts retain the physical Model.
+without `/` resolve only through the exact Logical public-name Registry and
+never fall back to a physical Model. Each Logical Model has one physical target,
+its own `LOGICAL_MODEL` API-key ACL scope, and a monotonic revision. Its public
+family contains the base name plus every configured suffix inherited from the
+target Model's declared Sources. The family is computed from existing
+configuration—there is no suffix/Registry table, variant binding, or extra ACL.
+Disabled or temporarily unavailable Sources still reserve names;
+`expose_in_models` controls directory visibility, not exact executability or
+ownership.
+
+The four public protocols resolve the same Registry. A derived request freezes
+the full requested name, base Logical identity, suffix, physical Model, Selected
+Source, and evaluated Patch plan before dispatch. The Logical ACL covers both
+base and derived names without adding Provider/Model ACL checks. Only entries
+that are exposed and executable for the protocol-selected Source enter its
+Models directory. Responses retain the full requested Logical name, while
+upstream requests, UsageFact, CostFact, credit settlement, upstream Artifacts,
+and Evidence V12 keep the physical execution facts. R5.3 does not introduce an
+Evidence V13 or a second execution path.
 
 Every physical Model also has `is_direct_access_enabled`, defaulting to true and
 independent of `is_enabled`. Closing direct access removes and rejects the base
@@ -195,17 +209,24 @@ returns `1213 / LIFECYCLE_STATE_CONFLICT` without writes. A `1202` response mean
 the database committed but runtime publication is fail-closed, so clients must
 refresh and must not replay the mutation. Ordinary unconfirmed Model/Provider
 deletion still returns `1212 / LOGICAL_MODEL_TARGET_IN_USE` when a live Logical
-reference exists.
+reference exists. Lifecycle V2 embeds the public-name impact. Logical rename,
+Model Source Config replacement, destructive Source/Model Request Patch changes,
+and Source deletion use strict public-name Preview/Apply contracts; Apply
+recomputes the same canonical projection in the database transaction and rejects
+a stale fingerprint with `1214` without writes. A destructive legacy mutation
+entry returns `1215` instead of bypassing Preview/Apply.
 
-The Manager UI route is `/ai/manager/ui/logical-model`. Base CRUD, quick publish,
-target-switch preview/apply, and Logical deletion are documented in
+The Manager UI route is `/ai/manager/ui/logical-model`. It exposes the DB-backed
+Registry report, safe diagnostics, family provenance, and explicit rename.
+Base CRUD, quick publish, rename/target-switch preview/apply, and Logical
+deletion are documented in
 [`docs/openapi/manager-logical-model.openapi.yaml`](docs/openapi/manager-logical-model.openapi.yaml);
-Model/Provider direct fields and deletion lifecycles are in
+Model Source Config, Source/Model Patch governance, Provider Source deletion,
+direct fields, and deletion lifecycles are in
 [`docs/openapi/manager-provider.openapi.yaml`](docs/openapi/manager-provider.openapi.yaml).
-Logical suffix inheritance and public-name conflict governance (R5.3),
 Availability Explain and Logical analysis dimensions (R5.4), retry/fallback,
-and multi-target routing remain later-stage contracts and have no disabled
-placeholders.
+and multi-target routing remain later-stage contracts and have no fallback or
+disabled placeholders in the R5.3 implementation.
 
 ### Proxy Request Identity
 

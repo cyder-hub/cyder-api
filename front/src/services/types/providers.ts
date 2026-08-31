@@ -5,6 +5,7 @@ import type {
   ModelKind,
 } from "./models";
 import type { RequestPatchVariantAggregate } from "./requestPatch";
+import type { LogicalPublicNameImpact } from "./publicNames";
 
 export type UpstreamProfileType =
   | "OPENAI"
@@ -175,7 +176,17 @@ export interface SourceImpactReport {
   inherit_all_model_count: number;
   explicit_binding_model_count: number;
   explicit_default_model_count: number;
+  source_variant_count: number;
+  model_variant_count: number;
+  request_patch_rule_count: number;
   protocols: SourceImpactProtocolSummary[];
+  public_name_impact?: LogicalPublicNameImpact;
+  state_fingerprint?: string;
+}
+
+export interface PublicNameApplyPayload {
+  contract_version: 1;
+  state_fingerprint: string;
 }
 
 export type ProviderCheckPayload = (

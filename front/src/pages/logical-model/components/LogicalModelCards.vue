@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Pencil, Repeat2, Trash2 } from "lucide-vue-next";
+import { Pencil, Repeat2, Signature, Trash2 } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +13,7 @@ defineProps<{
 
 defineEmits<{
   edit: [id: number];
+  rename: [item: LogicalModelDetail];
   switch: [item: LogicalModelDetail];
   delete: [item: LogicalModelDetail];
 }>();
@@ -56,6 +57,16 @@ defineEmits<{
       </dl>
 
       <template #actions>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="w-full justify-center"
+          :disabled="busyId === item.logical_model.id"
+          @click="$emit('rename', item)"
+        >
+          <Signature class="mr-1.5 h-3.5 w-3.5" />
+          {{ $t("logicalModelPage.rename.action") }}
+        </Button>
         <Button
           variant="ghost"
           size="sm"

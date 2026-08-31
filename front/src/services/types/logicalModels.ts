@@ -1,4 +1,8 @@
 import type { ModelKind } from "./models";
+import type {
+  LogicalPublicNameMutationPreview,
+  LogicalPublicNameRegistry,
+} from "./publicNames";
 
 export interface LogicalModelResource {
   id: number;
@@ -50,8 +54,21 @@ export interface CreateLogicalModelPayload {
 }
 
 export interface UpdateLogicalModelPayload {
-  name: string;
   description: string | null;
   is_enabled: boolean;
   expected_revision: number;
 }
+
+export interface RenameLogicalModelPreviewPayload {
+  name: string;
+  expected_revision: number;
+}
+
+export interface RenameLogicalModelApplyPayload
+  extends RenameLogicalModelPreviewPayload {
+  contract_version: 1;
+  state_fingerprint: string;
+}
+
+export type LogicalPublicNameRegistryReport = LogicalPublicNameRegistry;
+export type LogicalModelRenamePreview = LogicalPublicNameMutationPreview;

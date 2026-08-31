@@ -1,4 +1,5 @@
 import type { JsonValue } from "./shared";
+import type { LogicalPublicNameImpact } from "./publicNames";
 
 export type RequestPatchPlacement = "HEADER" | "QUERY" | "BODY";
 export type RequestPatchOperation = "SET" | "REMOVE";
@@ -99,6 +100,46 @@ export interface RequestPatchPreviewResponse {
   historical_snapshot: boolean;
   preview: RequestPatchVariantPreview;
   evaluation: RequestPatchEvaluation | null;
+}
+
+export type RequestPatchMutationOperation = "CREATE" | "REPLACE" | "DELETE";
+export type RequestPatchMutationClassification =
+  | "FAMILY_UNCHANGED"
+  | "PURE_ADDITION"
+  | "DESTRUCTIVE";
+
+export type RequestPatchMutationPreviewPayload =
+  | { operation: "CREATE"; input: RequestPatchVariantInput }
+  | { operation: "REPLACE"; variant_id: number; input: RequestPatchVariantInput }
+  | { operation: "DELETE"; variant_id: number };
+
+export type RequestPatchMutationApplyPayload =
+  | {
+      operation: "CREATE";
+      variant_id: number;
+      input: RequestPatchVariantInput;
+      contract_version: 1;
+      state_fingerprint: string;
+    }
+  | {
+      operation: "REPLACE";
+      variant_id: number;
+      input: RequestPatchVariantInput;
+      contract_version: 1;
+      state_fingerprint: string;
+    }
+  | {
+      operation: "DELETE";
+      variant_id: number;
+      contract_version: 1;
+      state_fingerprint: string;
+    };
+
+export interface RequestPatchMutationPreview {
+  operation: RequestPatchMutationOperation;
+  classification: RequestPatchMutationClassification;
+  impact: LogicalPublicNameImpact;
+  state_fingerprint: string;
 }
 
 export interface RequestPatchLayerState {

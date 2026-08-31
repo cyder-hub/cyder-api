@@ -67,25 +67,25 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 
 | Path | Owner and responsibility |
 | --- | --- |
-| `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
-| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
+| `crates/domain/src` | `cyder-domain`: API key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
+| `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, runtime admission, and startup DB access |
 | `crates/database/migrations` | Four embedded SQLite/PostgreSQL clean/upgrade migration histories owned by `cyder-database` |
 | `crates/database/tests` | Focused R7.2—R7.6 clean/populated migration integration contracts; PostgreSQL cases use dedicated test databases |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, reported-cost wire observation, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
 | `crates/object-store/src` | `cyder-object-store`: generic byte-transparent Local/S3 transport facade, safe Local implementation, S3 conditional/multipart/scan/probe behavior, and redacted errors |
 | `server/src/config` | Startup-only configuration loading, defaults, environment allowlist, and validation |
-| `server/src/service/admin` | Manager use cases, including Logical Model CRUD, quick publish, target switch, lifecycle impact/apply, and Provider/Model/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
+| `server/src/service/admin` | Manager use cases, including Logical Model CRUD/rename/report, quick publish, target switch, public-name/lifecycle Preview/Apply, and Provider/Model/Source/Patch/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Periodic-worker registry and ordered graceful shutdown |
 | `server/src/service/runtime` | Provider-key selection, API-key governance, credit admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
-| `server/src/service/catalog` | One trusted Provider/Model/Logical Model runtime catalog, Memory/Redis cache adapters, schema namespace retirement, and fail-closed whole-Catalog plus API Key ACL mutation fences |
+| `server/src/service/catalog` | One trusted Provider/Model/Logical public-name runtime catalog, Memory/Redis cache adapters, `r53:` schema publication/retirement, and fail-closed whole-Catalog plus API Key ACL mutation fences |
 | `server/src/service/fx_rate`, `rating_context`, `reported_cost`, `cost_analysis`, `credit_replenishment` | Active R7 Rate Card, FX, rating, reported-cost, analysis, and credit application workflows |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
-| `server/src/proxy/runtime/route_resolver` | Strict direct (`provider/model`) or Logical (no `/`) namespace resolution into one frozen physical target and Source; no retry/fallback candidate graph |
+| `server/src/proxy/runtime/route_resolver` | Strict direct (`provider/model`) or exact Logical Registry (no `/`, base or derived suffix) resolution into one frozen public/base identity, physical target, Selected Source, and Patch trace; no miss fallback or retry/fallback candidate graph |
 | `server/src/proxy/runtime/materializer` | Upstream request materialization by operation and wire family |
 | `server/src/proxy/runtime/executor` | Exactly-once upstream dispatch for the frozen plan |
 | `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, and terminal visibility |
@@ -134,26 +134,42 @@ V11 canonical/hash contract remains fixed for historical verification and is
 not recomputed through V12.
 
 Logical Model is a public-name and authorization aggregate, not a second
-execution, pricing, or metering layer. R5.1—R5.2 support base CRUD, quick
-publish, revision/fingerprint-checked target switch, Logical deletion, physical
-direct-access governance, four-protocol base-name directory/execution, and
-independent `LOGICAL_MODEL` API Key ACL. Lifecycle preview is always recomputed
-server-side; apply accepts only contract version plus canonical fingerprint and
-expected target revision where applicable. Model/Provider combination deletion
-soft-deletes the current configuration graph atomically but never cascades into
-historical RequestRecord, UsageFact, CostFact, credit, or Artifact evidence.
+execution, pricing, or metering layer. R5.1—R5.3 support base CRUD, quick
+publish, revision/fingerprint-checked rename and target switch, Logical
+deletion, physical direct-access governance, four-protocol base/derived
+directory and execution, and independent `LOGICAL_MODEL` API Key ACL. A pure
+domain Registry derives every family from current Logical, target Model,
+declared Source/binding, and Request Patch Variant projections; it adds no
+persistent table, variant identity, ACL, or Evidence version. Disabled or
+temporarily unavailable Sources retain ownership, while `expose_in_models`
+affects only directory projection.
+
+Lifecycle V2 and all name-family-changing writers use one canonical public-name
+impact projection. Preview is stateless; Apply recomputes contract version,
+SHA-256 fingerprint, and the transaction's final Registry under the Catalog
+mutation fence. Conflicts, stale previews, and non-monotonic repair roll back
+without side effects. Model/Provider combination deletion soft-deletes the
+current configuration graph atomically but never cascades into historical
+RequestRecord, UsageFact, CostFact, credit, or Artifact evidence.
 
 All execution-affecting Provider, Model, Source, Source Config, Request Patch,
 Rate Card binding, Logical, and lifecycle writers enter the same whole-Catalog
 mutation fence before database work. A successful commit publishes exactly one
 complete trusted snapshot; rollback/no-op republishes the authoritative prior
-database state; publication failure remains fail-closed. `r52:` is the current
-cache namespace, and startup retires `r51:` and `r315:` best-effort without
-using either as a fallback. API Key ACL uses its independent keyed fence.
+database state; an invalid startup Registry or publication failure remains
+fail-closed for every Catalog reader until repairs remove the final diagnostic.
+`r53:` is the current cache namespace, and startup retires `r52:`, `r51:`, and
+`r315:` best-effort without reading any as a fallback. API Key ACL uses its
+independent keyed fence.
 
-Inherited Logical suffix variants and public-name conflict governance,
-Availability Explain and Logical analysis dimensions, retry, fallback, and
-multi-target routing are not part of this boundary.
+At request time, an exact Registry lookup freezes the full requested Logical
+name, base identity, suffix, physical target, Selected Source, and evaluated
+Patch plan. Logical ACL applies once to the family; Provider/Model ACL is not
+stacked onto it. A Registry miss never falls back to physical resolution, and a
+request never re-evaluates live Patch state after the plan is frozen. Responses
+retain the full public identity and existing Evidence V12 records both public
+and physical facts. Availability Explain and Logical analysis dimensions
+(R5.4), retry/fallback, and multi-target routing are not part of this boundary.
 
 `ArtifactObjectKeyV1` remains a Request Artifact business contract in
 `cyder-domain::request_evidence`. The application validates and maps it to the

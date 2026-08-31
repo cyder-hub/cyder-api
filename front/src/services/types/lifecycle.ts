@@ -1,7 +1,11 @@
 import type { ModelKind } from "./models";
 import type { LogicalModelResource } from "./logicalModels";
+import type {
+  LogicalPublicNameImpact,
+  PublicNameRuntimeSyncResource,
+} from "./publicNames";
 
-export const LIFECYCLE_CONTRACT_VERSION = 1 as const;
+export const LIFECYCLE_CONTRACT_VERSION = 2 as const;
 
 export type LifecycleContractVersion = typeof LIFECYCLE_CONTRACT_VERSION;
 export type LifecycleRootKind = "LOGICAL_MODEL" | "MODEL" | "PROVIDER";
@@ -106,7 +110,7 @@ export interface LifecycleProjection {
   api_keys: LifecycleApiKeyState[];
   acl_rules: LifecycleAclRuleState[];
   dependents: LifecycleDependentState[];
-  public_names: string[];
+  public_name_impact: LogicalPublicNameImpact;
 }
 
 export interface LifecyclePreviewData {
@@ -194,3 +198,7 @@ export interface LifecycleRuntimeSyncResource {
   receipt: QuickPublishCommitReceipt | LifecycleCommitReceipt;
   failures: LifecycleRuntimeSyncFailure[];
 }
+
+export type ManagerRuntimeSyncResource =
+  | LifecycleRuntimeSyncResource
+  | PublicNameRuntimeSyncResource;

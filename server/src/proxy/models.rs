@@ -270,12 +270,60 @@ fn collect_accessible_models_from_snapshots(
         if !is_selected_model_statically_executable(model, &selection.source, downstream_protocol) {
             continue;
         }
-        push_model(
-            &mut result,
-            &mut seen_ids,
-            logical_model.name.clone(),
-            "cyder",
-        );
+        let mut base_entry_seen = false;
+        for public_name in catalog
+            .logical_public_names
+            .iter()
+            .filter(|entry| entry.logical_model_id == logical_model.id)
+        {
+            let expected_public_name = public_name.suffix.as_deref().map_or_else(
+                || public_name.base_name.clone(),
+                |suffix| format!("{}-{suffix}", public_name.base_name),
+            );
+            if public_name.base_name != logical_model.name
+                || public_name.public_name != expected_public_name
+            {
+                error!(
+                    "Logical Model directory Registry invariant failed for ID {} revision {}",
+                    logical_model.id, logical_model.revision
+                );
+                continue;
+            }
+
+            let Some(suffix) = public_name.suffix.as_deref() else {
+                base_entry_seen = true;
+                push_model(
+                    &mut result,
+                    &mut seen_ids,
+                    public_name.public_name.clone(),
+                    "cyder",
+                );
+                continue;
+            };
+            if model.model_kind != ModelKind::Chat {
+                continue;
+            }
+            let evaluation = resolve_request_patch_plan(
+                &catalog.request_patch_variants,
+                selection.source.id,
+                Some(model.id),
+                Some(suffix),
+            );
+            if evaluation.executable && evaluation.exposed_in_models {
+                push_model(
+                    &mut result,
+                    &mut seen_ids,
+                    public_name.public_name.clone(),
+                    "cyder",
+                );
+            }
+        }
+        if !base_entry_seen {
+            error!(
+                "Logical Model directory Registry base entry missing for ID {} revision {}",
+                logical_model.id, logical_model.revision
+            );
+        }
     }
 
     result.sort_by(|left, right| left.id.cmp(&right.id));
@@ -371,6 +419,9 @@ mod tests {
         Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope,
         UpstreamProfileType,
     };
+    use cyder_domain::logical_model::{
+        LogicalPublicNameEntry, LogicalPublicNameProvenance, LogicalPublicNameProvenanceKind,
+    };
     use cyder_domain::request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant};
 
     fn allow_all_api_key() -> CacheApiKey {
@@ -450,6 +501,7 @@ mod tests {
                 is_direct_access_enabled: true,
             }],
             logical_models: vec![],
+            logical_public_names: vec![],
             request_patch_variants: variants.into_iter().collect(),
         }
     }
@@ -468,6 +520,23 @@ mod tests {
             target_model_id,
             is_enabled,
             revision: 0,
+        }
+    }
+
+    fn logical_public_name(
+        logical_model_id: i64,
+        base_name: &str,
+        suffix: Option<&str>,
+    ) -> LogicalPublicNameEntry {
+        LogicalPublicNameEntry {
+            public_name: suffix.map_or_else(
+                || base_name.to_string(),
+                |suffix| format!("{base_name}-{suffix}"),
+            ),
+            logical_model_id,
+            base_name: base_name.to_string(),
+            suffix: suffix.map(str::to_string),
+            provenance: Vec::new(),
         }
     }
 
@@ -494,6 +563,10 @@ mod tests {
         let mut catalog = catalog(true, true);
         catalog.models[0].is_direct_access_enabled = false;
         catalog.logical_models = vec![logical_model(11, "public-chat", 3, ModelKind::Chat, true)];
+        catalog.logical_public_names = vec![
+            logical_public_name(11, "public-chat", None),
+            logical_public_name(11, "public-chat", Some("fast")),
+        ];
 
         for protocol in [
             DownstreamProtocol::Openai,
@@ -505,6 +578,7 @@ mod tests {
             assert!(models.iter().all(|model| model.id != "openai/gpt-4o"));
             assert!(models.iter().all(|model| model.id != "openai/gpt-4o-fast"));
             assert!(models.iter().any(|model| model.id == "public-chat"));
+            assert!(models.iter().any(|model| model.id == "public-chat-fast"));
         }
 
         catalog.models[0].is_direct_access_enabled = true;
@@ -517,6 +591,7 @@ mod tests {
                 .any(|model| model.id == "openai/gpt-4o-fast")
         );
         assert!(reopened.iter().any(|model| model.id == "public-chat"));
+        assert!(reopened.iter().any(|model| model.id == "public-chat-fast"));
     }
 
     #[test]
@@ -724,8 +799,14 @@ mod tests {
         catalog.logical_models = vec![
             logical_model(11, "z-public", 3, ModelKind::Chat, true),
             logical_model(12, "a-public", 3, ModelKind::Chat, true),
-            logical_model(13, "a-public", 3, ModelKind::Chat, true),
             logical_model(14, "disabled-public", 3, ModelKind::Chat, false),
+        ];
+        catalog.logical_public_names = vec![
+            logical_public_name(12, "a-public", None),
+            logical_public_name(12, "a-public", Some("fast")),
+            logical_public_name(14, "disabled-public", None),
+            logical_public_name(11, "z-public", None),
+            logical_public_name(11, "z-public", Some("fast")),
         ];
 
         for protocol in [
@@ -740,6 +821,7 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
             assert_eq!(ids.iter().filter(|id| **id == "a-public").count(), 1);
+            assert_eq!(ids.iter().filter(|id| **id == "a-public-fast").count(), 1);
             assert!(!ids.contains(&"disabled-public"));
             assert!(ids.contains(&"openai/gpt-4o"));
             assert!(ids.contains(&"openai/gpt-4o-fast"));
@@ -747,6 +829,13 @@ mod tests {
                 models
                     .iter()
                     .find(|model| model.id == "a-public")
+                    .map(|model| model.owned_by.as_str()),
+                Some("cyder")
+            );
+            assert_eq!(
+                models
+                    .iter()
+                    .find(|model| model.id == "a-public-fast")
                     .map(|model| model.owned_by.as_str()),
                 Some("cyder")
             );
@@ -778,12 +867,22 @@ mod tests {
                 .unwrap()
                 .contains(&serde_json::json!({"name": "models/a-public"}))
         );
+        assert!(
+            rendered["models"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!({"name": "models/a-public-fast"}))
+        );
     }
 
     #[test]
     fn logical_directory_acl_is_independent_from_physical_acl() {
-        let mut catalog = catalog(true, false);
+        let mut catalog = catalog(true, true);
         catalog.logical_models = vec![logical_model(11, "public-chat", 3, ModelKind::Chat, true)];
+        catalog.logical_public_names = vec![
+            logical_public_name(11, "public-chat", None),
+            logical_public_name(11, "public-chat", Some("fast")),
+        ];
         let mut api_key = allow_all_api_key();
         api_key.default_action = Action::Deny;
         api_key.acl_rules = vec![CacheApiKeyAclRule {
@@ -805,6 +904,11 @@ mod tests {
                 .any(|model| model.id == "openai/gpt-4o")
         );
         assert!(physical_only.iter().all(|model| model.id != "public-chat"));
+        assert!(
+            physical_only
+                .iter()
+                .all(|model| model.id != "public-chat-fast")
+        );
 
         api_key.acl_rules = vec![
             CacheApiKeyAclRule {
@@ -833,7 +937,18 @@ mod tests {
         let logical_only =
             collect_accessible_models(&catalog, &api_key, DownstreamProtocol::Openai);
         assert!(logical_only.iter().all(|model| model.id != "openai/gpt-4o"));
+        assert!(
+            logical_only
+                .iter()
+                .all(|model| model.id != "openai/gpt-4o-fast")
+        );
         assert!(logical_only.iter().any(|model| model.id == "public-chat"));
+        assert!(
+            logical_only
+                .iter()
+                .any(|model| model.id == "public-chat-fast"),
+            "one Logical ACL decision covers the executable derived family"
+        );
 
         api_key.default_action = Action::Allow;
         api_key.acl_rules = vec![CacheApiKeyAclRule {
@@ -859,6 +974,11 @@ mod tests {
                 .iter()
                 .all(|model| model.id != "public-chat")
         );
+        assert!(
+            explicit_logical_deny
+                .iter()
+                .all(|model| model.id != "public-chat-fast")
+        );
     }
 
     #[test]
@@ -883,12 +1003,20 @@ mod tests {
             logical_model(13, "missing-target", 999, ModelKind::Chat, true),
             logical_model(14, "kind-corrupt", 3, ModelKind::Embedding, true),
         ];
+        catalog.logical_public_names = vec![
+            logical_public_name(14, "kind-corrupt", None),
+            logical_public_name(13, "missing-target", None),
+            logical_public_name(11, "public-chat", None),
+            logical_public_name(11, "public-chat", Some("fast")),
+            logical_public_name(12, "public-embed", None),
+            logical_public_name(12, "public-embed", Some("fast")),
+        ];
 
         let openai =
             collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Openai);
         assert!(openai.iter().any(|model| model.id == "public-chat"));
         assert!(openai.iter().any(|model| model.id == "public-embed"));
-        assert!(openai.iter().all(|model| model.id != "public-chat-fast"));
+        assert!(openai.iter().any(|model| model.id == "public-chat-fast"));
         assert!(openai.iter().all(|model| model.id != "missing-target"));
         assert!(openai.iter().all(|model| model.id != "kind-corrupt"));
 
@@ -902,6 +1030,7 @@ mod tests {
                 .map(|model| model.id)
                 .collect::<Vec<_>>();
             assert!(ids.contains(&"public-chat".to_string()));
+            assert!(ids.contains(&"public-chat-fast".to_string()));
             assert!(!ids.contains(&"public-embed".to_string()));
         }
 
@@ -931,6 +1060,123 @@ mod tests {
         assert!(
             collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Openai)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn r53_logical_suffix_directory_uses_selected_source_exposure_and_deduplicates_registry_entry()
+    {
+        let mut catalog = catalog(true, true);
+        catalog.providers[0]
+            .upstream_sources
+            .push(CacheUpstreamSource {
+                id: 20,
+                profile_type: UpstreamProfileType::Gemini,
+                reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
+                base_url: "https://gemini.example".to_string(),
+                use_proxy: false,
+                chat_completions_enabled: None,
+                chat_completions_path_override: None,
+                embeddings_enabled: None,
+                embeddings_path_override: None,
+                rerank_enabled: None,
+                rerank_path_override: None,
+                is_enabled: true,
+                is_default: false,
+            });
+        catalog.logical_models = vec![logical_model(11, "public-chat", 3, ModelKind::Chat, true)];
+        let mut derived = logical_public_name(11, "public-chat", Some("fast"));
+        derived.provenance = vec![
+            LogicalPublicNameProvenance {
+                source_id: 2,
+                variant_id: 4,
+                kind: LogicalPublicNameProvenanceKind::SourceSuffix,
+            },
+            LogicalPublicNameProvenance {
+                source_id: 20,
+                variant_id: 21,
+                kind: LogicalPublicNameProvenanceKind::SourceSuffix,
+            },
+        ];
+        catalog.logical_public_names = vec![logical_public_name(11, "public-chat", None), derived];
+
+        let openai =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Openai);
+        assert_eq!(
+            openai
+                .iter()
+                .filter(|model| model.id == "public-chat-fast")
+                .count(),
+            1,
+            "multiple Registry provenance rows never duplicate a public name"
+        );
+        let gemini =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Gemini);
+        assert!(gemini.iter().any(|model| model.id == "public-chat"));
+        assert!(gemini.iter().all(|model| model.id != "public-chat-fast"));
+
+        catalog
+            .request_patch_variants
+            .push(CatalogRequestPatchVariant {
+                id: 21,
+                source_id: 20,
+                model_id: None,
+                suffix: Some("fast".to_string()),
+                enabled: true,
+                expose_in_models: true,
+                rules: vec![CatalogRequestPatchRule {
+                    id: 22,
+                    variant_id: 21,
+                    placement: RequestPatchPlacement::Body,
+                    target: "/generationConfig/temperature".to_string(),
+                    operation: RequestPatchOperation::Set,
+                    value_json: Some("0.2".to_string()),
+                    description: None,
+                    created_at: 1,
+                    updated_at: 1,
+                }],
+            });
+        let gemini =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Gemini);
+        assert_eq!(
+            gemini
+                .iter()
+                .filter(|model| model.id == "public-chat-fast")
+                .count(),
+            1
+        );
+
+        catalog
+            .request_patch_variants
+            .last_mut()
+            .unwrap()
+            .expose_in_models = false;
+        let hidden =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Gemini);
+        assert!(hidden.iter().all(|model| model.id != "public-chat-fast"));
+
+        catalog
+            .request_patch_variants
+            .last_mut()
+            .unwrap()
+            .expose_in_models = true;
+        catalog
+            .request_patch_variants
+            .push(CatalogRequestPatchVariant {
+                id: 23,
+                source_id: 20,
+                model_id: Some(3),
+                suffix: Some("fast".to_string()),
+                enabled: false,
+                expose_in_models: false,
+                rules: Vec::new(),
+            });
+        let tombstoned =
+            collect_accessible_models(&catalog, &allow_all_api_key(), DownstreamProtocol::Gemini);
+        assert!(
+            tombstoned
+                .iter()
+                .all(|model| model.id != "public-chat-fast")
         );
     }
 }

@@ -136,7 +136,6 @@ async fn logical_admin_create_query_update_and_noop_preserve_contract() {
         .update(
             created.logical_model.id,
             UpdateLogicalModelInput {
-                name: "RenamedChat".to_string(),
                 description: None,
                 is_enabled: false,
                 expected_revision: 0,
@@ -145,6 +144,35 @@ async fn logical_admin_create_query_update_and_noop_preserve_contract() {
         .await
         .unwrap();
     assert_eq!(updated.logical_model.revision, 1);
+    assert!(
+        !fixture
+            .catalog
+            .get_logical_model_by_name("PublicChat")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_enabled
+    );
+    let rename_input = RenameLogicalModelInput {
+        name: "RenamedChat".to_string(),
+        expected_revision: 1,
+    };
+    let rename_preview = fixture
+        .service
+        .preview_rename(created.logical_model.id, rename_input.clone())
+        .await
+        .unwrap();
+    let renamed = fixture
+        .service
+        .apply_rename(
+            created.logical_model.id,
+            rename_input,
+            rename_preview.impact.contract_version(),
+            rename_preview.state_fingerprint,
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.logical_model.revision, 2);
     assert!(
         fixture
             .catalog
@@ -168,17 +196,16 @@ async fn logical_admin_create_query_update_and_noop_preserve_contract() {
     let noop = fixture
         .service
         .update(
-            updated.logical_model.id,
+            renamed.logical_model.id,
             UpdateLogicalModelInput {
-                name: updated.logical_model.name.clone(),
-                description: updated.logical_model.description.clone(),
-                is_enabled: updated.logical_model.is_enabled,
-                expected_revision: updated.logical_model.revision,
+                description: renamed.logical_model.description.clone(),
+                is_enabled: renamed.logical_model.is_enabled,
+                expected_revision: renamed.logical_model.revision,
             },
         )
         .await
         .unwrap();
-    assert_eq!(noop.logical_model.revision, 1);
+    assert_eq!(noop.logical_model.revision, 2);
     assert_eq!(fixture.cache.positive_write_count(), writes_before);
     assert!(
         fixture
@@ -188,6 +215,48 @@ async fn logical_admin_create_query_update_and_noop_preserve_contract() {
             .is_empty(),
         "matching no-op must not emit a management event"
     );
+}
+
+#[tokio::test]
+async fn logical_public_name_report_remains_db_backed_while_catalog_is_stale() {
+    let fixture = fixture("r53-logical-admin-registry-report.sqlite").await;
+    let first = fixture
+        .service
+        .create(create_input(fixture.target_model_id, "report-chat"))
+        .await
+        .unwrap();
+    let second = fixture
+        .service
+        .create(create_input(fixture.target_model_id, "report-chat-fast"))
+        .await
+        .unwrap();
+    fixture
+        .database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO request_patch_variant (
+                id, source_id, model_id, suffix, enabled, expose_in_models,
+                deleted_at, created_at, updated_at
+             ) VALUES (86901, 86002, NULL, 'fast', TRUE, FALSE, NULL, 1, 1);",
+        )
+        .await;
+
+    fixture.catalog.reload().await;
+    assert_eq!(
+        fixture.catalog.models_catalog_trust_state_for_test().await,
+        "stale"
+    );
+    assert!(fixture.catalog.get_models_catalog().await.is_err());
+
+    let report = fixture.service.public_name_registry().await.unwrap();
+    assert!(!report.is_trusted());
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.key.kind
+            == cyder_domain::logical_model::LogicalPublicNameDiagnosticKind::PublicNameConflict
+            && diagnostic.key.logical_model_ids
+                == vec![first.logical_model.id, second.logical_model.id]
+            && diagnostic.key.source_ids == vec![86_002]
+            && diagnostic.key.variant_ids == vec![86_901]
+    }));
 }
 
 #[tokio::test]
@@ -209,7 +278,6 @@ async fn logical_admin_classifies_conflicts_and_committed_runtime_sync_failure()
         .update(
             first.logical_model.id,
             UpdateLogicalModelInput {
-                name: "FirstLogical".to_string(),
                 description: None,
                 is_enabled: false,
                 expected_revision: 99,
@@ -228,12 +296,10 @@ async fn logical_admin_classifies_conflicts_and_committed_runtime_sync_failure()
 
     let duplicate = fixture
         .service
-        .update(
+        .preview_rename(
             first.logical_model.id,
-            UpdateLogicalModelInput {
+            RenameLogicalModelInput {
                 name: "SecondLogical".to_string(),
-                description: None,
-                is_enabled: true,
                 expected_revision: 0,
             },
         )
@@ -241,20 +307,26 @@ async fn logical_admin_classifies_conflicts_and_committed_runtime_sync_failure()
         .unwrap_err();
     assert!(matches!(
         duplicate,
-        LogicalModelAdminError::Repository(LogicalModelRepositoryError::NameConflict { .. })
+        LogicalModelAdminError::Repository(LogicalModelRepositoryError::PublicName(_))
     ));
 
+    let rename_input = RenameLogicalModelInput {
+        name: "CommittedLogical".to_string(),
+        expected_revision: 0,
+    };
+    let rename_preview = fixture
+        .service
+        .preview_rename(first.logical_model.id, rename_input.clone())
+        .await
+        .unwrap();
     fixture.cache.fail(InjectedCacheOperation::Set);
     let committed = fixture
         .service
-        .update(
+        .apply_rename(
             first.logical_model.id,
-            UpdateLogicalModelInput {
-                name: "CommittedLogical".to_string(),
-                description: None,
-                is_enabled: true,
-                expected_revision: 0,
-            },
+            rename_input,
+            rename_preview.impact.contract_version(),
+            rename_preview.state_fingerprint,
         )
         .await
         .unwrap_err();
@@ -304,6 +376,16 @@ async fn cancelled_logical_update_still_publishes_and_releases_the_fence() {
         .unwrap();
     fixture.service.mutation_runner().drain_audit_events();
 
+    let rename_input = RenameLogicalModelInput {
+        name: "AfterCancel".to_string(),
+        expected_revision: 0,
+    };
+    let rename_preview = fixture
+        .service
+        .preview_rename(created.logical_model.id, rename_input.clone())
+        .await
+        .unwrap();
+
     let gate = fixture
         .service
         .mutation_runner()
@@ -312,14 +394,11 @@ async fn cancelled_logical_update_still_publishes_and_releases_the_fence() {
     let id = created.logical_model.id;
     let caller = tokio::spawn(async move {
         service
-            .update(
+            .apply_rename(
                 id,
-                UpdateLogicalModelInput {
-                    name: "AfterCancel".to_string(),
-                    description: None,
-                    is_enabled: true,
-                    expected_revision: 0,
-                },
+                rename_input,
+                rename_preview.impact.contract_version(),
+                rename_preview.state_fingerprint,
             )
             .await
     });

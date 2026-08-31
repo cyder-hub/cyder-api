@@ -14,8 +14,9 @@ pub enum ManagerApiError {
     ApiKeySecretUnavailable,
     ProviderApiKeySecretUnavailable,
     ProviderRuntimeRefreshFailed,
-    LogicalModelNameConflict {
-        name: String,
+    LogicalPublicNameConflict {
+        public_name: String,
+        owners: Vec<cyder_database::logical_public_name::LogicalPublicNameConflictOwner>,
     },
     LogicalModelRevisionConflict {
         logical_model_id: i64,
@@ -30,6 +31,14 @@ pub enum ManagerApiError {
     LifecycleStateConflict {
         operation: cyder_domain::logical_model::lifecycle::LifecycleOperation,
         root: cyder_domain::logical_model::lifecycle::LifecycleRoot,
+    },
+    PublicNameStateConflict {
+        root: cyder_domain::logical_model::LogicalPublicNameImpactRoot,
+    },
+    PublicNamePreviewRequired {
+        operation: &'static str,
+        root_type: &'static str,
+        root_id: i64,
     },
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
     Unauthorized(Option<String>),
@@ -55,6 +64,12 @@ pub enum ManagerRuntimeSyncResource {
     },
     Model {
         receipt: crate::service::admin::model::ModelAdminCommitReceipt,
+    },
+    Provider {
+        receipt: crate::service::admin::provider::ProviderAdminCommitReceipt,
+    },
+    RequestPatch {
+        receipt: crate::service::admin::request_patch::RequestPatchAdminCommitReceipt,
     },
     Lifecycle {
         receipt: crate::service::admin::lifecycle::LifecycleAdminCommitReceipt,
@@ -131,7 +146,10 @@ impl From<crate::service::admin::logical_model::LogicalModelAdminError> for Mana
                     Some(format!("physical Model {target_model_id} was not found")),
                 ),
                 LogicalModelRepositoryError::NameConflict { name } => {
-                    Self::LogicalModelNameConflict { name }
+                    Self::LogicalPublicNameConflict {
+                        public_name: name,
+                        owners: Vec::new(),
+                    }
                 }
                 LogicalModelRepositoryError::RevisionConflict {
                     logical_model_id,
@@ -144,10 +162,16 @@ impl From<crate::service::admin::logical_model::LogicalModelAdminError> for Mana
                 },
                 LogicalModelRepositoryError::Invariant { .. }
                 | LogicalModelRepositoryError::Database { .. } => Self::DatabaseFatal(None),
+                LogicalModelRepositoryError::PublicName(error) => {
+                    map_public_name_repository_error(error)
+                }
                 LogicalModelRepositoryError::Persistence(error) => error.into(),
             },
             LogicalModelAdminError::RuntimeSync { id, revision, .. } => {
                 Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::LogicalModel { id, revision })
+            }
+            LogicalModelAdminError::PublicNameRepository(error) => {
+                map_public_name_repository_error(error)
             }
             LogicalModelAdminError::Internal => Self::InternalServerError(None),
         }
@@ -174,7 +198,10 @@ impl From<crate::service::admin::lifecycle::LifecycleAdminError> for ManagerApiE
                     "lifecycle {kind:?} resource {id} was not found"
                 ))),
                 LifecycleRepositoryError::NameConflict { name } => {
-                    Self::LogicalModelNameConflict { name }
+                    Self::LogicalPublicNameConflict {
+                        public_name: name,
+                        owners: Vec::new(),
+                    }
                 }
                 LifecycleRepositoryError::RevisionConflict {
                     logical_model_id,
@@ -190,6 +217,9 @@ impl From<crate::service::admin::lifecycle::LifecycleAdminError> for ManagerApiE
                 }
                 LifecycleRepositoryError::Invariant { .. }
                 | LifecycleRepositoryError::Database { .. } => Self::DatabaseFatal(None),
+                LifecycleRepositoryError::PublicName(error) => {
+                    map_public_name_repository_error(error)
+                }
                 LifecycleRepositoryError::Persistence(error) => error.into(),
             },
             LifecycleAdminError::Persistence(error) => error.into(),
@@ -201,12 +231,96 @@ impl From<crate::service::admin::lifecycle::LifecycleAdminError> for ManagerApiE
     }
 }
 
+fn map_public_name_repository_error(
+    error: cyder_database::logical_public_name::LogicalPublicNameRepositoryError,
+) -> ManagerApiError {
+    use cyder_database::logical_public_name::LogicalPublicNameRepositoryError;
+    use cyder_domain::logical_model::LogicalPublicNameDiagnosticKind;
+
+    match error {
+        LogicalPublicNameRepositoryError::RegistryTransition {
+            diagnostics_after,
+            families_after,
+            ..
+        } => {
+            let conflict = diagnostics_after.iter().find(|diagnostic| {
+                diagnostic.key.kind == LogicalPublicNameDiagnosticKind::PublicNameConflict
+            });
+            let Some(conflict) = conflict else {
+                return ManagerApiError::DatabaseFatal(None);
+            };
+            let Some(public_name) = conflict.key.public_name.clone() else {
+                return ManagerApiError::DatabaseFatal(None);
+            };
+            let mut owners = conflict
+                .key
+                .logical_model_ids
+                .iter()
+                .filter_map(|logical_model_id| {
+                    families_after
+                        .iter()
+                        .find(|family| family.logical_model_id == *logical_model_id)
+                        .map(|family| {
+                            cyder_database::logical_public_name::LogicalPublicNameConflictOwner {
+                                logical_model_id: *logical_model_id,
+                                base_name: family.base_name.clone(),
+                            }
+                        })
+                })
+                .collect::<Vec<_>>();
+            owners.sort_by_key(|owner| owner.logical_model_id);
+            ManagerApiError::LogicalPublicNameConflict {
+                public_name,
+                owners,
+            }
+        }
+        error @ (LogicalPublicNameRepositoryError::UnsupportedContractVersion { .. }
+        | LogicalPublicNameRepositoryError::Fingerprint(_)) => {
+            ManagerApiError::ParamInvalid(Some(error.to_string()))
+        }
+        LogicalPublicNameRepositoryError::StateConflict { root, .. }
+        | LogicalPublicNameRepositoryError::ProjectedStateConflict { root } => {
+            ManagerApiError::PublicNameStateConflict { root }
+        }
+        LogicalPublicNameRepositoryError::NameConflict {
+            public_name,
+            owners,
+        } => ManagerApiError::LogicalPublicNameConflict {
+            public_name,
+            owners,
+        },
+        LogicalPublicNameRepositoryError::MutationRootNotFound { logical_model_id } => {
+            ManagerApiError::NotFound(Some(format!(
+                "Logical Model {logical_model_id} was not found"
+            )))
+        }
+        LogicalPublicNameRepositoryError::Database { .. } => ManagerApiError::DatabaseFatal(None),
+        LogicalPublicNameRepositoryError::Persistence(error) => error.into(),
+        LogicalPublicNameRepositoryError::Impact(_) => ManagerApiError::DatabaseFatal(None),
+    }
+}
+
 impl From<crate::service::admin::model::ModelAdminError> for ManagerApiError {
     fn from(error: crate::service::admin::model::ModelAdminError) -> Self {
         use crate::service::admin::model::ModelAdminError;
 
         match error {
             ModelAdminError::Persistence(error) => error.into(),
+            ModelAdminError::SourceConfigMutation(error) => match error {
+                cyder_database::model_source_binding::ModelSourceConfigMutationError::Persistence(
+                    error,
+                ) => error.into(),
+                cyder_database::model_source_binding::ModelSourceConfigMutationError::PublicName(
+                    error,
+                ) => map_public_name_repository_error(error),
+                cyder_database::model_source_binding::ModelSourceConfigMutationError::PreviewRequired {
+                    model_id,
+                } => Self::PublicNamePreviewRequired {
+                    operation: "MODEL_SOURCE_CONFIG_REPLACE",
+                    root_type: "MODEL",
+                    root_id: model_id,
+                },
+            },
             ModelAdminError::LogicalModelReferences {
                 model_id,
                 logical_model_ids,
@@ -236,6 +350,25 @@ impl From<crate::service::admin::provider::ProviderAdminError> for ManagerApiErr
 
         match error {
             ProviderAdminError::Persistence(error) => error.into(),
+            ProviderAdminError::SourceCreation(error) => match error {
+                cyder_database::provider::SourceCreationError::Persistence(error) => error.into(),
+                cyder_database::provider::SourceCreationError::PublicName(error) => {
+                    map_public_name_repository_error(error)
+                }
+            },
+            ProviderAdminError::SourceDeletion(error) => match error {
+                cyder_database::provider::SourceDeletionError::Persistence(error) => error.into(),
+                cyder_database::provider::SourceDeletionError::PublicName(error) => {
+                    map_public_name_repository_error(error)
+                }
+                cyder_database::provider::SourceDeletionError::PreviewRequired { source_id } => {
+                    Self::PublicNamePreviewRequired {
+                        operation: "SOURCE_DELETE",
+                        root_type: "SOURCE",
+                        root_id: source_id,
+                    }
+                }
+            },
             ProviderAdminError::LogicalModelReferences {
                 provider_id,
                 references,
@@ -254,6 +387,9 @@ impl From<crate::service::admin::provider::ProviderAdminError> for ManagerApiErr
             ProviderAdminError::NotFound(message) => Self::NotFound(message),
             ProviderAdminError::CredentialUnavailable => Self::ProviderApiKeySecretUnavailable,
             ProviderAdminError::RuntimeRefreshFailed => Self::ProviderRuntimeRefreshFailed,
+            ProviderAdminError::RuntimeSync { receipt } => {
+                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::Provider { receipt })
+            }
             ProviderAdminError::Invariant(message) => Self::DatabaseFatal(message),
         }
     }
@@ -265,8 +401,31 @@ impl From<crate::service::admin::request_patch::RequestPatchAdminError> for Mana
 
         match error {
             RequestPatchAdminError::Persistence(error) => error.into(),
+            RequestPatchAdminError::Mutation(error) => match error {
+                cyder_database::request_patch::RequestPatchMutationError::Persistence(error) => {
+                    error.into()
+                }
+                cyder_database::request_patch::RequestPatchMutationError::PublicName(error) => {
+                    map_public_name_repository_error(error)
+                }
+                cyder_database::request_patch::RequestPatchMutationError::PreviewRequired {
+                    operation,
+                    variant_id,
+                } => Self::PublicNamePreviewRequired {
+                    operation: match operation {
+                        cyder_database::request_patch::RequestPatchPublicNameMutationOperation::Create => "PATCH_VARIANT_CREATE",
+                        cyder_database::request_patch::RequestPatchPublicNameMutationOperation::Replace => "PATCH_VARIANT_UPDATE",
+                        cyder_database::request_patch::RequestPatchPublicNameMutationOperation::Delete => "PATCH_VARIANT_DELETE",
+                    },
+                    root_type: "PATCH_VARIANT",
+                    root_id: variant_id,
+                },
+            },
             RequestPatchAdminError::InvalidInput(message) => Self::ParamInvalid(message),
-            RequestPatchAdminError::RuntimeSync => Self::InternalServerError(None),
+            RequestPatchAdminError::RuntimeSync { receipt } => {
+                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::RequestPatch { receipt })
+            }
+            RequestPatchAdminError::Internal => Self::InternalServerError(None),
         }
     }
 }
@@ -325,14 +484,18 @@ impl IntoResponse for ManagerApiError {
             _ => {}
         }
         match self {
-            ManagerApiError::LogicalModelNameConflict { name } => {
+            ManagerApiError::LogicalPublicNameConflict {
+                public_name,
+                owners,
+            } => {
                 return (
                     StatusCode::CONFLICT,
                     Json(json!({
                         "code": 1210,
-                        "symbol": "LOGICAL_MODEL_NAME_CONFLICT",
-                        "msg": "Logical Model name is already in use",
-                        "name": name,
+                        "symbol": "LOGICAL_PUBLIC_NAME_CONFLICT",
+                        "msg": "logical public name is already reserved",
+                        "public_name": public_name,
+                        "owners": owners,
                     })),
                 )
                     .into_response();
@@ -393,6 +556,42 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
+            ManagerApiError::PublicNameStateConflict { root } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1214,
+                        "symbol": "PUBLIC_NAME_STATE_CONFLICT",
+                        "msg": "public-name state changed after preview",
+                        "reason": "STATE_CHANGED",
+                        "root": {
+                            "type": public_name_root_kind_name(root.kind),
+                            "id": root.id,
+                        },
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::PublicNamePreviewRequired {
+                operation,
+                root_type,
+                root_id,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": 1215,
+                        "symbol": "PUBLIC_NAME_PREVIEW_REQUIRED",
+                        "msg": "public-name mutation requires Preview/Apply",
+                        "required_operation": operation,
+                        "root": {
+                            "type": root_type,
+                            "id": root_id,
+                        },
+                    })),
+                )
+                    .into_response();
+            }
             ManagerApiError::RuntimeSyncFailed(resource) => {
                 let resource = match resource {
                     ManagerRuntimeSyncResource::LogicalModel { id, revision } => json!({
@@ -407,6 +606,14 @@ impl IntoResponse for ManagerApiError {
                     }),
                     ManagerRuntimeSyncResource::Model { receipt } => json!({
                         "type": "MODEL",
+                        "receipt": receipt,
+                    }),
+                    ManagerRuntimeSyncResource::Provider { receipt } => json!({
+                        "type": "PROVIDER",
+                        "receipt": receipt,
+                    }),
+                    ManagerRuntimeSyncResource::RequestPatch { receipt } => json!({
+                        "type": "REQUEST_PATCH",
                         "receipt": receipt,
                     }),
                     ManagerRuntimeSyncResource::Lifecycle { receipt, failures } => json!({
@@ -437,6 +644,8 @@ fn runtime_sync_resource_name(resource: &ManagerRuntimeSyncResource) -> &'static
         ManagerRuntimeSyncResource::LogicalModel { .. } => "logical_model",
         ManagerRuntimeSyncResource::ApiKeyAcl { .. } => "api_key_acl",
         ManagerRuntimeSyncResource::Model { .. } => "model",
+        ManagerRuntimeSyncResource::Provider { .. } => "provider",
+        ManagerRuntimeSyncResource::RequestPatch { .. } => "request_patch",
         ManagerRuntimeSyncResource::Lifecycle { .. } => "lifecycle",
     }
 }
@@ -450,6 +659,20 @@ fn lifecycle_root_kind_name(
         LifecycleRootKind::LogicalModel => "LOGICAL_MODEL",
         LifecycleRootKind::Model => "MODEL",
         LifecycleRootKind::Provider => "PROVIDER",
+    }
+}
+
+fn public_name_root_kind_name(
+    kind: cyder_domain::logical_model::LogicalPublicNameImpactRootKind,
+) -> &'static str {
+    use cyder_domain::logical_model::LogicalPublicNameImpactRootKind;
+
+    match kind {
+        LogicalPublicNameImpactRootKind::LogicalModel => "LOGICAL_MODEL",
+        LogicalPublicNameImpactRootKind::Model => "MODEL",
+        LogicalPublicNameImpactRootKind::Provider => "PROVIDER",
+        LogicalPublicNameImpactRootKind::PatchVariant => "PATCH_VARIANT",
+        LogicalPublicNameImpactRootKind::Source => "SOURCE",
     }
 }
 
@@ -491,10 +714,12 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
                 "provider configuration was committed, but runtime refresh failed; the provider is fail-closed"
                     .to_string(),
             ),
-            ManagerApiError::LogicalModelNameConflict { .. }
+            ManagerApiError::LogicalPublicNameConflict { .. }
             | ManagerApiError::LogicalModelRevisionConflict { .. }
             | ManagerApiError::LogicalModelTargetInUse { .. }
             | ManagerApiError::LifecycleStateConflict { .. }
+            | ManagerApiError::PublicNameStateConflict { .. }
+            | ManagerApiError::PublicNamePreviewRequired { .. }
             | ManagerApiError::RuntimeSyncFailed(_) => {
                 unreachable!("structured Manager errors are handled before simple errors")
             }
@@ -666,16 +891,63 @@ mod tests {
 
     #[tokio::test]
     async fn logical_conflicts_and_runtime_sync_errors_expose_only_recovery_facts() {
-        let response = ManagerApiError::LogicalModelNameConflict {
-            name: "PublicChat".to_string(),
+        let response = ManagerApiError::LogicalPublicNameConflict {
+            public_name: "PublicChat/fast".to_string(),
+            owners: vec![
+                cyder_database::logical_public_name::LogicalPublicNameConflictOwner {
+                    logical_model_id: 41,
+                    base_name: "PublicChat".to_string(),
+                },
+            ],
         }
         .into_response();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["code"], 1210);
-        assert_eq!(body["symbol"], "LOGICAL_MODEL_NAME_CONFLICT");
-        assert_eq!(body["name"], "PublicChat");
+        assert_eq!(body["symbol"], "LOGICAL_PUBLIC_NAME_CONFLICT");
+        assert_eq!(body["public_name"], "PublicChat/fast");
+        assert_eq!(
+            body["owners"],
+            serde_json::json!([{"logical_model_id": 41, "base_name": "PublicChat"}])
+        );
+
+        let response = ManagerApiError::PublicNameStateConflict {
+            root: cyder_domain::logical_model::LogicalPublicNameImpactRoot {
+                kind: cyder_domain::logical_model::LogicalPublicNameImpactRootKind::Source,
+                id: 52,
+                affected_logical_model_ids: Vec::new(),
+                affected_source_ids: vec![52],
+                affected_variant_ids: Vec::new(),
+            },
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1214);
+        assert_eq!(body["symbol"], "PUBLIC_NAME_STATE_CONFLICT");
+        assert_eq!(
+            body["root"],
+            serde_json::json!({"type": "SOURCE", "id": 52})
+        );
+
+        let response = ManagerApiError::PublicNamePreviewRequired {
+            operation: "PATCH_VARIANT_DELETE",
+            root_type: "PATCH_VARIANT",
+            root_id: 53,
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1215);
+        assert_eq!(body["symbol"], "PUBLIC_NAME_PREVIEW_REQUIRED");
+        assert_eq!(body["required_operation"], "PATCH_VARIANT_DELETE");
+        assert_eq!(
+            body["root"],
+            serde_json::json!({"type": "PATCH_VARIANT", "id": 53})
+        );
 
         let response = ManagerApiError::LogicalModelRevisionConflict {
             logical_model_id: 41,
@@ -832,6 +1104,38 @@ mod tests {
         assert_eq!(body["resource"]["type"], "MODEL");
         assert_eq!(body["resource"]["receipt"]["resource_kind"], "model");
         assert_eq!(body["resource"]["receipt"]["resource_id"], 81);
+
+        let response = ManagerApiError::from(
+            crate::service::admin::provider::ProviderAdminError::RuntimeSync {
+                receipt: crate::service::admin::provider::ProviderAdminCommitReceipt {
+                    resource_kind: "upstream_source",
+                    resource_id: 82,
+                    revision: None,
+                },
+            },
+        )
+        .into_response();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1202);
+        assert_eq!(body["resource"]["type"], "PROVIDER");
+        assert_eq!(body["resource"]["receipt"]["resource_id"], 82);
+
+        let response = ManagerApiError::from(
+            crate::service::admin::request_patch::RequestPatchAdminError::RuntimeSync {
+                receipt: crate::service::admin::request_patch::RequestPatchAdminCommitReceipt {
+                    resource_kind: "request_patch_variant",
+                    resource_id: 83,
+                    revision: None,
+                },
+            },
+        )
+        .into_response();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], 1202);
+        assert_eq!(body["resource"]["type"], "REQUEST_PATCH");
+        assert_eq!(body["resource"]["receipt"]["resource_id"], 83);
 
         let response =
             ManagerApiError::from(crate::service::admin::model::ModelAdminError::Internal)

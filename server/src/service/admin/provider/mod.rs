@@ -18,16 +18,20 @@ use crate::service::secret_encryption::{
 use crate::service::source_selector::{select_source, select_source_with_sources};
 use crate::service::vertex::invalidate_vertex_token;
 use cyder_database::error::PersistenceError;
-use cyder_database::model_source_binding::ModelSourceBindingRepository;
+use cyder_database::model_source_binding::{
+    ModelSourceBindingRepository, ModelSourceConfigMutationError,
+};
 use cyder_database::provider::{
     BootstrapProviderInput, BootstrapProviderResult, NewProvider, NewProviderApiKey,
-    ProviderApiKeyRepository, UpdateProviderApiKeyMetadata, UpdateProviderData,
+    ProviderApiKeyRepository, SourceCreationError, SourceDeletionError,
+    UpdateProviderApiKeyMetadata, UpdateProviderData,
 };
 use cyder_database::provider::{NewUpstreamSource, UpdateUpstreamSourceData};
 use cyder_database::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepository};
 use cyder_domain::enums::{
     BillingMode, ModelKind, ProviderApiKeyMode, ReportedCostProfile, UpstreamProfileType,
 };
+use cyder_domain::logical_model::{LogicalPublicNameImpactFingerprint, LogicalPublicNameImpactV1};
 use cyder_domain::model::Model;
 use cyder_domain::provider::{
     ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
@@ -39,10 +43,21 @@ use super::mutation::{
     AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ProviderAdminCommitReceipt {
+    pub resource_kind: &'static str,
+    pub resource_id: i64,
+    pub revision: Option<i64>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderAdminError {
     #[error("Provider persistence operation failed")]
     Persistence(#[from] PersistenceError),
+    #[error(transparent)]
+    SourceCreation(#[from] SourceCreationError),
+    #[error(transparent)]
+    SourceDeletion(#[from] SourceDeletionError),
     #[error("Provider {provider_id} owns Models referenced by active Logical Models")]
     LogicalModelReferences {
         provider_id: i64,
@@ -56,6 +71,8 @@ pub enum ProviderAdminError {
     CredentialUnavailable,
     #[error("Provider runtime refresh failed")]
     RuntimeRefreshFailed,
+    #[error("Provider mutation committed but Models Catalog synchronization failed")]
+    RuntimeSync { receipt: ProviderAdminCommitReceipt },
     #[error("Provider administration invariant failed")]
     Invariant(Option<String>),
 }
@@ -64,6 +81,10 @@ impl From<ModelAdminError> for ProviderAdminError {
     fn from(error: ModelAdminError) -> Self {
         match error {
             ModelAdminError::Persistence(error) => Self::Persistence(error),
+            ModelAdminError::SourceConfigMutation(error) => match error {
+                ModelSourceConfigMutationError::Persistence(error) => Self::Persistence(error),
+                other => Self::Invariant(Some(other.to_string())),
+            },
             ModelAdminError::LogicalModelReferences {
                 model_id,
                 logical_model_ids,
@@ -71,7 +92,13 @@ impl From<ModelAdminError> for ProviderAdminError {
                 "Model {model_id} is referenced by active Logical Models {logical_model_ids:?}"
             ))),
             ModelAdminError::Invariant(message) => Self::Invariant(message),
-            ModelAdminError::RuntimeSync { .. } => Self::RuntimeRefreshFailed,
+            ModelAdminError::RuntimeSync { receipt } => Self::RuntimeSync {
+                receipt: ProviderAdminCommitReceipt {
+                    resource_kind: receipt.resource_kind,
+                    resource_id: receipt.resource_id,
+                    revision: receipt.revision,
+                },
+            },
             ModelAdminError::Internal => {
                 Self::Invariant(Some("Model administration task failed".to_string()))
             }
@@ -126,7 +153,7 @@ pub struct UpstreamSourceUpdateInput {
     pub is_default: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SourceImpactAction {
     Disable,
@@ -154,6 +181,10 @@ pub struct SourceImpactReport {
     pub model_variant_count: usize,
     pub request_patch_rule_count: usize,
     pub protocols: Vec<SourceImpactProtocolSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_name_impact: Option<LogicalPublicNameImpactV1>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_fingerprint: Option<LogicalPublicNameImpactFingerprint>,
 }
 
 fn remove_simulated_source_bindings(snapshots: &mut HashMap<i64, CacheModel>, source_id: i64) {
@@ -720,6 +751,50 @@ impl ProviderAdminService {
         Ok(())
     }
 
+    pub async fn apply_source_deletion(
+        &self,
+        provider_id: i64,
+        source_id: i64,
+        contract_version: u16,
+        state_fingerprint: LogicalPublicNameImpactFingerprint,
+    ) -> Result<(), ProviderAdminError> {
+        let database = self.mutation_runner.database();
+        let source = self
+            .run_catalog_write(
+                AdminModelsCatalogWriter::Source { provider_id },
+                async move {
+                    Ok(
+                        cyder_database::provider::UpstreamSourceRepository::apply_delete(
+                            &database,
+                            source_id,
+                            provider_id,
+                            contract_version,
+                            state_fingerprint,
+                        )
+                        .await?,
+                    )
+                },
+                |_| true,
+                move |_| {
+                    crate::service::catalog::ModelsCatalogCommittedResource::new(
+                        "upstream_source",
+                        source_id,
+                        None,
+                    )
+                },
+            )
+            .await?;
+        self.run_runtime_refresh_post_commit(vec![
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
+                id: provider_id,
+                key: None,
+            }),
+            AdminMutationEffect::audit(source_audit_event("delete", &source)),
+        ])
+        .await?;
+        Ok(())
+    }
+
     pub async fn preview_source_impact(
         &self,
         provider_id: i64,
@@ -842,6 +917,18 @@ impl ProviderAdminService {
             })
             .collect();
 
+        let deletion_preview = if action == SourceImpactAction::Delete {
+            Some(
+                cyder_database::provider::UpstreamSourceRepository::preview_delete(
+                    &database,
+                    source_id,
+                    provider_id,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         Ok(SourceImpactReport {
             action,
             provider_id,
@@ -857,6 +944,10 @@ impl ProviderAdminService {
                 .map(|variant| variant.rules.len())
                 .sum(),
             protocols,
+            public_name_impact: deletion_preview
+                .as_ref()
+                .map(|preview| preview.public_name_impact.clone()),
+            state_fingerprint: deletion_preview.map(|preview| preview.state_fingerprint),
         })
     }
 
@@ -1271,8 +1362,16 @@ impl ProviderAdminService {
             .await
             .map_err(|error| match error {
                 AdminCatalogWriteError::Operation(error) => error,
-                AdminCatalogWriteError::RuntimeSync { .. }
-                | AdminCatalogWriteError::Internal(_) => ProviderAdminError::RuntimeRefreshFailed,
+                AdminCatalogWriteError::RuntimeSync {
+                    committed_resource, ..
+                } => ProviderAdminError::RuntimeSync {
+                    receipt: ProviderAdminCommitReceipt {
+                        resource_kind: committed_resource.resource_kind,
+                        resource_id: committed_resource.resource_id,
+                        revision: committed_resource.revision,
+                    },
+                },
+                AdminCatalogWriteError::Internal(_) => ProviderAdminError::RuntimeRefreshFailed,
             })
     }
 

@@ -37,6 +37,7 @@ pub mod fx;
 pub mod fx_rate;
 pub mod logical_model;
 pub mod logical_model_lifecycle;
+pub mod logical_public_name;
 pub mod manager_auth;
 pub mod metrics;
 pub mod model;

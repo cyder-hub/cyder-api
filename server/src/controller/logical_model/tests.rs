@@ -178,8 +178,25 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
     assert_eq!(duplicate.status(), StatusCode::CONFLICT);
     let duplicate = response_json(duplicate).await;
     assert_eq!(duplicate["code"], 1210);
-    assert_eq!(duplicate["symbol"], "LOGICAL_MODEL_NAME_CONFLICT");
-    assert_eq!(duplicate["name"], "ControllerLogical");
+    assert_eq!(duplicate["symbol"], "LOGICAL_PUBLIC_NAME_CONFLICT");
+    assert_eq!(duplicate["public_name"], "ControllerLogical");
+    assert_eq!(duplicate["owners"][0]["logical_model_id"], id);
+
+    let registry = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/logical_model/public-name-registry")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(registry.status(), StatusCode::OK);
+    let registry = response_json(registry).await;
+    assert_eq!(
+        registry["data"]["families"][0]["base_name"],
+        "ControllerLogical"
+    );
 
     let listed = send(
         &app_state,
@@ -240,7 +257,6 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             Method::PUT,
             &format!("/logical_model/{id}"),
             json!({
-                "name": "ControllerLogical",
                 "description": "operator alias",
                 "is_enabled": true,
                 "expected_revision": 0
@@ -260,7 +276,6 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             Method::PUT,
             &format!("/logical_model/{id}"),
             json!({
-                "name": "ControllerRenamed",
                 "description": null,
                 "is_enabled": false,
                 "expected_revision": 0
@@ -280,8 +295,7 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             Method::PUT,
             &format!("/logical_model/{id}"),
             json!({
-                "name": "StaleUpdate",
-                "description": null,
+                "description": "stale update",
                 "is_enabled": true,
                 "expected_revision": 0
             }),
@@ -296,11 +310,65 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
     assert_eq!(stale["expected_revision"], 0);
     assert_eq!(stale["actual_revision"], 1);
 
+    let update_with_name = send(
+        &app_state,
+        json_request(
+            Method::PUT,
+            &format!("/logical_model/{id}"),
+            json!({
+                "name": "BypassRename",
+                "description": null,
+                "is_enabled": false,
+                "expected_revision": 1
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(update_with_name.status(), StatusCode::BAD_REQUEST);
+
+    let rename_preview = send(
+        &app_state,
+        json_request(
+            Method::POST,
+            &format!("/logical_model/{id}/rename/preview"),
+            json!({"name": "ControllerRenamed", "expected_revision": 1}),
+        ),
+    )
+    .await;
+    assert_eq!(rename_preview.status(), StatusCode::OK);
+    let rename_preview = response_json(rename_preview).await;
+    assert_eq!(
+        rename_preview["data"]["impact"]["operation"],
+        "LOGICAL_RENAME"
+    );
+    let renamed = send(
+        &app_state,
+        json_request(
+            Method::POST,
+            &format!("/logical_model/{id}/rename/apply"),
+            json!({
+                "name": "ControllerRenamed",
+                "expected_revision": 1,
+                "contract_version": rename_preview["data"]["impact"]["contract_version"],
+                "state_fingerprint": rename_preview["data"]["state_fingerprint"]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+    let renamed = response_json(renamed).await;
+    assert_eq!(
+        renamed["data"]["logical_model"]["name"],
+        "ControllerRenamed"
+    );
+    assert_eq!(renamed["data"]["logical_model"]["revision"], 2);
+
     for (method, path) in [
         (Method::DELETE, format!("/logical_model/{id}")),
         (Method::POST, format!("/logical_model/{id}/switch-target")),
         (Method::GET, format!("/logical_model/{id}/impact")),
         (Method::GET, format!("/logical_model/{id}/availability")),
+        (Method::GET, format!("/logical_model/{id}/rename/preview")),
     ] {
         let response = send(
             &app_state,
@@ -406,13 +474,13 @@ async fn logical_manager_routes_are_behind_existing_manager_access_auth() {
 }
 
 #[test]
-fn manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
+fn r53_logical_suffix_manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../../../docs/openapi/manager-logical-model.openapi.yaml"
     ))
     .expect("manager Logical Model OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.6"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.7"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
@@ -420,8 +488,11 @@ fn manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
     for (path, method) in [
         ("/ai/manager/api/logical_model", "post"),
         ("/ai/manager/api/logical_model/list", "get"),
+        ("/ai/manager/api/logical_model/public-name-registry", "get"),
         ("/ai/manager/api/logical_model/{id}", "get"),
         ("/ai/manager/api/logical_model/{id}", "put"),
+        ("/ai/manager/api/logical_model/{id}/rename/preview", "post"),
+        ("/ai/manager/api/logical_model/{id}/rename/apply", "post"),
         (
             "/ai/manager/api/model/{id}/logical-model/quick-publish",
             "post",
@@ -462,6 +533,11 @@ fn manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
         "LifecycleApplyRequest",
         "LifecyclePreviewData",
         "LifecycleStateConflictError",
+        "LogicalModelRenamePreviewRequest",
+        "LogicalModelRenameApplyRequest",
+        "LogicalPublicNameConflictError",
+        "PublicNameStateConflictError",
+        "PublicNamePreviewRequiredError",
     ] {
         assert_eq!(
             document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
@@ -487,6 +563,25 @@ fn manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
         document["components"]["schemas"]["UpdateLogicalModelRequest"]["additionalProperties"]
             .as_bool(),
         Some(false)
+    );
+    assert!(
+        document["components"]["schemas"]["UpdateLogicalModelRequest"]["properties"]["name"]
+            .is_null()
+    );
+    assert_eq!(
+        document["components"]["schemas"]["LifecycleApplyRequest"]["properties"]["contract_version"]
+            ["const"],
+        2
+    );
+    assert_eq!(
+        document["components"]["schemas"]["LogicalPublicNameImpactV1"]["properties"]["contract_version"]
+            ["const"],
+        1
+    );
+    assert_eq!(
+        document["components"]["schemas"]["LogicalPublicNameConflictError"]["properties"]["symbol"]
+            ["const"],
+        "LOGICAL_PUBLIC_NAME_CONFLICT"
     );
     assert_eq!(
         document["components"]["schemas"]["RuntimeSyncFailedError"]["properties"]

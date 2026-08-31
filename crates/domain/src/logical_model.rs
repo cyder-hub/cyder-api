@@ -4,6 +4,9 @@ use thiserror::Error;
 use crate::{enums::ModelKind, model::Model};
 
 pub mod lifecycle;
+pub mod public_name;
+
+pub use public_name::*;
 
 pub const MAX_LOGICAL_MODEL_NAME_BYTES: usize = 128;
 pub const MAX_LOGICAL_MODEL_DESCRIPTION_CHARS: usize = 500;
@@ -34,9 +37,15 @@ pub struct CreateLogicalModelInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateLogicalModelInput {
-    pub name: String,
     pub description: Option<String>,
     pub is_enabled: bool,
+    pub expected_revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameLogicalModelInput {
+    pub name: String,
     pub expected_revision: i64,
 }
 
@@ -44,11 +53,16 @@ pub struct UpdateLogicalModelInput {
 pub enum LogicalModelUpdatePlan {
     Unchanged,
     Changed {
-        name: String,
         description: Option<String>,
         is_enabled: bool,
         next_revision: i64,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogicalModelRenamePlan {
+    Unchanged,
+    Changed { name: String, next_revision: i64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,29 +107,22 @@ pub enum LogicalModelValidationError {
 }
 
 pub fn validate_logical_model_name(value: &str) -> Result<(), LogicalModelValidationError> {
-    if value.is_empty() {
-        return Err(LogicalModelValidationError::EmptyName);
+    match public_name::validate_logical_name_with_limit(value, MAX_LOGICAL_MODEL_NAME_BYTES) {
+        Ok(()) => Ok(()),
+        Err(LogicalPublicNameValidationError::Empty) => Err(LogicalModelValidationError::EmptyName),
+        Err(LogicalPublicNameValidationError::TooLong { .. }) => {
+            Err(LogicalModelValidationError::NameTooLong)
+        }
+        Err(LogicalPublicNameValidationError::NonAscii) => {
+            Err(LogicalModelValidationError::NonAsciiName)
+        }
+        Err(LogicalPublicNameValidationError::InvalidBoundary) => {
+            Err(LogicalModelValidationError::InvalidNameBoundary)
+        }
+        Err(LogicalPublicNameValidationError::InvalidCharacter) => {
+            Err(LogicalModelValidationError::InvalidNameCharacter)
+        }
     }
-    if value.len() > MAX_LOGICAL_MODEL_NAME_BYTES {
-        return Err(LogicalModelValidationError::NameTooLong);
-    }
-    if !value.is_ascii() {
-        return Err(LogicalModelValidationError::NonAsciiName);
-    }
-
-    let bytes = value.as_bytes();
-    if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-        || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
-    {
-        return Err(LogicalModelValidationError::InvalidNameBoundary);
-    }
-    if !bytes
-        .iter()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-    {
-        return Err(LogicalModelValidationError::InvalidNameCharacter);
-    }
-    Ok(())
 }
 
 pub fn normalize_logical_model_name(
@@ -188,12 +195,8 @@ impl LogicalModel {
                 actual: self.revision,
             });
         }
-        let name = normalize_logical_model_name(input.name)?;
         let description = normalize_logical_model_description(input.description)?;
-        if name == self.name
-            && description == self.description
-            && input.is_enabled == self.is_enabled
-        {
+        if description == self.description && input.is_enabled == self.is_enabled {
             return Ok(LogicalModelUpdatePlan::Unchanged);
         }
         let next_revision = self
@@ -201,9 +204,35 @@ impl LogicalModel {
             .checked_add(1)
             .ok_or(LogicalModelValidationError::RevisionOverflow)?;
         Ok(LogicalModelUpdatePlan::Changed {
-            name,
             description,
             is_enabled: input.is_enabled,
+            next_revision,
+        })
+    }
+
+    pub fn plan_rename(
+        &self,
+        input: RenameLogicalModelInput,
+    ) -> Result<LogicalModelRenamePlan, LogicalModelValidationError> {
+        if input.expected_revision < 0 {
+            return Err(LogicalModelValidationError::InvalidRevision);
+        }
+        if input.expected_revision != self.revision {
+            return Err(LogicalModelValidationError::RevisionConflict {
+                expected: input.expected_revision,
+                actual: self.revision,
+            });
+        }
+        let name = normalize_logical_model_name(input.name)?;
+        if name == self.name {
+            return Ok(LogicalModelRenamePlan::Unchanged);
+        }
+        let next_revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(LogicalModelValidationError::RevisionOverflow)?;
+        Ok(LogicalModelRenamePlan::Changed {
+            name,
             next_revision,
         })
     }
@@ -395,7 +424,6 @@ mod tests {
         )
         .unwrap();
         let unchanged = UpdateLogicalModelInput {
-            name: " public-model ".to_string(),
             description: Some("  ".to_string()),
             is_enabled: true,
             expected_revision: 0,
@@ -417,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn real_update_increments_revision_without_changing_target() {
+    fn ordinary_update_increments_revision_without_changing_name_or_target() {
         let logical = LogicalModel::try_create(
             9,
             CreateLogicalModelInput {
@@ -433,20 +461,66 @@ mod tests {
         assert_eq!(
             logical
                 .plan_update(UpdateLogicalModelInput {
-                    name: "renamed-model".to_string(),
                     description: Some("description".to_string()),
                     is_enabled: false,
                     expected_revision: 0,
                 })
                 .unwrap(),
             LogicalModelUpdatePlan::Changed {
-                name: "renamed-model".to_string(),
                 description: Some("description".to_string()),
                 is_enabled: false,
                 next_revision: 1,
             }
         );
+        assert_eq!(logical.name, "public-model");
         assert_eq!(logical.target_model_id, 41);
+    }
+
+    #[test]
+    fn rename_has_an_independent_revision_checked_plan() {
+        let logical = LogicalModel::try_create(
+            9,
+            CreateLogicalModelInput {
+                name: "public-model".to_string(),
+                description: None,
+                target_model_id: 41,
+                is_enabled: true,
+            },
+            &target(),
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(
+            logical
+                .plan_rename(RenameLogicalModelInput {
+                    name: " renamed-model ".to_string(),
+                    expected_revision: 0,
+                })
+                .unwrap(),
+            LogicalModelRenamePlan::Changed {
+                name: "renamed-model".to_string(),
+                next_revision: 1,
+            }
+        );
+        assert_eq!(
+            logical
+                .plan_rename(RenameLogicalModelInput {
+                    name: "public-model".to_string(),
+                    expected_revision: 0,
+                })
+                .unwrap(),
+            LogicalModelRenamePlan::Unchanged
+        );
+        assert_eq!(
+            logical.plan_rename(RenameLogicalModelInput {
+                name: "renamed-model".to_string(),
+                expected_revision: 1,
+            }),
+            Err(LogicalModelValidationError::RevisionConflict {
+                expected: 1,
+                actual: 0,
+            })
+        );
     }
 
     #[test]

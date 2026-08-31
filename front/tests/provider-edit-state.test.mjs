@@ -478,7 +478,10 @@ test("provider state uses the aggregate Source contract without legacy fields", 
   assert.match(sourceList, /useProviderSources/);
   assert.match(sourceState, /createProviderSource/);
   assert.match(sourceState, /updateProviderSource/);
-  assert.match(sourceState, /deleteProviderSource/);
+  assert.match(sourceState, /previewProviderSourceDeletion/);
+  assert.match(sourceState, /applyProviderSourceDeletion/);
+  assert.match(sourceState, /usePublicNameDialog/);
+  assert.doesNotMatch(sourceState, /deleteProviderSource/);
 });
 
 test("provider credential plaintext stays in dialog-local state and clears on every boundary", () => {

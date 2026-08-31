@@ -2,14 +2,14 @@ import { computed, ref, watch, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 
 import * as requestPatchService from "@/services/requestPatch";
-import { toastController } from "@/services/uiFeedback";
 import { normalizeError } from "@/utils/error";
 import type {
   ModelSourceConfigSummary,
   RequestPatchEvaluation,
-  RequestPatchPreviewResponse,
+  RequestPatchMutationApplyPayload,
+  RequestPatchMutationPreview,
+  RequestPatchMutationPreviewPayload,
   RequestPatchVariantAggregate,
-  RequestPatchVariantInput,
   UpstreamSource,
 } from "@/services/types";
 
@@ -104,64 +104,42 @@ export function useModelRequestPatch(
     }
   };
 
-  const previewVariant = (
+  const previewMutation = (
     sourceId: number,
-    payload: RequestPatchVariantInput & { variant_id?: number | null },
-  ): Promise<RequestPatchPreviewResponse> =>
-    requestPatchService.previewModelSourceRequestPatchVariant(modelId.value!, sourceId, payload);
+    payload: RequestPatchMutationPreviewPayload,
+  ): Promise<RequestPatchMutationPreview> =>
+    requestPatchService.previewModelSourceRequestPatchMutation(
+      modelId.value!,
+      sourceId,
+      payload,
+    );
 
-  const saveVariant = async (
+  const applyMutation = async (
     sourceId: number,
-    variantId: number | null,
-    payload: RequestPatchVariantInput,
-  ): Promise<boolean> => {
-    try {
-      if (variantId === null) {
-        await requestPatchService.createModelSourceRequestPatchVariant(
-          modelId.value!,
-          sourceId,
-          payload,
-        );
-        toastController.success(t("requestPatchVariant.alert.created"));
-      } else {
-        await requestPatchService.updateModelSourceRequestPatchVariant(
-          modelId.value!,
-          sourceId,
-          variantId,
-          payload,
-        );
-        toastController.success(t("requestPatchVariant.alert.updated"));
-      }
-      await refresh();
-      return true;
-    } catch (error: unknown) {
-      toastController.error(
-        t("requestPatchVariant.alert.saveFailed", {
-          error: normalizeError(error, t("common.unknownError")).message,
-        }),
-      );
-      return false;
-    }
-  };
-
-  const deleteVariant = async (sourceId: number, variantId: number): Promise<boolean> => {
-    try {
-      await requestPatchService.deleteModelSourceRequestPatchVariant(
+    intent: RequestPatchMutationPreviewPayload,
+    preview: RequestPatchMutationPreview,
+  ): Promise<void> => {
+      const common = {
+        contract_version: preview.impact.contract_version,
+        state_fingerprint: preview.state_fingerprint,
+      } as const;
+      const payload: RequestPatchMutationApplyPayload =
+        intent.operation === "DELETE"
+          ? { ...intent, ...common }
+          : {
+              ...intent,
+              variant_id:
+                intent.operation === "CREATE"
+                  ? preview.impact.root.id
+                  : intent.variant_id,
+              ...common,
+            };
+      await requestPatchService.applyModelSourceRequestPatchMutation(
         modelId.value!,
         sourceId,
-        variantId,
+        payload,
       );
-      toastController.success(t("requestPatchVariant.alert.deleted"));
-      await refresh();
-      return true;
-    } catch (error: unknown) {
-      toastController.error(
-        t("requestPatchVariant.alert.deleteFailed", {
-          error: normalizeError(error, t("common.unknownError")).message,
-        }),
-      );
-      return false;
-    }
+    await refresh();
   };
 
   watch([modelId, providerId, sources, sourceConfig], () => {
@@ -176,8 +154,7 @@ export function useModelRequestPatch(
     sourceStates,
     visibleSources,
     refresh,
-    previewVariant,
-    saveVariant,
-    deleteVariant,
+    previewMutation,
+    applyMutation,
   };
 }

@@ -26,7 +26,19 @@ async fn seed_targets(database: &TestDatabase) {
                 (22, 10, 'deleted-model', NULL, 'CHAT',
                  'INHERIT_ALL', 'METERED', TRUE, 2, 1, 2),
                 (23, 11, 'orphaned-model', NULL, 'CHAT',
-                 'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);",
+                 'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+             INSERT INTO upstream_source (
+                id, provider_id, profile_type, reported_cost_profile, base_url, use_proxy,
+                chat_completions_enabled, embeddings_enabled, rerank_enabled,
+                is_enabled, is_default, created_at, updated_at
+             ) VALUES (
+                100, 10, 'OPENAI_COMPATIBLE', 'NONE', 'https://logical.example/v1', FALSE,
+                TRUE, FALSE, FALSE, TRUE, TRUE, 1, 1
+             );
+             INSERT INTO request_patch_variant (
+                id, source_id, model_id, suffix, enabled, expose_in_models,
+                deleted_at, created_at, updated_at
+             ) VALUES (1000, 100, NULL, 'fast', TRUE, TRUE, NULL, 1, 1);",
         )
         .await;
 }
@@ -104,7 +116,34 @@ async fn exercise_repository_contract(database: &TestDatabase) {
             1_003,
         )
         .await,
-        Err(LogicalModelRepositoryError::NameConflict { name }) if name == "Zeta"
+        Err(LogicalModelRepositoryError::PublicName(
+            crate::logical_public_name::LogicalPublicNameRepositoryError::NameConflict {
+                public_name,
+                owners,
+            }
+        )) if public_name == "Zeta"
+            && owners.len() == 1
+            && owners[0].logical_model_id == zeta.detail.logical_model.id
+            && owners[0].base_name == "Zeta"
+    ));
+    let derived_conflict = LogicalModelRepository::create_at(
+        database.runtime().as_ref(),
+        create_input("Zeta-fast", 21, false),
+        1_004,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        derived_conflict,
+        LogicalModelRepositoryError::PublicName(
+            crate::logical_public_name::LogicalPublicNameRepositoryError::NameConflict {
+                public_name,
+                owners,
+            }
+        ) if public_name == "Zeta-fast"
+            && owners.len() == 1
+            && owners[0].logical_model_id == zeta.detail.logical_model.id
+            && owners[0].base_name == "Zeta"
     ));
 
     let list = LogicalModelRepository::list(
@@ -221,7 +260,6 @@ async fn exercise_repository_contract(database: &TestDatabase) {
         database.runtime().as_ref(),
         zeta_id,
         UpdateLogicalModelInput {
-            name: " Zeta ".to_string(),
             description: Some(" operator alias ".to_string()),
             is_enabled: true,
             expected_revision: 0,
@@ -238,7 +276,6 @@ async fn exercise_repository_contract(database: &TestDatabase) {
         database.runtime().as_ref(),
         zeta_id,
         UpdateLogicalModelInput {
-            name: "Beta".to_string(),
             description: None,
             is_enabled: false,
             expected_revision: 0,
@@ -250,6 +287,7 @@ async fn exercise_repository_contract(database: &TestDatabase) {
     assert!(updated.changed);
     assert_eq!(updated.detail.logical_model.revision, 1);
     assert_eq!(updated.detail.logical_model.updated_at, 2_001);
+    assert_eq!(updated.detail.logical_model.name, "Zeta");
     assert_eq!(updated.detail.logical_model.target_model_id, 20);
     assert_eq!(updated.detail.logical_model.model_kind, ModelKind::Chat);
     assert!(matches!(
@@ -257,7 +295,6 @@ async fn exercise_repository_contract(database: &TestDatabase) {
             database.runtime().as_ref(),
             zeta_id,
             UpdateLogicalModelInput {
-                name: "Beta".to_string(),
                 description: None,
                 is_enabled: false,
                 expected_revision: 0,
@@ -270,6 +307,86 @@ async fn exercise_repository_contract(database: &TestDatabase) {
             expected: 0,
             actual: 1,
         }) if logical_model_id == zeta_id
+    ));
+
+    let rename_input = RenameLogicalModelInput {
+        name: "Beta".to_string(),
+        expected_revision: 1,
+    };
+    let rename_preview = LogicalModelRepository::preview_rename(
+        database.runtime().as_ref(),
+        zeta_id,
+        rename_input.clone(),
+    )
+    .await
+    .unwrap();
+    database
+        .execute_unbounded_fixture_batch(
+            "UPDATE request_patch_variant SET updated_at=2 WHERE id=1000;",
+        )
+        .await;
+    assert!(matches!(
+        LogicalModelRepository::apply_rename_at(
+            database.runtime().as_ref(),
+            zeta_id,
+            rename_input.clone(),
+            rename_preview.impact.contract_version(),
+            rename_preview.state_fingerprint,
+            2_003,
+        )
+        .await,
+        Err(LogicalModelRepositoryError::PublicName(
+            crate::logical_public_name::LogicalPublicNameRepositoryError::StateConflict { .. }
+        ))
+    ));
+    let unchanged_after_stale =
+        LogicalModelRepository::get_by_id(database.runtime().as_ref(), zeta_id)
+            .await
+            .unwrap();
+    assert_eq!(unchanged_after_stale.logical_model.name, "Zeta");
+    assert_eq!(unchanged_after_stale.logical_model.revision, 1);
+    let rename_preview = LogicalModelRepository::preview_rename(
+        database.runtime().as_ref(),
+        zeta_id,
+        rename_input.clone(),
+    )
+    .await
+    .unwrap();
+    let renamed = LogicalModelRepository::apply_rename_at(
+        database.runtime().as_ref(),
+        zeta_id,
+        rename_input,
+        rename_preview.impact.contract_version(),
+        rename_preview.state_fingerprint,
+        2_003,
+    )
+    .await
+    .unwrap();
+    assert!(renamed.changed);
+    assert_eq!(renamed.detail.logical_model.name, "Beta");
+    assert_eq!(renamed.detail.logical_model.revision, 2);
+    assert_eq!(renamed.detail.logical_model.updated_at, 2_003);
+    let rename_conflict = LogicalModelRepository::preview_rename(
+        database.runtime().as_ref(),
+        alpha.detail.logical_model.id,
+        RenameLogicalModelInput {
+            name: "Beta-fast".to_string(),
+            expected_revision: 0,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        rename_conflict,
+        LogicalModelRepositoryError::PublicName(
+            crate::logical_public_name::LogicalPublicNameRepositoryError::NameConflict {
+                public_name,
+                owners,
+            }
+        ) if public_name == "Beta-fast"
+            && owners.len() == 1
+            && owners[0].logical_model_id == zeta_id
+            && owners[0].base_name == "Beta"
     ));
     assert!(matches!(
         LogicalModelRepository::get_by_id(database.runtime().as_ref(), i64::MAX).await,

@@ -459,7 +459,7 @@ async fn provider_reveal_uses_secret_governance_grant_while_other_mutations_do_n
                 &format!("/manager/api/provider/{second_provider_id}/deletion/apply"),
                 &enrolled.access_token,
                 Some(json!({
-                    "contract_version": 1,
+                    "contract_version": 2,
                     "state_fingerprint": state_fingerprint
                 })),
                 None,

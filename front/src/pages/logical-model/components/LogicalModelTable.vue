@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Pencil, Repeat2, Trash2 } from "lucide-vue-next";
+import { Pencil, Repeat2, Signature, Trash2 } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ defineProps<{
 
 defineEmits<{
   edit: [id: number];
+  rename: [item: LogicalModelDetail];
   switch: [item: LogicalModelDetail];
   delete: [item: LogicalModelDetail];
 }>();
@@ -99,6 +100,9 @@ defineEmits<{
               <Button variant="ghost" size="sm" :disabled="busyId === item.logical_model.id" @click="$emit('edit', item.logical_model.id)">
                 <Pencil class="mr-1.5 h-3.5 w-3.5" />
                 {{ $t("common.edit") }}
+              </Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="$t('logicalModelPage.rename.action')" :disabled="busyId === item.logical_model.id" @click="$emit('rename', item)">
+                <Signature class="h-3.5 w-3.5" />
               </Button>
               <Button variant="ghost" size="sm" class="text-gray-400 hover:text-red-600" :disabled="busyId === item.logical_model.id" @click="$emit('delete', item)">
                 <Trash2 class="h-3.5 w-3.5" />

@@ -434,6 +434,22 @@
       </DrawerFooter>
     </DrawerContent>
   </Drawer>
+
+  <PublicNameImpactDialog
+    :open="sourceDeletionMutation.open.value"
+    :title="sourceDeletionMutation.intent.value?.title ?? ''"
+    :description="sourceDeletionMutation.intent.value?.description ?? ''"
+    :confirm-label="sourceDeletionMutation.intent.value?.confirmLabel ?? ''"
+    :classification="sourceDeletionMutation.intent.value?.classification"
+    :preview="sourceDeletionMutation.mutation.preview.value"
+    :phase="sourceDeletionMutation.mutation.phase.value"
+    :error="sourceDeletionMutation.mutation.error.value"
+    :committed-runtime-failure="sourceDeletionMutation.mutation.committedRuntimeFailure.value"
+    :refresh-error="sourceDeletionMutation.mutation.refreshError.value"
+    @cancel="sourceDeletionMutation.close"
+    @confirm="sourceDeletionMutation.confirm"
+    @repreview="sourceDeletionMutation.repreview"
+  />
 </template>
 
 <script setup lang="ts">
@@ -444,6 +460,7 @@ import { Check, Loader2, Network, Pencil, Plus, Power, Star, Trash2 } from "luci
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import SectionHeader from "@/components/SectionHeader.vue";
+import PublicNameImpactDialog from "@/components/lifecycle/PublicNameImpactDialog.vue";
 import * as providerRuntimeService from "@/services/providerRuntime";
 import type {
   ProviderRuntimeItem,
@@ -502,6 +519,7 @@ const {
   isEditing,
   isSaving,
   saveError,
+  sourceDeletionMutation,
   busySourceId,
   closeDrawer,
   deleteSource,

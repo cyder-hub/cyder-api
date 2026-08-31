@@ -1519,10 +1519,19 @@ async fn saved_model_check_enforces_source_scope_before_any_upstream_call() {
         .await;
         assert_eq!(wrong_owner.status(), StatusCode::BAD_REQUEST);
 
-        cyder_database::provider::UpstreamSourceRepository::delete(
+        let source_delete = cyder_database::provider::UpstreamSourceRepository::preview_delete(
             &test_db_context,
             checked_source_id,
             provider_id,
+        )
+        .await
+        .expect("checked source deletion should preview");
+        cyder_database::provider::UpstreamSourceRepository::apply_delete(
+            &test_db_context,
+            checked_source_id,
+            provider_id,
+            source_delete.public_name_impact.contract_version(),
+            source_delete.state_fingerprint,
         )
         .await
         .expect("checked source should soft delete");

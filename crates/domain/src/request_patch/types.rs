@@ -2,6 +2,27 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
 use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
+use crate::logical_model::LogicalPublicNameImpactV1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RequestPatchPublicNameMutationClass {
+    FamilyUnchanged,
+    PureAddition,
+    Destructive,
+}
+
+pub fn classify_request_patch_public_name_mutation(
+    impact: &LogicalPublicNameImpactV1,
+) -> RequestPatchPublicNameMutationClass {
+    if !impact.families_changed() {
+        RequestPatchPublicNameMutationClass::FamilyUnchanged
+    } else if impact.removed_entries().is_empty() {
+        RequestPatchPublicNameMutationClass::PureAddition
+    } else {
+        RequestPatchPublicNameMutationClass::Destructive
+    }
+}
 
 /// Immutable Source-bound Variant snapshot carried by the shared catalog.
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
@@ -21,6 +42,34 @@ pub enum RequestPatchVariantOrigin {
     ModelBase,
     SourceSuffix,
     ModelSuffix,
+}
+
+/// Identity reservation selected for one Source/Model suffix pair.
+///
+/// This contract deliberately ignores rules, exposure, and runtime Source state.
+/// It is shared by Request Patch evaluation and Logical public-name governance so
+/// the Model tombstone rule has exactly one implementation.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+pub enum RequestPatchSuffixIdentity {
+    Absent,
+    Source { variant_id: i64 },
+    Model { variant_id: i64 },
+    ModelTombstone { variant_id: i64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestPatchSuffixLayerIdentity {
+    pub variant_id: i64,
+    pub enabled: bool,
+}
+
+impl From<&CatalogRequestPatchVariant> for RequestPatchSuffixLayerIdentity {
+    fn from(variant: &CatalogRequestPatchVariant) -> Self {
+        Self {
+            variant_id: variant.id,
+            enabled: variant.enabled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]

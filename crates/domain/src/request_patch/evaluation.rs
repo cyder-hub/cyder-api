@@ -112,11 +112,34 @@ fn select_variant<'a>(
     model_id: Option<i64>,
     suffix: Option<&str>,
 ) -> Option<&'a CatalogRequestPatchVariant> {
-    variants.iter().find(|variant| {
-        variant.source_id == source_id
-            && variant.model_id == model_id
-            && variant.suffix.as_deref() == suffix
-    })
+    variants
+        .iter()
+        .filter(|variant| {
+            variant.source_id == source_id
+                && variant.model_id == model_id
+                && variant.suffix.as_deref() == suffix
+        })
+        .min_by_key(|variant| variant.id)
+}
+
+pub fn resolve_request_patch_suffix_identity(
+    source_variant: Option<RequestPatchSuffixLayerIdentity>,
+    model_variant: Option<RequestPatchSuffixLayerIdentity>,
+) -> RequestPatchSuffixIdentity {
+    match model_variant {
+        Some(variant) if variant.enabled => RequestPatchSuffixIdentity::Model {
+            variant_id: variant.variant_id,
+        },
+        Some(variant) => RequestPatchSuffixIdentity::ModelTombstone {
+            variant_id: variant.variant_id,
+        },
+        None => match source_variant {
+            Some(variant) if variant.enabled => RequestPatchSuffixIdentity::Source {
+                variant_id: variant.variant_id,
+            },
+            _ => RequestPatchSuffixIdentity::Absent,
+        },
+    }
 }
 
 fn layer_state(layer: &SelectedLayer<'_>) -> RequestPatchLayerState {
@@ -223,9 +246,17 @@ pub fn evaluate_request_patch_variants(
     if suffix.is_some() {
         let source_suffix_index = 2;
         let model_suffix_index = 3;
-        let model_tombstone = selected_layers[model_suffix_index]
-            .variant
-            .is_some_and(|variant| !variant.enabled);
+        let model_tombstone = matches!(
+            resolve_request_patch_suffix_identity(
+                selected_layers[source_suffix_index]
+                    .variant
+                    .map(RequestPatchSuffixLayerIdentity::from),
+                selected_layers[model_suffix_index]
+                    .variant
+                    .map(RequestPatchSuffixLayerIdentity::from),
+            ),
+            RequestPatchSuffixIdentity::ModelTombstone { .. }
+        );
 
         if model_tombstone {
             selected_layers[source_suffix_index].active = false;

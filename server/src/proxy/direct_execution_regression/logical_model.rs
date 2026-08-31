@@ -15,6 +15,16 @@ fn openai_fixture() -> DirectExecutionFixture {
         .expect("OpenAI direct execution fixture")
 }
 
+fn fixture_for_downstream(
+    fixtures: Vec<(&'static str, DirectExecutionFixture)>,
+    protocol: DownstreamProtocol,
+) -> (&'static str, DirectExecutionFixture) {
+    fixtures
+        .into_iter()
+        .find(|(_, fixture)| fixture.protocol == protocol)
+        .expect("wire fixture should include every downstream protocol")
+}
+
 async fn create_logical_model(
     router: &RouterFixture,
     name: &str,
@@ -32,6 +42,96 @@ async fn create_logical_model(
         })
         .await
         .expect("Logical Model fixture should create")
+}
+
+fn suffix_patch_input(
+    source_id: i64,
+    model_id: Option<i64>,
+    suffix: &str,
+    enabled: bool,
+    target: &str,
+) -> RequestPatchVariantInput {
+    RequestPatchVariantInput {
+        source_id,
+        model_id,
+        suffix: Some(suffix.to_string()),
+        enabled,
+        expose_in_models: enabled,
+        rules: enabled
+            .then(|| {
+                vec![RequestPatchRuleInput {
+                    placement: RequestPatchPlacement::Body,
+                    target: target.to_string(),
+                    operation: RequestPatchOperation::Set,
+                    value_json: Some(Some(json!(0.125))),
+                    description: Some("R5.3 Logical suffix execution regression".to_string()),
+                }]
+            })
+            .unwrap_or_default(),
+    }
+}
+
+fn suffix_header_patch_input(source_id: i64, suffix: &str) -> RequestPatchVariantInput {
+    suffix_header_patch_input_with_visibility(source_id, suffix, true, "enabled")
+}
+
+fn suffix_header_patch_input_with_visibility(
+    source_id: i64,
+    suffix: &str,
+    expose_in_models: bool,
+    value: &str,
+) -> RequestPatchVariantInput {
+    RequestPatchVariantInput {
+        source_id,
+        model_id: None,
+        suffix: Some(suffix.to_string()),
+        enabled: true,
+        expose_in_models,
+        rules: vec![RequestPatchRuleInput {
+            placement: RequestPatchPlacement::Header,
+            target: "x-r53-logical-suffix".to_string(),
+            operation: RequestPatchOperation::Set,
+            value_json: Some(Some(json!(value))),
+            description: Some("R5.3 cross-wire public identity regression".to_string()),
+        }],
+    }
+}
+
+async fn create_registry_only_suffix_source(router: &RouterFixture, suffix: &str) -> i64 {
+    let source = router
+        .app_state
+        .admin()
+        .provider
+        .create_source(
+            router.provider_id,
+            UpstreamSourceCreateInput {
+                profile_type: UpstreamProfileType::Responses,
+                reported_cost_profile: ReportedCostProfile::None,
+                base_url: Some("https://registry-only.invalid/v1".to_string()),
+                use_proxy: false,
+                chat_completions_enabled: None,
+                chat_completions_path_override: None,
+                embeddings_enabled: None,
+                embeddings_path_override: None,
+                rerank_enabled: None,
+                rerank_path_override: None,
+                is_enabled: true,
+                is_default: false,
+            },
+        )
+        .await
+        .expect("registry-only alternate Source should create");
+    router
+        .app_state
+        .admin()
+        .request_patch
+        .create_source_variant(
+            source.id,
+            suffix_patch_input(source.id, None, suffix, true, "/temperature"),
+        )
+        .await
+        .expect("registry-only Source suffix should create");
+    source.id
 }
 
 fn acl_rule(
@@ -176,6 +276,24 @@ fn assert_safe_logical_error_body(body: &[u8], router: &RouterFixture) {
             !body.contains(private_fact),
             "Logical public error must not disclose physical fact {private_fact}"
         );
+    }
+}
+
+fn listed_model_ids(protocol: DownstreamProtocol, body: &Value) -> Vec<String> {
+    match protocol {
+        DownstreamProtocol::Gemini => body["models"]
+            .as_array()
+            .expect("Gemini Models List array")
+            .iter()
+            .filter_map(|item| item["name"].as_str())
+            .map(|name| name.strip_prefix("models/").unwrap_or(name).to_string())
+            .collect(),
+        _ => body["data"]
+            .as_array()
+            .expect("standard Models List array")
+            .iter()
+            .filter_map(|item| item["id"].as_str().map(str::to_string))
+            .collect(),
     }
 }
 
@@ -366,6 +484,540 @@ fn logical_generation_matrix_covers_four_downstreams_and_four_upstream_wires() {
             }
         }
     }
+}
+
+#[test]
+fn r53_logical_suffix_same_and_cross_wire_responses_use_the_full_public_identity() {
+    let cases = [
+        (
+            "openai",
+            fixture_for_downstream(openai_target_fixtures(), DownstreamProtocol::Openai),
+        ),
+        (
+            "responses",
+            fixture_for_downstream(responses_target_fixtures(), DownstreamProtocol::Anthropic),
+        ),
+        (
+            "anthropic",
+            fixture_for_downstream(anthropic_target_fixtures(), DownstreamProtocol::Gemini),
+        ),
+        (
+            "gemini",
+            fixture_for_downstream(gemini_target_fixtures(), DownstreamProtocol::Responses),
+        ),
+    ];
+
+    for (wire_name, (downstream_name, fixture)) in cases {
+        for is_stream in [false, true] {
+            let fixture = fixture.clone();
+            let case_name = format!(
+                "r53-logical-suffix-{wire_name}-{downstream_name}-{}",
+                if is_stream { "stream" } else { "finite" }
+            );
+            let runtime_name = case_name.clone();
+            run_case(&case_name, move |context| async move {
+                let case_name = runtime_name;
+                let upstream = if is_stream {
+                    TestUpstream::spawn(ScriptedReply::Sse {
+                        events: fixture.stream.upstream_events.clone(),
+                    })
+                    .await
+                } else {
+                    TestUpstream::spawn_json(
+                        StatusCode::OK,
+                        fixture.non_stream.upstream_response.clone(),
+                    )
+                    .await
+                };
+                let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+                router
+                    .app_state
+                    .admin()
+                    .request_patch
+                    .create_source_variant(
+                        router.source_id,
+                        suffix_header_patch_input(router.source_id, "fast"),
+                    )
+                    .await
+                    .expect("cross-wire Logical suffix should create");
+                let base_alias = format!("lm-r53-{wire_name}-{downstream_name}");
+                let derived_alias = format!("{base_alias}-fast");
+                let logical = create_logical_model(&router, &base_alias, true).await;
+                let downstream_request = if is_stream {
+                    &fixture.stream.downstream_request
+                } else {
+                    &fixture.request.downstream
+                };
+
+                let response = router
+                    .send_requested_model(&fixture, is_stream, downstream_request, &derived_alias)
+                    .await;
+                assert_eq!(response.status(), StatusCode::OK, "{case_name}");
+                let request_id = assert_downstream_request_identity(&response);
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap_or_else(|error| panic!("{case_name}: response read failed: {error}"));
+                if is_stream {
+                    let events = parse_downstream_events(fixture.protocol, &body);
+                    assert_eq!(stream_text(fixture.protocol, &events), "baseline pong");
+                    assert_logical_stream_public_identity(
+                        fixture.protocol,
+                        &events,
+                        &derived_alias,
+                        &case_name,
+                    );
+                } else {
+                    let body: Value = serde_json::from_slice(&body).unwrap();
+                    assert_eq!(
+                        gemini_non_stream_text(fixture.protocol, &body),
+                        Some("baseline pong")
+                    );
+                    assert_logical_finite_public_identity(
+                        fixture.protocol,
+                        &body,
+                        &derived_alias,
+                        &case_name,
+                    );
+                }
+
+                let captured = upstream.requests().await;
+                assert_upstream(
+                    &case_name,
+                    &fixture,
+                    &captured,
+                    if is_stream {
+                        &fixture.stream.upstream_path
+                    } else {
+                        &fixture.request.upstream_path
+                    },
+                    if is_stream {
+                        fixture.stream.upstream_query.as_deref()
+                    } else {
+                        fixture.request.upstream_query.as_deref()
+                    },
+                    if is_stream {
+                        &fixture.stream.upstream_request
+                    } else {
+                        &fixture.request.upstream
+                    },
+                    &router.requested_model(),
+                    &request_id,
+                );
+                assert_eq!(
+                    captured[0]
+                        .headers
+                        .get("x-r53-logical-suffix")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("enabled")
+                );
+
+                let record = router.wait_for_record(RequestRecordStatus::Success).await;
+                assert_request_record_common(&router, &fixture, &record);
+                assert_eq!(
+                    record.requested_model_name.as_deref(),
+                    Some(derived_alias.as_str())
+                );
+                assert_eq!(
+                    record.base_requested_model_name.as_deref(),
+                    Some(base_alias.as_str())
+                );
+                assert_eq!(record.resolved_patch_suffix.as_deref(), Some("fast"));
+                assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
+                assert_eq!(record.logical_model_revision, Some(0));
+
+                if wire_name == "responses" && is_stream {
+                    wait_for_artifact_success(&router.app_state, 4).await;
+                    let upstream_artifact = read_artifact_identity(
+                        &router.app_state,
+                        &request_id,
+                        ArtifactKindV4::UpstreamResponse,
+                    )
+                    .await;
+                    let downstream_artifact = read_artifact_identity(
+                        &router.app_state,
+                        &request_id,
+                        ArtifactKindV4::DownstreamResponse,
+                    )
+                    .await;
+                    let mut upstream_models = Vec::new();
+                    for event in
+                        parse_downstream_events(DownstreamProtocol::Responses, &upstream_artifact)
+                    {
+                        collect_model_fields(&event.data, &mut upstream_models);
+                    }
+                    let mut downstream_models = Vec::new();
+                    for event in parse_downstream_events(fixture.protocol, &downstream_artifact) {
+                        collect_model_fields(&event.data, &mut downstream_models);
+                    }
+                    assert!(
+                        !upstream_models.is_empty()
+                            && upstream_models.iter().all(|model| model == UPSTREAM_MODEL)
+                    );
+                    assert!(
+                        !downstream_models.is_empty()
+                            && downstream_models
+                                .iter()
+                                .all(|model| model == &derived_alias)
+                    );
+                }
+
+                router.wait_for_api_key_lease_release().await;
+                upstream.shutdown().await;
+            });
+        }
+    }
+}
+
+#[test]
+fn r53_logical_suffix_exposure_changes_directory_not_exact_execution_and_disabled_target_closes() {
+    let fixture = openai_fixture();
+    run_case(
+        "r53-logical-suffix-exposure-runtime",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            let variant = router
+                .app_state
+                .admin()
+                .request_patch
+                .create_source_variant(
+                    router.source_id,
+                    suffix_header_patch_input_with_visibility(
+                        router.source_id,
+                        "fast",
+                        false,
+                        "hidden",
+                    ),
+                )
+                .await
+                .expect("hidden Logical suffix should create");
+            let logical = create_logical_model(&router, LOGICAL_ALIAS, true).await;
+            let derived_name = format!("{LOGICAL_ALIAS}-fast");
+
+            let hidden_list = router
+                .send_models("/openai/v1/models", DownstreamAuth::Bearer)
+                .await;
+            assert_eq!(hidden_list.status(), StatusCode::OK);
+            let hidden_list: Value = serde_json::from_slice(
+                &axum::body::to_bytes(hidden_list.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            let hidden_ids = listed_model_ids(DownstreamProtocol::Openai, &hidden_list);
+            assert!(hidden_ids.contains(&LOGICAL_ALIAS.to_string()));
+            assert!(!hidden_ids.contains(&derived_name));
+            assert!(upstream.requests().await.is_empty());
+
+            let hidden_execution = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, &derived_name)
+                .await;
+            assert_eq!(hidden_execution.status(), StatusCode::OK);
+            let hidden_request_id = canonical_request_id(&hidden_execution);
+            axum::body::to_bytes(hidden_execution.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let captured = upstream.requests().await;
+            assert_eq!(captured.len(), 1);
+            assert_eq!(
+                captured[0]
+                    .headers
+                    .get("x-r53-logical-suffix")
+                    .and_then(|value| value.to_str().ok()),
+                Some("hidden")
+            );
+            router.app_state.flush_request_records().await;
+            let hidden_record = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &hidden_request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                hidden_record.requested_model_name.as_deref(),
+                Some(derived_name.as_str())
+            );
+            assert_eq!(
+                hidden_record.base_requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(hidden_record.resolved_patch_suffix.as_deref(), Some("fast"));
+            assert_eq!(
+                hidden_record.logical_model_id,
+                Some(logical.logical_model.id)
+            );
+            assert_eq!(hidden_record.model_id, Some(router.model_id));
+            assert_eq!(hidden_record.source_id, Some(router.source_id));
+            router.wait_for_api_key_lease_release().await;
+
+            let visible_variant = router
+                .app_state
+                .admin()
+                .request_patch
+                .update_source_variant(
+                    router.source_id,
+                    variant.variant.id,
+                    suffix_header_patch_input_with_visibility(
+                        router.source_id,
+                        "fast",
+                        true,
+                        "visible",
+                    ),
+                )
+                .await
+                .expect("exposure-only update should publish without changing the Registry family");
+            assert_eq!(visible_variant.variant.id, variant.variant.id);
+
+            let visible_list = router
+                .send_models("/openai/v1/models", DownstreamAuth::Bearer)
+                .await;
+            assert_eq!(visible_list.status(), StatusCode::OK);
+            let visible_list: Value = serde_json::from_slice(
+                &axum::body::to_bytes(visible_list.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            let visible_ids = listed_model_ids(DownstreamProtocol::Openai, &visible_list);
+            assert_eq!(
+                visible_ids.iter().filter(|id| **id == derived_name).count(),
+                1
+            );
+
+            let visible_execution = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, &derived_name)
+                .await;
+            assert_eq!(visible_execution.status(), StatusCode::OK);
+            axum::body::to_bytes(visible_execution.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let captured = upstream.requests().await;
+            assert_eq!(captured.len(), 2);
+            assert_eq!(
+                captured[1]
+                    .headers
+                    .get("x-r53-logical-suffix")
+                    .and_then(|value| value.to_str().ok()),
+                Some("visible")
+            );
+            router.wait_for_api_key_lease_release().await;
+
+            set_model_execution_flags(&router, Some(false), None).await;
+            let disabled = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, &derived_name)
+                .await;
+            assert_eq!(disabled.status(), StatusCode::BAD_REQUEST);
+            let disabled_request_id = canonical_request_id(&disabled);
+            axum::body::to_bytes(disabled.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(upstream.requests().await.len(), 2);
+            router.app_state.flush_request_records().await;
+            let disabled_record = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &disabled_request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                disabled_record.requested_model_name.as_deref(),
+                Some(derived_name.as_str())
+            );
+            assert_eq!(
+                disabled_record.base_requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(
+                disabled_record.resolved_patch_suffix.as_deref(),
+                Some("fast")
+            );
+            assert_eq!(
+                disabled_record.logical_model_id,
+                Some(logical.logical_model.id)
+            );
+            assert_eq!(disabled_record.model_id, None);
+            assert_eq!(disabled_record.source_id, None);
+            assert_eq!(disabled_record.terminal_stage, ExecutionStage::Capability);
+
+            upstream.shutdown().await;
+        },
+    );
+}
+
+#[test]
+fn r53_logical_suffix_inflight_plan_keeps_old_patch_and_new_request_observes_mutation() {
+    let fixture = openai_fixture();
+    run_case(
+        "r53-logical-suffix-inflight-mutation",
+        move |context| async move {
+            let (upstream, reply_gate) = TestUpstream::spawn_gated_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = Arc::new(RouterFixture::new(context, &fixture, &upstream.base_url).await);
+            let initial_variant = router
+                .app_state
+                .admin()
+                .request_patch
+                .create_source_variant(
+                    router.source_id,
+                    suffix_header_patch_input_with_visibility(
+                        router.source_id,
+                        "fast",
+                        true,
+                        "version-one",
+                    ),
+                )
+                .await
+                .unwrap();
+            let logical = create_logical_model(&router, LOGICAL_ALIAS, true).await;
+            let derived_name = format!("{LOGICAL_ALIAS}-fast");
+
+            let in_flight_router = Arc::clone(&router);
+            let in_flight_fixture = fixture.clone();
+            let in_flight_name = derived_name.clone();
+            let in_flight = tokio::spawn(async move {
+                let response = in_flight_router
+                    .send_requested_model(
+                        &in_flight_fixture,
+                        false,
+                        &in_flight_fixture.request.downstream,
+                        &in_flight_name,
+                    )
+                    .await;
+                let request_id = canonical_request_id(&response);
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (status, request_id, body)
+            });
+            reply_gate.wait_arrived().await;
+            let captured = upstream.requests().await;
+            assert_eq!(captured.len(), 1);
+            assert_eq!(
+                captured[0]
+                    .headers
+                    .get("x-r53-logical-suffix")
+                    .and_then(|value| value.to_str().ok()),
+                Some("version-one")
+            );
+
+            let updated_variant = router
+                .app_state
+                .admin()
+                .request_patch
+                .update_source_variant(
+                    router.source_id,
+                    initial_variant.variant.id,
+                    suffix_header_patch_input_with_visibility(
+                        router.source_id,
+                        "fast",
+                        true,
+                        "version-two",
+                    ),
+                )
+                .await
+                .expect("family-unchanged Patch update should publish while request is in flight");
+            assert_eq!(updated_variant.variant.id, initial_variant.variant.id);
+            assert_ne!(updated_variant.rules[0].id, initial_variant.rules[0].id);
+
+            reply_gate.release();
+            let (first_status, first_request_id, first_body) = in_flight.await.unwrap();
+            assert_eq!(first_status, StatusCode::OK);
+            let first_body: Value = serde_json::from_slice(&first_body).unwrap();
+            assert_eq!(first_body["model"], derived_name);
+            router.wait_for_api_key_lease_release().await;
+
+            let second = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, &derived_name)
+                .await;
+            assert_eq!(second.status(), StatusCode::OK);
+            let second_request_id = canonical_request_id(&second);
+            let second_body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(second.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(second_body["model"], derived_name);
+            let captured = upstream.requests().await;
+            assert_eq!(captured.len(), 2, "each request dispatches exactly once");
+            assert_eq!(
+                captured[1]
+                    .headers
+                    .get("x-r53-logical-suffix")
+                    .and_then(|value| value.to_str().ok()),
+                Some("version-two")
+            );
+            router.wait_for_api_key_lease_release().await;
+
+            router.app_state.flush_request_records().await;
+            for request_id in [&first_request_id, &second_request_id] {
+                let record = RequestRecordRepository::get_by_request_id(
+                    &router.app_state.database(),
+                    request_id,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    record.requested_model_name.as_deref(),
+                    Some(derived_name.as_str())
+                );
+                assert_eq!(
+                    record.base_requested_model_name.as_deref(),
+                    Some(LOGICAL_ALIAS)
+                );
+                assert_eq!(record.resolved_patch_suffix.as_deref(), Some("fast"));
+                assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
+                assert_eq!(record.logical_model_revision, Some(0));
+                assert_eq!(record.model_id, Some(router.model_id));
+                assert_eq!(record.source_id, Some(router.source_id));
+                assert_eq!(
+                    RequestRecordRepository::receipt_schema_version_for_test(
+                        &router.app_state.database(),
+                        request_id,
+                    )
+                    .await
+                    .unwrap(),
+                    12
+                );
+            }
+            let first_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database(),
+                &first_request_id,
+            )
+            .await
+            .unwrap();
+            let second_diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database(),
+                &second_request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(first_diagnostics.patch_evaluations.len(), 1);
+            assert_eq!(second_diagnostics.patch_evaluations.len(), 1);
+            assert!(first_diagnostics.patch_evaluations[0].executable);
+            assert!(second_diagnostics.patch_evaluations[0].executable);
+            assert_eq!(first_diagnostics.patch_rules.len(), 1);
+            assert_eq!(second_diagnostics.patch_rules.len(), 1);
+            assert_eq!(
+                first_diagnostics.patch_rules[0].rule_id,
+                initial_variant.rules[0].id
+            );
+            assert_eq!(
+                second_diagnostics.patch_rules[0].rule_id,
+                updated_variant.rules[0].id
+            );
+
+            upstream.shutdown().await;
+        },
+    );
 }
 
 #[test]
@@ -567,6 +1219,435 @@ fn logical_finite_execution_keeps_physical_upstream_and_public_downstream_identi
         router.wait_for_api_key_lease_release().await;
         upstream.shutdown().await;
     });
+}
+
+#[test]
+fn r53_logical_suffix_execution_freezes_public_and_physical_evidence() {
+    let fixture = openai_fixture();
+    run_case("r53-logical-suffix-evidence", move |context| async move {
+        let upstream =
+            TestUpstream::spawn_json(StatusCode::OK, fixture.non_stream.upstream_response.clone())
+                .await;
+        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .app_state
+            .admin()
+            .request_patch
+            .create_source_variant(
+                router.source_id,
+                suffix_patch_input(router.source_id, None, "fast", true, "/temperature"),
+            )
+            .await
+            .expect("Logical suffix should create");
+        let logical = create_logical_model(&router, LOGICAL_ALIAS, true).await;
+        let derived_name = format!("{LOGICAL_ALIAS}-fast");
+
+        let response = router
+            .send_requested_model(&fixture, false, &fixture.request.downstream, &derived_name)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let request_id = assert_downstream_request_identity(&response);
+        let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("Logical suffix response should read");
+        let response_body: Value = serde_json::from_slice(&response_body).unwrap();
+        assert_eq!(response_body["model"], derived_name);
+
+        let captured = upstream.requests().await;
+        assert_eq!(
+            captured.len(),
+            1,
+            "Logical suffix must dispatch exactly once"
+        );
+        let upstream_body: Value = serde_json::from_slice(&captured[0].body).unwrap();
+        assert_eq!(upstream_body["model"], UPSTREAM_MODEL);
+        assert_eq!(upstream_body["temperature"], json!(0.125));
+
+        let record = router.wait_for_record(RequestRecordStatus::Success).await;
+        assert_eq!(record.request_id, request_id);
+        assert_eq!(
+            record.requested_model_name.as_deref(),
+            Some(derived_name.as_str())
+        );
+        assert_eq!(
+            record.base_requested_model_name.as_deref(),
+            Some(LOGICAL_ALIAS)
+        );
+        assert_eq!(record.resolved_patch_suffix.as_deref(), Some("fast"));
+        assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
+        assert_eq!(
+            record.logical_model_name_snapshot.as_deref(),
+            Some(LOGICAL_ALIAS)
+        );
+        assert_eq!(
+            record.logical_model_revision,
+            Some(logical.logical_model.revision)
+        );
+        assert_eq!(record.provider_id, Some(router.provider_id));
+        assert_eq!(record.model_id, Some(router.model_id));
+        assert_eq!(record.source_id, Some(router.source_id));
+        assert_eq!(
+            RequestRecordRepository::receipt_schema_version_for_test(
+                &router.app_state.database(),
+                &request_id,
+            )
+            .await
+            .unwrap(),
+            12
+        );
+
+        router.wait_for_api_key_lease_release().await;
+        upstream.shutdown().await;
+    });
+}
+
+#[test]
+fn r53_logical_suffix_selected_source_failures_stop_before_upstream() {
+    let missing_fixture = openai_fixture();
+    run_case(
+        "r53-logical-suffix-missing-selected-evaluator",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                missing_fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &missing_fixture, &upstream.base_url).await;
+            create_registry_only_suffix_source(&router, "remote").await;
+            let logical = create_logical_model(&router, "public-missing", true).await;
+            router
+                .app_state
+                .secret_encryption()
+                .reset_decrypt_call_count();
+
+            let response = router
+                .send_requested_model(
+                    &missing_fixture,
+                    false,
+                    &missing_fixture.request.downstream,
+                    "public-missing-remote",
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let request_id = assert_downstream_request_identity(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(upstream.requests().await.is_empty());
+            assert_eq!(router.app_state.secret_encryption().decrypt_call_count(), 0);
+            router.app_state.flush_request_records().await;
+            let record = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                record.requested_model_name.as_deref(),
+                Some("public-missing-remote")
+            );
+            assert_eq!(
+                record.base_requested_model_name.as_deref(),
+                Some("public-missing")
+            );
+            assert_eq!(record.resolved_patch_suffix.as_deref(), Some("remote"));
+            assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
+            assert_eq!(record.model_id, Some(router.model_id));
+            assert_eq!(record.source_id, Some(router.source_id));
+            assert_eq!(record.terminal_stage, ExecutionStage::Patch);
+            assert_eq!(
+                RequestRecordRepository::receipt_schema_version_for_test(
+                    &router.app_state.database(),
+                    &request_id,
+                )
+                .await
+                .unwrap(),
+                12
+            );
+            upstream.shutdown().await;
+        },
+    );
+
+    let tombstone_fixture = openai_fixture();
+    run_case(
+        "r53-logical-suffix-selected-tombstone",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                tombstone_fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &tombstone_fixture, &upstream.base_url).await;
+            create_registry_only_suffix_source(&router, "masked").await;
+            let source_variant = router
+                .app_state
+                .admin()
+                .request_patch
+                .create_source_variant(
+                    router.source_id,
+                    suffix_patch_input(router.source_id, None, "masked", true, "/temperature"),
+                )
+                .await
+                .unwrap();
+            let model_tombstone = router
+                .app_state
+                .admin()
+                .request_patch
+                .create_model_source_variant(
+                    router.model_id,
+                    router.source_id,
+                    suffix_patch_input(
+                        router.source_id,
+                        Some(router.model_id),
+                        "masked",
+                        false,
+                        "/temperature",
+                    ),
+                )
+                .await
+                .unwrap();
+            let logical = create_logical_model(&router, "public-masked", true).await;
+
+            let response = router
+                .send_requested_model(
+                    &tombstone_fixture,
+                    false,
+                    &tombstone_fixture.request.downstream,
+                    "public-masked-masked",
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let request_id = assert_downstream_request_identity(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(upstream.requests().await.is_empty());
+            router.app_state.flush_request_records().await;
+            let record = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
+            assert_eq!(record.source_id, Some(router.source_id));
+            assert_eq!(record.resolved_patch_suffix.as_deref(), Some("masked"));
+            assert_eq!(record.terminal_stage, ExecutionStage::Patch);
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database(),
+                &request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(diagnostics.patch_evaluations.len(), 1);
+            assert!(!diagnostics.patch_evaluations[0].executable);
+            assert_eq!(
+                diagnostics.patch_evaluations[0].failure_kind.as_deref(),
+                Some("INVALID_CONFIGURATION")
+            );
+            assert_eq!(diagnostics.patch_layers.len(), 2);
+            assert!(diagnostics.patch_layers.iter().any(|layer| {
+                layer.variant_id == source_variant.variant.id
+                    && layer.origin == "SOURCE_SUFFIX"
+                    && layer.status == "MASKED"
+            }));
+            assert!(diagnostics.patch_layers.iter().any(|layer| {
+                layer.variant_id == model_tombstone.variant.id
+                    && layer.origin == "MODEL_SUFFIX"
+                    && layer.status == "MASKED"
+                    && layer.tombstone
+            }));
+            assert_eq!(
+                RequestRecordRepository::receipt_schema_version_for_test(
+                    &router.app_state.database(),
+                    &request_id,
+                )
+                .await
+                .unwrap(),
+                12
+            );
+            upstream.shutdown().await;
+        },
+    );
+
+    let conflict_fixture = openai_fixture();
+    run_case(
+        "r53-logical-suffix-selected-conflict",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                conflict_fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &conflict_fixture, &upstream.base_url).await;
+            let source_variant = router
+                .app_state
+                .admin()
+                .request_patch
+                .create_source_variant(
+                    router.source_id,
+                    suffix_patch_input(router.source_id, None, "conflict", true, "/options"),
+                )
+                .await
+                .unwrap();
+            let model_variant = router
+                .app_state
+                .admin()
+                .request_patch
+                .create_model_source_variant(
+                    router.model_id,
+                    router.source_id,
+                    suffix_patch_input(
+                        router.source_id,
+                        Some(router.model_id),
+                        "conflict",
+                        true,
+                        "/safe",
+                    ),
+                )
+                .await
+                .unwrap();
+            let logical = create_logical_model(&router, "public-conflict", true).await;
+            RequestPatchVariantRepository::replace_rule_target_for_test(
+                &router.app_state.database(),
+                model_variant.rules[0].id,
+                "/options/temperature".to_string(),
+            )
+            .await
+            .unwrap();
+            router
+                .app_state
+                .catalog()
+                .invalidate_models_catalog()
+                .await
+                .unwrap();
+
+            let response = router
+                .send_requested_model(
+                    &conflict_fixture,
+                    false,
+                    &conflict_fixture.request.downstream,
+                    "public-conflict-conflict",
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let request_id = assert_downstream_request_identity(&response);
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert!(upstream.requests().await.is_empty());
+            router.app_state.flush_request_records().await;
+            let record = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
+            assert_eq!(record.source_id, Some(router.source_id));
+            assert_eq!(record.resolved_patch_suffix.as_deref(), Some("conflict"));
+            assert_eq!(record.terminal_stage, ExecutionStage::Patch);
+            let diagnostics = RequestRecordRepository::get_diagnostic_rows_for_test(
+                &router.app_state.database(),
+                &request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(diagnostics.patch_evaluations.len(), 1);
+            assert!(!diagnostics.patch_evaluations[0].executable);
+            assert_eq!(diagnostics.patch_evaluations[0].conflict_count, 1);
+            assert_eq!(
+                diagnostics.patch_evaluations[0].failure_kind.as_deref(),
+                Some("CONFLICT")
+            );
+            assert_eq!(diagnostics.patch_conflicts.len(), 1);
+            assert_eq!(
+                diagnostics.patch_conflicts[0].lower_variant_id,
+                source_variant.variant.id
+            );
+            assert_eq!(
+                diagnostics.patch_conflicts[0].higher_variant_id,
+                model_variant.variant.id
+            );
+            assert_eq!(
+                RequestRecordRepository::receipt_schema_version_for_test(
+                    &router.app_state.database(),
+                    &request_id,
+                )
+                .await
+                .unwrap(),
+                12
+            );
+            upstream.shutdown().await;
+        },
+    );
+}
+
+#[test]
+fn r53_logical_suffix_utility_is_rejected_as_a_capability_before_upstream() {
+    let fixture = openai_fixture();
+    run_case(
+        "r53-logical-suffix-utility-reject",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
+            .await;
+            let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+            router
+                .app_state
+                .admin()
+                .request_patch
+                .create_source_variant(
+                    router.source_id,
+                    suffix_patch_input(router.source_id, None, "fast", true, "/temperature"),
+                )
+                .await
+                .unwrap();
+            let logical = create_logical_model(&router, LOGICAL_ALIAS, true).await;
+
+            let response = router
+                .send_raw_post(
+                    "/openai/v1/embeddings".to_string(),
+                    json!({"model": "public-chat-fast", "input": "hello"}),
+                    DownstreamAuth::Bearer,
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let request_id = canonical_request_id(&response);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                downstream_error_code(&body, DownstreamProtocol::Openai),
+                Some("unsupported_capability_error")
+            );
+            assert!(upstream.requests().await.is_empty());
+            router.app_state.flush_request_records().await;
+            let record = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &request_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                record.requested_model_name.as_deref(),
+                Some("public-chat-fast")
+            );
+            assert_eq!(
+                record.base_requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(record.resolved_patch_suffix.as_deref(), Some("fast"));
+            assert_eq!(record.logical_model_id, Some(logical.logical_model.id));
+            assert_eq!(record.model_id, None);
+            assert_eq!(record.source_id, None);
+            assert_eq!(record.terminal_stage, ExecutionStage::Capability);
+            upstream.shutdown().await;
+        },
+    );
 }
 
 #[test]
@@ -857,7 +1938,7 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
                 logical.logical_model.id,
                 second_target.id,
                 0,
-                1,
+                switch_preview.projection.contract_version(),
                 switch_preview.state_fingerprint,
             )
             .await
@@ -923,7 +2004,7 @@ fn lifecycle_switch_freezes_inflight_target_and_deletion_preserves_historical_fa
             .lifecycle
             .apply_delete_logical_model(
                 logical.logical_model.id,
-                1,
+                delete_preview.projection.contract_version(),
                 delete_preview.state_fingerprint,
             )
             .await
@@ -1408,95 +2489,201 @@ fn logical_cancellation_closes_the_only_upstream_call() {
 }
 
 #[test]
-fn logical_acl_is_independent_from_physical_acl_and_freezes_denied_evidence() {
+fn r53_logical_suffix_acl_is_independent_from_physical_acl_for_base_and_derived() {
     let fixture = openai_fixture();
-    run_case("logical-acl-independent", move |context| async move {
-        let upstream =
-            TestUpstream::spawn_json(StatusCode::OK, fixture.non_stream.upstream_response.clone())
-                .await;
-        let router = RouterFixture::new_with_default_action(
-            context,
-            &fixture,
-            &upstream.base_url,
-            Action::Deny,
-        )
-        .await;
-        let created = create_logical_model(&router, LOGICAL_ALIAS, true).await;
-
-        replace_acl(
-            &router,
-            vec![acl_rule(
-                Action::Allow,
-                RuleScope::Model,
-                Some(router.provider_id),
-                Some(router.model_id),
-                None,
-                1,
-            )],
-        )
-        .await;
-        let denied = router
-            .send_requested_model(&fixture, false, &fixture.request.downstream, LOGICAL_ALIAS)
+    run_case(
+        "r53-logical-suffix-acl-independent",
+        move |context| async move {
+            let upstream = TestUpstream::spawn_json(
+                StatusCode::OK,
+                fixture.non_stream.upstream_response.clone(),
+            )
             .await;
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-        axum::body::to_bytes(denied.into_body(), usize::MAX)
-            .await
-            .expect("Logical ACL denial should be readable");
-        let denied_record = router
-            .wait_for_record_without_source(RequestRecordStatus::Error)
+            let router = RouterFixture::new_with_default_action(
+                context,
+                &fixture,
+                &upstream.base_url,
+                Action::Deny,
+            )
             .await;
-        assert_eq!(
-            denied_record.error_code.as_deref(),
-            Some("permission_error")
-        );
-        assert_eq!(denied_record.terminal_stage, ExecutionStage::Governance);
-        assert_eq!(
-            denied_record.logical_model_id,
-            Some(created.logical_model.id)
-        );
-        assert_eq!(denied_record.model_id, None);
-        assert!(upstream.requests().await.is_empty());
+            router
+                .app_state
+                .admin()
+                .request_patch
+                .create_source_variant(
+                    router.source_id,
+                    suffix_patch_input(router.source_id, None, "fast", true, "/temperature"),
+                )
+                .await
+                .expect("Logical ACL suffix should create");
+            let created = create_logical_model(&router, LOGICAL_ALIAS, true).await;
+            let derived_name = format!("{LOGICAL_ALIAS}-fast");
 
-        replace_acl(
-            &router,
-            vec![
-                acl_rule(
-                    Action::Deny,
+            replace_acl(
+                &router,
+                vec![acl_rule(
+                    Action::Allow,
                     RuleScope::Model,
                     Some(router.provider_id),
                     Some(router.model_id),
                     None,
                     1,
-                ),
-                acl_rule(
-                    Action::Allow,
-                    RuleScope::LogicalModel,
-                    None,
-                    None,
-                    Some(created.logical_model.id),
-                    2,
-                ),
-            ],
-        )
-        .await;
-        let allowed = router
-            .send_requested_model(&fixture, false, &fixture.request.downstream, LOGICAL_ALIAS)
+                )],
+            )
             .await;
-        assert_eq!(allowed.status(), StatusCode::OK);
-        axum::body::to_bytes(allowed.into_body(), usize::MAX)
-            .await
-            .expect("Logical ACL allowed response should be readable");
-        let allowed_record = router.wait_for_record(RequestRecordStatus::Success).await;
-        assert_eq!(
-            allowed_record.logical_model_id,
-            Some(created.logical_model.id)
-        );
-        assert_eq!(allowed_record.model_id, Some(router.model_id));
-        assert_eq!(upstream.requests().await.len(), 1);
+            let denied = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, &derived_name)
+                .await;
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+            axum::body::to_bytes(denied.into_body(), usize::MAX)
+                .await
+                .expect("Logical ACL denial should be readable");
+            let denied_record = router
+                .wait_for_record_without_source(RequestRecordStatus::Error)
+                .await;
+            assert_eq!(
+                denied_record.error_code.as_deref(),
+                Some("permission_error")
+            );
+            assert_eq!(denied_record.terminal_stage, ExecutionStage::Governance);
+            assert_eq!(
+                denied_record.logical_model_id,
+                Some(created.logical_model.id)
+            );
+            assert_eq!(
+                denied_record.requested_model_name.as_deref(),
+                Some(derived_name.as_str())
+            );
+            assert_eq!(
+                denied_record.base_requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(denied_record.resolved_patch_suffix.as_deref(), Some("fast"));
+            assert_eq!(denied_record.model_id, None);
+            assert!(upstream.requests().await.is_empty());
 
-        router.wait_for_api_key_lease_release().await;
-        upstream.shutdown().await;
-    });
+            let denied_base = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, LOGICAL_ALIAS)
+                .await;
+            assert_eq!(denied_base.status(), StatusCode::FORBIDDEN);
+            let denied_base_id = canonical_request_id(&denied_base);
+            axum::body::to_bytes(denied_base.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            router.app_state.flush_request_records().await;
+            let denied_base_record = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &denied_base_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                denied_base_record.requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(
+                denied_base_record.base_requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(denied_base_record.resolved_patch_suffix, None);
+            assert_eq!(
+                denied_base_record.logical_model_id,
+                Some(created.logical_model.id)
+            );
+            assert_eq!(denied_base_record.model_id, None);
+            assert_eq!(
+                denied_base_record.terminal_stage,
+                ExecutionStage::Governance
+            );
+            assert!(upstream.requests().await.is_empty());
+
+            replace_acl(
+                &router,
+                vec![
+                    acl_rule(
+                        Action::Deny,
+                        RuleScope::Model,
+                        Some(router.provider_id),
+                        Some(router.model_id),
+                        None,
+                        1,
+                    ),
+                    acl_rule(
+                        Action::Allow,
+                        RuleScope::LogicalModel,
+                        None,
+                        None,
+                        Some(created.logical_model.id),
+                        2,
+                    ),
+                ],
+            )
+            .await;
+            let allowed = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, &derived_name)
+                .await;
+            assert_eq!(allowed.status(), StatusCode::OK);
+            axum::body::to_bytes(allowed.into_body(), usize::MAX)
+                .await
+                .expect("Logical ACL allowed response should be readable");
+            let allowed_record = router.wait_for_record(RequestRecordStatus::Success).await;
+            assert_eq!(
+                allowed_record.logical_model_id,
+                Some(created.logical_model.id)
+            );
+            assert_eq!(
+                allowed_record.requested_model_name.as_deref(),
+                Some(derived_name.as_str())
+            );
+            assert_eq!(
+                allowed_record.base_requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(
+                allowed_record.resolved_patch_suffix.as_deref(),
+                Some("fast")
+            );
+            assert_eq!(allowed_record.model_id, Some(router.model_id));
+            assert_eq!(upstream.requests().await.len(), 1);
+
+            router.wait_for_api_key_lease_release().await;
+
+            let allowed_base = router
+                .send_requested_model(&fixture, false, &fixture.request.downstream, LOGICAL_ALIAS)
+                .await;
+            assert_eq!(allowed_base.status(), StatusCode::OK);
+            let allowed_base_id = canonical_request_id(&allowed_base);
+            axum::body::to_bytes(allowed_base.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(upstream.requests().await.len(), 2);
+            router.app_state.flush_request_records().await;
+            let allowed_base_record = RequestRecordRepository::get_by_request_id(
+                &router.app_state.database(),
+                &allowed_base_id,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                allowed_base_record.requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(
+                allowed_base_record.base_requested_model_name.as_deref(),
+                Some(LOGICAL_ALIAS)
+            );
+            assert_eq!(allowed_base_record.resolved_patch_suffix, None);
+            assert_eq!(
+                allowed_base_record.logical_model_id,
+                Some(created.logical_model.id)
+            );
+            assert_eq!(allowed_base_record.model_id, Some(router.model_id));
+            assert_eq!(allowed_base_record.source_id, Some(router.source_id));
+
+            router.wait_for_api_key_lease_release().await;
+            upstream.shutdown().await;
+        },
+    );
 }
 
 #[test]
@@ -1562,12 +2749,23 @@ fn unknown_and_disabled_logical_names_fail_before_dispatch_with_distinct_snapsho
 }
 
 #[test]
-fn logical_models_list_surfaces_use_public_shapes_without_upstream_dispatch() {
+fn r53_logical_suffix_models_list_surfaces_use_public_shapes_without_upstream_dispatch() {
     let fixture = openai_fixture();
     run_case("logical-models-list-shapes", move |context| async move {
         let upstream = TestUpstream::spawn_json(StatusCode::OK, json!({"unexpected": true})).await;
         let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        router
+            .app_state
+            .admin()
+            .request_patch
+            .create_source_variant(
+                router.source_id,
+                suffix_patch_input(router.source_id, None, "fast", true, "/temperature"),
+            )
+            .await
+            .expect("Logical directory suffix should create");
         create_logical_model(&router, LOGICAL_ALIAS, true).await;
+        let derived_alias = format!("{LOGICAL_ALIAS}-fast");
         let direct_name = router.requested_model();
         set_direct_access(&router, false).await;
 
@@ -1607,6 +2805,10 @@ fn logical_models_list_surfaces_use_public_shapes_without_upstream_dispatch() {
                     "{path}"
                 );
                 assert!(
+                    models.contains(&json!({"name": format!("models/{derived_alias}")})),
+                    "{path}"
+                );
+                assert!(
                     models
                         .iter()
                         .all(|item| item["name"] != format!("models/{direct_name}")),
@@ -1622,6 +2824,26 @@ fn logical_models_list_surfaces_use_public_shapes_without_upstream_dispatch() {
                     logical,
                     &json!({
                         "id": LOGICAL_ALIAS,
+                        "object": "model",
+                        "owned_by": "cyder"
+                    }),
+                    "{path}"
+                );
+                assert_eq!(
+                    models
+                        .iter()
+                        .filter(|item| item["id"] == derived_alias)
+                        .count(),
+                    1,
+                    "{path}: derived Logical name should be unique"
+                );
+                assert_eq!(
+                    models
+                        .iter()
+                        .find(|item| item["id"] == derived_alias)
+                        .unwrap(),
+                    &json!({
+                        "id": derived_alias,
                         "object": "model",
                         "owned_by": "cyder"
                     }),

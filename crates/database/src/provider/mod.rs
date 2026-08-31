@@ -16,7 +16,10 @@ use cyder_domain::provider::{
 
 pub(crate) mod source;
 
-pub use source::{NewUpstreamSource, UpdateUpstreamSourceData, UpstreamSourceRepository};
+pub use source::{
+    NewUpstreamSource, SourceCreationError, SourceDeletionError, SourceDeletionPreview,
+    UpdateUpstreamSourceData, UpstreamSourceRepository,
+};
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct NewProvider {

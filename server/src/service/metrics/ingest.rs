@@ -117,13 +117,12 @@ impl RequestRecordPersistedSink for MetricsService {
                 );
                 Ok(())
             }
-            Err(error) => {
+            Err(_error) => {
                 crate::warn_event!(
                     "metrics.request_record_ingest_failed",
                     request_id = &context.request_id,
                     request_record_id = context.request_record_id,
                     reason = "storage",
-                    error = format!("{error:?}"),
                 );
                 Err(RequestRecordPersistedSinkError::IngestFailed)
             }

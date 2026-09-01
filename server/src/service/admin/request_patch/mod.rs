@@ -9,7 +9,7 @@ use cyder_database::request_patch::{
 use cyder_domain::logical_model::LogicalPublicNameImpactFingerprint;
 use cyder_domain::request_patch::RequestPatchVariantInput;
 
-use super::audit::{AdminAuditEvent, AdminAuditField};
+use super::event::{AdminMutationEvent, AdminMutationEventField};
 use super::mutation::{
     AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelsCatalogWriter,
     AdminMutationEffect, AdminMutationRunner,
@@ -75,18 +75,18 @@ impl RequestPatchAdminOwner {
         }
     }
 
-    fn fields(self) -> [AdminAuditField; 2] {
+    fn fields(self) -> Vec<AdminMutationEventField> {
         match self {
-            Self::Source { source_id } => [
-                AdminAuditField::new("source_id", source_id),
-                AdminAuditField::new("model_id", "none"),
-            ],
+            Self::Source { source_id } => vec![AdminMutationEventField::new(
+                "upstream_source_id",
+                source_id,
+            )],
             Self::ModelSource {
                 model_id,
                 source_id,
-            } => [
-                AdminAuditField::new("source_id", source_id),
-                AdminAuditField::new("model_id", model_id),
+            } => vec![
+                AdminMutationEventField::new("upstream_source_id", source_id),
+                AdminMutationEventField::new("model_id", model_id),
             ],
         }
     }
@@ -685,12 +685,18 @@ impl RequestPatchAdminService {
         action: &'static str,
         aggregate: &PersistedRequestPatchVariantAggregate,
     ) {
-        let mut fields = owner.fields().to_vec();
-        fields.push(AdminAuditField::new("variant_id", aggregate.variant.id));
-        fields.push(AdminAuditField::new("rule_count", aggregate.rules.len()));
+        let mut fields = owner.fields();
+        fields.push(AdminMutationEventField::new(
+            "variant_id",
+            aggregate.variant.id,
+        ));
+        fields.push(AdminMutationEventField::new(
+            "rule_count",
+            aggregate.rules.len(),
+        ));
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(owner.invalidation()),
-            AdminMutationEffect::audit(AdminAuditEvent::with_fields(
+            AdminMutationEffect::event(AdminMutationEvent::with_fields(
                 request_patch_event_name(owner, action),
                 fields,
             )),
@@ -796,7 +802,7 @@ fn request_patch_event_name(owner: RequestPatchAdminOwner, action: &'static str)
         (RequestPatchAdminOwner::ModelSource { .. }, "delete") => {
             "manager.model_source_request_patch_variant_deleted"
         }
-        _ => unreachable!("unsupported request patch Variant audit action"),
+        _ => unreachable!("unsupported request patch Variant event action"),
     }
 }
 

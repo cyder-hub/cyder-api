@@ -58,12 +58,11 @@ impl MetricsService {
                 skipped: summary.skipped as u64,
                 failed: summary.failed as u64,
             },
-            Err(err) => {
+            Err(_error) => {
                 crate::error_event!(
                     "metrics.reconciliation_worker_failed",
                     start_time_ms = start_time,
                     end_time_ms = end_time,
-                    error = format!("{err:?}")
                 );
                 MetricsWorkerTickResult {
                     failed: 1,

@@ -140,7 +140,6 @@ impl CatalogService {
                     resource_id = committed_resource.as_ref().map(|value| value.resource_id),
                     revision = committed_resource.as_ref().and_then(|value| value.revision),
                     failure_stage = error.stage.as_str(),
-                    error = error.source.to_string(),
                 );
                 Err(Self::models_catalog_fail_closed_error("self_heal_failed"))
             }
@@ -260,7 +259,6 @@ impl CatalogService {
                     resource_id = committed_resource.resource_id,
                     revision = committed_resource.revision,
                     failure_stage = error.stage.as_str(),
-                    error = error.source.to_string(),
                 );
                 Err(error)
             }
@@ -296,7 +294,6 @@ impl CatalogService {
                     "cache.models_catalog_recovery_failed",
                     committed = false,
                     failure_stage = error.stage.as_str(),
-                    error = error.source.to_string(),
                 );
             }
         }
@@ -503,7 +500,6 @@ impl CatalogService {
                     api_key_id = fence.api_key_id,
                     updated_at = updated_at,
                     failure_stage = error.stage.as_str(),
-                    error = error.source.to_string(),
                 );
             }
         }
@@ -543,7 +539,6 @@ impl CatalogService {
                     committed = false,
                     api_key_id = fence.api_key_id,
                     failure_stage = error.stage.as_str(),
-                    error = error.source.to_string(),
                 );
             }
         }
@@ -625,7 +620,6 @@ impl CatalogService {
                     api_key_id = api_key_id,
                     committed_updated_at = committed_updated_at,
                     failure_stage = error.stage.as_str(),
-                    error = error.source.to_string(),
                 );
                 Err(Self::api_key_fail_closed_error(
                     api_key_id,

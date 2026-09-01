@@ -75,6 +75,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
 | `crates/object-store/src` | `cyder-object-store`: generic byte-transparent Local/S3 transport facade, safe Local implementation, S3 conditional/multipart/scan/probe behavior, and redacted errors |
 | `server/src/config` | Startup-only configuration loading, defaults, environment allowlist, and validation |
+| `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
 | `server/src/service/admin` | Manager use cases, including Logical Model CRUD/rename/report, quick publish, target switch, public-name/lifecycle Preview/Apply, and Provider/Model/Source/Patch/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Periodic-worker registry and ordered graceful shutdown |
@@ -117,6 +118,16 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 6. `service/lifecycle` owns periodic workers and the ordered drain of workers,
    analysis rebuilds, request cleanup, Artifact work, evidence finalization,
    evidence persistence, and the database runtime.
+
+Every public proxy request also owns one `RequestObservationContext`. The outer
+protocol middleware creates its canonical Request ID; authentication, frozen
+plan resolution, and Provider credential selection attach stable IDs
+monotonically. Streaming and cleanup tasks re-enter the same context. The
+context emits at most one `proxy.request_completed` after the real terminal
+outcome; HTTP response formation is only `proxy.http_response_ready`. Early
+failures without Request Evidence use the same completion latch. The exact
+schema, safety, level, Manager-event, and verification contracts are in
+[`docs/observability.md`](observability.md).
 
 The canonical public route and protocol evidence is
 `docs/protocol-compatibility.yaml`; `docs/protocol-compatibility.md` is generated
@@ -254,3 +265,10 @@ cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick
 cargo bench --locked -p cyder-transform --bench transform_benchmark
 cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
 ```
+
+For the structured-log boundary specifically, use
+`direct_execution_regression::observability`, the related Streaming/Logical
+filters, and `log_lint` listed in the
+[Observability Contract](observability.md). The per-request observer used by
+those tests is test-only; no production log subscription, metrics, trace, OTLP,
+or reliable event-delivery interface exists in R8.1.

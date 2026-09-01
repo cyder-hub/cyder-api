@@ -59,7 +59,7 @@ fn admin_failure_contract_classifies_repository_errors_without_http_ownership() 
 }
 
 #[tokio::test]
-async fn manager_adjustment_idempotency_negative_balance_currency_gate_and_audit_work() {
+async fn manager_adjustment_idempotency_negative_balance_currency_gate_and_mutation_event_work() {
     let database = TestDatabase::new_sqlite_default("r76-credit-admin-adjust.sqlite").await;
     let app_state = create_test_app_state(database.clone()).await;
     let created = app_state
@@ -189,13 +189,17 @@ async fn manager_adjustment_idempotency_negative_balance_currency_gate_and_audit
         .admin()
         .credit_account
         .mutation_runner()
-        .drain_audit_events();
-    assert!(events.iter().any(|event| {
-        event.event_name() == "manager.credit_account_adjusted"
-            && event.fields().iter().any(|field| {
-                field.key() == "credit_account_id" && field.value() == account_id.to_string()
-            })
+        .drain_mutation_events();
+    let event = events
+        .iter()
+        .find(|event| event.event_name() == "manager.credit_account_adjusted")
+        .expect("credit adjustment should emit a mutation event");
+    assert!(event.fields().iter().any(|field| {
+        field.key() == "credit_account_id" && field.value() == account_id.to_string()
     }));
+    for forbidden in ["api_key_name", "timezone", "description", "message"] {
+        assert!(event.fields().iter().all(|field| field.key() != forbidden));
+    }
 }
 
 #[tokio::test]

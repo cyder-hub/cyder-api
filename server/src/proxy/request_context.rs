@@ -1,9 +1,15 @@
 use axum::http::{HeaderMap, HeaderName};
 use chrono::Utc;
-use std::{sync::OnceLock, time::Instant};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
 use uuid::Uuid;
 
 use super::ResponseVisibilityTracker;
+use crate::logging::RequestObservationContext;
+#[cfg(test)]
+use crate::logging::TestEventObserver;
 use crate::service::request_evidence::RequestEvidenceHandle;
 use cyder_domain::enums::{DownstreamProtocol, RequestOperation, RequestStreamMode};
 
@@ -29,6 +35,11 @@ impl RequestId {
 
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_value(value: &str) -> Self {
+        Self(value.to_string())
     }
 }
 
@@ -79,6 +90,7 @@ impl std::fmt::Display for ClientRequestId {
 #[derive(Clone, Debug)]
 pub(crate) struct ProxyRequestContext {
     pub(crate) request_id: RequestId,
+    observation: Arc<RequestObservationContext>,
     pub(crate) client_request_id: Option<ClientRequestId>,
     pub(crate) received_at_ms: i64,
     pub(crate) received_at_instant: Instant,
@@ -89,8 +101,32 @@ pub(crate) struct ProxyRequestContext {
 
 impl ProxyRequestContext {
     pub(crate) fn from_headers(headers: &HeaderMap) -> Self {
+        let request_id = RequestId::new();
+        let observation = Arc::new(RequestObservationContext::new(request_id.clone()));
+        Self::from_parts(headers, request_id, observation)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_headers_with_test_observer(
+        headers: &HeaderMap,
+        observer: TestEventObserver,
+    ) -> Self {
+        let request_id = RequestId::new();
+        let observation = Arc::new(RequestObservationContext::with_test_observer(
+            request_id.clone(),
+            observer,
+        ));
+        Self::from_parts(headers, request_id, observation)
+    }
+
+    fn from_parts(
+        headers: &HeaderMap,
+        request_id: RequestId,
+        observation: Arc<RequestObservationContext>,
+    ) -> Self {
         Self {
-            request_id: RequestId::new(),
+            request_id,
+            observation,
             client_request_id: ClientRequestId::from_headers(headers),
             received_at_ms: Utc::now().timestamp_millis(),
             received_at_instant: Instant::now(),
@@ -98,6 +134,10 @@ impl ProxyRequestContext {
             evidence: OnceLock::new(),
             route_metadata: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn observation(&self) -> Arc<RequestObservationContext> {
+        Arc::clone(&self.observation)
     }
 
     pub(crate) fn attach_evidence(&self, evidence: RequestEvidenceHandle) -> bool {
@@ -119,6 +159,8 @@ impl ProxyRequestContext {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use axum::http::{HeaderMap, HeaderValue};
     use uuid::Version;
 
@@ -152,6 +194,11 @@ mod tests {
         );
 
         let context = ProxyRequestContext::from_headers(&headers);
+
+        assert_eq!(
+            context.observation().request_id(),
+            context.request_id.as_str()
+        );
 
         assert_eq!(
             context
@@ -242,5 +289,36 @@ mod tests {
             downstream_protocol: DownstreamProtocol::Openai,
             initial_stream_mode: RequestStreamMode::NonStreaming,
         }));
+    }
+
+    #[tokio::test]
+    async fn request_owned_spawn_explicitly_reenters_the_same_observation_scope() {
+        let context = ProxyRequestContext::from_headers(&HeaderMap::new());
+        let observation = context.observation();
+        observation
+            .attach_api_key(11)
+            .expect("API key identity should attach");
+        observation
+            .attach_execution_target(Some(21), 31, 41, 51)
+            .expect("execution target identity should attach");
+        observation
+            .attach_provider_credential(61)
+            .expect("provider credential identity should attach");
+        let spawned_observation = Arc::clone(&observation);
+
+        let rendered = tokio::spawn(crate::logging::with_request_observation_scope(
+            spawned_observation,
+            async move { crate::__event_message!("proxy.spawned_work").to_string() },
+        ))
+        .await
+        .expect("request-owned task should join");
+
+        assert_eq!(
+            rendered,
+            format!(
+                "event=proxy.spawned_work request_id={} api_key_id=11 logical_model_id=21 provider_id=31 model_id=41 upstream_source_id=51 provider_api_key_id=61",
+                context.request_id
+            )
+        );
     }
 }

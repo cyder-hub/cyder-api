@@ -63,6 +63,7 @@ fn regressed_cumulative_snapshot_field_cannot_be_rehydrated() {
 fn start(request_id: &str) -> RequestEvidenceStart {
     RequestEvidenceStart {
         request_id: request_id.to_string(),
+        observation: crate::logging::RequestObservationContext::for_test(request_id),
         client_request_id: Some("client-1".to_string()),
         api_key: ApiKeySnapshot {
             id: 1,
@@ -354,9 +355,18 @@ async fn rating_context_resolution_failure_is_queryable_and_not_an_evidence_gap(
 #[tokio::test]
 async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
     let database = TestDatabase::new_sqlite_default("request-evidence-handle.sqlite").await;
+    let request_id = "9f1cc9e5-12f7-45eb-a020-71a0b742fef9";
+    let observer = crate::logging::TestEventObserver::default();
+    let mut evidence_start = start(request_id);
+    evidence_start.observation = Arc::new(
+        crate::logging::RequestObservationContext::with_test_observer(
+            crate::proxy::RequestId::from_test_value(request_id),
+            observer.clone(),
+        ),
+    );
     let handle = RequestEvidenceHandle::try_new(
         Arc::new(EvidenceWriter::new(database.runtime())),
-        start("9f1cc9e5-12f7-45eb-a020-71a0b742fef9"),
+        evidence_start,
     )
     .expect("handle should construct");
     assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
@@ -384,6 +394,12 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
     .expect("terminal RequestRecord should persist");
     assert_eq!(row.status, RequestRecordStatus::Success);
     assert_eq!(row.upstream_outcome, UpstreamOutcome::NotDispatched);
+    let completions = observer.events_for("proxy.request_completed");
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].field("request_id"), Some(request_id));
+    assert_eq!(completions[0].field("request_status"), Some("SUCCESS"));
+    assert_eq!(completions[0].field("operation"), Some("MODELS_LIST"));
+    assert_eq!(completions[0].field("error_code"), None);
     assert_eq!(
         RequestRecordRepository::receipt_schema_version_for_test(
             &database,
@@ -403,6 +419,97 @@ async fn authenticated_handle_freezes_and_submits_one_terminal_record() {
         .is_none(),
     );
     handle.inner.writer.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn error_and_cancelled_evidence_emit_the_same_typed_completion_event_once() {
+    let database =
+        TestDatabase::new_sqlite_default("request-evidence-completion-status.sqlite").await;
+    let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+
+    let error_request_id = "8f1cc9e5-12f7-45eb-a020-71a0b742fef8";
+    let error_observer = crate::logging::TestEventObserver::default();
+    let mut error_start = start(error_request_id);
+    error_start.observation = Arc::new(
+        crate::logging::RequestObservationContext::with_test_observer(
+            crate::proxy::RequestId::from_test_value(error_request_id),
+            error_observer.clone(),
+        ),
+    );
+    let error_handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), error_start).unwrap();
+    assert_eq!(
+        error_handle.finish_error(
+            ExecutionStage::Governance,
+            ResponseVisibility::NotVisible,
+            error_facts(),
+        ),
+        RequestEvidenceFinish::Submitted
+    );
+    assert_eq!(
+        error_handle.finish_error(
+            ExecutionStage::Governance,
+            ResponseVisibility::NotVisible,
+            error_facts(),
+        ),
+        RequestEvidenceFinish::AlreadyTerminal
+    );
+
+    let cancelled_request_id = "7f1cc9e5-12f7-45eb-a020-71a0b742fef7";
+    let cancelled_observer = crate::logging::TestEventObserver::default();
+    let mut cancelled_start = start(cancelled_request_id);
+    cancelled_start.observation = Arc::new(
+        crate::logging::RequestObservationContext::with_test_observer(
+            crate::proxy::RequestId::from_test_value(cancelled_request_id),
+            cancelled_observer.clone(),
+        ),
+    );
+    let cancelled_handle =
+        RequestEvidenceHandle::try_new(Arc::clone(&writer), cancelled_start).unwrap();
+    let cancelled_error = ErrorFacts::try_new(
+        ProxyErrorCode::ClientCancelledError,
+        499,
+        None,
+        None,
+        "Client cancelled the request.",
+    )
+    .unwrap();
+    assert_eq!(
+        cancelled_handle.finish_cancelled(
+            ExecutionStage::DownstreamSend,
+            ResponseVisibility::HeadersCommitted,
+            cancelled_error,
+        ),
+        RequestEvidenceFinish::Submitted
+    );
+
+    let error_completions = error_observer.events_for("proxy.request_completed");
+    assert_eq!(error_completions.len(), 1);
+    assert_eq!(error_completions[0].field("request_status"), Some("ERROR"));
+    assert_eq!(
+        error_completions[0].field("error_code"),
+        Some("server_error")
+    );
+    assert_eq!(
+        error_completions[0].level,
+        crate::logging::StructuredEventLevel::Error
+    );
+
+    let cancelled_completions = cancelled_observer.events_for("proxy.request_completed");
+    assert_eq!(cancelled_completions.len(), 1);
+    assert_eq!(
+        cancelled_completions[0].field("request_status"),
+        Some("CANCELLED")
+    );
+    assert_eq!(
+        cancelled_completions[0].field("error_code"),
+        Some("client_cancelled_error")
+    );
+    assert_eq!(
+        cancelled_completions[0].level,
+        crate::logging::StructuredEventLevel::Info
+    );
+
+    writer.close_and_drain().await;
 }
 
 #[tokio::test]

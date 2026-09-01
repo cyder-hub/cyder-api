@@ -66,11 +66,8 @@ fn capture_upstream_request_artifact(
         Utc::now().timestamp_millis().max(0),
     ) {
         Ok(request) => request,
-        Err(error) => {
-            crate::error_event!(
-                "artifact.upstream_capture_contract_invalid",
-                error = error.to_string(),
-            );
+        Err(_error) => {
+            crate::error_event!("artifact.upstream_capture_contract_invalid",);
             return None;
         }
     };
@@ -178,11 +175,9 @@ fn record_provider_key_diagnostic(evidence: &RequestEvidenceHandle, detail: Diag
             event_kind = kind,
             reason = "collector_rejected_or_full",
         ),
-        Err(error) => crate::error_event!(
-            "persistence.request_diagnostic_invalid",
-            event_kind = kind,
-            error = error.to_string(),
-        ),
+        Err(_error) => {
+            crate::error_event!("persistence.request_diagnostic_invalid", event_kind = kind,)
+        }
     }
 }
 
@@ -206,11 +201,10 @@ fn record_request_transform_diagnostics(
             );
             false
         }
-        Err(error) => {
+        Err(_error) => {
             crate::error_event!(
                 "persistence.request_transform_diagnostic_invalid",
                 segment = "REQUEST",
-                error = error.to_string(),
             );
             false
         }
@@ -355,16 +349,7 @@ pub(in crate::proxy) async fn execute_request(
     let operation_url =
         if let Some(operation) = request_source_operation(&kind, target.upstream_protocol) {
             match resolve_source_operation_url(&target.upstream_source, operation) {
-                Ok(url) => {
-                    crate::debug_event!(
-                        "proxy.source_operation_resolved",
-                        source_id = target.upstream_source.id,
-                        source_profile_type = format!("{:?}", target.upstream_source.profile_type),
-                        source_base_url = &target.upstream_source.base_url,
-                        operation = operation.as_key(),
-                    );
-                    Some(url)
-                }
+                Ok(url) => Some(url),
                 Err(error) => {
                     return fail_before_send(
                         &app_state,
@@ -445,14 +430,11 @@ pub(in crate::proxy) async fn execute_request(
             request_patch_trace.explain.len() >= request_patch_trace.applied_rules.len(),
             "frozen Request Patch explain snapshot must cover applied Rules"
         );
-        if let Err(error) = record_runtime_request_patch_diagnostics(
+        if let Err(_error) = record_runtime_request_patch_diagnostics(
             &request_patch_trace,
             &evidence_context.evidence,
         ) {
-            crate::error_event!(
-                "persistence.request_patch_diagnostics_invalid",
-                error = error.to_string(),
-            );
+            crate::error_event!("persistence.request_patch_diagnostics_invalid",);
         }
         if let Some(error) = request_patch_trace
             .execution_error(&target.provider.provider_key, &target.model.model_name)
@@ -555,17 +537,17 @@ pub(in crate::proxy) async fn execute_request(
             Ok(lease) => lease,
             Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
         };
-    let mut request_lease = ApiKeyRequestLeaseFinalizer::new(
-        &app_state,
-        request_lease,
-        request_context.request_id.clone(),
-    );
+    let mut request_lease =
+        ApiKeyRequestLeaseFinalizer::new(&app_state, request_lease, request_context.observation());
 
     let selected_provider_credential =
         match select_provider_credential(&target.provider, &target.upstream_source, &app_state)
             .await
         {
             Ok(ProviderCredentialSelectionOutcome::Selected(credential)) => {
+                let _ = request_context
+                    .observation()
+                    .attach_provider_credential(credential.key_id());
                 record_provider_key_diagnostic(
                     &evidence_context.evidence,
                     DiagnosticDetailV3::ProviderKeySelected(ProviderKeySelectedDetailV1 {
@@ -661,7 +643,6 @@ pub(in crate::proxy) async fn execute_request(
         materialized.final_url,
         materialized.final_body,
         materialized.final_headers,
-        materialized.model_str,
         execution_plan.public_model_identity.clone(),
         target.upstream_source.use_proxy,
         request_lease,

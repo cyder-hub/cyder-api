@@ -82,7 +82,6 @@ pub(super) async fn handle_streaming_response_guarded(
     app_state: &Arc<AppState>,
     cancellation: ProxyCancellationContext,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
-    model_str: String,
     public_model_identity: Option<String>,
     response: reqwest::Response,
     url: &str,
@@ -96,17 +95,20 @@ pub(super) async fn handle_streaming_response_guarded(
 ) -> Result<Response<Body>, ProxyError> {
     let status_code = response.status();
     let response_headers = response.headers().clone();
-    let (request_id, log_id) = {
+    let (request_id, log_id, observation) = {
         let context = evidence_context.lock().await;
-        (context.request_id.clone(), context.id)
+        (
+            context.request_id.clone(),
+            context.id,
+            Arc::clone(&context.observation),
+        )
     };
     if let Err(proxy_error) = validate_sse_content_encoding(&response_headers, &response_visibility)
     {
         cancellation.try_terminate_error(&proxy_error);
         crate::logging::log_proxy_error_event(
             "proxy.stream_header_rejected",
-            Some(request_id.as_str()),
-            Some(log_id),
+            downstream_protocol,
             &proxy_error,
         );
         let mut context = evidence_context.lock().await;
@@ -134,31 +136,34 @@ pub(super) async fn handle_streaming_response_guarded(
     let (sender, receiver) = mpsc::channel(BODY_FRAME_CHANNEL_CAPACITY);
     let (response_committed_sender, response_committed_receiver) = oneshot::channel();
     let (worker_completed_sender, worker_completed_receiver) = oneshot::channel();
-    let worker = app_state
-        .infra()
-        .spawn_background_task(run_guarded_stream_worker(
-            Arc::clone(app_state),
-            cancellation.clone(),
-            coordinator.clone(),
-            evidence_context.clone(),
-            model_str,
-            public_model_identity,
-            response,
-            url.to_string(),
-            status_code,
-            api_key_request_lease.with_coordinator(coordinator.clone()),
-            downstream_protocol,
-            upstream_protocol,
-            reported_cost_profile,
-            proxy_timeouts,
-            sse_response_limits,
-            response_visibility.clone(),
-            response_committed_receiver,
-            sender,
-            request_id,
-            log_id,
-            worker_completed_sender,
-        ));
+    let worker =
+        app_state
+            .infra()
+            .spawn_background_task(crate::logging::with_request_observation_scope(
+                Arc::clone(&observation),
+                run_guarded_stream_worker(
+                    Arc::clone(app_state),
+                    cancellation.clone(),
+                    coordinator.clone(),
+                    evidence_context.clone(),
+                    public_model_identity,
+                    response,
+                    url.to_string(),
+                    status_code,
+                    api_key_request_lease.with_coordinator(coordinator.clone()),
+                    downstream_protocol,
+                    upstream_protocol,
+                    reported_cost_profile,
+                    proxy_timeouts,
+                    sse_response_limits,
+                    response_visibility.clone(),
+                    response_committed_receiver,
+                    sender,
+                    request_id,
+                    log_id,
+                    worker_completed_sender,
+                ),
+            ));
     let body = guarded_body(GuardedBodyStream::new(
         Arc::clone(app_state),
         cancellation,
@@ -171,6 +176,7 @@ pub(super) async fn handle_streaming_response_guarded(
         response_visibility.clone(),
         format!("Client disconnected while receiving streaming response for log_id {log_id}."),
         worker_completed_receiver,
+        observation,
     ));
     match build_response_builder(status_code, &response_headers).body(body) {
         Ok(response) => {

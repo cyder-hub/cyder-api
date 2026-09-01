@@ -54,11 +54,8 @@ impl WorkerRegistry {
         let task_count = handles.len();
         let join = async move {
             for handle in handles {
-                if let Err(error) = handle.await {
-                    crate::error_event!(
-                        "persistence.worker_join_failed",
-                        error = error.to_string(),
-                    );
+                if let Err(_error) = handle.await {
+                    crate::error_event!("persistence.worker_join_failed",);
                 }
             }
         };

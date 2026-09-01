@@ -258,6 +258,15 @@ The canonical ID is returned on success, authentication and client-identity erro
 
 Request Patch Create and Update reject both `x-request-id` and `x-client-request-id`; upstream response headers with those names also cannot override the gateway response. The Record page displays and copies the gateway ID, shows the optional caller ID separately, and filters both values by exact match. Request IDs are evidence keys, not metric labels or W3C Trace IDs. Protocol error bodies include the same canonical ID only where the downstream contract requires it: Anthropic at `request_id`, and Gemini in `google.rpc.ErrorInfo.metadata.request_id`.
 
+Structured request events enrich that identity monotonically with stable API
+Key, Logical Model, Provider, physical Model, Upstream Source, and Provider API
+Key IDs as those facts form. `proxy.request_completed` is the only terminal log
+event; `proxy.http_response_ready` is non-terminal for streaming responses.
+Missing identities are omitted, never filled with placeholders. The exact 11
+strict event schemas, terminal levels, data-minimization rules, Manager event
+semantics, and troubleshooting workflow are documented in the
+[Observability Contract](docs/observability.md).
+
 ### RequestRecord evidence and operations
 
 R4.1 is an intentionally destructive SQLite/PostgreSQL boundary. It removes the old `request_log` table and its ingestion marker, creates the immutable `request_record` contract, and clears derived request metrics so old and new facts cannot mix. It does not migrate or backfill historical request rows. Provider/model/Source/API-key configuration, governance rollups, Manager auth data, and Request Patch rules are retained. Back up the database before upgrading if pre-R4.1 request history is needed outside Cyder.

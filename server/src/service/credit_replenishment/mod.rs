@@ -276,7 +276,7 @@ impl CreditReplenishmentService {
                         cycle,
                         next_scheduled_at,
                     }) => {
-                        if let Err(error) = self
+                        if let Err(_error) = self
                             .credit_runtime
                             .publish_account(plan.credit_account_id)
                             .await
@@ -285,7 +285,6 @@ impl CreditReplenishmentService {
                                 "credit_runtime.post_commit_publish_failed",
                                 source = "credit_replenishment",
                                 credit_account_id = plan.credit_account_id,
-                                error = error.to_string(),
                             );
                         }
                         formed += 1;

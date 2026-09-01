@@ -412,11 +412,9 @@ fn record_diagnostic(
             event_kind = kind,
             reason = "collector_rejected_or_full",
         ),
-        Err(error) => crate::error_event!(
-            "persistence.request_diagnostic_invalid",
-            event_kind = kind,
-            error = error.to_string(),
-        ),
+        Err(_error) => {
+            crate::error_event!("persistence.request_diagnostic_invalid", event_kind = kind,)
+        }
     }
 }
 

@@ -6,7 +6,6 @@ pub(super) async fn run_guarded_stream_worker(
     cancellation: ProxyCancellationContext,
     coordinator: ProxyTerminationCoordinator,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
-    model_str: String,
     public_model_identity: Option<String>,
     response: reqwest::Response,
     url: String,
@@ -500,7 +499,6 @@ pub(super) async fn run_guarded_stream_worker(
                             transformer,
                             &url,
                             status_code,
-                            &model_str,
                             &mut api_key_request_lease,
                         )
                         .await;
@@ -524,7 +522,6 @@ pub(super) async fn run_guarded_stream_worker(
                                 transformer,
                                 &url,
                                 status_code,
-                                &model_str,
                                 &mut api_key_request_lease,
                             )
                             .await;
@@ -855,7 +852,6 @@ pub(super) async fn run_guarded_stream_worker(
         transformer,
         &url,
         status_code,
-        &model_str,
         &mut api_key_request_lease,
     )
     .await;

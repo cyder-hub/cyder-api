@@ -34,8 +34,8 @@ use {
 };
 
 use super::{
-    audit::{AdminAuditEvent, AdminAuditField},
     await_cancellation_safe,
+    event::{AdminMutationEvent, AdminMutationEventField},
     mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutationRunner},
 };
 
@@ -73,63 +73,71 @@ impl CreditAccountAdminError {
             Self::CurrencyChangeInFlight(_) => {
                 CreditAccountAdminFailure::Conflict(self.to_string())
             }
-            Self::Account(error) => match error {
-                CreditAccountRepositoryError::AccountNotFound(id) => {
-                    CreditAccountAdminFailure::NotFound(format!(
-                        "credit account {id} was not found"
-                    ))
+            Self::Account(error) =>
+            {
+                #[allow(unreachable_patterns)]
+                match error {
+                    CreditAccountRepositoryError::AccountNotFound(id) => {
+                        CreditAccountAdminFailure::NotFound(format!(
+                            "credit account {id} was not found"
+                        ))
+                    }
+                    CreditAccountRepositoryError::CursorNotFound => {
+                        CreditAccountAdminFailure::CursorNotFound
+                    }
+                    CreditAccountRepositoryError::OperationConflict(_)
+                    | CreditAccountRepositoryError::AccountRevisionConflict { .. }
+                    | CreditAccountRepositoryError::CurrencyChangeBlocked
+                    | CreditAccountRepositoryError::AccountClosed(_)
+                    | CreditAccountRepositoryError::Amount(CreditAmountError::ArithmeticOverflow) => {
+                        CreditAccountAdminFailure::Conflict(error.to_string())
+                    }
+                    CreditAccountRepositoryError::InvalidInput(_)
+                    | CreditAccountRepositoryError::Amount(_) => {
+                        CreditAccountAdminFailure::Validation(error.to_string())
+                    }
+                    CreditAccountRepositoryError::ApiKeyNotFound(_)
+                    | CreditAccountRepositoryError::AccountAlreadyExists(_)
+                    | CreditAccountRepositoryError::CycleConflict(_)
+                    | CreditAccountRepositoryError::SettlementConflict(_)
+                    | CreditAccountRepositoryError::CurrencyMismatch
+                    | CreditAccountRepositoryError::Integrity(_)
+                    | CreditAccountRepositoryError::Database { .. }
+                    | CreditAccountRepositoryError::Persistence(_) => {
+                        CreditAccountAdminFailure::Internal
+                    }
+                    _ => CreditAccountAdminFailure::Internal,
                 }
-                CreditAccountRepositoryError::CursorNotFound => {
-                    CreditAccountAdminFailure::CursorNotFound
+            }
+            Self::Replenishment(error) =>
+            {
+                #[allow(unreachable_patterns)]
+                match error {
+                    CreditReplenishmentRepositoryError::Validation(_)
+                    | CreditReplenishmentRepositoryError::Amount(_)
+                    | CreditReplenishmentRepositoryError::Schedule(_) => {
+                        CreditAccountAdminFailure::Validation(error.to_string())
+                    }
+                    CreditReplenishmentRepositoryError::AccountNotFound(id)
+                    | CreditReplenishmentRepositoryError::PlanNotFound(id) => {
+                        CreditAccountAdminFailure::NotFound(format!(
+                            "credit account or plan {id} was not found"
+                        ))
+                    }
+                    CreditReplenishmentRepositoryError::AccountClosed(_)
+                    | CreditReplenishmentRepositoryError::RevisionConflict { .. }
+                    | CreditReplenishmentRepositoryError::AlreadyDisabled => {
+                        CreditAccountAdminFailure::Conflict(error.to_string())
+                    }
+                    CreditReplenishmentRepositoryError::Integrity(_)
+                    | CreditReplenishmentRepositoryError::PlanIdNotFound(_)
+                    | CreditReplenishmentRepositoryError::Database { .. }
+                    | CreditReplenishmentRepositoryError::Persistence(_) => {
+                        CreditAccountAdminFailure::Internal
+                    }
+                    _ => CreditAccountAdminFailure::Internal,
                 }
-                CreditAccountRepositoryError::OperationConflict(_)
-                | CreditAccountRepositoryError::AccountRevisionConflict { .. }
-                | CreditAccountRepositoryError::CurrencyChangeBlocked
-                | CreditAccountRepositoryError::AccountClosed(_)
-                | CreditAccountRepositoryError::Amount(CreditAmountError::ArithmeticOverflow) => {
-                    CreditAccountAdminFailure::Conflict(error.to_string())
-                }
-                CreditAccountRepositoryError::InvalidInput(_)
-                | CreditAccountRepositoryError::Amount(_) => {
-                    CreditAccountAdminFailure::Validation(error.to_string())
-                }
-                CreditAccountRepositoryError::ApiKeyNotFound(_)
-                | CreditAccountRepositoryError::AccountAlreadyExists(_)
-                | CreditAccountRepositoryError::CycleConflict(_)
-                | CreditAccountRepositoryError::SettlementConflict(_)
-                | CreditAccountRepositoryError::CurrencyMismatch
-                | CreditAccountRepositoryError::Integrity(_)
-                | CreditAccountRepositoryError::Database { .. }
-                | CreditAccountRepositoryError::Persistence(_) => {
-                    CreditAccountAdminFailure::Internal
-                }
-                _ => CreditAccountAdminFailure::Internal,
-            },
-            Self::Replenishment(error) => match error {
-                CreditReplenishmentRepositoryError::Validation(_)
-                | CreditReplenishmentRepositoryError::Amount(_)
-                | CreditReplenishmentRepositoryError::Schedule(_) => {
-                    CreditAccountAdminFailure::Validation(error.to_string())
-                }
-                CreditReplenishmentRepositoryError::AccountNotFound(id)
-                | CreditReplenishmentRepositoryError::PlanNotFound(id) => {
-                    CreditAccountAdminFailure::NotFound(format!(
-                        "credit account or plan {id} was not found"
-                    ))
-                }
-                CreditReplenishmentRepositoryError::AccountClosed(_)
-                | CreditReplenishmentRepositoryError::RevisionConflict { .. }
-                | CreditReplenishmentRepositoryError::AlreadyDisabled => {
-                    CreditAccountAdminFailure::Conflict(error.to_string())
-                }
-                CreditReplenishmentRepositoryError::Integrity(_)
-                | CreditReplenishmentRepositoryError::PlanIdNotFound(_)
-                | CreditReplenishmentRepositoryError::Database { .. }
-                | CreditReplenishmentRepositoryError::Persistence(_) => {
-                    CreditAccountAdminFailure::Internal
-                }
-                _ => CreditAccountAdminFailure::Internal,
-            },
+            }
         }
     }
 }
@@ -354,14 +362,14 @@ impl CreditAccountAdminService {
         };
         self.publish_mutation(
             account.api_key_id,
-            AdminAuditEvent::with_fields(
+            AdminMutationEvent::with_fields(
                 "manager.credit_account_adjusted",
                 [
-                    AdminAuditField::new("credit_account_id", account_id),
-                    AdminAuditField::new("operation_id", result.receipt.operation_id),
-                    AdminAuditField::new("operation", adjustment_name(operation)),
-                    AdminAuditField::new("amount_micros", amount.get()),
-                    AdminAuditField::new("created", result.created),
+                    AdminMutationEventField::new("credit_account_id", account_id),
+                    AdminMutationEventField::new("operation_id", result.receipt.operation_id),
+                    AdminMutationEventField::new("operation", adjustment_name(operation)),
+                    AdminMutationEventField::new("amount_micros", amount.get()),
+                    AdminMutationEventField::new("created", result.created),
                 ],
             ),
         )
@@ -419,12 +427,12 @@ impl CreditAccountAdminService {
         publish_result?;
         self.publish_mutation(
             account.api_key_id,
-            AdminAuditEvent::with_fields(
+            AdminMutationEvent::with_fields(
                 "manager.credit_account_currency_changed",
                 [
-                    AdminAuditField::new("credit_account_id", account_id),
-                    AdminAuditField::new("currency_code", currency),
-                    AdminAuditField::new("revision", account.revision),
+                    AdminMutationEventField::new("credit_account_id", account_id),
+                    AdminMutationEventField::new("currency_code", currency),
+                    AdminMutationEventField::new("revision", account.revision),
                 ],
             ),
         )
@@ -469,18 +477,17 @@ impl CreditAccountAdminService {
             .ok_or(CreditAccountRepositoryError::AccountNotFound(account_id))?;
         self.publish_mutation(
             account.api_key_id,
-            AdminAuditEvent::with_fields(
+            AdminMutationEvent::with_fields(
                 "manager.credit_replenishment_plan_replaced",
                 [
-                    AdminAuditField::new("credit_account_id", account_id),
-                    AdminAuditField::new("plan_id", plan.id),
-                    AdminAuditField::new("revision", plan.revision),
-                    AdminAuditField::new("mode", plan_mode_name(plan.current_version.mode)),
-                    AdminAuditField::new(
+                    AdminMutationEventField::new("credit_account_id", account_id),
+                    AdminMutationEventField::new("plan_id", plan.id),
+                    AdminMutationEventField::new("revision", plan.revision),
+                    AdminMutationEventField::new("mode", plan_mode_name(plan.current_version.mode)),
+                    AdminMutationEventField::new(
                         "interval",
                         plan_interval_name(plan.current_version.interval),
                     ),
-                    AdminAuditField::new("timezone", &plan.current_version.timezone),
                 ],
             ),
         )
@@ -525,12 +532,12 @@ impl CreditAccountAdminService {
             .ok_or(CreditAccountRepositoryError::AccountNotFound(account_id))?;
         self.publish_mutation(
             account.api_key_id,
-            AdminAuditEvent::with_fields(
+            AdminMutationEvent::with_fields(
                 "manager.credit_replenishment_plan_disabled",
                 [
-                    AdminAuditField::new("credit_account_id", account_id),
-                    AdminAuditField::new("plan_id", plan.id),
-                    AdminAuditField::new("revision", plan.revision),
+                    AdminMutationEventField::new("credit_account_id", account_id),
+                    AdminMutationEventField::new("plan_id", plan.id),
+                    AdminMutationEventField::new("revision", plan.revision),
                 ],
             ),
         )
@@ -542,25 +549,24 @@ impl CreditAccountAdminService {
         )
     }
 
-    async fn publish_mutation(&self, api_key_id: i64, audit: AdminAuditEvent) {
+    async fn publish_mutation(&self, api_key_id: i64, event: AdminMutationEvent) {
         let _ = self
             .mutation_runner
             .execute(&[
                 AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId {
                     id: api_key_id,
                 }),
-                AdminMutationEffect::audit(audit),
+                AdminMutationEffect::event(event),
             ])
             .await;
     }
 
     async fn publish_runtime(&self, account: &CreditAccountSnapshot) {
-        if let Err(error) = self.credit_runtime.publish_snapshot(account).await {
+        if let Err(_error) = self.credit_runtime.publish_snapshot(account).await {
             crate::warn_event!(
                 "credit_runtime.post_commit_publish_failed",
                 source = "manager_credit_account",
                 credit_account_id = account.id,
-                error = error.to_string(),
             );
         }
     }

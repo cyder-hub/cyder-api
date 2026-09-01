@@ -314,11 +314,10 @@ impl MetricsService {
         for scope_id in scope_ids {
             let source_id = match scope_id.parse::<i64>() {
                 Ok(source_id) => source_id,
-                Err(err) => {
+                Err(_error) => {
                     crate::warn_event!(
                         "metrics.provider_runtime_invalid_scope_id",
                         scope_id = &scope_id,
-                        error = err.to_string()
                     );
                     continue;
                 }

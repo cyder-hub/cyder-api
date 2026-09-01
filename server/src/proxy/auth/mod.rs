@@ -9,6 +9,7 @@ use reqwest::header::AUTHORIZATION;
 
 use super::{ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, error::ProxyLogLevel};
 use {
+    crate::logging::RequestObservationContext,
     crate::service::{
         app_state::{AppState, AppStoreError},
         cache::types::{CacheApiKey, CacheModel, CacheProvider},
@@ -18,6 +19,7 @@ use {
     cyder_domain::api_key::{
         ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyRequestLease,
     },
+    cyder_domain::enums::DownstreamProtocol,
 };
 
 #[cfg(test)]
@@ -47,38 +49,57 @@ pub(crate) struct ApiKeyCheckResult {
     pub position: ApiKeyPosition,
 }
 
-fn log_auth_request_accepted(protocol: &'static str, result: &ApiKeyCheckResult) {
-    crate::debug_event!(
+fn log_auth_request_accepted(
+    downstream_protocol: DownstreamProtocol,
+    result: &ApiKeyCheckResult,
+    observation: &RequestObservationContext,
+) {
+    let _ = observation.attach_api_key(result.api_key.id);
+    crate::logging::log_structured_event(
+        crate::logging::StructuredEventLevel::Debug,
         "auth.request_accepted",
-        protocol = protocol,
-        api_key_id = result.api_key.id,
-        source = result.position.as_str(),
+        &[
+            (
+                "downstream_protocol",
+                Some(crate::logging::downstream_protocol_name(downstream_protocol).to_string()),
+            ),
+            (
+                "credential_position",
+                Some(result.position.as_str().to_string()),
+            ),
+        ],
     );
 }
 
 fn log_auth_request_rejected(
-    protocol: &'static str,
-    source: Option<&'static str>,
+    downstream_protocol: DownstreamProtocol,
+    position: Option<ApiKeyPosition>,
     proxy_error: &ProxyError,
 ) {
-    match proxy_error.operator_log_level() {
-        ProxyLogLevel::Debug => crate::debug_event!(
-            "auth.request_rejected",
-            protocol = protocol,
-            error_code = proxy_error.code().as_str(),
-            stage = proxy_error.stage().as_str(),
-            response_visibility = proxy_error.response_visibility().as_str(),
-            source = source,
-        ),
-        ProxyLogLevel::Error => crate::error_event!(
-            "auth.request_rejected",
-            protocol = protocol,
-            error_code = proxy_error.code().as_str(),
-            stage = proxy_error.stage().as_str(),
-            response_visibility = proxy_error.response_visibility().as_str(),
-            source = source,
-        ),
-    }
+    let level = match proxy_error.operator_log_level() {
+        ProxyLogLevel::Debug => crate::logging::StructuredEventLevel::Debug,
+        ProxyLogLevel::Error => crate::logging::StructuredEventLevel::Error,
+    };
+    crate::logging::log_structured_event(
+        level,
+        "auth.request_rejected",
+        &[
+            (
+                "downstream_protocol",
+                Some(crate::logging::downstream_protocol_name(downstream_protocol).to_string()),
+            ),
+            (
+                "credential_position",
+                position.map(|value| value.as_str().to_string()),
+            ),
+            ("error_code", Some(proxy_error.code().as_str().to_string())),
+            ("stage", Some(proxy_error.stage().as_str().to_string())),
+            (
+                "response_visibility",
+                Some(proxy_error.response_visibility().as_str().to_string()),
+            ),
+        ],
+    );
 }
 
 fn authentication_error(code: ProxyErrorCode, message: impl Into<String>) -> ProxyError {
@@ -126,17 +147,21 @@ pub(super) async fn authenticate_openai_request(
     headers: &HeaderMap,
     params: &HashMap<String, String>,
     app_state: &Arc<AppState>,
+    observation: &RequestObservationContext,
+    downstream_protocol: DownstreamProtocol,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
     let (system_api_key_str, position) =
         parse_token_from_request(headers, params).map_err(|err_msg| {
             let proxy_error = authentication_error(ProxyErrorCode::AuthenticationError, err_msg);
-            log_auth_request_rejected("openai", None, &proxy_error);
+            log_auth_request_rejected(downstream_protocol, None, &proxy_error);
             proxy_error
         })?;
     let result = check_system_api_key(app_state, &system_api_key_str, position).await;
     match &result {
-        Ok(auth) => log_auth_request_accepted("openai", auth),
-        Err(proxy_error) => log_auth_request_rejected("openai", None, proxy_error),
+        Ok(auth) => log_auth_request_accepted(downstream_protocol, auth, observation),
+        Err(proxy_error) => {
+            log_auth_request_rejected(downstream_protocol, Some(position), proxy_error)
+        }
     }
     result
 }
@@ -146,6 +171,8 @@ pub(super) async fn authenticate_gemini_request(
     headers: &HeaderMap,
     params: &HashMap<String, String>,
     app_state: &Arc<AppState>,
+    observation: &RequestObservationContext,
+    downstream_protocol: DownstreamProtocol,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
     let (system_api_key_str, position) = match headers.get("X-Goog-Api-Key") {
         Some(header_value) => match header_value.to_str() {
@@ -155,7 +182,11 @@ pub(super) async fn authenticate_gemini_request(
                     ProxyErrorCode::AuthenticationError,
                     "Invalid characters in X-Goog-Api-Key header",
                 );
-                log_auth_request_rejected("gemini", Some("x-goog-api-key"), &proxy_error);
+                log_auth_request_rejected(
+                    downstream_protocol,
+                    Some(ApiKeyPosition::XGoogApiKeyHeader),
+                    &proxy_error,
+                );
                 return Err(proxy_error);
             }
         },
@@ -166,15 +197,17 @@ pub(super) async fn authenticate_gemini_request(
                     ProxyErrorCode::AuthenticationError,
                     "Missing API key. Provide it in 'X-Goog-Api-Key' header or 'key' query parameter.",
                 );
-                log_auth_request_rejected("gemini", Some("key_or_x-goog-api-key"), &proxy_error);
+                log_auth_request_rejected(downstream_protocol, None, &proxy_error);
                 return Err(proxy_error);
             }
         },
     };
     let result = check_system_api_key(app_state, &system_api_key_str, position).await;
     match &result {
-        Ok(auth) => log_auth_request_accepted("gemini", auth),
-        Err(proxy_error) => log_auth_request_rejected("gemini", None, proxy_error),
+        Ok(auth) => log_auth_request_accepted(downstream_protocol, auth, observation),
+        Err(proxy_error) => {
+            log_auth_request_rejected(downstream_protocol, Some(position), proxy_error)
+        }
     }
     result
 }
@@ -183,16 +216,20 @@ pub(super) async fn authenticate_gemini_request(
 pub(super) async fn authenticate_anthropic_request(
     headers: &HeaderMap,
     app_state: &Arc<AppState>,
+    observation: &RequestObservationContext,
+    downstream_protocol: DownstreamProtocol,
 ) -> Result<ApiKeyCheckResult, ProxyError> {
     let (system_api_key_str, position) =
         parse_anthropic_api_key_from_headers(headers).map_err(|err| {
-            log_auth_request_rejected("anthropic", None, &err);
+            log_auth_request_rejected(downstream_protocol, None, &err);
             err
         })?;
     let result = check_system_api_key(app_state, &system_api_key_str, position).await;
     match &result {
-        Ok(auth) => log_auth_request_accepted("anthropic", auth),
-        Err(proxy_error) => log_auth_request_rejected("anthropic", None, proxy_error),
+        Ok(auth) => log_auth_request_accepted(downstream_protocol, auth, observation),
+        Err(proxy_error) => {
+            log_auth_request_rejected(downstream_protocol, Some(position), proxy_error)
+        }
     }
     result
 }
@@ -317,11 +354,9 @@ fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: Diagno
             event_kind = kind,
             reason = "collector_rejected_or_full",
         ),
-        Err(error) => crate::error_event!(
-            "persistence.request_diagnostic_invalid",
-            event_kind = kind,
-            error = error.to_string(),
-        ),
+        Err(_error) => {
+            crate::error_event!("persistence.request_diagnostic_invalid", event_kind = kind,)
+        }
     }
 }
 
@@ -331,11 +366,7 @@ fn api_key_governance_error_to_proxy_error(
 ) -> ProxyError {
     match error {
         ApiKeyGovernanceAdmissionError::Internal(message) => {
-            crate::error_event!(
-                "auth.governance_state_error",
-                api_key_id = api_key.id,
-                error = message,
-            );
+            crate::error_event!("auth.governance_state_error", api_key_id = api_key.id,);
             internal_error(
                 ExecutionStage::Governance,
                 format!("Internal server error while evaluating API key governance: {message}"),
@@ -473,14 +504,14 @@ pub(crate) async fn check_system_api_key(
             Ok(Some(api_key)) => Ok(ApiKeyCheckResult { api_key, position }),
             Ok(None) => classify_missing_active_api_key(app_state, key_str).await,
             Err(AppStoreError::LockError(e)) => {
-                crate::error_event!("auth.app_state_lock_error", error = e);
+                crate::error_event!("auth.app_state_lock_error");
                 Err(internal_error(
                     ExecutionStage::Authentication,
                     format!("Internal server error while checking API key: {e}"),
                 ))
             }
             Err(e) => {
-                crate::error_event!("auth.app_state_error", error = format!("{e:?}"));
+                crate::error_event!("auth.app_state_error");
                 Err(internal_error(
                     ExecutionStage::Authentication,
                     format!("Internal server error while checking API key: {e:?}"),
@@ -504,10 +535,7 @@ async fn classify_missing_active_api_key(
         .classify_api_key_secret(key_str)
         .await
         .map_err(|err| {
-            crate::error_event!(
-                "auth.database_classification_error",
-                error = format!("{err:?}")
-            );
+            crate::error_event!("auth.database_classification_error");
             internal_error(
                 ExecutionStage::Authentication,
                 format!("Internal server error while checking API key: {err:?}"),

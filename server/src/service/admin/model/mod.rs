@@ -34,7 +34,7 @@ use cyder_domain::model::{Model, ModelSourceConfig, ModelSummaryItem};
 use cyder_domain::provider::Provider;
 use cyder_domain::usage::UsageMeter;
 
-use super::audit::{AdminAuditEvent, AdminAuditField};
+use super::event::{AdminMutationEvent, AdminMutationEventField};
 use super::mutation::{
     AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelCacheName,
     AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
@@ -269,8 +269,8 @@ impl ModelAdminService {
                 id: provider.id,
                 key: Some(provider.provider_key.clone()),
             }),
-            AdminMutationEffect::audit(model_audit_event("create", &created)),
-            AdminMutationEffect::audit(model_source_config_audit_event(
+            AdminMutationEffect::event(model_mutation_event("create", &created)),
+            AdminMutationEffect::event(model_source_config_mutation_event(
                 "create",
                 &created,
                 &committed_source_config,
@@ -456,7 +456,7 @@ impl ModelAdminService {
                 id: provider.id,
                 key: Some(provider.provider_key.clone()),
             }),
-            AdminMutationEffect::audit(model_source_config_audit_event(
+            AdminMutationEffect::event(model_source_config_mutation_event(
                 "replace", &model, &replaced,
             )),
         ])
@@ -533,7 +533,7 @@ impl ModelAdminService {
                 id: provider.id,
                 key: Some(provider.provider_key.clone()),
             }),
-            AdminMutationEffect::audit(model_source_config_audit_event(
+            AdminMutationEffect::event(model_source_config_mutation_event(
                 "replace", &model, &replaced,
             )),
         ])
@@ -591,7 +591,7 @@ impl ModelAdminService {
                 name: Some(model_cache_name(&provider, &updated.model_name)),
                 previous_name,
             }),
-            AdminMutationEffect::audit(model_audit_event("update", &updated)),
+            AdminMutationEffect::event(model_mutation_event("update", &updated)),
         ])
         .await;
 
@@ -881,7 +881,7 @@ impl ModelAdminService {
                     )
                 }),
         );
-        effects.push(AdminMutationEffect::audit(model_audit_event(
+        effects.push(AdminMutationEffect::event(model_mutation_event(
             "delete", &model,
         )));
 
@@ -964,113 +964,108 @@ fn model_rate_card_effects(
             rate_card_id,
         })
     }));
-    effects.push(AdminMutationEffect::audit(model_rate_card_audit_event(
+    effects.push(AdminMutationEffect::event(model_rate_card_mutation_event(
         action, receipt,
     )));
     effects
 }
 
-fn model_rate_card_audit_event(
+fn model_rate_card_mutation_event(
     action: &'static str,
     receipt: ModelRateCardBindingWriteReceipt,
-) -> AdminAuditEvent {
+) -> AdminMutationEvent {
     let event_name = match action {
         "bind" => "manager.model_rate_card_bound",
         "unbind" => "manager.model_rate_card_unbound",
         "quick_create_and_bind" => "manager.model_rate_card_quick_created_and_bound",
         "publish_and_bind" => "manager.model_rate_card_draft_published_and_bound",
-        _ => unreachable!("unsupported Model Rate Card audit action: {action}"),
+        _ => unreachable!("unsupported Model Rate Card event action: {action}"),
     };
     let mut fields = vec![
-        AdminAuditField::new("action", action),
-        AdminAuditField::new("model_id", receipt.model_id),
-        AdminAuditField::new("binding_changed", receipt.binding_changed),
-        AdminAuditField::new(
+        AdminMutationEventField::new("action", action),
+        AdminMutationEventField::new("model_id", receipt.model_id),
+        AdminMutationEventField::new("binding_changed", receipt.binding_changed),
+        AdminMutationEventField::new(
             "no_effective_version_warning",
             receipt.no_effective_version_warning,
         ),
     ];
-    fields.extend(AdminAuditField::optional(
+    fields.extend(AdminMutationEventField::optional(
         "previous_rate_card_id",
         receipt.previous_rate_card_id,
     ));
-    fields.extend(AdminAuditField::optional(
+    fields.extend(AdminMutationEventField::optional(
         "rate_card_id",
         receipt.rate_card_id,
     ));
-    fields.extend(AdminAuditField::optional(
+    fields.extend(AdminMutationEventField::optional(
         "binding_revision",
         receipt.binding_revision,
     ));
     if let Some(card_receipt) = receipt.card_receipt {
-        fields.push(AdminAuditField::new(
+        fields.push(AdminMutationEventField::new(
             "card_revision",
             card_receipt.card_revision,
         ));
-        fields.extend(AdminAuditField::optional(
+        fields.extend(AdminMutationEventField::optional(
             "version_id",
             card_receipt.version_id,
         ));
-        fields.extend(AdminAuditField::optional(
+        fields.extend(AdminMutationEventField::optional(
             "version_revision",
             card_receipt.version_revision,
         ));
-        fields.extend(AdminAuditField::optional(
+        fields.extend(AdminMutationEventField::optional(
             "effective_from",
             card_receipt.effective_from,
         ));
     }
-    AdminAuditEvent::with_fields(event_name, fields)
+    AdminMutationEvent::with_fields(event_name, fields)
 }
 
-fn model_audit_event(action: &'static str, model: &Model) -> AdminAuditEvent {
+fn model_mutation_event(action: &'static str, model: &Model) -> AdminMutationEvent {
     let event_name = match action {
         "create" => "manager.model_created",
         "update" => "manager.model_updated",
         "delete" => "manager.model_deleted",
-        _ => unreachable!("unsupported model audit action: {action}"),
+        _ => unreachable!("unsupported model event action: {action}"),
     };
 
-    let mut fields = vec![
-        AdminAuditField::new("action", action),
-        AdminAuditField::new("model_id", model.id),
-        AdminAuditField::new("provider_id", model.provider_id),
-        AdminAuditField::new("model_name", &model.model_name),
-        AdminAuditField::new("is_enabled", model.is_enabled),
+    let fields = vec![
+        AdminMutationEventField::new("action", action),
+        AdminMutationEventField::new("model_id", model.id),
+        AdminMutationEventField::new("provider_id", model.provider_id),
+        AdminMutationEventField::new("is_enabled", model.is_enabled),
     ];
-    fields.extend(AdminAuditField::optional(
-        "real_model_name",
-        model.real_model_name.as_deref(),
-    ));
-    AdminAuditEvent::with_fields(event_name, fields)
+    AdminMutationEvent::with_fields(event_name, fields)
 }
 
-fn model_source_config_audit_event(
+fn model_source_config_mutation_event(
     action: &'static str,
     model: &Model,
     config: &ModelSourceConfig,
-) -> AdminAuditEvent {
+) -> AdminMutationEvent {
     let event_name = match action {
         "create" => "manager.model_source_config_created",
         "replace" => "manager.model_source_config_replaced",
-        _ => unreachable!("unsupported model source config audit action: {action}"),
+        _ => unreachable!("unsupported model source config event action: {action}"),
     };
     let mut fields = vec![
-        AdminAuditField::new("action", action),
-        AdminAuditField::new("model_id", model.id),
-        AdminAuditField::new("provider_id", model.provider_id),
-        AdminAuditField::new("source_selection_mode", &config.source_selection_mode),
-        AdminAuditField::new("binding_count", config.bindings.len()),
+        AdminMutationEventField::new("action", action),
+        AdminMutationEventField::new("model_id", model.id),
+        AdminMutationEventField::new("provider_id", model.provider_id),
+        AdminMutationEventField::new("source_selection_mode", &config.source_selection_mode),
+        AdminMutationEventField::new("binding_count", config.bindings.len()),
     ];
-    fields.extend(AdminAuditField::optional(
-        "default_source_id",
+    fields.extend(AdminMutationEventField::optional(
+        "default_upstream_source_id",
         config
             .bindings
             .iter()
             .find(|binding| binding.is_default)
             .map(|binding| binding.source_id),
     ));
-    AdminAuditEvent::with_fields(event_name, fields)
+    AdminMutationEvent::with_fields(event_name, fields)
 }
 
 #[cfg(test)]

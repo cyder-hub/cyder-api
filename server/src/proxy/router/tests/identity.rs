@@ -75,6 +75,8 @@ async fn proxy_request_identity_is_gateway_owned_and_client_id_is_bounded() {
         let app_state = create_test_app_state(database.clone()).await;
 
         let mut valid = request("/openai/v1/models", header::AUTHORIZATION.as_str(), None);
+        let observer = crate::logging::TestEventObserver::default();
+        valid.extensions_mut().insert(observer.clone());
         valid
             .headers_mut()
             .insert(&X_REQUEST_ID, HeaderValue::from_static("forged-request-id"));
@@ -96,6 +98,71 @@ async fn proxy_request_identity_is_gateway_owned_and_client_id_is_bounded() {
                 .get(&X_CLIENT_REQUEST_ID)
                 .and_then(|value| value.to_str().ok()),
             Some("caller.trace_1:part-2")
+        );
+        let completions = observer.events_for("proxy.request_completed");
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].field("request_id"), Some(generated.as_str()));
+        assert_eq!(completions[0].field("request_status"), Some("ERROR"));
+        assert_eq!(
+            completions[0].field("error_code"),
+            Some("authentication_error")
+        );
+        assert_eq!(completions[0].field("api_key_id"), None);
+        assert_eq!(completions[0].field("provider_id"), None);
+        let received = observer.events_for("proxy.request_received");
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].field("request_id"), Some(generated.as_str()));
+        assert_eq!(received[0].field("downstream_protocol"), Some("openai"));
+        assert_eq!(received[0].field("query_param_count"), Some("0"));
+        let auth_rejected = observer.events_for("auth.request_rejected");
+        assert_eq!(auth_rejected.len(), 1);
+        assert_eq!(
+            auth_rejected[0].field("request_id"),
+            Some(generated.as_str())
+        );
+        assert_eq!(
+            auth_rejected[0].field("error_code"),
+            Some("authentication_error")
+        );
+        let error_response = observer.events_for("proxy.error_response");
+        assert_eq!(error_response.len(), 1);
+        assert_eq!(
+            error_response[0].field("request_id"),
+            Some(generated.as_str())
+        );
+        assert_eq!(error_response[0].field("error_http_status"), Some("401"));
+        let response_ready = observer.events_for("proxy.http_response_ready");
+        assert_eq!(response_ready.len(), 1);
+        assert_eq!(
+            response_ready[0].field("request_id"),
+            Some(generated.as_str())
+        );
+        assert_eq!(
+            response_ready[0].field("downstream_http_status"),
+            Some("401")
+        );
+        for event in observer.events() {
+            for forbidden in [
+                "request_path",
+                "client_request_id",
+                "requested_model",
+                "public_model_identity",
+                "source_base_url",
+                "provider_key",
+                "source_id",
+            ] {
+                assert_eq!(
+                    event.field(forbidden),
+                    None,
+                    "{} leaked {forbidden}",
+                    event.event
+                );
+            }
+        }
+        assert!(
+            observer
+                .events_for("logging.structured_event_rejected")
+                .is_empty()
         );
 
         let mut invalid = request("/anthropic/v1/models", "x-api-key", None);

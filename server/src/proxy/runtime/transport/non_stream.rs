@@ -181,13 +181,13 @@ fn observe_wire_usage(
                 "usage.wire_observation_not_applied",
                 reason = "missing_or_terminal_fact_draft",
             ),
-            Err(error) => {
-                crate::error_event!("usage.wire_observation_invalid", error = error.to_string(),)
+            Err(_error) => {
+                crate::error_event!("usage.wire_observation_invalid")
             }
         },
         Ok(None) => {}
-        Err(error) => {
-            crate::error_event!("usage.wire_producer_failed", error = error.to_string(),)
+        Err(_error) => {
+            crate::error_event!("usage.wire_producer_failed")
         }
     }
 }
@@ -224,10 +224,7 @@ fn observe_materialized_output_image_count(
             "usage.materialized_response_observation_not_applied",
             reason = "missing_or_terminal_fact_draft",
         ),
-        Err(error) => crate::error_event!(
-            "usage.materialized_response_observation_invalid",
-            error = error.to_string(),
-        ),
+        Err(_error) => crate::error_event!("usage.materialized_response_observation_invalid",),
     }
 }
 
@@ -291,11 +288,10 @@ fn record_non_stream_response_transform_diagnostics(
             );
             false
         }
-        Err(error) => {
+        Err(_error) => {
             crate::error_event!(
                 "persistence.non_stream_response_transform_diagnostic_invalid",
                 segment = "NON_STREAM_RESPONSE",
-                error = error.to_string(),
             );
             false
         }
@@ -307,7 +303,6 @@ pub(super) async fn handle_non_streaming_response(
     cancellation: &ProxyCancellationContext,
     evidence_context: Arc<TokioMutex<RequestEvidenceContext>>,
     artifact_store: &dyn ArtifactStore,
-    model_str: String,
     public_model_identity: Option<&str>,
     response: reqwest::Response,
     url: &str,
@@ -587,8 +582,7 @@ pub(super) async fn handle_non_streaming_response(
             apply_final_error_fact(&mut context, &proxy_error);
             crate::logging::log_proxy_error_event(
                 "proxy.non_stream_application_error",
-                Some(context.request_id.as_str()),
-                Some(context.id),
+                context.downstream_protocol,
                 &proxy_error,
             );
         }
@@ -599,18 +593,6 @@ pub(super) async fn handle_non_streaming_response(
                 &transform_summary,
             );
         }
-        if matches!(application_outcome, ResponseApplicationOutcome::Success) {
-            crate::debug_event!(
-                "proxy.request_succeeded_debug",
-                request_id = &context.request_id,
-                log_id = context.id,
-                model = &model_str,
-                status_code = status_code.as_u16(),
-                is_stream = false,
-                latency_ms = completed_at.saturating_sub(context.request_received_at),
-            );
-        }
-
         let materialized = materialize_ready_response(
             artifact_store,
             &context.evidence,

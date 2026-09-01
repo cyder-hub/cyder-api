@@ -1,59 +1,138 @@
 use std::fmt::{self, Write};
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 use chrono::{DateTime, Local, SecondsFormat};
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::proxy::{ProxyError, ProxyLogLevel};
 
+mod contract;
+#[cfg(test)]
+mod test_observer;
+
+pub(crate) use contract::{
+    RequestCompletionError, RequestCompletionFacts, RequestObservationContext,
+    StructuredEventLevel, downstream_protocol_name, upstream_protocol_name,
+};
+#[cfg(test)]
+pub(crate) use test_observer::TestEventObserver;
+
 pub const THIRD_PARTY_DEBUG_ENV: &str = "CYDER_LOG_THIRD_PARTY_DEBUG";
 
 static LOGGER: LocalLogger = LocalLogger;
 
 tokio::task_local! {
-    static REQUEST_ID_SCOPE: String;
+    static REQUEST_OBSERVATION_SCOPE: Arc<RequestObservationContext>;
 }
 
 fn event_message(event: &str) -> EventMessage {
     EventMessage::new(event)
 }
 
-pub(crate) async fn with_request_id_scope<F>(request_id: String, future: F) -> F::Output
+pub(crate) async fn with_request_observation_scope<F>(
+    observation: Arc<RequestObservationContext>,
+    future: F,
+) -> F::Output
 where
     F: Future,
 {
-    REQUEST_ID_SCOPE.scope(request_id, future).await
+    REQUEST_OBSERVATION_SCOPE.scope(observation, future).await
 }
 
 #[doc(hidden)]
 pub fn event_message_with_fields(event: &str, fields: &[(&str, Option<String>)]) -> EventMessage {
+    if let Ok(observation) = REQUEST_OBSERVATION_SCOPE.try_with(Arc::clone) {
+        return event_message_with_context(Some(&observation), event, fields);
+    }
+
+    event_message_with_identity_fields(Vec::new(), event, fields)
+}
+
+fn event_message_with_context(
+    observation: Option<&RequestObservationContext>,
+    event: &str,
+    fields: &[(&str, Option<String>)],
+) -> EventMessage {
+    event_message_with_identity_fields(
+        observation
+            .map(RequestObservationContext::identity_fields)
+            .unwrap_or_default(),
+        event,
+        fields,
+    )
+}
+
+fn event_message_with_identity_fields(
+    identity_fields: Vec<(&'static str, String)>,
+    event: &str,
+    fields: &[(&str, Option<String>)],
+) -> EventMessage {
+    if let Some(duplicate_key) = duplicate_field_key(fields) {
+        return rejected_event_message(event, duplicate_key);
+    }
+
     let mut message = event_message(event);
-    if !fields.iter().any(|(key, _)| *key == "request_id") {
-        let _ = REQUEST_ID_SCOPE.try_with(|request_id| {
-            message.push_field("request_id", request_id);
-        });
+    for (identity_key, identity_value) in identity_fields {
+        let explicit_value = fields
+            .iter()
+            .find_map(|(key, value)| (*key == identity_key).then_some(value))
+            .and_then(Option::as_ref);
+        if let Some(value) = explicit_value {
+            message.push_field(identity_key, value);
+        } else if !fields.iter().any(|(key, _)| *key == identity_key) {
+            message.push_field(identity_key, &identity_value);
+        }
     }
     for (key, value) in fields {
-        if let Some(value) = value {
+        if contract::REQUEST_IDENTITY_FIELDS.contains(key) {
+            if !message.has_field(key) {
+                if let Some(value) = value {
+                    message.push_field(key, value);
+                }
+            }
+        } else if let Some(value) = value {
             message.push_field(key, value);
         }
     }
     message
 }
 
+fn duplicate_field_key<'a>(fields: &'a [(&'a str, Option<String>)]) -> Option<&'a str> {
+    fields.iter().enumerate().find_map(|(index, (key, _))| {
+        fields[index + 1..]
+            .iter()
+            .any(|(candidate, _)| candidate == key)
+            .then_some(*key)
+    })
+}
+
+fn rejected_event_message(original_event: &str, duplicate_key: &str) -> EventMessage {
+    let mut message = event_message("logging.structured_event_rejected");
+    message.push_field("original_event", original_event);
+    message.push_field("reason_code", "duplicate_field");
+    message.push_field("duplicate_field", duplicate_key);
+    message
+}
+
+#[cfg(test)]
 fn proxy_error_event_message(
     event: &'static str,
-    request_id: Option<&str>,
-    log_id: Option<i64>,
+    downstream_protocol: cyder_domain::enums::DownstreamProtocol,
     error: &ProxyError,
 ) -> EventMessage {
+    event_message_with_fields(event, &proxy_error_event_fields(downstream_protocol, error))
+}
+
+fn proxy_error_event_fields(
+    downstream_protocol: cyder_domain::enums::DownstreamProtocol,
+    error: &ProxyError,
+) -> Vec<(&'static str, Option<String>)> {
     let upstream_error = error.upstream_error();
-    let mut fields = Vec::with_capacity(12);
-    if let Some(request_id) = request_id {
-        fields.push(("request_id", Some(request_id.to_string())));
-    }
-    fields.extend([
-        ("log_id", log_id.map(|value| value.to_string())),
+    vec![
+        (
+            "downstream_protocol",
+            Some(contract::downstream_protocol_name(downstream_protocol).to_string()),
+        ),
         ("error_code", Some(error.code().as_str().to_string())),
         ("stage", Some(error.stage().as_str().to_string())),
         (
@@ -94,28 +173,23 @@ fn proxy_error_event_message(
             "operator_message",
             Some(error.operator_message().chars().take(2_000).collect()),
         ),
-    ]);
-    event_message_with_fields(event, &fields)
+    ]
 }
 
 pub(crate) fn log_proxy_error_event(
     event: &'static str,
-    request_id: Option<&str>,
-    log_id: Option<i64>,
+    downstream_protocol: cyder_domain::enums::DownstreamProtocol,
     error: &ProxyError,
 ) {
-    let message = proxy_error_event_message(event, request_id, log_id, error);
-    match error.operator_log_level() {
-        ProxyLogLevel::Debug => log::debug!(target: "cyder_api::proxy", "{message}"),
-        ProxyLogLevel::Error => log::error!(target: "cyder_api::proxy", "{message}"),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StructuredEventLevel {
-    Debug,
-    Warning,
-    Error,
+    let level = match error.operator_log_level() {
+        ProxyLogLevel::Debug => StructuredEventLevel::Debug,
+        ProxyLogLevel::Error => StructuredEventLevel::Error,
+    };
+    log_structured_event(
+        level,
+        event,
+        &proxy_error_event_fields(downstream_protocol, error),
+    );
 }
 
 pub(crate) fn log_structured_event(
@@ -123,11 +197,82 @@ pub(crate) fn log_structured_event(
     event: &'static str,
     fields: &[(&str, Option<String>)],
 ) {
-    let message = event_message_with_fields(event, fields);
+    let message = validate_strict_event(event_message_with_fields(event, fields));
+    observe_structured_event(level, &message, None);
+    emit_structured_event(level, &message);
+}
+
+pub(crate) fn log_structured_event_for_context(
+    observation: &RequestObservationContext,
+    level: StructuredEventLevel,
+    event: &'static str,
+    fields: &[(&str, Option<String>)],
+) {
+    let message =
+        validate_strict_event(event_message_with_context(Some(observation), event, fields));
+    observe_structured_event(level, &message, Some(observation));
+    emit_structured_event(level, &message);
+}
+
+fn validate_strict_event(message: EventMessage) -> EventMessage {
+    let Some(schema) = contract::strict_event_schema(&message.event) else {
+        return message;
+    };
+
+    if let Some(field) = schema
+        .required_fields
+        .iter()
+        .find(|field| !message.has_field(field))
+    {
+        return rejected_schema_event_message(&message.event, "missing_required_field", field);
+    }
+    if let Some((field, _)) = message.fields.iter().find(|(field, _)| {
+        !schema.required_fields.contains(&field.as_str())
+            && !schema.optional_fields.contains(&field.as_str())
+    }) {
+        return rejected_schema_event_message(&message.event, "undeclared_field", field);
+    }
+
+    message
+}
+
+fn rejected_schema_event_message(
+    original_event: &str,
+    reason_code: &str,
+    field: &str,
+) -> EventMessage {
+    let mut message = event_message("logging.structured_event_rejected");
+    message.push_field("original_event", original_event);
+    message.push_field("reason_code", reason_code);
+    message.push_field("field", field);
+    message
+}
+
+fn emit_structured_event(level: StructuredEventLevel, message: &EventMessage) {
     match level {
         StructuredEventLevel::Debug => log::debug!(target: "cyder_api::proxy", "{message}"),
+        StructuredEventLevel::Info => log::info!(target: "cyder_api::proxy", "{message}"),
         StructuredEventLevel::Warning => log::warn!(target: "cyder_api::proxy", "{message}"),
         StructuredEventLevel::Error => log::error!(target: "cyder_api::proxy", "{message}"),
+    }
+}
+
+fn observe_structured_event(
+    _level: StructuredEventLevel,
+    _message: &EventMessage,
+    _observation: Option<&RequestObservationContext>,
+) {
+    #[cfg(test)]
+    {
+        if let Some(observer) = _observation.and_then(RequestObservationContext::test_observer) {
+            observer.observe(_level, &_message.event, &_message.fields);
+            return;
+        }
+        let _ = REQUEST_OBSERVATION_SCOPE.try_with(|observation| {
+            if let Some(observer) = observation.test_observer() {
+                observer.observe(_level, &_message.event, &_message.fields);
+            }
+        });
     }
 }
 
@@ -185,8 +330,11 @@ impl EventMessage {
     }
 
     fn push_field(&mut self, key: &str, value: &str) {
-        self.fields
-            .push((key.to_string(), format_kv_value(&single_line(value))));
+        self.fields.push((key.to_string(), single_line(value)));
+    }
+
+    fn has_field(&self, key: &str) -> bool {
+        self.fields.iter().any(|(candidate, _)| candidate == key)
     }
 }
 
@@ -194,7 +342,7 @@ impl fmt::Display for EventMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "event={}", self.event)?;
         for (key, value) in &self.fields {
-            write!(f, " {key}={value}")?;
+            write!(f, " {key}={}", format_kv_value(value))?;
         }
         Ok(())
     }
@@ -378,21 +526,33 @@ macro_rules! error_event {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
     use log::{Level, LevelFilter, Record};
 
     use super::{
-        THIRD_PARTY_DEBUG_ENV, format_log_line, is_app_target, parse_level,
-        proxy_error_event_message, set_level, third_party_debug_enabled, with_request_id_scope,
+        RequestObservationContext, StructuredEventLevel, THIRD_PARTY_DEBUG_ENV, TestEventObserver,
+        event_message_with_fields, format_log_line, is_app_target, log_structured_event,
+        parse_level, proxy_error_event_message, set_level, third_party_debug_enabled,
+        with_request_observation_scope,
     };
     use crate::proxy::{
-        ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility, TimeoutPhase,
-        classify_upstream_status,
+        ExecutionStage, ProxyError, ProxyErrorCode, ProxyRequestContext, ResponseVisibility,
+        TimeoutPhase, classify_upstream_status,
     };
-    use axum::http::{HeaderValue, StatusCode};
 
     static LOG_LEVEL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn test_observation() -> (Arc<RequestObservationContext>, TestEventObserver) {
+        let request_context = ProxyRequestContext::from_headers(&HeaderMap::new());
+        let observer = TestEventObserver::default();
+        let observation = Arc::new(RequestObservationContext::with_test_observer(
+            request_context.request_id,
+            observer.clone(),
+        ));
+        (observation, observer)
+    }
 
     #[test]
     fn app_targets_are_recognized() {
@@ -507,9 +667,28 @@ mod tests {
         assert_eq!(message, "event=logging.flush_waiter_dropped");
     }
 
+    #[test]
+    fn duplicate_structured_event_fields_are_explicitly_rejected() {
+        let message = event_message_with_fields(
+            "proxy.request_completed",
+            &[
+                ("request_status", Some("SUCCESS".to_string())),
+                ("request_status", Some("ERROR".to_string())),
+            ],
+        )
+        .to_string();
+
+        assert_eq!(
+            message,
+            "event=logging.structured_event_rejected original_event=proxy.request_completed reason_code=duplicate_field duplicate_field=request_status"
+        );
+    }
+
     #[tokio::test]
-    async fn request_id_scope_enriches_events_without_overriding_explicit_fields() {
-        let (implicit, explicit) = with_request_id_scope("gateway-request".to_string(), async {
+    async fn request_observation_scope_enriches_events_without_overriding_explicit_fields() {
+        let (observation, _) = test_observation();
+        let request_id = observation.request_id().to_string();
+        let (implicit, explicit) = with_request_observation_scope(observation, async {
             (
                 crate::__event_message!("proxy.request_received").to_string(),
                 crate::__event_message!(
@@ -524,7 +703,7 @@ mod tests {
 
         assert_eq!(
             implicit,
-            "event=proxy.request_received request_id=gateway-request"
+            format!("event=proxy.request_received request_id={request_id}")
         );
         assert_eq!(
             explicit,
@@ -549,26 +728,34 @@ mod tests {
             ResponseVisibility::NotVisible,
         );
 
-        let message = with_request_id_scope("gateway-request".to_string(), async {
-            proxy_error_event_message("proxy.error_response", None, Some(42), &error).to_string()
+        let (observation, _) = test_observation();
+        let request_id = observation.request_id().to_string();
+        let message = with_request_observation_scope(observation, async {
+            proxy_error_event_message(
+                "proxy.error_response",
+                cyder_domain::enums::DownstreamProtocol::Openai,
+                &error,
+            )
+            .to_string()
         })
         .await;
 
-        for expected in [
-            "event=proxy.error_response",
-            "request_id=gateway-request",
-            "log_id=42",
-            "error_code=upstream_rate_limit_error",
-            "stage=upstream_response",
-            "response_visibility=not_visible",
-            "error_http_status=429",
-            "upstream_status=429",
-            "upstream_payload_kind=json",
-            "upstream_limit_bytes=65536",
-            "upstream_truncated=false",
-            "operator_message=\"Upstream returned 429: JSON error body with a message field (75 captured bytes)\"",
-        ] {
-            assert!(message.contains(expected), "missing {expected}: {message}");
+        let expected_fields = [
+            "event=proxy.error_response".to_string(),
+            format!("request_id={request_id}"),
+            "downstream_protocol=openai".to_string(),
+            "error_code=upstream_rate_limit_error".to_string(),
+            "stage=upstream_response".to_string(),
+            "response_visibility=not_visible".to_string(),
+            "error_http_status=429".to_string(),
+            "upstream_status=429".to_string(),
+            "upstream_payload_kind=json".to_string(),
+            "upstream_limit_bytes=65536".to_string(),
+            "upstream_truncated=false".to_string(),
+            "operator_message=\"Upstream returned 429: JSON error body with a message field (75 captured bytes)\"".to_string(),
+        ];
+        for expected in expected_fields {
+            assert!(message.contains(&expected), "missing {expected}: {message}");
         }
         assert!(message.contains(&format!("upstream_captured_bytes={}", upstream_body.len())));
         assert!(!message.contains("quota exceeded"));
@@ -583,7 +770,12 @@ mod tests {
             ResponseVisibility::NotVisible,
             "first byte timeout",
         );
-        let message = proxy_error_event_message("proxy.timeout", None, None, &error).to_string();
+        let message = proxy_error_event_message(
+            "proxy.timeout",
+            cyder_domain::enums::DownstreamProtocol::Openai,
+            &error,
+        )
+        .to_string();
 
         assert!(message.contains("error_code=upstream_timeout_error"));
         assert!(message.contains("timeout_phase=first_byte"));
@@ -592,48 +784,143 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_request_id_scopes_do_not_leak_between_tasks() {
+    async fn concurrent_request_observation_scopes_do_not_leak_between_tasks() {
+        let (first_observation, _) = test_observation();
+        let (second_observation, _) = test_observation();
+        let first_request_id = first_observation.request_id().to_string();
+        let second_request_id = second_observation.request_id().to_string();
         let (first, second) = tokio::join!(
-            with_request_id_scope("request-a".to_string(), async {
+            with_request_observation_scope(first_observation, async {
                 tokio::task::yield_now().await;
                 crate::__event_message!("proxy.concurrent").to_string()
             }),
-            with_request_id_scope("request-b".to_string(), async {
+            with_request_observation_scope(second_observation, async {
                 tokio::task::yield_now().await;
                 crate::__event_message!("proxy.concurrent").to_string()
             }),
         );
 
         assert_eq!(
-            first, "event=proxy.concurrent request_id=request-a",
+            first,
+            format!("event=proxy.concurrent request_id={first_request_id}"),
             "first scope must retain its own request id"
         );
         assert_eq!(
-            second, "event=proxy.concurrent request_id=request-b",
+            second,
+            format!("event=proxy.concurrent request_id={second_request_id}"),
             "second scope must retain its own request id"
         );
     }
 
     #[tokio::test]
     async fn explicit_request_id_survives_after_request_scope_ends() {
-        with_request_id_scope("gateway-request".to_string(), async {
+        let (observation, _) = test_observation();
+        let request_id = observation.request_id().to_string();
+        with_request_observation_scope(observation, async {
             assert_eq!(
                 crate::__event_message!("proxy.handler_finished").to_string(),
-                "event=proxy.handler_finished request_id=gateway-request"
+                format!("event=proxy.handler_finished request_id={request_id}")
             );
         })
         .await;
 
         let late_event = crate::__event_message!(
             "logging.request_record_persisted",
-            request_id = "gateway-request",
+            request_id = request_id,
             record_id = 42,
         )
         .to_string();
 
         assert_eq!(
             late_event,
-            "event=logging.request_record_persisted request_id=gateway-request record_id=42"
+            format!("event=logging.request_record_persisted request_id={request_id} record_id=42")
         );
+    }
+
+    #[tokio::test]
+    async fn test_observer_captures_all_structured_event_levels_before_rendering() {
+        let (observation, observer) = test_observation();
+        with_request_observation_scope(observation, async {
+            for level in [
+                StructuredEventLevel::Debug,
+                StructuredEventLevel::Info,
+                StructuredEventLevel::Warning,
+                StructuredEventLevel::Error,
+            ] {
+                log_structured_event(
+                    level,
+                    "proxy.level_contract",
+                    &[("stage", Some("receive".to_string()))],
+                );
+            }
+        })
+        .await;
+
+        let events = observer.events_for("proxy.level_contract");
+        assert_eq!(events.len(), 4);
+        assert_eq!(
+            events.iter().map(|event| event.level).collect::<Vec<_>>(),
+            vec![
+                StructuredEventLevel::Debug,
+                StructuredEventLevel::Info,
+                StructuredEventLevel::Warning,
+                StructuredEventLevel::Error,
+            ]
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| event.field("stage") == Some("receive"))
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_event_schema_accepts_declared_fields_and_rejects_contract_drift() {
+        let (observation, observer) = test_observation();
+        with_request_observation_scope(observation, async {
+            log_structured_event(
+                StructuredEventLevel::Debug,
+                "proxy.request_received",
+                &[
+                    ("downstream_protocol", Some("openai".to_string())),
+                    ("query_param_count", Some("0".to_string())),
+                ],
+            );
+            log_structured_event(
+                StructuredEventLevel::Debug,
+                "proxy.request_received",
+                &[("downstream_protocol", Some("openai".to_string()))],
+            );
+            let forbidden_field = ["request", "path"].join("_");
+            let forbidden_fields = vec![
+                ("downstream_protocol", Some("openai".to_string())),
+                ("query_param_count", Some("0".to_string())),
+                (
+                    forbidden_field.as_str(),
+                    Some("/must-not-be-logged".to_string()),
+                ),
+            ];
+            log_structured_event(
+                StructuredEventLevel::Debug,
+                "proxy.request_received",
+                &forbidden_fields,
+            );
+        })
+        .await;
+
+        let accepted = observer.events_for("proxy.request_received");
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].field("downstream_protocol"), Some("openai"));
+        assert_eq!(accepted[0].field("query_param_count"), Some("0"));
+
+        let rejected = observer.events_for("logging.structured_event_rejected");
+        assert_eq!(rejected.len(), 2);
+        assert_eq!(
+            rejected[0].field("reason_code"),
+            Some("missing_required_field")
+        );
+        assert_eq!(rejected[0].field("field"), Some("query_param_count"));
+        assert_eq!(rejected[1].field("reason_code"), Some("undeclared_field"));
+        assert_eq!(rejected[1].field("field"), Some("request_path"));
     }
 }

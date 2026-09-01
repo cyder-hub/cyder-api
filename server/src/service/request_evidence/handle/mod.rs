@@ -17,8 +17,8 @@ use cyder_domain::cost::rating::{
     ReportedCostProfile, ReportedCostState, ReportedCostValidationError,
 };
 use cyder_domain::enums::{
-    ActualResponseMode, DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode,
-    ResponseVisibility, UpstreamOutcome,
+    ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
+    RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamOutcome,
 };
 use cyder_domain::usage::{
     UsageDetail, UsageDomainError, UsageEvidenceSource, UsageFact, UsageField, UsageFinality,
@@ -37,10 +37,12 @@ use super::{
     RequestTimingInput, SourceSnapshot, TargetSnapshot, TerminalOutcome, TransformSegmentV3,
     UpstreamSnapshot, UrlSnapshot, envelope_failure, project_transform_segment,
 };
+use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 
 #[derive(Debug, Clone)]
 pub(crate) struct RequestEvidenceStart {
     pub(crate) request_id: String,
+    pub(crate) observation: Arc<crate::logging::RequestObservationContext>,
     pub(crate) client_request_id: Option<String>,
     pub(crate) api_key: ApiKeySnapshot,
     pub(crate) client_ip: Option<String>,
@@ -114,6 +116,7 @@ struct RequestEvidenceDraft {
 
 struct RequestEvidenceInner {
     terminal: AtomicBool,
+    observation: Arc<crate::logging::RequestObservationContext>,
     draft: Mutex<RequestEvidenceDraft>,
     artifact_captures: Mutex<ArtifactCaptureSlots>,
     credit_lease: Mutex<Option<CreditRuntimeLease>>,
@@ -226,11 +229,13 @@ impl RequestEvidenceHandle {
         finalizer: Arc<EvidenceFinalizer>,
         start: RequestEvidenceStart,
     ) -> Result<Self, RequestRecordValidationError> {
+        debug_assert_eq!(start.request_id, start.observation.request_id());
         let request_id = RequestRecordId::parse(start.request_id)?;
         let diagnostics = DiagnosticCollectorV3::new(request_id.clone());
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
                 terminal: AtomicBool::new(false),
+                observation: start.observation,
                 draft: Mutex::new(RequestEvidenceDraft {
                     request_id,
                     client_request_id: start.client_request_id,
@@ -274,6 +279,10 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn request_id(&self) -> String {
         self.lock_draft().request_id.as_str().to_string()
+    }
+
+    pub(crate) fn observation(&self) -> Arc<crate::logging::RequestObservationContext> {
+        Arc::clone(&self.inner.observation)
     }
 
     pub(crate) fn is_terminal(&self) -> bool {
@@ -1084,6 +1093,13 @@ impl RequestEvidenceHandle {
             .elapsed()
             .as_millis()
             .min(i64::MAX as u128) as i64;
+        self.inner
+            .observation
+            .complete(&completion_facts_from_evidence(
+                &draft,
+                &outcome,
+                total_duration_ms,
+            ));
         let timing = match RequestTiming::try_new(RequestTimingInput {
             received_at: draft.received_at,
             total_duration_ms,
@@ -1257,6 +1273,7 @@ impl RequestEvidenceHandle {
             return RequestEvidenceFinish::AlreadyTerminal;
         }
         let request_id = self.lock_draft().request_id.clone();
+        self.complete_invalid_terminal_snapshot();
         drop(
             self.inner
                 .credit_lease
@@ -1265,6 +1282,28 @@ impl RequestEvidenceHandle {
                 .take(),
         );
         self.invalid_snapshot(&request_id, error)
+    }
+
+    fn complete_invalid_terminal_snapshot(&self) {
+        let draft = self.lock_draft().clone();
+        let duration_ms = draft
+            .received_instant
+            .elapsed()
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        self.inner.observation.complete(&RequestCompletionFacts {
+            request_status: RequestRecordStatus::Error,
+            stage: ExecutionStage::DownstreamSend,
+            duration_ms,
+            downstream_protocol: draft.downstream_protocol,
+            operation: Some(draft.operation),
+            requested_response_mode: Some(draft.stream_mode),
+            actual_response_mode: Some(draft.actual_response_mode),
+            downstream_http_status: draft.downstream_http_status,
+            response_visibility: None,
+            upstream_protocol: evidence_upstream_protocol(&draft),
+            error_code: Some(RequestCompletionError::Proxy(ProxyErrorCode::ServerError)),
+        });
     }
 
     fn invalid_snapshot(
@@ -1370,6 +1409,39 @@ impl RequestEvidenceHandle {
             .lock()
             .expect("request evidence draft lock poisoned")
     }
+}
+
+fn completion_facts_from_evidence(
+    draft: &RequestEvidenceDraft,
+    outcome: &TerminalOutcome,
+    duration_ms: i64,
+) -> RequestCompletionFacts {
+    RequestCompletionFacts {
+        request_status: outcome.status,
+        stage: outcome.stage,
+        duration_ms,
+        downstream_protocol: draft.downstream_protocol,
+        operation: Some(draft.operation),
+        requested_response_mode: Some(draft.stream_mode),
+        actual_response_mode: Some(draft.actual_response_mode),
+        downstream_http_status: draft.downstream_http_status,
+        response_visibility: Some(outcome.visibility),
+        upstream_protocol: evidence_upstream_protocol(draft),
+        error_code: outcome
+            .error
+            .as_ref()
+            .map(|error| RequestCompletionError::Proxy(error.code)),
+    }
+}
+
+fn evidence_upstream_protocol(
+    draft: &RequestEvidenceDraft,
+) -> Option<cyder_domain::enums::UpstreamProtocol> {
+    draft
+        .target
+        .as_ref()
+        .and_then(|target| target.source.as_ref())
+        .map(|source| source.upstream_protocol)
 }
 
 fn merge_observed_field(

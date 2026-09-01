@@ -348,12 +348,11 @@ impl AppState {
     pub async fn runtime_state_backend_operator_status(&self) -> RuntimeStateBackendOperatorStatus {
         let checked_at = Utc::now().timestamp_millis();
         let runtime_read_error = self.runtime_backend_health().check().await;
-        if let Some(error) = runtime_read_error.as_deref() {
+        if let Some(_error) = runtime_read_error.as_deref() {
             crate::warn_event!(
                 "runtime_state.health_check_failed",
                 component = "runtime_state_backend",
                 backend = self.runtime_backend_status().effective_backend.as_str(),
-                error = error,
             );
         }
         let catalog_status = self.catalog().backend_status();

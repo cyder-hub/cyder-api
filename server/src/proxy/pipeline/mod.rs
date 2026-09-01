@@ -301,7 +301,12 @@ impl OperationAdapter {
             ));
         }
         let api_key = self
-            .authenticate(&app_state, &original_headers, &query_params)
+            .authenticate(
+                &app_state,
+                &original_headers,
+                &query_params,
+                &request_context,
+            )
             .await?;
         let route_metadata = request_context
             .route_metadata()
@@ -311,6 +316,7 @@ impl OperationAdapter {
             Arc::clone(&app_state.evidence_finalizer()),
             RequestEvidenceStart {
                 request_id: request_context.request_id.as_str().to_string(),
+                observation: request_context.observation(),
                 client_request_id: request_context
                     .client_request_id
                     .as_ref()
@@ -452,16 +458,39 @@ impl OperationAdapter {
         app_state: &Arc<AppState>,
         headers: &HeaderMap,
         query_params: &HashMap<String, String>,
+        request_context: &ProxyRequestContext,
     ) -> Result<Arc<CacheApiKey>, ProxyError> {
+        let observation = request_context.observation();
+        let downstream_protocol = self.route_metadata.downstream_protocol;
         let result = match self.auth {
             AuthenticationStrategy::OpenaiCompatible => {
-                authenticate_openai_request(headers, query_params, app_state).await
+                authenticate_openai_request(
+                    headers,
+                    query_params,
+                    app_state,
+                    &observation,
+                    downstream_protocol,
+                )
+                .await
             }
             AuthenticationStrategy::Anthropic => {
-                authenticate_anthropic_request(headers, app_state).await
+                authenticate_anthropic_request(
+                    headers,
+                    app_state,
+                    &observation,
+                    downstream_protocol,
+                )
+                .await
             }
             AuthenticationStrategy::Gemini => {
-                authenticate_gemini_request(headers, query_params, app_state).await
+                authenticate_gemini_request(
+                    headers,
+                    query_params,
+                    app_state,
+                    &observation,
+                    downstream_protocol,
+                )
+                .await
             }
         }?;
 
@@ -517,10 +546,15 @@ async fn execute_generation_operation(
     )
     .await
     .map_err(|error| {
-        log_execution_plan_build_failure(&requested_model, &error);
+        log_execution_plan_build_failure(
+            operation.downstream_protocol,
+            RequestOperation::Generation,
+            &error,
+        );
         execution_plan_build_error(error)
     })?;
-    log_execution_plan(&requested_model, &execution_plan);
+    attach_execution_plan_identity(&context.request_context, &execution_plan);
+    log_execution_plan(RequestOperation::Generation, &execution_plan);
 
     execute_generation_proxy(
         context.app_state,
@@ -566,10 +600,15 @@ async fn execute_utility_operation(
     )
     .await
     .map_err(|error| {
-        log_execution_plan_build_failure(&requested_model, &error);
+        log_execution_plan_build_failure(
+            operation.operation.downstream_protocol,
+            operation.operation.request_operation,
+            &error,
+        );
         execution_plan_build_error(error)
     })?;
-    log_execution_plan(&requested_model, &execution_plan);
+    attach_execution_plan_identity(&context.request_context, &execution_plan);
+    log_execution_plan(operation.operation.request_operation, &execution_plan);
 
     execute_utility_proxy(
         context.app_state,
@@ -611,48 +650,119 @@ async fn parse_downstream_request(
     parsed
 }
 
-fn log_execution_plan(requested_model: &str, execution_plan: &ExecutionPlan) {
+fn log_execution_plan(operation: RequestOperation, execution_plan: &ExecutionPlan) {
+    let target = &execution_plan.target;
+    let logical_model_revision = execution_plan
+        .logical_model
+        .as_ref()
+        .map(|logical_model| logical_model.revision);
+    crate::logging::log_structured_event(
+        crate::logging::StructuredEventLevel::Debug,
+        "proxy.execution_plan_selected",
+        &[
+            ("operation", Some(operation.as_str().to_string())),
+            (
+                "resolution_namespace",
+                Some(execution_plan.resolution_namespace.as_str().to_string()),
+            ),
+            (
+                "logical_model_revision",
+                logical_model_revision.map(|revision| revision.to_string()),
+            ),
+            (
+                "source_profile_type",
+                Some(upstream_profile_type_name(target.upstream_source.profile_type).to_string()),
+            ),
+            (
+                "downstream_protocol",
+                Some(
+                    crate::logging::downstream_protocol_name(target.downstream_protocol)
+                        .to_string(),
+                ),
+            ),
+            (
+                "upstream_protocol",
+                Some(crate::logging::upstream_protocol_name(target.upstream_protocol).to_string()),
+            ),
+            (
+                "selection_reason",
+                Some(target.selection_reason.as_key().to_string()),
+            ),
+        ],
+    );
+}
+
+fn attach_execution_plan_identity(
+    request_context: &ProxyRequestContext,
+    execution_plan: &ExecutionPlan,
+) {
     let target = &execution_plan.target;
     let logical_model_id = execution_plan
         .logical_model
         .as_ref()
         .map(|logical_model| logical_model.id);
-    let logical_model_revision = execution_plan
-        .logical_model
-        .as_ref()
-        .map(|logical_model| logical_model.revision);
-    crate::debug_event!(
-        "proxy.execution_plan_selected",
-        requested_model = requested_model,
-        resolution_namespace = execution_plan.resolution_namespace.as_str(),
-        logical_model_id = logical_model_id,
-        logical_model_revision = logical_model_revision,
-        public_model_identity = execution_plan.public_model_identity.as_deref(),
-        provider_id = target.provider.id,
-        provider_key = &target.provider.provider_key,
-        model_id = target.model.id,
-        source_id = target.upstream_source.id,
-        source_profile_type = format!("{:?}", target.upstream_source.profile_type),
-        downstream_protocol = format!("{:?}", target.downstream_protocol),
-        upstream_protocol = format!("{:?}", target.upstream_protocol),
-        selection_reason = target.selection_reason.as_key(),
+    let _ = request_context.observation().attach_execution_target(
+        logical_model_id,
+        target.provider.id,
+        target.model.id,
+        target.upstream_source.id,
     );
 }
 
-fn log_execution_plan_build_failure(requested_model: &str, error: &ExecutionPlanBuildError) {
-    if matches!(error, ExecutionPlanBuildError::TargetInvariant(_)) {
-        crate::error_event!(
-            "proxy.execution_plan_build_failed",
-            requested_model = requested_model,
-            failure_kind = "logical_target_invariant",
-            error = error,
-        );
-    } else {
-        crate::debug_event!(
-            "proxy.execution_plan_build_failed",
-            requested_model = requested_model,
-            error = error,
-        );
+fn log_execution_plan_build_failure(
+    downstream_protocol: DownstreamProtocol,
+    operation: RequestOperation,
+    error: &ExecutionPlanBuildError,
+) {
+    let proxy_error = execution_plan_build_error(error.clone());
+    let level = match proxy_error.operator_log_level() {
+        super::error::ProxyLogLevel::Debug => crate::logging::StructuredEventLevel::Debug,
+        super::error::ProxyLogLevel::Error => crate::logging::StructuredEventLevel::Error,
+    };
+    crate::logging::log_structured_event(
+        level,
+        "proxy.execution_plan_build_failed",
+        &[
+            (
+                "downstream_protocol",
+                Some(crate::logging::downstream_protocol_name(downstream_protocol).to_string()),
+            ),
+            ("operation", Some(operation.as_str().to_string())),
+            (
+                "failure_kind",
+                Some(execution_plan_build_error_kind(error).to_string()),
+            ),
+            ("error_code", Some(proxy_error.code().as_str().to_string())),
+            ("stage", Some(proxy_error.stage().as_str().to_string())),
+        ],
+    );
+}
+
+fn execution_plan_build_error_kind(error: &ExecutionPlanBuildError) -> &'static str {
+    match error {
+        ExecutionPlanBuildError::InvalidModelFormat(_) => "invalid_model_format",
+        ExecutionPlanBuildError::TargetNotFound(_) => "target_not_found",
+        ExecutionPlanBuildError::AccessDenied(_) => "access_denied",
+        ExecutionPlanBuildError::ModelKindMismatch(_) => "model_kind_mismatch",
+        ExecutionPlanBuildError::TargetInvariant(_) => "target_invariant",
+        ExecutionPlanBuildError::ProviderConfiguration(_) => "provider_configuration",
+        ExecutionPlanBuildError::CatalogUnavailable(_) => "catalog_unavailable",
+    }
+}
+
+fn upstream_profile_type_name(
+    profile_type: cyder_domain::enums::UpstreamProfileType,
+) -> &'static str {
+    use cyder_domain::enums::UpstreamProfileType;
+
+    match profile_type {
+        UpstreamProfileType::Openai => "openai",
+        UpstreamProfileType::OpenaiCompatible => "openai_compatible",
+        UpstreamProfileType::Gemini => "gemini",
+        UpstreamProfileType::Vertex => "vertex",
+        UpstreamProfileType::Anthropic => "anthropic",
+        UpstreamProfileType::Responses => "responses",
+        UpstreamProfileType::GeminiOpenai => "gemini_openai",
     }
 }
 

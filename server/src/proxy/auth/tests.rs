@@ -1,7 +1,8 @@
 use super::{
-    ApiKeyPosition, ProxyErrorCode, api_key_governance_error_to_proxy_error, check_system_api_key,
-    classify_inactive_api_key_row, governance_diagnostic_detail, governance_error,
-    parse_anthropic_api_key_from_headers,
+    ApiKeyCheckResult, ApiKeyPosition, ProxyErrorCode, api_key_governance_error_to_proxy_error,
+    authentication_error, check_system_api_key, classify_inactive_api_key_row,
+    governance_diagnostic_detail, governance_error, log_auth_request_accepted,
+    log_auth_request_rejected, parse_anthropic_api_key_from_headers,
 };
 use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use chrono::Utc;
@@ -18,7 +19,7 @@ use crate::service::secret_encryption::SecretEncryptionService;
 use cyder_database::TestDatabase;
 use cyder_database::api_key::CreateApiKeyPayload;
 use cyder_domain::api_key::{ApiKey, ApiKeyGovernanceAdmissionError};
-use cyder_domain::enums::{Action, ExecutionStage};
+use cyder_domain::enums::{Action, DownstreamProtocol, ExecutionStage};
 
 fn governance_cache_api_key() -> CacheApiKey {
     CacheApiKey {
@@ -38,6 +39,96 @@ fn governance_cache_api_key() -> CacheApiKey {
         quota_monthly_tokens: None,
         acl_rules: vec![],
     }
+}
+
+#[tokio::test]
+async fn auth_events_attach_identity_and_emit_only_the_strict_typed_fields() {
+    let accepted_observer = crate::logging::TestEventObserver::default();
+    let accepted_context = crate::proxy::ProxyRequestContext::from_headers_with_test_observer(
+        &HeaderMap::new(),
+        accepted_observer.clone(),
+    );
+    let accepted_observation = accepted_context.observation();
+    let expected_request_id = accepted_observation.request_id().to_string();
+    crate::logging::with_request_observation_scope(accepted_observation.clone(), async {
+        log_auth_request_accepted(
+            DownstreamProtocol::Openai,
+            &ApiKeyCheckResult {
+                api_key: Arc::new(governance_cache_api_key()),
+                position: ApiKeyPosition::AuthorizationHeader,
+            },
+            &accepted_observation,
+        );
+    })
+    .await;
+
+    let accepted = accepted_observer.events_for("auth.request_accepted");
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(
+        accepted[0].field("request_id"),
+        Some(expected_request_id.as_str())
+    );
+    assert_eq!(accepted[0].field("api_key_id"), Some("42"));
+    assert_eq!(accepted[0].field("downstream_protocol"), Some("openai"));
+    assert_eq!(
+        accepted[0].field("credential_position"),
+        Some("authorization_header")
+    );
+    for forbidden in [
+        "api_key_name",
+        "key_prefix",
+        "key_last4",
+        "message",
+        "error",
+    ] {
+        assert_eq!(accepted[0].field(forbidden), None);
+    }
+    assert!(
+        accepted_observer
+            .events_for("logging.structured_event_rejected")
+            .is_empty()
+    );
+
+    let rejected_observer = crate::logging::TestEventObserver::default();
+    let rejected_context = crate::proxy::ProxyRequestContext::from_headers_with_test_observer(
+        &HeaderMap::new(),
+        rejected_observer.clone(),
+    );
+    let rejected_observation = rejected_context.observation();
+    crate::logging::with_request_observation_scope(rejected_observation, async {
+        log_auth_request_rejected(
+            DownstreamProtocol::Gemini,
+            None,
+            &authentication_error(ProxyErrorCode::AuthenticationError, "secret-bearing input"),
+        );
+    })
+    .await;
+
+    let rejected = rejected_observer.events_for("auth.request_rejected");
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].field("api_key_id"), None);
+    assert_eq!(rejected[0].field("downstream_protocol"), Some("gemini"));
+    assert_eq!(rejected[0].field("credential_position"), None);
+    assert_eq!(
+        rejected[0].field("error_code"),
+        Some("authentication_error")
+    );
+    assert_eq!(rejected[0].field("stage"), Some("authentication"));
+    assert_eq!(
+        rejected[0].field("response_visibility"),
+        Some("not_visible")
+    );
+    assert!(
+        rejected[0]
+            .fields
+            .iter()
+            .all(|(_, value)| !value.contains("secret-bearing input"))
+    );
+    assert!(
+        rejected_observer
+            .events_for("logging.structured_event_rejected")
+            .is_empty()
+    );
 }
 
 fn persisted_api_key_payload(

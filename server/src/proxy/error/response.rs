@@ -7,13 +7,15 @@ use axum::{
     response::Response,
 };
 use serde::Serialize;
+use std::sync::Arc;
 
+use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 use {
     crate::proxy::{
-        request_context::{RequestId, X_REQUEST_ID},
+        request_context::{ProxyRequestContext, RequestId, X_REQUEST_ID},
         response_materializer::MaterializedHttpResponse,
     },
-    cyder_domain::enums::DownstreamProtocol,
+    cyder_domain::enums::{ActualResponseMode, DownstreamProtocol, RequestRecordStatus},
 };
 
 use super::{
@@ -27,6 +29,7 @@ const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-ty
 pub(crate) struct ProtocolErrorResponseAdapter {
     downstream_protocol: DownstreamProtocol,
     request_id: RequestId,
+    request_context: Option<Arc<ProxyRequestContext>>,
 }
 
 impl ProtocolErrorResponseAdapter {
@@ -37,6 +40,18 @@ impl ProtocolErrorResponseAdapter {
         Self {
             downstream_protocol,
             request_id,
+            request_context: None,
+        }
+    }
+
+    pub(crate) fn for_request(
+        downstream_protocol: DownstreamProtocol,
+        request_context: Arc<ProxyRequestContext>,
+    ) -> Self {
+        Self {
+            downstream_protocol,
+            request_id: request_context.request_id.clone(),
+            request_context: Some(request_context),
         }
     }
 
@@ -50,10 +65,10 @@ impl ProtocolErrorResponseAdapter {
         &self,
         error: &ProxyError,
     ) -> Result<MaterializedHttpResponse, ProtocolErrorResponseBuildError> {
+        self.complete_early_proxy_error(error);
         crate::logging::log_proxy_error_event(
             "proxy.error_response",
-            Some(self.request_id.as_str()),
-            None,
+            self.downstream_protocol,
             &error,
         );
         let fact = ProtocolResponseFact {
@@ -76,6 +91,7 @@ impl ProtocolErrorResponseAdapter {
         rejection: RouterRejection,
         standard_headers: HeaderMap,
     ) -> Response<Body> {
+        self.complete_router_rejection(rejection);
         crate::debug_event!(
             "proxy.router_rejection_response",
             request_id = self.request_id.as_str(),
@@ -203,6 +219,68 @@ impl ProtocolErrorResponseAdapter {
             );
         }
     }
+
+    fn complete_early_proxy_error(&self, error: &ProxyError) {
+        let Some(context) = self
+            .request_context
+            .as_ref()
+            .filter(|context| context.evidence().is_none())
+        else {
+            return;
+        };
+        let route_metadata = context.route_metadata();
+        context.observation().complete(&RequestCompletionFacts {
+            request_status: if error.code() == ProxyErrorCode::ClientCancelledError {
+                RequestRecordStatus::Cancelled
+            } else {
+                RequestRecordStatus::Error
+            },
+            stage: error.stage(),
+            duration_ms: request_duration_ms(context),
+            downstream_protocol: self.downstream_protocol,
+            operation: route_metadata.map(|metadata| metadata.operation),
+            requested_response_mode: route_metadata.map(|metadata| metadata.initial_stream_mode),
+            actual_response_mode: Some(ActualResponseMode::NonStreaming),
+            downstream_http_status: Some(error.status_code().as_u16()),
+            response_visibility: Some(error.response_visibility()),
+            upstream_protocol: None,
+            error_code: Some(RequestCompletionError::Proxy(error.code())),
+        });
+    }
+
+    fn complete_router_rejection(&self, rejection: RouterRejection) {
+        let Some(context) = self
+            .request_context
+            .as_ref()
+            .filter(|context| context.evidence().is_none())
+        else {
+            return;
+        };
+        context.observation().complete(&RequestCompletionFacts {
+            request_status: RequestRecordStatus::Error,
+            stage: crate::proxy::ExecutionStage::Receive,
+            duration_ms: request_duration_ms(context),
+            downstream_protocol: self.downstream_protocol,
+            operation: None,
+            requested_response_mode: None,
+            actual_response_mode: Some(ActualResponseMode::NonStreaming),
+            downstream_http_status: Some(rejection.status_code().as_u16()),
+            response_visibility: Some(crate::proxy::ResponseVisibility::NotVisible),
+            upstream_protocol: None,
+            error_code: Some(match rejection {
+                RouterRejection::RouteNotFound => RequestCompletionError::RouteNotFound,
+                RouterRejection::MethodNotAllowed => RequestCompletionError::MethodNotAllowed,
+            }),
+        });
+    }
+}
+
+fn request_duration_ms(context: &ProxyRequestContext) -> i64 {
+    context
+        .received_at_instant
+        .elapsed()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -10,7 +10,7 @@ pub fn is_registered_passthrough_key(key: &str) -> bool {
 
 pub fn build_registered_passthrough(
     entries: impl IntoIterator<Item = (String, Value)>,
-    context: &str,
+    _context: &str,
 ) -> Option<Value> {
     let mut passthrough = Map::new();
 
@@ -18,10 +18,7 @@ pub fn build_registered_passthrough(
         if is_registered_passthrough_key(&key) {
             passthrough.insert(key, value);
         } else {
-            warn!(
-                "[transform][passthrough] rejected_unregistered_key key={} context={} registered_keys={:?}",
-                key, context, REGISTERED_PASSTHROUGH_KEYS
-            );
+            warn!("event=transform.passthrough_key_rejected reason_code=unregistered_key");
         }
     }
 
@@ -32,29 +29,15 @@ pub fn build_registered_passthrough(
     }
 }
 
-pub fn audit_passthrough_keys(passthrough: &Value, context: &str) {
+pub fn audit_passthrough_keys(passthrough: &Value, _context: &str) {
     let Some(object) = passthrough.as_object() else {
-        warn!(
-            "[transform][passthrough] non_object_passthrough context={} value_type={}",
-            context,
-            match passthrough {
-                Value::Null => "null",
-                Value::Bool(_) => "bool",
-                Value::Number(_) => "number",
-                Value::String(_) => "string",
-                Value::Array(_) => "array",
-                Value::Object(_) => "object",
-            }
-        );
+        warn!("event=transform.passthrough_rejected reason_code=non_object");
         return;
     };
 
     for key in object.keys() {
         if !is_registered_passthrough_key(key) {
-            warn!(
-                "[transform][passthrough] encountered_unregistered_key key={} context={} registered_keys={:?}",
-                key, context, REGISTERED_PASSTHROUGH_KEYS
-            );
+            warn!("event=transform.passthrough_key_rejected reason_code=unregistered_key");
         }
     }
 }

@@ -111,10 +111,7 @@ fn transform_request_data_inner(
     if let Some(conflict) =
         registered_request_conflict(downstream_protocol, upstream_protocol, &data)
     {
-        debug!(
-            "Rejecting registered request conflict '{}' at safe path '{}'",
-            conflict.id, conflict.path
-        );
+        debug!("event=transform.request_rejected reason_code=registered_conflict");
         return Err(transform_failure(
             TransformFailureOrigin::DownstreamInput,
             TransformPhase::RequestDecode,

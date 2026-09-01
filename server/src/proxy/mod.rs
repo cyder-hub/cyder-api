@@ -36,6 +36,6 @@ pub(crate) use error::{
     TimeoutPhase, classify_reqwest_error, classify_transform_failure,
     classify_upstream_status_captured, protocol_transform_error, proxy_error_category,
 };
-pub(crate) use request_context::ProxyRequestContext;
+pub(crate) use request_context::{ProxyRequestContext, RequestId};
 pub use router::create_proxy_router;
 pub(crate) use runtime::request_patch::apply_request_patches;

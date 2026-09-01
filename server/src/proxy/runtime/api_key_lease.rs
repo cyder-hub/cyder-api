@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use {
-    crate::proxy::request_context::RequestId,
+    crate::logging::RequestObservationContext,
     crate::service::{app_state::AppState, runtime::ApiKeyGovernanceService},
     cyder_domain::api_key::ApiKeyRequestLease,
 };
@@ -11,7 +11,7 @@ use super::transport::lifecycle::ProxyTerminationCoordinator;
 pub(crate) struct ApiKeyRequestLeaseFinalizer {
     governance: Arc<ApiKeyGovernanceService>,
     lease: Option<ApiKeyRequestLease>,
-    request_id: RequestId,
+    observation: Arc<RequestObservationContext>,
     coordinator: Option<ProxyTerminationCoordinator>,
 }
 
@@ -19,12 +19,12 @@ impl ApiKeyRequestLeaseFinalizer {
     pub(crate) fn new(
         app_state: &Arc<AppState>,
         lease: Option<ApiKeyRequestLease>,
-        request_id: RequestId,
+        observation: Arc<RequestObservationContext>,
     ) -> Self {
         Self {
             governance: Arc::clone(&app_state.api_key_governance()),
             lease,
-            request_id,
+            observation,
             coordinator: None,
         }
     }
@@ -47,13 +47,12 @@ impl ApiKeyRequestLeaseFinalizer {
         if let Some(lease) = lease {
             let api_key_id = lease.api_key_id();
             let lease_id = lease.lease_id().to_string();
-            if let Err(err) = self.governance.release_api_key_request_lease(lease).await {
+            if let Err(_error) = self.governance.release_api_key_request_lease(lease).await {
                 crate::warn_event!(
                     "auth.request_lease_release_failed",
-                    request_id = &self.request_id,
+                    request_id = self.observation.request_id(),
                     api_key_id = api_key_id,
                     lease_id = lease_id,
-                    error = err.to_string(),
                 );
             }
         }
@@ -72,32 +71,33 @@ impl Drop for ApiKeyRequestLeaseFinalizer {
             return;
         }
         let governance = Arc::clone(&self.governance);
-        let request_id = self.request_id.clone();
+        let observation = Arc::clone(&self.observation);
         let api_key_id = lease.as_ref().map(ApiKeyRequestLease::api_key_id);
         let lease_id = lease.as_ref().map(|lease| lease.lease_id().to_string());
 
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             crate::warn_event!(
                 "auth.request_lease_drop_without_runtime",
-                request_id = &request_id,
+                request_id = observation.request_id(),
                 api_key_id = api_key_id.unwrap_or_default(),
                 lease_id = lease_id.as_deref().unwrap_or("none"),
             );
             return;
         };
 
-        handle.spawn(async move {
-            if let Some(lease) = lease
-                && let Err(err) = governance.release_api_key_request_lease(lease).await
-            {
-                crate::warn_event!(
-                    "auth.request_lease_drop_release_failed",
-                    request_id = &request_id,
-                    api_key_id = api_key_id.unwrap_or_default(),
-                    lease_id = lease_id.as_deref().unwrap_or("none"),
-                    error = err.to_string(),
-                );
-            }
-        });
+        handle.spawn(crate::logging::with_request_observation_scope(
+            observation,
+            async move {
+                if let Some(lease) = lease
+                    && let Err(_error) = governance.release_api_key_request_lease(lease).await
+                {
+                    crate::warn_event!(
+                        "auth.request_lease_drop_release_failed",
+                        api_key_id = api_key_id.unwrap_or_default(),
+                        lease_id = lease_id.as_deref().unwrap_or("none"),
+                    );
+                }
+            },
+        ));
     }
 }

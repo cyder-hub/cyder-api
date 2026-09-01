@@ -252,20 +252,19 @@ impl CatalogService {
             "cache.catalog.backend_selected",
             configured_backend = cache_backend_name(backend_status.configured_backend.clone()),
             effective_backend = cache_backend_name(backend_status.effective_backend.clone()),
-            fallback_reason = &backend_status.fallback_reason,
+            backend_degradation_reason = &backend_status.fallback_reason,
         );
 
         let pool = if use_redis { redis_pool.as_ref() } else { None };
 
         if let Some(pool) = pool {
             for schema_prefix in RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES {
-                if let Err(error) =
+                if let Err(_error) =
                     Self::clear_retired_catalog_cache_namespace(pool, schema_prefix).await
                 {
                     crate::warn_event!(
                         "cache.catalog.retired_namespace_cleanup_failed",
                         schema_prefix = schema_prefix,
-                        error = &error,
                     );
                 } else {
                     crate::info_event!(

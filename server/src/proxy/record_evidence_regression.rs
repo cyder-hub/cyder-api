@@ -43,13 +43,23 @@ fn hot_path_files() -> [(&'static str, &'static str); 15] {
 }
 
 #[test]
-fn ordinary_success_path_modules_do_not_emit_info_logs() {
+fn ordinary_success_path_allows_only_the_unique_request_completion_info_event() {
     for (path, contents) in hot_path_files() {
         assert!(
             !contents.contains("info!(") && !contents.contains("info_event!("),
             "{path} should not emit info-level logs on the ordinary request path"
         );
     }
+    let logging_contract = include_str!("../logging/contract.rs");
+    let completion = logging_contract
+        .split_once("pub(crate) fn complete(")
+        .expect("request observation context must own completion")
+        .1
+        .split_once("#[cfg(test)]")
+        .expect("completion implementation must precede its tests")
+        .0;
+    assert_eq!(completion.matches("\"proxy.request_completed\"").count(), 1);
+    assert!(completion.contains("compare_exchange(false, true"));
 }
 
 #[test]
@@ -115,7 +125,8 @@ fn request_record_domain_owns_normalized_urls_and_structured_terminal_evidence()
     assert!(bootstrap.contains("RequestRecordPersistedSinkFanout::new(vec!["));
     assert!(bootstrap.contains("governance_sink,"));
     assert!(bootstrap.contains("metrics_sink,"));
-    assert!(transport_body.contains("app_state.infra().spawn_request_cleanup(async move"));
+    assert!(transport_body.contains("spawn_request_cleanup("));
+    assert!(transport_body.contains("crate::logging::with_request_observation_scope("));
     let request_cleanup = shutdown
         .find("phase_started(ShutdownPhase::RequestCleanup)")
         .unwrap();

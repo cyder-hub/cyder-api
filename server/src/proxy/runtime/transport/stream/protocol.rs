@@ -81,17 +81,13 @@ pub(super) async fn sync_stream_usage_to_evidence_context(
                         "usage.materialized_stream_observation_not_applied",
                         reason = "missing_or_terminal_fact_draft",
                     ),
-                    Err(error) => crate::error_event!(
-                        "usage.materialized_stream_observation_invalid",
-                        error = error.to_string(),
-                    ),
+                    Err(_error) => {
+                        crate::error_event!("usage.materialized_stream_observation_invalid",)
+                    }
                 }
             }
             Ok(None) => {}
-            Err(error) => crate::error_event!(
-                "usage.materialized_stream_observation_invalid",
-                error = error.to_string(),
-            ),
+            Err(_error) => crate::error_event!("usage.materialized_stream_observation_invalid",),
         }
     }
 
@@ -108,14 +104,11 @@ pub(super) async fn sync_stream_usage_to_evidence_context(
                 "usage.stream_observation_not_applied",
                 reason = "missing_or_terminal_fact_draft",
             ),
-            Err(error) => crate::error_event!(
-                "usage.stream_observation_invalid",
-                error = error.to_string(),
-            ),
+            Err(_error) => crate::error_event!("usage.stream_observation_invalid",),
         },
         Ok(None) => {}
-        Err(error) => {
-            crate::error_event!("usage.stream_producer_failed", error = error.to_string(),)
+        Err(_error) => {
+            crate::error_event!("usage.stream_producer_failed")
         }
     }
 }

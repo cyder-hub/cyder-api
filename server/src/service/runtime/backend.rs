@@ -220,8 +220,7 @@ impl RuntimeStateBackendBundle {
             "runtime_state.memory_fallback_enabled",
             configured_backend = RuntimeStateBackendType::Redis.as_str(),
             effective_backend = RuntimeStateBackendType::Memory.as_str(),
-            fallback_reason = &reason,
-            last_error = &error,
+            backend_degradation_reason = &reason,
         );
         Self::memory(
             config,
@@ -334,8 +333,7 @@ fn log_backend_selected(status: &RuntimeStateBackendStatus) {
         catalog_cache_backend = cache_backend_name(status.catalog_cache_backend.clone()),
         configured_backend = status.configured_backend.as_str(),
         effective_backend = status.effective_backend.as_str(),
-        fallback_reason = &status.fallback_reason,
-        last_error = &status.last_error,
+        backend_degradation_reason = &status.fallback_reason,
     );
 }
 

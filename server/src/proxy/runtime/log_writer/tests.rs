@@ -31,6 +31,7 @@ fn evidence_start(
 ) -> RequestEvidenceStart {
     RequestEvidenceStart {
         request_id: request_id.to_string(),
+        observation: crate::logging::RequestObservationContext::for_test(request_id),
         client_request_id: None,
         api_key: ApiKeySnapshot {
             id: API_KEY_ID,

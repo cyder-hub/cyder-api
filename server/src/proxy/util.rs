@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use {
-    crate::service::cache::types::{CacheModel, CacheProvider, CacheUpstreamSource},
+    crate::service::cache::types::CacheUpstreamSource,
     crate::service::upstream_profile::upstream_runtime_profile,
     cyder_domain::enums::UpstreamProtocol,
 };
@@ -23,25 +23,6 @@ pub(super) fn json_top_level_field_count_from_bytes(body: impl AsRef<[u8]>) -> O
 
 pub(crate) fn determine_upstream_protocol(source: &CacheUpstreamSource) -> UpstreamProtocol {
     upstream_runtime_profile(&source.profile_type).upstream_protocol
-}
-
-// Formats a model string for logging purposes.
-// Returns "provider/model" if model_name == real_model_name, otherwise "provider/model(real_model_name)".
-pub(super) fn format_model_str(provider: &CacheProvider, model: &CacheModel) -> String {
-    let real_model_name = model
-        .real_model_name
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&model.model_name);
-
-    if model.model_name == real_model_name {
-        format!("{}/{}", &provider.provider_key, &model.model_name)
-    } else {
-        format!(
-            "{}/{}({})",
-            &provider.provider_key, &model.model_name, real_model_name
-        )
-    }
 }
 
 #[cfg(test)]

@@ -277,11 +277,11 @@ async fn admin_model_source_config_is_atomic_and_core_update_preserves_it() {
                 .expect("replaced config should load"),
             ModelSourceConfig::inherit_all()
         );
-        let audit_events = runner.drain_audit_events();
-        let source_config_event = audit_events
+        let mutation_events = runner.drain_mutation_events();
+        let source_config_event = mutation_events
             .iter()
             .find(|event| event.event_name() == "manager.model_source_config_replaced")
-            .expect("source config replacement should be audited");
+            .expect("source config replacement should be emitted_event");
         for (key, value) in [
             ("model_id", model.id.to_string()),
             ("provider_id", "8101".to_string()),
@@ -295,12 +295,12 @@ async fn admin_model_source_config_is_atomic_and_core_update_preserves_it() {
                     .any(|field| field.key() == key && field.value() == value)
             );
         }
-        assert!(
-            !source_config_event
-                .fields()
-                .iter()
-                .any(|field| field.key() == "endpoint" || field.key() == "api_key")
-        );
+        assert!(!source_config_event.fields().iter().any(|field| {
+            matches!(
+                field.key(),
+                "endpoint" | "api_key" | "model_name" | "real_model_name" | "default_source_id"
+            )
+        }));
     })
     .await;
 }
@@ -752,7 +752,7 @@ async fn admin_model_rate_card_commands_project_warnings_and_refresh_cache() {
             .map(|binding| binding.rate_card_id),
         None
     );
-    let events = runner.drain_audit_events();
+    let events = runner.drain_mutation_events();
     let binding_events = events
         .iter()
         .filter(|event| event.event_name().starts_with("manager.model_rate_card_"))
@@ -1025,7 +1025,7 @@ async fn admin_model_rate_card_atomic_workflows_commit_or_roll_back_together() {
 }
 
 #[test]
-fn admin_model_rate_card_effects_are_exact_and_same_card_noop_only_audits() {
+fn admin_model_rate_card_effects_are_exact_and_same_card_noop_only_emits_events() {
     let provider = Provider {
         id: 1,
         provider_key: "provider".to_string(),
@@ -1109,5 +1109,5 @@ fn admin_model_rate_card_effects_are_exact_and_same_card_noop_only_audits() {
         },
     );
     assert_eq!(noop.len(), 1);
-    assert!(matches!(noop[0], AdminMutationEffect::Audit(_)));
+    assert!(matches!(noop[0], AdminMutationEffect::Event(_)));
 }

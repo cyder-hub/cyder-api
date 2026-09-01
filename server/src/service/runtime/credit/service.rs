@@ -90,18 +90,18 @@ impl DatabaseCreditRuntimeSnapshotSource {
         &self,
         account: CreditAccountSnapshot,
     ) -> Result<CreditAccountSnapshot, String> {
-        let audit = CreditAccountRepository::audit_projection(&self.database, account.id)
+        let event = CreditAccountRepository::audit_projection(&self.database, account.id)
             .await
             .map_err(|error| error.to_string())?;
-        if audit.consistent {
+        if event.consistent {
             return Ok(account);
         }
 
         crate::warn_event!(
             "credit_runtime.projection_inconsistent",
             credit_account_id = account.id,
-            transaction_count = audit.transaction_count,
-            settlement_count = audit.settlement_count,
+            transaction_count = event.transaction_count,
+            settlement_count = event.settlement_count,
         );
         CreditAccountRepository::rebuild_projection(&self.database, account.id)
             .await
@@ -244,7 +244,6 @@ impl CreditRuntimeService {
                     "credit_runtime.primary_unavailable",
                     operation = "admit",
                     backend = self.primary.backend_name(),
-                    error = &primary_error,
                 );
                 match self.fallback.admit(account_id, &lease_id, now_ms).await {
                     Ok(CreditRuntimeAdmissionOutcome::Admitted(snapshot)) => {
@@ -464,12 +463,11 @@ impl CreditRuntimeService {
         let fallback_result = self.fallback.replace_if_newer(facts.clone(), now_ms).await;
         match self.primary.replace_if_newer(facts, now_ms).await {
             Ok(outcome) => Ok(outcome),
-            Err(CreditRuntimeStoreError::Unavailable(error)) => {
+            Err(CreditRuntimeStoreError::Unavailable(_error)) => {
                 crate::warn_event!(
                     "credit_runtime.primary_unavailable",
                     operation = "publish_snapshot",
                     backend = self.primary.backend_name(),
-                    error = &error,
                 );
                 fallback_result
             }
@@ -827,12 +825,11 @@ impl Drop for CreditRuntimeLease {
 async fn release_all(account_id: i64, lease_id: &str, stores: &[Arc<dyn CreditRuntimeStore>]) {
     let now_ms = Utc::now().timestamp_millis();
     for store in stores {
-        if let Err(error) = store.release(account_id, lease_id, now_ms).await {
+        if let Err(_error) = store.release(account_id, lease_id, now_ms).await {
             crate::warn_event!(
                 "credit_runtime.lease_release_failed",
                 backend = store.backend_name(),
                 credit_account_id = account_id,
-                error = error.to_string(),
             );
         }
     }
@@ -844,12 +841,11 @@ async fn end_mutation_all(
     stores: &[Arc<dyn CreditRuntimeStore>],
 ) {
     for store in stores {
-        if let Err(error) = store.end_mutation(account_id, mutation_id).await {
+        if let Err(_error) = store.end_mutation(account_id, mutation_id).await {
             crate::warn_event!(
                 "credit_runtime.mutation_release_failed",
                 backend = store.backend_name(),
                 credit_account_id = account_id,
-                error = error.to_string(),
             );
         }
     }
@@ -877,10 +873,7 @@ pub async fn run_credit_runtime_reconciliation_worker(
                 failed = result.failed,
             ),
             Ok(_) => {}
-            Err(error) => crate::warn_event!(
-                "credit_runtime.reconciliation_failed",
-                error = error.to_string(),
-            ),
+            Err(_error) => crate::warn_event!("credit_runtime.reconciliation_failed",),
         }
     }
     service.set_worker_running(false);

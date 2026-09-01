@@ -297,7 +297,7 @@ fn proxy_client_identity_error_response(
         .extensions()
         .get::<Arc<ProxyRequestContext>>()
         .expect("proxy client identity must run after request identity middleware");
-    ProtocolErrorResponseAdapter::new(downstream_protocol, request_context.request_id.clone())
+    ProtocolErrorResponseAdapter::for_request(downstream_protocol, Arc::clone(request_context))
         .proxy_error_response(error)
 }
 

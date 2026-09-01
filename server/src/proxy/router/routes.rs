@@ -26,7 +26,7 @@ fn protocol_adapter(
         .extensions()
         .get::<Arc<ProxyRequestContext>>()
         .expect("protocol surface must run after request identity middleware");
-    ProtocolErrorResponseAdapter::new(downstream_protocol, request_context.request_id.clone())
+    ProtocolErrorResponseAdapter::for_request(downstream_protocol, Arc::clone(request_context))
 }
 
 fn adapt_handler_result(

@@ -15,8 +15,8 @@ use cyder_domain::logical_model::{
 use crate::service::catalog::{CatalogSyncError, ModelsCatalogCommittedResource};
 
 use super::{
-    audit::{AdminAuditEvent, AdminAuditField},
     await_cancellation_safe,
+    event::{AdminMutationEvent, AdminMutationEventField},
     mutation::{AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner},
 };
 
@@ -100,7 +100,7 @@ impl LogicalModelAdminService {
                 ),
             )
             .await;
-        self.emit_audit(logical_model_audit_event("create", &created.detail))
+        self.emit_mutation_event(logical_model_mutation_event("create", &created.detail))
             .await;
         if let Err(source) = sync_result {
             return Err(LogicalModelAdminError::RuntimeSync {
@@ -179,7 +179,7 @@ impl LogicalModelAdminService {
                 ),
             )
             .await;
-        self.emit_audit(logical_model_audit_event("update", &updated.detail))
+        self.emit_mutation_event(logical_model_mutation_event("update", &updated.detail))
             .await;
         if let Err(source) = sync_result {
             return Err(LogicalModelAdminError::RuntimeSync {
@@ -264,7 +264,7 @@ impl LogicalModelAdminService {
                 ),
             )
             .await;
-        self.emit_audit(logical_model_audit_event("rename", &renamed.detail))
+        self.emit_mutation_event(logical_model_mutation_event("rename", &renamed.detail))
             .await;
         if let Err(source) = sync_result {
             return Err(LogicalModelAdminError::RuntimeSync {
@@ -276,10 +276,10 @@ impl LogicalModelAdminService {
         Ok(renamed.detail)
     }
 
-    async fn emit_audit(&self, event: AdminAuditEvent) {
+    async fn emit_mutation_event(&self, event: AdminMutationEvent) {
         let _ = self
             .mutation_runner
-            .execute(&[AdminMutationEffect::audit(event)])
+            .execute(&[AdminMutationEffect::event(event)])
             .await;
     }
 }
@@ -297,37 +297,43 @@ async fn recover_uncommitted(
             "cache.models_catalog_uncommitted_recovery_failed",
             logical_model_id = logical_model_id,
             failure_stage = error.stage.as_str(),
-            error = error.source.to_string(),
         );
     }
 }
 
-fn logical_model_audit_event(
+fn logical_model_mutation_event(
     action: &'static str,
     detail: &StoredLogicalModelDetail,
-) -> AdminAuditEvent {
+) -> AdminMutationEvent {
     let logical_model = &detail.logical_model;
     let event_name = match action {
         "create" => "manager.logical_model_created",
         "update" => "manager.logical_model_updated",
         "rename" => "manager.logical_model_renamed",
-        _ => unreachable!("unsupported Logical Model audit action: {action}"),
+        _ => unreachable!("unsupported Logical Model event action: {action}"),
     };
-    AdminAuditEvent::with_fields(
+    AdminMutationEvent::with_fields(
         event_name,
         [
-            AdminAuditField::new("action", action),
-            AdminAuditField::new("logical_model_id", logical_model.id),
-            AdminAuditField::new("logical_model_name", &logical_model.name),
-            AdminAuditField::new("target_model_id", logical_model.target_model_id),
-            AdminAuditField::new(
+            AdminMutationEventField::new("action", action),
+            AdminMutationEventField::new("logical_model_id", logical_model.id),
+            AdminMutationEventField::new("model_id", logical_model.target_model_id),
+            AdminMutationEventField::new(
                 "model_kind",
-                format!("{:?}", logical_model.model_kind).to_ascii_uppercase(),
+                logical_model_kind_name(logical_model.model_kind),
             ),
-            AdminAuditField::new("is_enabled", logical_model.is_enabled),
-            AdminAuditField::new("revision", logical_model.revision),
+            AdminMutationEventField::new("is_enabled", logical_model.is_enabled),
+            AdminMutationEventField::new("revision", logical_model.revision),
         ],
     )
+}
+
+const fn logical_model_kind_name(kind: cyder_domain::enums::ModelKind) -> &'static str {
+    match kind {
+        cyder_domain::enums::ModelKind::Chat => "CHAT",
+        cyder_domain::enums::ModelKind::Embedding => "EMBEDDING",
+        cyder_domain::enums::ModelKind::Rerank => "RERANK",
+    }
 }
 
 #[cfg(test)]

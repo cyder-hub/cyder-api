@@ -15,8 +15,8 @@ use cyder_database::api_key::{
 use cyder_database::credit_account::CreditAccountRepository;
 use cyder_database::error::PersistenceError;
 
-use super::audit::{AdminAuditEvent, AdminAuditField};
 use super::await_cancellation_safe;
+use super::event::{AdminMutationEvent, AdminMutationEventField};
 use super::mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutationRunner};
 
 #[derive(Debug, thiserror::Error)]
@@ -175,7 +175,7 @@ impl ApiKeyAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId {
                 id: created.detail.id,
             }),
-            AdminMutationEffect::audit(api_key_create_audit_event(&created.detail)),
+            AdminMutationEffect::event(api_key_create_mutation_event(&created.detail)),
         ])
         .await;
         Ok(created)
@@ -237,7 +237,6 @@ impl ApiKeyAdminService {
                             "cache.api_key_acl_uncommitted_recovery_failed",
                             api_key_id = id,
                             failure_stage = sync_error.stage.as_str(),
-                            error = sync_error.source.to_string(),
                         );
                     }
                 }
@@ -250,10 +249,9 @@ impl ApiKeyAdminService {
                 .catalog()
                 .finish_api_key_acl_mutation_committed(fence, updated.updated_at)
                 .await;
-            self.run_post_commit_effects(vec![AdminMutationEffect::audit(api_key_audit_event(
+            self.run_post_commit_effects(vec![AdminMutationEffect::event(api_key_mutation_event(
                 "update",
                 updated.id,
-                &updated.name,
                 Some(updated.is_enabled),
             ))])
             .await;
@@ -270,10 +268,9 @@ impl ApiKeyAdminService {
         self.apply_can_reveal(&mut updated).await?;
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId { id }),
-            AdminMutationEffect::audit(api_key_audit_event(
+            AdminMutationEffect::event(api_key_mutation_event(
                 "update",
                 updated.id,
-                &updated.name,
                 Some(updated.is_enabled),
             )),
         ])
@@ -315,10 +312,9 @@ impl ApiKeyAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId {
                 id: rotated.id,
             }),
-            AdminMutationEffect::audit(api_key_audit_event(
+            AdminMutationEffect::event(api_key_mutation_event(
                 "rotate",
                 rotated.id,
-                &rotated.name,
                 Some(existing.is_enabled),
             )),
         ])
@@ -408,7 +404,6 @@ impl ApiKeyAdminService {
                     "cache.api_key_acl_uncommitted_recovery_failed",
                     api_key_id = id,
                     failure_stage = sync_error.stage.as_str(),
-                    error = sync_error.source.to_string(),
                 );
             }
             return Err(error.into());
@@ -428,10 +423,9 @@ impl ApiKeyAdminService {
                 api_key_hash,
             }),
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId { id }),
-            AdminMutationEffect::audit(api_key_audit_event(
+            AdminMutationEffect::event(api_key_mutation_event(
                 "delete",
                 existing.id,
-                &existing.name,
                 Some(existing.is_enabled),
             )),
         ])
@@ -451,12 +445,11 @@ impl ApiKeyAdminService {
     }
 
     async fn publish_credit_runtime(&self, account_id: i64) {
-        if let Err(error) = self.credit_runtime.publish_account(account_id).await {
+        if let Err(_error) = self.credit_runtime.publish_account(account_id).await {
             crate::warn_event!(
                 "credit_runtime.post_commit_publish_failed",
                 source = "manager_api_key",
                 credit_account_id = account_id,
-                error = error.to_string(),
             );
         }
     }
@@ -510,46 +503,43 @@ fn api_key_mutation_task_error(_error: tokio::task::JoinError) -> ApiKeyAdminErr
     ))
 }
 
-fn api_key_audit_event(
+fn api_key_mutation_event(
     action: &'static str,
     api_key_id: i64,
-    api_key_name: &str,
     is_enabled: Option<bool>,
-) -> AdminAuditEvent {
+) -> AdminMutationEvent {
     let event_name = match action {
         "create" => "manager.api_key_created",
         "update" => "manager.api_key_updated",
         "rotate" => "manager.api_key_rotated",
         "delete" => "manager.api_key_deleted",
-        _ => unreachable!("unsupported api key audit action: {action}"),
+        _ => unreachable!("unsupported api key event action: {action}"),
     };
     let mut fields = vec![
-        AdminAuditField::new("action", action),
-        AdminAuditField::new("api_key_id", api_key_id),
-        AdminAuditField::new("api_key_name", api_key_name),
+        AdminMutationEventField::new("action", action),
+        AdminMutationEventField::new("api_key_id", api_key_id),
     ];
-    fields.extend(AdminAuditField::optional("is_enabled", is_enabled));
-    AdminAuditEvent::with_fields(event_name, fields)
+    fields.extend(AdminMutationEventField::optional("is_enabled", is_enabled));
+    AdminMutationEvent::with_fields(event_name, fields)
 }
 
-fn api_key_create_audit_event(detail: &ApiKeyDetail) -> AdminAuditEvent {
-    AdminAuditEvent::with_fields(
+fn api_key_create_mutation_event(detail: &ApiKeyDetail) -> AdminMutationEvent {
+    AdminMutationEvent::with_fields(
         "manager.api_key_created",
         [
-            AdminAuditField::new("action", "create"),
-            AdminAuditField::new("api_key_id", detail.id),
-            AdminAuditField::new("api_key_name", &detail.name),
-            AdminAuditField::new("is_enabled", detail.is_enabled),
-            AdminAuditField::new("credit_account_id", detail.credit_account.id),
-            AdminAuditField::new(
+            AdminMutationEventField::new("action", "create"),
+            AdminMutationEventField::new("api_key_id", detail.id),
+            AdminMutationEventField::new("is_enabled", detail.is_enabled),
+            AdminMutationEventField::new("credit_account_id", detail.credit_account.id),
+            AdminMutationEventField::new(
                 "credit_account_currency",
                 detail.credit_account.currency_code,
             ),
-            AdminAuditField::new(
+            AdminMutationEventField::new(
                 "opening_available_micros",
                 detail.credit_account.available_amount_micros,
             ),
-            AdminAuditField::new(
+            AdminMutationEventField::new(
                 "replenishment_plan_present",
                 detail.credit_account.replenishment_plan_revision.is_some(),
             ),

@@ -96,6 +96,8 @@ async fn client_identity_http_proxy_fails_closed_and_ignores_untrusted_metadata(
         }));
 
         let mut missing = request("/openai/v1/models", header::AUTHORIZATION.as_str(), None);
+        let missing_observer = crate::logging::TestEventObserver::default();
+        missing.extensions_mut().insert(missing_observer.clone());
         missing.extensions_mut().remove::<ConnectInfo<SocketAddr>>();
         let missing = create_proxy_router(Arc::clone(&resolver))
             .with_state(Arc::clone(&app_state))
@@ -118,8 +120,14 @@ async fn client_identity_http_proxy_fails_closed_and_ignores_untrusted_metadata(
         assert_eq!(body["error"]["code"], "server_error");
         assert!(body.get("code").is_none());
         assert!(body.get("message").is_none());
+        let completions = missing_observer.events_for("proxy.request_completed");
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].field("error_code"), Some("server_error"));
+        assert_eq!(completions[0].field("stage"), Some("receive"));
 
         let mut invalid = request("/openai/v1/models", header::AUTHORIZATION.as_str(), None);
+        let invalid_observer = crate::logging::TestEventObserver::default();
+        invalid.extensions_mut().insert(invalid_observer.clone());
         invalid
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 9], 31_301))));
@@ -147,6 +155,13 @@ async fn client_identity_http_proxy_fails_closed_and_ignores_untrusted_metadata(
         assert_eq!(body["error"]["code"], "invalid_request_error");
         assert!(body.get("code").is_none());
         assert!(body.get("message").is_none());
+        let completions = invalid_observer.events_for("proxy.request_completed");
+        assert_eq!(completions.len(), 1);
+        assert_eq!(
+            completions[0].field("error_code"),
+            Some("invalid_request_error")
+        );
+        assert_eq!(completions[0].field("stage"), Some("receive"));
 
         let mut forged = request("/openai/v1/models", header::AUTHORIZATION.as_str(), None);
         forged

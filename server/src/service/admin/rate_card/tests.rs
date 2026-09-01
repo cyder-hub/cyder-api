@@ -399,7 +399,7 @@ async fn assert_admin_rate_card_core_contract(database: &TestDatabase) {
             source_version_id: version_3_id,
             expected_source_draft_revision: Some(0),
             name: "Copied Rate".to_string(),
-            description: Some("must not appear in audit fields".to_string()),
+            description: Some("must not appear in event fields".to_string()),
         })
         .await
         .unwrap();
@@ -476,7 +476,7 @@ async fn assert_admin_rate_card_core_contract(database: &TestDatabase) {
         ))
     ));
 
-    let events = runner.drain_audit_events();
+    let events = runner.drain_mutation_events();
     assert!(
         events
             .iter()
@@ -665,7 +665,7 @@ async fn admin_rate_card_database_failure_rolls_back_and_is_typed() {
 }
 
 #[tokio::test]
-async fn admin_rate_card_invalidation_failure_is_post_commit_and_audited() {
+async fn admin_rate_card_invalidation_failure_is_post_commit_and_emitted_event() {
     let database = TestDatabase::new_sqlite_default("admin-rate-card-cache-failure.sqlite").await;
     let mut catalog = CatalogService::new(database.runtime(), true).await;
     catalog.set_rate_card_timeline_cache_for_test(Arc::new(FailingCacheRepository));
@@ -688,12 +688,17 @@ async fn admin_rate_card_invalidation_failure_is_post_commit_and_audited() {
             .unwrap()
             .is_some()
     );
-    assert!(
-        runner
-            .drain_audit_events()
-            .iter()
-            .any(|event| event.event_name() == "manager.rate_card_created")
-    );
+    let events = runner.drain_mutation_events();
+    let event = events
+        .iter()
+        .find(|event| event.event_name() == "manager.rate_card_created")
+        .expect("committed Rate Card should emit a mutation event");
+    assert!(event.fields().iter().any(|field| {
+        field.key() == "rate_card_id" && field.value() == created.summary.id.to_string()
+    }));
+    for forbidden in ["name", "description", "error", "message"] {
+        assert!(event.fields().iter().all(|field| field.key() != forbidden));
+    }
 }
 
 #[tokio::test]

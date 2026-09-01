@@ -37,7 +37,7 @@ use cyder_domain::provider::{
     ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
 };
 
-use super::audit::{AdminAuditEvent, AdminAuditField};
+use super::event::{AdminMutationEvent, AdminMutationEventField};
 use super::mutation::{
     AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelCacheName,
     AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
@@ -570,7 +570,7 @@ impl ProviderAdminService {
                 id: created_provider.id,
                 key: Some(created_provider.provider_key.clone()),
             }),
-            AdminMutationEffect::audit(provider_audit_event("create", &created_provider)),
+            AdminMutationEffect::event(provider_mutation_event("create", &created_provider)),
         ])
         .await;
 
@@ -614,7 +614,7 @@ impl ProviderAdminService {
                 id: updated_provider.id,
                 key: Some(updated_provider.provider_key.clone()),
             }),
-            AdminMutationEffect::audit(provider_audit_event("update", &updated_provider)),
+            AdminMutationEffect::event(provider_mutation_event("update", &updated_provider)),
         ])
         .await;
 
@@ -654,7 +654,7 @@ impl ProviderAdminService {
                 id: provider_id,
                 key: None,
             }),
-            AdminMutationEffect::audit(source_audit_event("create", &source)),
+            AdminMutationEffect::event(source_mutation_event("create", &source)),
         ])
         .await?;
         Ok(source)
@@ -707,7 +707,7 @@ impl ProviderAdminService {
                 id: provider_id,
                 key: None,
             }),
-            AdminMutationEffect::audit(source_audit_event("update", &source)),
+            AdminMutationEffect::event(source_mutation_event("update", &source)),
         ];
         self.run_runtime_refresh_post_commit(effects).await?;
         Ok(source)
@@ -745,7 +745,7 @@ impl ProviderAdminService {
                 id: provider_id,
                 key: None,
             }),
-            AdminMutationEffect::audit(source_audit_event("delete", &source)),
+            AdminMutationEffect::event(source_mutation_event("delete", &source)),
         ])
         .await?;
         Ok(())
@@ -789,7 +789,7 @@ impl ProviderAdminService {
                 id: provider_id,
                 key: None,
             }),
-            AdminMutationEffect::audit(source_audit_event("delete", &source)),
+            AdminMutationEffect::event(source_mutation_event("delete", &source)),
         ])
         .await?;
         Ok(())
@@ -989,7 +989,7 @@ impl ProviderAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
                 provider_id,
             }),
-            AdminMutationEffect::audit(provider_api_key_audit_event("create", &created_key)),
+            AdminMutationEffect::event(provider_api_key_mutation_event("create", &created_key)),
         ])
         .await?;
 
@@ -1019,7 +1019,7 @@ impl ProviderAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
                 provider_id,
             }),
-            AdminMutationEffect::audit(provider_api_key_audit_event("update", &updated_key)),
+            AdminMutationEffect::event(provider_api_key_mutation_event("update", &updated_key)),
         ])
         .await?;
 
@@ -1045,7 +1045,7 @@ impl ProviderAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
                 provider_id,
             }),
-            AdminMutationEffect::audit(provider_api_key_audit_event("delete", &key_to_delete)),
+            AdminMutationEffect::event(provider_api_key_mutation_event("delete", &key_to_delete)),
         ])
         .await?;
 
@@ -1128,7 +1128,7 @@ impl ProviderAdminService {
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
                 provider_id,
             }),
-            AdminMutationEffect::audit(provider_api_key_audit_event("replace", &updated)),
+            AdminMutationEffect::event(provider_api_key_mutation_event("replace", &updated)),
         ])
         .await?;
         Ok(updated)
@@ -1143,8 +1143,8 @@ impl ProviderAdminService {
             .validate_provider_key_membership(provider_id, key_id)
             .await?;
         let secret = self.decrypt_provider_api_key(provider_id, key_id).await?;
-        self.run_post_commit_effects(vec![AdminMutationEffect::audit(
-            provider_api_key_audit_event("reveal", &summary),
+        self.run_post_commit_effects(vec![AdminMutationEffect::event(
+            provider_api_key_mutation_event("reveal", &summary),
         )])
         .await;
         Ok(ProviderApiKeyReveal {
@@ -1234,7 +1234,7 @@ impl ProviderAdminService {
                     )
                 }),
         );
-        effects.push(AdminMutationEffect::audit(provider_audit_event(
+        effects.push(AdminMutationEffect::event(provider_mutation_event(
             "delete",
             &provider_to_delete,
         )));
@@ -1318,13 +1318,13 @@ impl ProviderAdminService {
         Ok(created)
     }
 
-    pub async fn record_bootstrap_audit(
+    pub async fn record_bootstrap_event(
         &self,
         created: &BootstrapProviderResult,
         check_success: Option<bool>,
     ) {
-        self.run_post_commit_effects(vec![AdminMutationEffect::audit(
-            provider_bootstrap_audit_event(created, check_success),
+        self.run_post_commit_effects(vec![AdminMutationEffect::event(
+            provider_bootstrap_mutation_event(created, check_success),
         )])
         .await;
     }
@@ -1398,94 +1398,116 @@ impl ProviderAdminService {
     }
 }
 
-fn provider_audit_event(action: &'static str, provider: &ProviderAggregate) -> AdminAuditEvent {
+fn provider_mutation_event(
+    action: &'static str,
+    provider: &ProviderAggregate,
+) -> AdminMutationEvent {
     let event_name = match action {
         "create" => "manager.provider_created",
         "update" => "manager.provider_updated",
         "delete" => "manager.provider_deleted",
-        _ => unreachable!("unsupported provider audit action: {action}"),
+        _ => unreachable!("unsupported provider event action: {action}"),
     };
 
-    AdminAuditEvent::with_fields(
+    AdminMutationEvent::with_fields(
         event_name,
         [
-            AdminAuditField::new("action", action),
-            AdminAuditField::new("provider_id", provider.id),
-            AdminAuditField::new("provider_key", &provider.provider_key),
-            AdminAuditField::new("provider_name", &provider.name),
-            AdminAuditField::new("is_enabled", provider.is_enabled),
-            AdminAuditField::new("source_count", provider.upstream_sources.len()),
+            AdminMutationEventField::new("action", action),
+            AdminMutationEventField::new("provider_id", provider.id),
+            AdminMutationEventField::new("is_enabled", provider.is_enabled),
+            AdminMutationEventField::new("source_count", provider.upstream_sources.len()),
         ],
     )
 }
 
-fn provider_bootstrap_audit_event(
+fn provider_bootstrap_mutation_event(
     created: &BootstrapProviderResult,
     check_success: Option<bool>,
-) -> AdminAuditEvent {
+) -> AdminMutationEvent {
     let mut fields = vec![
-        AdminAuditField::new("action", "bootstrap"),
-        AdminAuditField::new("provider_id", created.provider.id),
-        AdminAuditField::new("provider_key", &created.provider.provider_key),
-        AdminAuditField::new("provider_name", &created.provider.name),
-        AdminAuditField::new("is_enabled", created.provider.is_enabled),
-        AdminAuditField::new("source_count", created.provider.upstream_sources.len()),
-        AdminAuditField::new("provider_api_key_id", created.created_key.id),
-        AdminAuditField::new("model_id", created.created_model.id),
-        AdminAuditField::new("model_name", &created.created_model.model_name),
-        AdminAuditField::new("check_performed", check_success.is_some()),
+        AdminMutationEventField::new("action", "bootstrap"),
+        AdminMutationEventField::new("provider_id", created.provider.id),
+        AdminMutationEventField::new("is_enabled", created.provider.is_enabled),
+        AdminMutationEventField::new("source_count", created.provider.upstream_sources.len()),
+        AdminMutationEventField::new("provider_api_key_id", created.created_key.id),
+        AdminMutationEventField::new("model_id", created.created_model.id),
+        AdminMutationEventField::new("check_performed", check_success.is_some()),
     ];
-    fields.extend(AdminAuditField::optional("check_success", check_success));
-    AdminAuditEvent::with_fields("manager.provider_bootstrapped", fields)
+    fields.extend(AdminMutationEventField::optional(
+        "check_success",
+        check_success,
+    ));
+    AdminMutationEvent::with_fields("manager.provider_bootstrapped", fields)
 }
 
-fn source_audit_event(action: &'static str, source: &UpstreamSource) -> AdminAuditEvent {
+fn source_mutation_event(action: &'static str, source: &UpstreamSource) -> AdminMutationEvent {
     let event_name = match action {
         "create" => "manager.provider_source_created",
         "update" => "manager.provider_source_updated",
         "delete" => "manager.provider_source_deleted",
-        _ => unreachable!("unsupported source audit action: {action}"),
+        _ => unreachable!("unsupported source event action: {action}"),
     };
-    AdminAuditEvent::with_fields(
+    AdminMutationEvent::with_fields(
         event_name,
         [
-            AdminAuditField::new("action", action),
-            AdminAuditField::new("provider_id", source.provider_id),
-            AdminAuditField::new("source_id", source.id),
-            AdminAuditField::new("profile_type", format!("{:?}", source.profile_type)),
-            AdminAuditField::new(
-                "reported_cost_profile",
-                format!("{:?}", source.reported_cost_profile),
+            AdminMutationEventField::new("action", action),
+            AdminMutationEventField::new("provider_id", source.provider_id),
+            AdminMutationEventField::new("upstream_source_id", source.id),
+            AdminMutationEventField::new(
+                "profile_type",
+                upstream_profile_type_name(source.profile_type),
             ),
-            AdminAuditField::new("is_enabled", source.is_enabled),
-            AdminAuditField::new("is_default", source.is_default),
+            AdminMutationEventField::new(
+                "reported_cost_profile",
+                reported_cost_profile_name(source.reported_cost_profile),
+            ),
+            AdminMutationEventField::new("is_enabled", source.is_enabled),
+            AdminMutationEventField::new("is_default", source.is_default),
         ],
     )
 }
 
-fn provider_api_key_audit_event(
+fn provider_api_key_mutation_event(
     action: &'static str,
     key: &ProviderApiKeySummary,
-) -> AdminAuditEvent {
+) -> AdminMutationEvent {
     let event_name = match action {
         "create" => "manager.provider_api_key_created",
         "update" => "manager.provider_api_key_updated",
         "delete" => "manager.provider_api_key_deleted",
         "replace" => "manager.provider_api_key_replaced",
         "reveal" => "manager.provider_api_key_revealed",
-        _ => unreachable!("unsupported provider api key audit action: {action}"),
+        _ => unreachable!("unsupported provider api key event action: {action}"),
     };
 
-    AdminAuditEvent::with_fields(
+    AdminMutationEvent::with_fields(
         event_name,
         [
-            AdminAuditField::new("action", action),
-            AdminAuditField::new("provider_id", key.provider_id),
-            AdminAuditField::new("provider_api_key_id", key.id),
-            AdminAuditField::new("is_enabled", key.is_enabled),
-            AdminAuditField::new("description_present", key.description.is_some()),
+            AdminMutationEventField::new("action", action),
+            AdminMutationEventField::new("provider_id", key.provider_id),
+            AdminMutationEventField::new("provider_api_key_id", key.id),
+            AdminMutationEventField::new("is_enabled", key.is_enabled),
         ],
     )
+}
+
+const fn upstream_profile_type_name(profile_type: UpstreamProfileType) -> &'static str {
+    match profile_type {
+        UpstreamProfileType::Openai => "OPENAI",
+        UpstreamProfileType::OpenaiCompatible => "OPENAI_COMPATIBLE",
+        UpstreamProfileType::Gemini => "GEMINI",
+        UpstreamProfileType::Vertex => "VERTEX",
+        UpstreamProfileType::Anthropic => "ANTHROPIC",
+        UpstreamProfileType::Responses => "RESPONSES",
+        UpstreamProfileType::GeminiOpenai => "GEMINI_OPENAI",
+    }
+}
+
+const fn reported_cost_profile_name(profile: ReportedCostProfile) -> &'static str {
+    match profile {
+        ReportedCostProfile::None => "NONE",
+        ReportedCostProfile::OpenrouterUsageCostUsd => "OPENROUTER_USAGE_COST_USD",
+    }
 }
 
 fn validate_provider_secret(value: String) -> Result<SensitiveSecret, ProviderAdminError> {

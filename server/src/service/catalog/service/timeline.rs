@@ -53,33 +53,24 @@ impl CatalogService {
                 };
             }
             Ok(None) => {}
-            Err(error) => {
-                crate::warn_event!(
-                    "cache.catalog.timeline_read_failed",
-                    cache = cache_name,
-                    error = &error.to_string(),
-                );
+            Err(_error) => {
+                crate::warn_event!("cache.catalog.timeline_read_failed", cache = cache_name,);
             }
         }
 
         let loaded = loader().await?;
         match loaded {
             Some(item) => {
-                if let Err(error) = cache.set_positive(key, &item).await {
-                    crate::warn_event!(
-                        "cache.catalog.timeline_write_failed",
-                        cache = cache_name,
-                        error = &error.to_string(),
-                    );
+                if let Err(_error) = cache.set_positive(key, &item).await {
+                    crate::warn_event!("cache.catalog.timeline_write_failed", cache = cache_name,);
                 }
                 Ok(Some(Arc::new(item)))
             }
             None => {
-                if let Err(error) = cache.set_negative(key, self.negative_cache_ttl).await {
+                if let Err(_error) = cache.set_negative(key, self.negative_cache_ttl).await {
                     crate::warn_event!(
                         "cache.catalog.timeline_negative_write_failed",
                         cache = cache_name,
-                        error = &error.to_string(),
                     );
                 }
                 Ok(None)

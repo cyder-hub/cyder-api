@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::lifecycle::{ProxyTerminationCause, ProxyTerminationCoordinator, TotalWatchdogResult};
 use crate::{
+    logging::RequestObservationContext,
     proxy::{
         ResponseVisibility, ResponseVisibilityTracker, cancellation::ProxyCancellationContext,
         logging::RequestEvidenceContext, runtime::log_writer::finalize_cancelled_evidence_context,
@@ -156,33 +157,39 @@ impl BodyCancellationFinalizer {
         status_code: StatusCode,
         response_visibility: ResponseVisibilityTracker,
         worker_completed: oneshot::Receiver<()>,
+        observation: Arc<RequestObservationContext>,
     ) -> Self {
         let stop = CancellationToken::new();
         let task_stop = stop.clone();
         let task_app_state = Arc::clone(&app_state);
-        app_state.infra().spawn_request_cleanup(async move {
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => {
-                    let _ = worker_completed.await;
-                    let proxy_error = cancellation
-                        .cancellation_error(
-                            crate::proxy::ExecutionStage::DownstreamSend,
-                            response_visibility.current(),
-                        )
-                        .await;
-                    finalize_cancelled_evidence_context(
-                        &task_app_state,
-                        &context,
-                        &url,
-                        Some(status_code),
-                        &proxy_error,
-                    )
-                    .await;
-                }
-                _ = task_stop.cancelled() => {}
-            }
-        });
+        app_state
+            .infra()
+            .spawn_request_cleanup(crate::logging::with_request_observation_scope(
+                observation,
+                async move {
+                    tokio::select! {
+                        biased;
+                        _ = cancellation.cancelled() => {
+                            let _ = worker_completed.await;
+                            let proxy_error = cancellation
+                                .cancellation_error(
+                                    crate::proxy::ExecutionStage::DownstreamSend,
+                                    response_visibility.current(),
+                                )
+                                .await;
+                            finalize_cancelled_evidence_context(
+                                &task_app_state,
+                                &context,
+                                &url,
+                                Some(status_code),
+                                &proxy_error,
+                            )
+                            .await;
+                        }
+                        _ = task_stop.cancelled() => {}
+                    }
+                },
+            ));
         Self {
             stop,
             detached: false,
@@ -235,6 +242,7 @@ impl GuardedBodyStream {
         response_visibility: ResponseVisibilityTracker,
         drop_reason: String,
         worker_completed: oneshot::Receiver<()>,
+        observation: Arc<RequestObservationContext>,
     ) -> Self {
         let timing = cancellation.timing();
         let cancellation_finalizer = BodyCancellationFinalizer::new(
@@ -245,6 +253,7 @@ impl GuardedBodyStream {
             status_code,
             response_visibility.clone(),
             worker_completed,
+            observation,
         );
         Self {
             receiver,

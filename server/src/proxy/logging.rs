@@ -27,6 +27,7 @@ pub(crate) enum RequestEvidenceStatus {
 #[derive(Debug, Clone)]
 pub(crate) struct RequestEvidenceContext {
     pub(crate) evidence: RequestEvidenceHandle,
+    pub(crate) observation: std::sync::Arc<crate::logging::RequestObservationContext>,
     pub id: i64,
     pub request_id: RequestId,
     pub source_base_url: Option<String>,
@@ -35,7 +36,6 @@ pub(crate) struct RequestEvidenceContext {
     pub resolved_patch_suffix: Option<String>,
     pub downstream_protocol: DownstreamProtocol,
     pub upstream_protocol: UpstreamProtocol,
-    pub request_received_at: i64,
     pub completed_at: Option<i64>,
     pub request_url: Option<String>,
     pub llm_status: Option<StatusCode>,
@@ -59,10 +59,13 @@ impl RequestEvidenceContext {
         downstream_protocol: DownstreamProtocol,
         upstream_protocol: UpstreamProtocol,
     ) -> Self {
+        let evidence = request_context
+            .evidence()
+            .expect("authenticated request evidence should be attached");
+        let observation = evidence.observation();
         Self {
-            evidence: request_context
-                .evidence()
-                .expect("authenticated request evidence should be attached"),
+            evidence,
+            observation,
             id: crate::service::id_generator::generate_id(),
             request_id: request_context.request_id.clone(),
             source_base_url: None,
@@ -71,7 +74,6 @@ impl RequestEvidenceContext {
             resolved_patch_suffix: None,
             downstream_protocol,
             upstream_protocol,
-            request_received_at: request_context.received_at_ms,
             completed_at: None,
             request_url: None,
             llm_status: None,
@@ -107,7 +109,6 @@ impl RequestEvidenceContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TransformSummaryLogFields {
     segment: &'static str,
-    request_id: String,
     downstream_protocol: &'static str,
     upstream_protocol: &'static str,
     total_fact_count: u64,
@@ -124,16 +125,14 @@ struct TransformSummaryLogFields {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct TransformLogIdentity<'a> {
-    request_id: &'a str,
+struct TransformLogIdentity {
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
 }
 
-impl<'a> From<&'a RequestEvidenceContext> for TransformLogIdentity<'a> {
-    fn from(context: &'a RequestEvidenceContext) -> Self {
+impl From<&RequestEvidenceContext> for TransformLogIdentity {
+    fn from(context: &RequestEvidenceContext) -> Self {
         Self {
-            request_id: context.request_id.as_str(),
             downstream_protocol: context.downstream_protocol,
             upstream_protocol: context.upstream_protocol,
         }
@@ -142,14 +141,13 @@ impl<'a> From<&'a RequestEvidenceContext> for TransformLogIdentity<'a> {
 
 fn transform_summary_log_fields(
     segment: TransformSegmentV3,
-    identity: TransformLogIdentity<'_>,
+    identity: TransformLogIdentity,
     summary: &TransformOutcomeSummary,
 ) -> TransformSummaryLogFields {
     TransformSummaryLogFields {
         segment: segment.as_str(),
-        request_id: identity.request_id.to_string(),
-        downstream_protocol: downstream_protocol_name(identity.downstream_protocol),
-        upstream_protocol: upstream_protocol_name(identity.upstream_protocol),
+        downstream_protocol: crate::logging::downstream_protocol_name(identity.downstream_protocol),
+        upstream_protocol: crate::logging::upstream_protocol_name(identity.upstream_protocol),
         total_fact_count: summary.total_fact_count,
         internal_retained_count: summary.facts.len(),
         internal_dropped_count: summary.dropped_diagnostic_count,
@@ -167,29 +165,10 @@ fn transform_summary_log_fields(
     }
 }
 
-fn downstream_protocol_name(protocol: DownstreamProtocol) -> &'static str {
-    match protocol {
-        DownstreamProtocol::Openai => "openai",
-        DownstreamProtocol::Responses => "responses",
-        DownstreamProtocol::Anthropic => "anthropic",
-        DownstreamProtocol::Gemini => "gemini",
-    }
-}
-
-fn upstream_protocol_name(protocol: UpstreamProtocol) -> &'static str {
-    match protocol {
-        UpstreamProtocol::Openai => "openai",
-        UpstreamProtocol::Responses => "responses",
-        UpstreamProtocol::Anthropic => "anthropic",
-        UpstreamProtocol::Gemini => "gemini",
-    }
-}
-
 fn transform_summary_event_fields(
     fields: &TransformSummaryLogFields,
 ) -> Vec<(&'static str, Option<String>)> {
     vec![
-        ("request_id", Some(fields.request_id.clone())),
         ("segment", Some(fields.segment.to_string())),
         (
             "downstream_protocol",
@@ -348,14 +327,11 @@ mod tests {
         let fields = transform_summary_log_fields(
             TransformSegmentV3::NonStreamResponse,
             TransformLogIdentity {
-                request_id: "req-safe",
                 downstream_protocol: DownstreamProtocol::Openai,
                 upstream_protocol: UpstreamProtocol::Responses,
             },
             &summary,
         );
-
-        assert_eq!(fields.request_id, "req-safe");
         assert_eq!(fields.segment, "NON_STREAM_RESPONSE");
         assert_eq!(fields.downstream_protocol, "openai");
         assert_eq!(fields.upstream_protocol, "responses");
@@ -388,7 +364,6 @@ mod tests {
         let fields = transform_summary_log_fields(
             TransformSegmentV3::NonStreamResponse,
             TransformLogIdentity {
-                request_id: "req-safe",
                 downstream_protocol: DownstreamProtocol::Openai,
                 upstream_protocol: UpstreamProtocol::Openai,
             },
@@ -410,7 +385,6 @@ mod tests {
                 .map(|(name, _)| *name)
                 .collect::<Vec<_>>(),
             vec![
-                "request_id",
                 "segment",
                 "downstream_protocol",
                 "upstream_protocol",
@@ -523,7 +497,6 @@ mod tests {
         let fields = transform_summary_log_fields(
             TransformSegmentV3::NonStreamResponse,
             TransformLogIdentity {
-                request_id: "req-safe",
                 downstream_protocol: DownstreamProtocol::Openai,
                 upstream_protocol: UpstreamProtocol::Anthropic,
             },
@@ -533,7 +506,7 @@ mod tests {
         let rendered =
             crate::logging::render_structured_event("proxy.transform_failure", &event_fields);
 
-        assert_eq!(event_fields.len(), 19);
+        assert_eq!(event_fields.len(), 18);
         for required in [
             "failure_origin",
             "failure_phase",

@@ -1,6 +1,7 @@
 use super::{
     ExecutionPlanBuildError, ModelSource, RequestEvidenceDropFinalizer, StreamMode,
-    execution_plan_build_error, resolve_model_source, resolve_stream_mode,
+    execution_plan_build_error, execution_plan_build_error_kind, log_execution_plan_build_failure,
+    resolve_model_source, resolve_stream_mode,
 };
 use cyder_domain::request_evidence::{ApiKeySnapshot, normalize_url};
 use serde_json::json;
@@ -99,6 +100,60 @@ fn execution_plan_errors_preserve_stable_error_classification() {
 }
 
 #[tokio::test]
+async fn execution_plan_failure_event_uses_typed_contract_without_model_or_error_text() {
+    let observer = crate::logging::TestEventObserver::default();
+    let request_context = crate::proxy::ProxyRequestContext::from_headers_with_test_observer(
+        &axum::http::HeaderMap::new(),
+        observer.clone(),
+    );
+    let observation = request_context.observation();
+    observation
+        .attach_api_key(42)
+        .expect("test API key identity should attach");
+
+    crate::logging::with_request_observation_scope(observation, async {
+        log_execution_plan_build_failure(
+            DownstreamProtocol::Responses,
+            RequestOperation::Generation,
+            &ExecutionPlanBuildError::TargetInvariant("secret model input".to_string()),
+        );
+    })
+    .await;
+
+    let events = observer.events_for("proxy.execution_plan_build_failed");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].field("api_key_id"), Some("42"));
+    assert_eq!(events[0].field("downstream_protocol"), Some("responses"));
+    assert_eq!(events[0].field("operation"), Some("GENERATION"));
+    assert_eq!(events[0].field("failure_kind"), Some("target_invariant"));
+    assert_eq!(events[0].field("error_code"), Some("server_error"));
+    assert_eq!(events[0].field("stage"), Some("capability"));
+    assert!(
+        events[0]
+            .fields
+            .iter()
+            .all(|(_, value)| !value.contains("secret model input"))
+    );
+    assert!(
+        observer
+            .events_for("logging.structured_event_rejected")
+            .is_empty()
+    );
+
+    for error in [
+        ExecutionPlanBuildError::InvalidModelFormat(String::new()),
+        ExecutionPlanBuildError::TargetNotFound(String::new()),
+        ExecutionPlanBuildError::AccessDenied(String::new()),
+        ExecutionPlanBuildError::ModelKindMismatch(String::new()),
+        ExecutionPlanBuildError::TargetInvariant(String::new()),
+        ExecutionPlanBuildError::ProviderConfiguration(String::new()),
+        ExecutionPlanBuildError::CatalogUnavailable(String::new()),
+    ] {
+        assert!(!execution_plan_build_error_kind(&error).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn dropping_an_authenticated_operation_future_submits_cancelled_evidence() {
     let database = TestDatabase::new_sqlite_default("pipeline-drop-evidence.sqlite").await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
@@ -107,6 +162,7 @@ async fn dropping_an_authenticated_operation_future_submits_cancelled_evidence()
         Arc::clone(&writer),
         RequestEvidenceStart {
             request_id: request_id.to_string(),
+            observation: crate::logging::RequestObservationContext::for_test(request_id),
             client_request_id: None,
             api_key: ApiKeySnapshot {
                 id: 1,

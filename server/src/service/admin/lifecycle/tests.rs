@@ -94,7 +94,7 @@ async fn fixture(name: &str) -> Fixture {
 #[tokio::test]
 async fn quick_publish_create_noop_and_switch_required_have_exact_effects() {
     let fixture = fixture("r52-lifecycle-admin-quick.sqlite").await;
-    fixture.service.mutation_runner().drain_audit_events();
+    fixture.service.mutation_runner().drain_mutation_events();
     let writes_before = fixture.models_cache.positive_write_count();
     let created = fixture
         .service
@@ -108,10 +108,10 @@ async fn quick_publish_create_noop_and_switch_required_have_exact_effects() {
         fixture.models_cache.positive_write_count(),
         writes_before + 1
     );
-    let audit = fixture.service.mutation_runner().drain_audit_events();
-    assert_eq!(audit.len(), 1);
+    let event = fixture.service.mutation_runner().drain_mutation_events();
+    assert_eq!(event.len(), 1);
     assert_eq!(
-        audit[0].event_name(),
+        event[0].event_name(),
         "manager.logical_model_quick_published"
     );
 
@@ -134,7 +134,7 @@ async fn quick_publish_create_noop_and_switch_required_have_exact_effects() {
         fixture
             .service
             .mutation_runner()
-            .drain_audit_events()
+            .drain_mutation_events()
             .is_empty()
     );
 
@@ -156,16 +156,16 @@ async fn quick_publish_create_noop_and_switch_required_have_exact_effects() {
         fixture
             .service
             .mutation_runner()
-            .drain_audit_events()
+            .drain_mutation_events()
             .is_empty()
     );
 }
 
 #[tokio::test]
-async fn switch_noop_and_change_preserve_publish_audit_and_sorted_acl_contract() {
+async fn switch_noop_and_change_preserve_publish_mutation_event_and_sorted_acl_contract() {
     let fixture = fixture("r52-lifecycle-admin-switch.sqlite").await;
     fixture.catalog.drain_api_key_acl_fence_order_for_test();
-    fixture.service.mutation_runner().drain_audit_events();
+    fixture.service.mutation_runner().drain_mutation_events();
     let noop_preview = fixture
         .service
         .preview_target_switch(40, 20, 0)
@@ -202,7 +202,7 @@ async fn switch_noop_and_change_preserve_publish_audit_and_sorted_acl_contract()
         fixture
             .service
             .mutation_runner()
-            .drain_audit_events()
+            .drain_mutation_events()
             .is_empty()
     );
 
@@ -236,20 +236,20 @@ async fn switch_noop_and_change_preserve_publish_audit_and_sorted_acl_contract()
         fixture.api_key_cache.positive_write_count(),
         acl_writes_before + 2
     );
-    let audit = fixture.service.mutation_runner().drain_audit_events();
-    assert_eq!(audit.len(), 1);
+    let event = fixture.service.mutation_runner().drain_mutation_events();
+    assert_eq!(event.len(), 1);
     assert_eq!(
-        audit[0].event_name(),
+        event[0].event_name(),
         "manager.logical_model_target_switched"
     );
     assert!(
-        audit[0]
+        event[0]
             .fields()
             .iter()
             .any(|field| field.key() == "old_revision" && field.value() == "0")
     );
     assert!(
-        audit[0]
+        event[0]
             .fields()
             .iter()
             .any(|field| field.key() == "resulting_revision" && field.value() == "1")
@@ -316,8 +316,12 @@ async fn committed_models_and_acl_failures_return_receipt_and_stay_fail_closed()
             .await
             .is_err()
     );
-    let audit = fixture.service.mutation_runner().drain_audit_events();
-    assert_eq!(audit.len(), 1, "committed failures must still be audited");
+    let event = fixture.service.mutation_runner().drain_mutation_events();
+    assert_eq!(
+        event.len(),
+        1,
+        "committed failures must still be emitted_event"
+    );
 
     fixture.models_cache.fail(InjectedCacheOperation::None);
     fixture.api_key_cache.fail(InjectedCacheOperation::None);
@@ -389,7 +393,7 @@ async fn stale_apply_recovers_runtime_and_caller_abort_cannot_cancel_owned_mutat
         fixture
             .service
             .mutation_runner()
-            .drain_audit_events()
+            .drain_mutation_events()
             .is_empty()
     );
 
@@ -442,7 +446,11 @@ async fn stale_apply_recovers_runtime_and_caller_abort_cannot_cancel_owned_mutat
         "the detached lifecycle owner must finish after caller cancellation"
     );
     assert_eq!(
-        fixture.service.mutation_runner().drain_audit_events().len(),
+        fixture
+            .service
+            .mutation_runner()
+            .drain_mutation_events()
+            .len(),
         1
     );
 }

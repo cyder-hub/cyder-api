@@ -595,6 +595,27 @@ impl RouterFixture {
         .await
     }
 
+    pub(super) async fn send_observed(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        observer: crate::logging::TestEventObserver,
+    ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer(
+            fixture,
+            stream,
+            body,
+            &self.requested_model(),
+            SocketAddr::from(([127, 0, 0, 1], 3020)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            None,
+            Some(observer),
+        )
+        .await
+    }
+
     pub(super) async fn send_requested_model(
         &self,
         fixture: &DirectExecutionFixture,
@@ -611,6 +632,50 @@ impl RouterFixture {
             None,
             Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
             None,
+        )
+        .await
+    }
+
+    pub(super) async fn send_requested_model_observed(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        requested_model: &str,
+        observer: crate::logging::TestEventObserver,
+    ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer(
+            fixture,
+            stream,
+            body,
+            requested_model,
+            SocketAddr::from(([127, 0, 0, 1], 3021)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            None,
+            Some(observer),
+        )
+        .await
+    }
+
+    pub(super) async fn send_observed_with_cancellation(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        cancellation: ProxyCancellationContext,
+        observer: crate::logging::TestEventObserver,
+    ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer(
+            fixture,
+            stream,
+            body,
+            &self.requested_model(),
+            SocketAddr::from(([127, 0, 0, 1], 3022)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            Some(cancellation),
+            Some(observer),
         )
         .await
     }
@@ -690,6 +755,33 @@ impl RouterFixture {
         resolver: Arc<ClientIdentityResolver>,
         cancellation: Option<ProxyCancellationContext>,
     ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer(
+            fixture,
+            stream,
+            body,
+            requested_model,
+            peer_addr,
+            forwarded,
+            resolver,
+            cancellation,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_client_identity_for_model_and_observer(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        requested_model: &str,
+        peer_addr: SocketAddr,
+        forwarded: Option<&str>,
+        resolver: Arc<ClientIdentityResolver>,
+        cancellation: Option<ProxyCancellationContext>,
+        observer: Option<crate::logging::TestEventObserver>,
+    ) -> Response<Body> {
         let path_template = if stream {
             &fixture.downstream_stream_path
         } else {
@@ -732,6 +824,9 @@ impl RouterFixture {
             .insert(axum::extract::ConnectInfo(peer_addr));
         if let Some(cancellation) = cancellation {
             request.extensions_mut().insert(cancellation);
+        }
+        if let Some(observer) = observer {
+            request.extensions_mut().insert(observer);
         }
         let response = create_proxy_router(resolver)
             .with_state(Arc::clone(&self.app_state))
@@ -904,6 +999,89 @@ impl RouterFixture {
                 [127, 0, 0, 1],
                 3002,
             ))));
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
+            &ClientIdentityConfig::default(),
+        )))
+        .with_state(Arc::clone(&self.app_state))
+        .oneshot(request)
+        .await
+        .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
+    }
+
+    pub(super) async fn send_malformed_generation_body_observed(
+        &self,
+        fixture: &DirectExecutionFixture,
+        observer: crate::logging::TestEventObserver,
+    ) -> Response<Body> {
+        let mut uri = fixture
+            .downstream_path
+            .replace("$REQUESTED_MODEL", &self.requested_model());
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .header(CONTENT_TYPE, "application/json")
+            .header(&X_CLIENT_REQUEST_ID, DIRECT_CLIENT_REQUEST_ID);
+        match fixture.downstream_auth {
+            DownstreamAuth::Bearer => {
+                builder = builder.header("authorization", format!("Bearer {}", self.downstream_key))
+            }
+            DownstreamAuth::XApiKey => builder = builder.header("x-api-key", &self.downstream_key),
+            DownstreamAuth::GeminiQuery => {
+                let separator = if uri.contains('?') { '&' } else { '?' };
+                uri.push(separator);
+                uri.push_str("key=");
+                uri.push_str(&self.downstream_key);
+            }
+        }
+        let mut request = builder
+            .uri(uri)
+            .body(Body::from("{not-json"))
+            .expect("observed malformed downstream request should build");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                3023,
+            ))));
+        request.extensions_mut().insert(observer);
+        let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
+            &ClientIdentityConfig::default(),
+        )))
+        .with_state(Arc::clone(&self.app_state))
+        .oneshot(request)
+        .await
+        .expect("proxy router should respond");
+        self.remember_canonical_request_id(response).await
+    }
+
+    pub(super) async fn send_unauthenticated_observed(
+        &self,
+        fixture: &DirectExecutionFixture,
+        observer: crate::logging::TestEventObserver,
+    ) -> Response<Body> {
+        let uri = fixture
+            .downstream_path
+            .replace("$REQUESTED_MODEL", &self.requested_model());
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(CONTENT_TYPE, "application/json")
+            .header(&X_CLIENT_REQUEST_ID, DIRECT_CLIENT_REQUEST_ID)
+            .body(Body::from(
+                serde_json::to_vec(&render_value(
+                    &fixture.request.downstream,
+                    &self.requested_model(),
+                ))
+                .expect("unauthenticated observed request should serialize"),
+            ))
+            .expect("unauthenticated observed request should build");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                3024,
+            ))));
+        request.extensions_mut().insert(observer);
         let response = create_proxy_router(Arc::new(ClientIdentityResolver::new(
             &ClientIdentityConfig::default(),
         )))

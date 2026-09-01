@@ -88,10 +88,9 @@ fn spawn_api_key_governance_reconciliation(lifecycle: &AppLifecycle, app_state: 
                         reconciled_api_keys = reconciled,
                     ),
                     Ok(_) => {}
-                    Err(error) => crate::warn_event!(
-                        "api_key_governance.rollup_reconciliation_failed",
-                        error = error,
-                    ),
+                    Err(_error) => {
+                        crate::warn_event!("api_key_governance.rollup_reconciliation_failed",)
+                    }
                 }
             }
         }

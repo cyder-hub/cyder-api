@@ -255,11 +255,8 @@ impl AppInfra {
                     task.await
                 }
             };
-            if let Err(error) = result {
-                crate::error_event!(
-                    "persistence.request_cleanup_join_failed",
-                    error = error.to_string(),
-                );
+            if let Err(_error) = result {
+                crate::error_event!("persistence.request_cleanup_join_failed",);
             }
         }
     }

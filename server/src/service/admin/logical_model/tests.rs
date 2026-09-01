@@ -191,7 +191,33 @@ async fn logical_admin_create_query_update_and_noop_preserve_contract() {
             .is_enabled
     );
 
-    fixture.service.mutation_runner().drain_audit_events();
+    let events = fixture.service.mutation_runner().drain_mutation_events();
+    assert_eq!(events.len(), 3);
+    let rename_event = events
+        .iter()
+        .find(|event| event.event_name() == "manager.logical_model_renamed")
+        .expect("rename should emit a mutation event");
+    for (key, value) in [
+        ("logical_model_id", renamed.logical_model.id.to_string()),
+        ("model_id", fixture.target_model_id.to_string()),
+        ("model_kind", "CHAT".to_string()),
+        ("revision", "2".to_string()),
+    ] {
+        assert!(
+            rename_event
+                .fields()
+                .iter()
+                .any(|field| field.key() == key && field.value() == value)
+        );
+    }
+    for forbidden in ["logical_model_name", "description", "target_model_id"] {
+        assert!(
+            rename_event
+                .fields()
+                .iter()
+                .all(|field| field.key() != forbidden)
+        );
+    }
     let writes_before = fixture.cache.positive_write_count();
     let noop = fixture
         .service
@@ -211,7 +237,7 @@ async fn logical_admin_create_query_update_and_noop_preserve_contract() {
         fixture
             .service
             .mutation_runner()
-            .drain_audit_events()
+            .drain_mutation_events()
             .is_empty(),
         "matching no-op must not emit a management event"
     );
@@ -374,7 +400,7 @@ async fn cancelled_logical_update_still_publishes_and_releases_the_fence() {
         .create(create_input(fixture.target_model_id, "BeforeCancel"))
         .await
         .unwrap();
-    fixture.service.mutation_runner().drain_audit_events();
+    fixture.service.mutation_runner().drain_mutation_events();
 
     let rename_input = RenameLogicalModelInput {
         name: "AfterCancel".to_string(),
@@ -404,7 +430,7 @@ async fn cancelled_logical_update_still_publishes_and_releases_the_fence() {
     });
     tokio::time::timeout(Duration::from_secs(2), gate.wait_until_reached())
         .await
-        .expect("owned mutation should reach its post-publish audit boundary");
+        .expect("owned mutation should reach its post-publish event boundary");
     caller.abort();
     let _ = caller.await;
     gate.resume();

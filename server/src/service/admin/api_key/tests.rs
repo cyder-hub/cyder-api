@@ -446,7 +446,7 @@ async fn cancelled_api_key_update_still_invalidates_the_committed_cache_entry() 
             .expect("cache should warm")
             .is_some()
     );
-    service.mutation_runner().drain_audit_events();
+    service.mutation_runner().drain_mutation_events();
 
     let gate = service.mutation_runner().pause_before_effects_for_test();
     let updating_service = Arc::clone(&service);
@@ -493,13 +493,26 @@ async fn cancelled_api_key_update_still_invalidates_the_committed_cache_entry() 
             .expect("invalidated cache lookup should work")
             .is_none()
     );
+    let events = service.mutation_runner().drain_mutation_events();
+    let event = events
+        .iter()
+        .find(|event| event.event_name() == "manager.api_key_updated")
+        .expect("committed API key update should emit a mutation event");
     assert!(
-        service
-            .mutation_runner()
-            .drain_audit_events()
+        event
+            .fields()
             .iter()
-            .any(|event| event.event_name() == "manager.api_key_updated")
+            .any(|field| { field.key() == "api_key_id" && field.value() == id.to_string() })
     );
+    for forbidden in [
+        "api_key_name",
+        "description",
+        "key_prefix",
+        "key_last4",
+        "api_key",
+    ] {
+        assert!(event.fields().iter().all(|field| field.key() != forbidden));
+    }
 }
 
 #[tokio::test]

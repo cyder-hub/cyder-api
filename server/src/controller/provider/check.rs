@@ -29,6 +29,18 @@ pub(super) struct ProviderCheckRequest {
     pub(super) body: Value,
 }
 
+const fn provider_check_profile_type_name(profile_type: UpstreamProfileType) -> &'static str {
+    match profile_type {
+        UpstreamProfileType::Openai => "OPENAI",
+        UpstreamProfileType::OpenaiCompatible => "OPENAI_COMPATIBLE",
+        UpstreamProfileType::Vertex => "VERTEX",
+        UpstreamProfileType::Responses => "RESPONSES",
+        UpstreamProfileType::Anthropic => "ANTHROPIC",
+        UpstreamProfileType::Gemini => "GEMINI",
+        UpstreamProfileType::GeminiOpenai => "GEMINI_OPENAI",
+    }
+}
+
 pub(super) fn provider_check_patch_error(err: ProxyError) -> ManagerApiError {
     let formatted_error = err.to_string();
     match err.code() {
@@ -588,13 +600,7 @@ pub(super) async fn check_provider(
         &request_patches,
     )
     .await?;
-    // Capture the durable identity before resolving the request credential. Draft
-    // credentials use an internal key_id of 0 for provider-specific materialization,
-    // but that implementation detail must never cross the manager API boundary.
     let provider_api_key_id = context.provider_api_key_id;
-    let provider_api_key_identity = provider_api_key_id
-        .map(|key_id| format!("saved:{key_id}"))
-        .unwrap_or_else(|| "draft".to_string());
     let credential = match (provider_api_key_id, context.provider_api_key) {
         (Some(key_id), _) => {
             resolve_saved_provider_credential(&provider, &cache_source, key_id, &app_state)
@@ -633,9 +639,12 @@ pub(super) async fn check_provider(
         &proxy_request_config.non_stream_response,
     )
     .await?;
-    info!(
-        "provider check succeeded: provider_id={}, source_id={}, profile_type={:?}, provider_api_key_identity={}",
-        provider.id, source.id, source.profile_type, provider_api_key_identity,
+    crate::info_event!(
+        "manager.provider_check_succeeded",
+        provider_id = provider.id,
+        upstream_source_id = source.id,
+        source_profile_type = provider_check_profile_type_name(source.profile_type),
+        provider_api_key_id = provider_api_key_id,
     );
     Ok(HttpResult::new(SourceEvidence {
         source_id: source.id,
@@ -776,11 +785,11 @@ pub(super) async fn bootstrap_provider(
     app_state
         .admin()
         .provider
-        .record_bootstrap_audit(
+        .record_bootstrap_event(
             &created,
             check_result
                 .as_ref()
-                .and_then(BootstrapCheckResult::audit_success),
+                .and_then(BootstrapCheckResult::event_success),
         )
         .await;
 

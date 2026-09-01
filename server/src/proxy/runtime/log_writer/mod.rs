@@ -361,9 +361,8 @@ pub(in crate::proxy) async fn finalize_cancelled_evidence_context(
     context.overall_status = RequestEvidenceStatus::Cancelled;
     apply_final_error_fact(&mut context, proxy_error);
     crate::logging::log_proxy_error_event(
-        "proxy.stream_terminal_error",
-        Some(context.request_id.as_str()),
-        Some(context.id),
+        "proxy.stream_failure_observed",
+        context.downstream_protocol,
         proxy_error,
     );
     record_completion_once(context.clone()).await

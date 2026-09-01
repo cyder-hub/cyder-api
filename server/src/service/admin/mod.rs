@@ -22,10 +22,10 @@ use self::request_patch::RequestPatchAdminService;
 use self::request_record::RequestRecordReadService;
 
 pub mod api_key;
-pub mod audit;
 pub mod auth;
 pub mod cost_fact;
 pub mod credit_account;
+pub mod event;
 pub mod fx_rate;
 pub mod lifecycle;
 pub mod logical_model;
@@ -46,7 +46,7 @@ where
 }
 
 // Management write paths must be owned here. Controllers may parse HTTP payloads and
-// shape responses, but cache invalidation, audit emission, and write orchestration
+// shape responses, but cache invalidation, mutation event emission, and write orchestration
 // must stay inside service/admin to avoid owner drift back into handlers.
 pub struct AdminServices {
     pub auth: Arc<ManagerAuthService>,

@@ -97,7 +97,7 @@ fn promotion_list_projects_duplicate_and_expired_targets_from_one_catalog_snapsh
 }
 
 #[tokio::test]
-async fn admin_service_owns_lifecycle_audit_and_timeline_invalidation() {
+async fn admin_service_owns_lifecycle_mutation_event_and_timeline_invalidation() {
     let database = TestDatabase::new_sqlite_default("promotion-admin-service.sqlite").await;
     database
         .execute_sqlite_batch(
@@ -201,11 +201,11 @@ async fn admin_service_owns_lifecycle_audit_and_timeline_invalidation() {
             .is_none()
     );
 
-    let events = runner.drain_audit_events();
+    let events = runner.drain_mutation_events();
     assert_eq!(
         events
             .iter()
-            .map(AdminAuditEvent::event_name)
+            .map(AdminMutationEvent::event_name)
             .collect::<Vec<_>>(),
         vec![
             "manager.promotion_created",
@@ -213,4 +213,14 @@ async fn admin_service_owns_lifecycle_audit_and_timeline_invalidation() {
             "manager.promotion_cancelled",
         ]
     );
+    assert!(events.iter().all(|event| {
+        event
+            .fields()
+            .iter()
+            .any(|field| field.key() == "provider_id" && field.value() == "91001")
+            && event
+                .fields()
+                .iter()
+                .all(|field| field.key() != "target_id")
+    }));
 }

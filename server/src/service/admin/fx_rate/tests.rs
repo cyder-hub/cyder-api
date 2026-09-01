@@ -84,7 +84,7 @@ fn health_projector_covers_all_closed_states_and_exact_stale_boundary() {
 }
 
 #[tokio::test]
-async fn manual_mutation_is_cancellation_safe_and_audits_no_reason_or_rate() {
+async fn manual_mutation_is_cancellation_safe_and_emits_events_no_reason_or_rate() {
     let database = TestDatabase::new_sqlite_default("r76-fx-admin-service.sqlite").await;
     let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
     let runner = Arc::new(AdminMutationRunner::new(catalog));
@@ -112,9 +112,9 @@ async fn manual_mutation_is_cancellation_safe_and_audits_no_reason_or_rate() {
         .unwrap();
     assert!(result.created);
     assert_eq!(result.status.health, FxSourceHealth::ManualOverride);
-    let events = runner.drain_audit_events();
+    let events = runner.drain_mutation_events();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].event_name(), "manager.fx_rate_mutation");
+    assert_eq!(events[0].event_name(), "manager.fx_rate_manual_recorded");
     let field_names = events[0]
         .fields()
         .iter()
@@ -122,12 +122,31 @@ async fn manual_mutation_is_cancellation_safe_and_audits_no_reason_or_rate() {
         .collect::<Vec<_>>();
     assert_eq!(
         field_names,
-        vec!["action", "source", "pair", "fact_id", "revision"]
+        vec!["base_currency", "quote_currency", "fact_id", "revision"]
     );
     assert!(
         events[0]
             .fields()
             .iter()
             .all(|field| !field.value().contains("private operator evidence"))
+    );
+}
+
+#[test]
+fn fx_rate_mutation_event_keys_are_operation_specific_and_exhaustive() {
+    assert_eq!(
+        [
+            FxRateMutationEventKind::ManualRecorded,
+            FxRateMutationEventKind::AutomaticSourceEnabled,
+            FxRateMutationEventKind::AutomaticSourceDisabled,
+            FxRateMutationEventKind::RefreshCompleted,
+        ]
+        .map(FxRateMutationEventKind::event_name),
+        [
+            "manager.fx_rate_manual_recorded",
+            "manager.fx_rate_automatic_source_enabled",
+            "manager.fx_rate_automatic_source_disabled",
+            "manager.fx_rate_refresh_completed",
+        ]
     );
 }

@@ -41,12 +41,8 @@ fn readiness_status(
 
 async fn ready_handler(State(app_state): State<Arc<AppState>>) -> impl IntoResponse {
     let mut db_status = "ok";
-    if let Err(e) = app_state.database().readiness_probe().await {
-        crate::warn_event!(
-            "system.readiness_degraded",
-            component = "database",
-            error = format!("{e:?}"),
-        );
+    if let Err(_error) = app_state.database().readiness_probe().await {
+        crate::warn_event!("system.readiness_degraded", component = "database",);
         db_status = "error";
     }
 
@@ -55,24 +51,16 @@ async fn ready_handler(State(app_state): State<Arc<AppState>>) -> impl IntoRespo
         redis_status = Some("ok".to_string());
         match pool.get().await {
             Ok(mut conn) => {
-                if let Err(e) = bb8_redis::redis::cmd("PING")
+                if let Err(_error) = bb8_redis::redis::cmd("PING")
                     .query_async::<()>(&mut *conn)
                     .await
                 {
-                    crate::warn_event!(
-                        "system.readiness_degraded",
-                        component = "redis_ping",
-                        error = e,
-                    );
+                    crate::warn_event!("system.readiness_degraded", component = "redis_ping",);
                     redis_status = Some("error".to_string());
                 }
             }
-            Err(e) => {
-                crate::warn_event!(
-                    "system.readiness_degraded",
-                    component = "redis_connection",
-                    error = e,
-                );
+            Err(_error) => {
+                crate::warn_event!("system.readiness_degraded", component = "redis_connection",);
                 redis_status = Some("error".to_string());
             }
         }

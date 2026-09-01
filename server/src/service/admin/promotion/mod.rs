@@ -20,7 +20,7 @@ use {
 };
 
 use super::{
-    audit::{AdminAuditEvent, AdminAuditField},
+    event::{AdminMutationEvent, AdminMutationEventField},
     mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutationRunner},
 };
 
@@ -481,11 +481,26 @@ impl PromotionAdminService {
         target: PromotionTarget,
         revision: i64,
     ) {
+        let mut fields = vec![
+            AdminMutationEventField::new("action", action),
+            AdminMutationEventField::new("promotion_id", promotion_id),
+            AdminMutationEventField::new("revision", revision),
+        ];
+        match target {
+            PromotionTarget::Provider { provider_id } => {
+                fields.push(AdminMutationEventField::new("target_scope", "PROVIDER"));
+                fields.push(AdminMutationEventField::new("provider_id", provider_id));
+            }
+            PromotionTarget::Model { model_id } => {
+                fields.push(AdminMutationEventField::new("target_scope", "MODEL"));
+                fields.push(AdminMutationEventField::new("model_id", model_id));
+            }
+        }
         let effects = [
             AdminMutationEffect::catalog_invalidation(
                 AdminCatalogInvalidation::PromotionTimeline { target },
             ),
-            AdminMutationEffect::audit(AdminAuditEvent::with_fields(
+            AdminMutationEffect::event(AdminMutationEvent::with_fields(
                 match action {
                     "create" => "manager.promotion_created",
                     "update" => "manager.promotion_updated",
@@ -493,13 +508,7 @@ impl PromotionAdminService {
                     "terminate" => "manager.promotion_terminated",
                     _ => unreachable!("unknown Promotion mutation action"),
                 },
-                [
-                    AdminAuditField::new("action", action),
-                    AdminAuditField::new("promotion_id", promotion_id),
-                    AdminAuditField::new("target_scope", format!("{:?}", target.scope())),
-                    AdminAuditField::new("target_id", target.target_id()),
-                    AdminAuditField::new("revision", revision),
-                ],
+                fields,
             )),
         ];
         let _ = self.mutation_runner.execute(&effects).await;

@@ -20,7 +20,6 @@ use {
             request_patch::apply_request_patches, route_resolver::ExecutionTarget,
             transport::ProxyResponseMode,
         },
-        util::format_model_str,
         utility::{
             UtilityOperation, UtilityProtocol, validate_embeddings_request,
             validate_gemini_count_tokens_request, validate_rerank_request,
@@ -55,7 +54,6 @@ pub(in crate::proxy) struct MaterializedRequest {
     pub final_url: String,
     pub final_headers: HeaderMap,
     pub final_body: Bytes,
-    pub model_str: String,
     pub response_mode: ProxyResponseMode,
     pub usage_profile: UsageProducerProfile,
     pub input_image_count: i64,
@@ -425,7 +423,6 @@ pub(in crate::proxy) async fn materialize_generation_request(
         final_url,
         final_headers: prepared_request.final_headers,
         final_body,
-        model_str: format_model_str(&target.provider, &target.model),
         response_mode: ProxyResponseMode::Generation {
             downstream_protocol,
             upstream_protocol,
@@ -569,7 +566,6 @@ pub(in crate::proxy) async fn materialize_utility_request(
         final_url,
         final_headers,
         final_body,
-        model_str: format_model_str(&target.provider, &target.model),
         response_mode: ProxyResponseMode::Utility {
             downstream_protocol: operation.downstream_protocol,
             upstream_protocol: target.upstream_protocol,

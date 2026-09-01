@@ -401,7 +401,7 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
             .admin()
             .request_patch
             .mutation_runner()
-            .drain_audit_events();
+            .drain_mutation_events();
         let base = format!(
             "/provider/{}/sources/{source_id}/request_patch",
             provider.id
@@ -412,7 +412,7 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
                 .admin()
                 .request_patch
                 .mutation_runner()
-                .drain_audit_events()
+                .drain_mutation_events()
                 .is_empty()
         );
 
@@ -435,7 +435,7 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
                 .admin()
                 .request_patch
                 .mutation_runner()
-                .drain_audit_events()
+                .drain_mutation_events()
                 .len(),
             1
         );
@@ -488,9 +488,9 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
                 .admin()
                 .request_patch
                 .mutation_runner()
-                .drain_audit_events()
+                .drain_mutation_events()
                 .is_empty(),
-            "Preview must not emit an audit event"
+            "Preview must not emit an event event"
         );
 
         let mut legacy_rule = json!({
@@ -539,9 +539,9 @@ async fn aggregate_source_routes_support_crud_preview_explain_and_negative_legac
                 .admin()
                 .request_patch
                 .mutation_runner()
-                .drain_audit_events()
+                .drain_mutation_events()
                 .is_empty(),
-            "rejected legacy confirmation must not emit an audit event"
+            "rejected legacy confirmation must not emit an event event"
         );
 
         let listed_after_preview = send(

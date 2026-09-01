@@ -338,13 +338,12 @@ impl RequestRecordPersistedSink for ApiKeyGovernanceService {
     ) -> Result<(), RequestRecordPersistedSinkError> {
         self.sync_api_key_rollup(context.api_key_id, context.completed_at)
             .await
-            .map_err(|error| {
+            .map_err(|_error| {
                 crate::warn_event!(
                     "api_key_governance.rollup_sync_failed",
                     request_id = &context.request_id,
                     request_record_id = context.request_record_id,
                     api_key_id = context.api_key_id,
-                    error = error,
                 );
                 RequestRecordPersistedSinkError::IngestFailed
             })

@@ -78,7 +78,7 @@ pub(super) async fn execute_models_listing(
     let mut request_lease = super::runtime::api_key_lease::ApiKeyRequestLeaseFinalizer::new(
         &app_state,
         request_lease,
-        request_context.request_id.clone(),
+        request_context.observation(),
     );
     let result = async {
         let models = get_accessible_models(&app_state, &api_key, downstream_protocol).await?;

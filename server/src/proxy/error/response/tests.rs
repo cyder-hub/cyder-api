@@ -10,18 +10,78 @@ use axum::{
     },
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use {
+    crate::logging::{StructuredEventLevel, TestEventObserver},
     crate::proxy::{
         ResponseVisibility,
         error::{
             ExecutionStage, ProxyError, ProxyErrorCode, ProxyErrorCodeExt, TimeoutPhase,
             UpstreamErrorPayload,
         },
-        request_context::{RequestId, X_REQUEST_ID},
+        request_context::{ProxyRequestContext, RequestId, X_REQUEST_ID},
     },
     cyder_domain::enums::DownstreamProtocol,
 };
+
+#[tokio::test]
+async fn request_adapter_completes_early_proxy_error_exactly_once() {
+    let observer = TestEventObserver::default();
+    let request_context = Arc::new(ProxyRequestContext::from_headers_with_test_observer(
+        &HeaderMap::new(),
+        observer.clone(),
+    ));
+    let request_id = request_context.request_id.as_str().to_string();
+    let adapter = ProtocolErrorResponseAdapter::for_request(
+        DownstreamProtocol::Openai,
+        Arc::clone(&request_context),
+    );
+
+    let _ = adapter.proxy_error_response(gateway_error(ProxyErrorCode::AuthenticationError));
+    let _ = adapter.proxy_error_response(gateway_error(ProxyErrorCode::AuthenticationError));
+
+    let completions = observer.events_for("proxy.request_completed");
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].level, StructuredEventLevel::Info);
+    assert_eq!(
+        completions[0].field("request_id"),
+        Some(request_id.as_str())
+    );
+    assert_eq!(completions[0].field("request_status"), Some("ERROR"));
+    assert_eq!(
+        completions[0].field("error_code"),
+        Some("authentication_error")
+    );
+    assert_eq!(completions[0].field("api_key_id"), None);
+    assert_eq!(completions[0].field("provider_id"), None);
+}
+
+#[tokio::test]
+async fn request_adapter_completes_router_rejection_without_fabricated_identity() {
+    let observer = TestEventObserver::default();
+    let request_context = Arc::new(ProxyRequestContext::from_headers_with_test_observer(
+        &HeaderMap::new(),
+        observer.clone(),
+    ));
+    let adapter = ProtocolErrorResponseAdapter::for_request(
+        DownstreamProtocol::Gemini,
+        Arc::clone(&request_context),
+    );
+
+    let response = adapter.router_rejection_response(RouterRejection::RouteNotFound);
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let completions = observer.events_for("proxy.request_completed");
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0].level, StructuredEventLevel::Info);
+    assert_eq!(completions[0].field("stage"), Some("receive"));
+    assert_eq!(
+        completions[0].field("error_code"),
+        Some("route_not_found_error")
+    );
+    assert_eq!(completions[0].field("operation"), None);
+    assert_eq!(completions[0].field("api_key_id"), None);
+}
 
 async fn response_body(response: axum::response::Response) -> serde_json::Value {
     let body = to_bytes(response.into_body(), usize::MAX)

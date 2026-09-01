@@ -70,6 +70,7 @@ async fn streaming_facts_are_committed_before_the_worker_is_released() {
         Arc::clone(&writer),
         RequestEvidenceStart {
             request_id: request_id.as_str().to_string(),
+            observation: crate::logging::RequestObservationContext::for_test(request_id.as_str()),
             client_request_id: None,
             api_key: ApiKeySnapshot {
                 id: 1,
@@ -180,6 +181,9 @@ async fn builder_and_atomic_commit_failures_abort_unregistered_stream_sessions()
         Arc::clone(&evidence_writer),
         RequestEvidenceStart {
             request_id: commit_failure_id.as_str().to_string(),
+            observation: crate::logging::RequestObservationContext::for_test(
+                commit_failure_id.as_str(),
+            ),
             client_request_id: None,
             api_key: ApiKeySnapshot {
                 id: 1,

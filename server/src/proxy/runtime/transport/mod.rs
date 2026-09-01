@@ -255,15 +255,11 @@ const fn billing_diagnostic_reason(kind: BillingPreflightFailureKind) -> Billing
 }
 
 fn record_billing_diagnostic(evidence: &RequestEvidenceHandle, reason: BillingDiagnosticReasonV1) {
-    if let Err(error) = evidence.record_diagnostic(
+    if let Err(_error) = evidence.record_diagnostic(
         ExecutionStage::Governance,
         DiagnosticDetailV3::BillingDecision(BillingDecisionDetailV1 { reason }),
     ) {
-        crate::error_event!(
-            "billing.diagnostic_record_failed",
-            reason = reason.as_str(),
-            error = error.to_string(),
-        );
+        crate::error_event!("billing.diagnostic_record_failed", reason = reason.as_str(),);
     }
 }
 
@@ -290,7 +286,6 @@ pub(in crate::proxy) async fn send_materialized_request(
     url: String,
     data: Bytes,
     headers: HeaderMap,
-    model_str: String,
     public_model_identity: Option<String>,
     use_proxy: bool,
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
@@ -621,7 +616,6 @@ pub(in crate::proxy) async fn send_materialized_request(
             &app_state,
             cancellation.clone(),
             evidence_context.clone(),
-            model_str,
             public_model_identity,
             response,
             &url,
@@ -654,7 +648,6 @@ pub(in crate::proxy) async fn send_materialized_request(
             &cancellation,
             evidence_context,
             app_state.artifact_writer().as_ref(),
-            model_str,
             public_model_identity.as_deref(),
             response,
             &url,

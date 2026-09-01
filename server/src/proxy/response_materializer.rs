@@ -229,11 +229,8 @@ fn complete_downstream_capture(
     );
     match request {
         Ok(request) => artifact_store.capture(request),
-        Err(error) => {
-            crate::error_event!(
-                "artifact.downstream_response_capture_contract_invalid",
-                error = error.to_string(),
-            );
+        Err(_error) => {
+            crate::error_event!("artifact.downstream_response_capture_contract_invalid",);
             ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
                 request_id: RequestRecordId::parse(request_id.as_str())
                     .expect("authenticated proxy request id must remain valid"),
@@ -406,6 +403,9 @@ mod tests {
             Arc::clone(&writer),
             RequestEvidenceStart {
                 request_id: request_id.as_str().to_string(),
+                observation: crate::logging::RequestObservationContext::for_test(
+                    request_id.as_str(),
+                ),
                 client_request_id: None,
                 api_key: ApiKeySnapshot {
                     id: 1,

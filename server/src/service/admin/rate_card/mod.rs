@@ -31,7 +31,7 @@ use {
 };
 
 use super::{
-    audit::{AdminAuditEvent, AdminAuditField},
+    event::{AdminMutationEvent, AdminMutationEventField},
     mutation::{AdminCatalogInvalidation, AdminMutationEffect, AdminMutationRunner},
 };
 
@@ -977,32 +977,35 @@ fn rate_card_effects(
         "cancel" => "manager.rate_card_version_cancelled",
         "copy" => "manager.rate_card_copied",
         "delete" => "manager.rate_card_deleted",
-        _ => unreachable!("unsupported Rate Card audit action: {action}"),
+        _ => unreachable!("unsupported Rate Card event action: {action}"),
     };
     let mut fields = vec![
-        AdminAuditField::new("action", action),
-        AdminAuditField::new("rate_card_id", receipt.rate_card_id),
-        AdminAuditField::new("card_revision", receipt.card_revision),
-        AdminAuditField::new("immediate", immediate),
+        AdminMutationEventField::new("action", action),
+        AdminMutationEventField::new("rate_card_id", receipt.rate_card_id),
+        AdminMutationEventField::new("card_revision", receipt.card_revision),
+        AdminMutationEventField::new("immediate", immediate),
     ];
-    fields.extend(AdminAuditField::optional("version_id", receipt.version_id));
-    fields.extend(AdminAuditField::optional(
+    fields.extend(AdminMutationEventField::optional(
+        "version_id",
+        receipt.version_id,
+    ));
+    fields.extend(AdminMutationEventField::optional(
         "version_revision",
         receipt.version_revision,
     ));
-    fields.extend(AdminAuditField::optional(
+    fields.extend(AdminMutationEventField::optional(
         "effective_from",
         receipt.effective_from,
     ));
-    fields.extend(AdminAuditField::optional(
+    fields.extend(AdminMutationEventField::optional(
         "before_state",
         before_state.map(card_state_name),
     ));
-    fields.extend(AdminAuditField::optional(
+    fields.extend(AdminMutationEventField::optional(
         "after_state",
         after_state.map(card_state_name),
     ));
-    vec![AdminMutationEffect::audit(AdminAuditEvent::with_fields(
+    vec![AdminMutationEffect::event(AdminMutationEvent::with_fields(
         event_name, fields,
     ))]
 }

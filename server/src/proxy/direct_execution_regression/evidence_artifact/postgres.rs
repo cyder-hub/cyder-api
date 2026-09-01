@@ -140,7 +140,10 @@ fn postgres_saturated_writer_preserves_four_protocol_response_contracts() {
                 let handle = RequestEvidenceHandle::try_new(
                     Arc::clone(&writer),
                     RequestEvidenceStart {
-                        request_id,
+                        request_id: request_id.clone(),
+                        observation: crate::logging::RequestObservationContext::for_test(
+                            &request_id,
+                        ),
                         client_request_id: None,
                         api_key: ApiKeySnapshot {
                             id: router.downstream_api_key_id,

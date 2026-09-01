@@ -17,9 +17,8 @@ pub(super) async fn finalize_streaming_error(
         Some(proxy_error),
     );
     crate::logging::log_proxy_error_event(
-        "proxy.stream_terminal_error",
-        Some(context.request_id.as_str()),
-        Some(context.id),
+        "proxy.stream_failure_observed",
+        context.downstream_protocol,
         proxy_error,
     );
     record_streaming_completion(app_state, &context).await;
@@ -256,11 +255,10 @@ pub(super) fn record_stream_transform_diagnostics(
             );
             false
         }
-        Err(error) => {
+        Err(_error) => {
             crate::error_event!(
                 "persistence.stream_response_transform_diagnostic_invalid",
                 segment = "STREAM_RESPONSE",
-                error = error.to_string(),
             );
             false
         }
@@ -338,7 +336,6 @@ pub(super) async fn finalize_guarded_stream_success(
     mut transformer: StreamTransformer,
     url: &str,
     status_code: StatusCode,
-    model_str: &str,
     api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
 ) {
     await_cleanup_with_total_watchdog(cancellation, coordinator, async {
@@ -363,15 +360,6 @@ pub(super) async fn finalize_guarded_stream_success(
                 TransformSegmentV3::StreamResponse,
                 &context,
                 &transform_summary,
-            );
-            crate::debug_event!(
-                "proxy.request_succeeded_debug",
-                request_id = &context.request_id,
-                log_id = context.id,
-                model = model_str,
-                status_code = status_code.as_u16(),
-                is_stream = true,
-                latency_ms = completed_at.saturating_sub(context.request_received_at),
             );
             context.clone()
         };

@@ -24,14 +24,33 @@ use {
 };
 
 use super::{
-    audit::{AdminAuditEvent, AdminAuditField},
     await_cancellation_safe,
+    event::{AdminMutationEvent, AdminMutationEventField},
     mutation::{AdminMutationEffect, AdminMutationRunner},
 };
 
 const RATE_PICOS_DENOMINATOR: i64 = 1_000_000_000_000;
 pub const FX_STALE_AFTER_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 pub const MAX_FX_FACT_LIST_LIMIT: i64 = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FxRateMutationEventKind {
+    ManualRecorded,
+    AutomaticSourceEnabled,
+    AutomaticSourceDisabled,
+    RefreshCompleted,
+}
+
+impl FxRateMutationEventKind {
+    const fn event_name(self) -> &'static str {
+        match self {
+            Self::ManualRecorded => "manager.fx_rate_manual_recorded",
+            Self::AutomaticSourceEnabled => "manager.fx_rate_automatic_source_enabled",
+            Self::AutomaticSourceDisabled => "manager.fx_rate_automatic_source_disabled",
+            Self::RefreshCompleted => "manager.fx_rate_refresh_completed",
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum FxRateAdminError {
@@ -319,12 +338,14 @@ impl FxRateAdminService {
             .find(|fact| fact.candidate.pair() == &pair)
             .map(|fact| fact.id)
             .ok_or(FxRateAdminError::Internal)?;
-        self.run_audit(
-            "manual",
-            "manual",
-            Some(format!("{}/{}", pair.base(), pair.quote())),
-            Some(direct_fact_id),
-            result.source_state.revision,
+        self.emit_mutation_event(
+            FxRateMutationEventKind::ManualRecorded,
+            vec![
+                AdminMutationEventField::new("base_currency", pair.base().as_str()),
+                AdminMutationEventField::new("quote_currency", pair.quote().as_str()),
+                AdminMutationEventField::new("fact_id", direct_fact_id),
+                AdminMutationEventField::new("revision", result.source_state.revision),
+            ],
         )
         .await;
         self.project_manual_result(result, now).await
@@ -364,12 +385,21 @@ impl FxRateAdminService {
             )
             .await?;
         let state = final_source_state(&outcome);
-        self.run_audit(
-            if command.enabled { "enable" } else { "disable" },
-            provider_name(command.provider),
-            None,
+        let mut fields = vec![
+            AdminMutationEventField::new("fx_rate_provider", provider_name(command.provider)),
+            AdminMutationEventField::new("revision", state.revision),
+        ];
+        fields.extend(AdminMutationEventField::optional(
+            "fact_id",
             refresh_observation_id(outcome.refresh.as_ref()),
-            state.revision,
+        ));
+        self.emit_mutation_event(
+            if command.enabled {
+                FxRateMutationEventKind::AutomaticSourceEnabled
+            } else {
+                FxRateMutationEventKind::AutomaticSourceDisabled
+            },
+            fields,
         )
         .await;
         self.project_refresh(outcome.refresh, state, now).await
@@ -389,14 +419,19 @@ impl FxRateAdminService {
             .refresh(now, local_date(now, self.timezone)?)
             .await?;
         let state = refresh_source_state(&outcome).clone();
-        self.run_audit(
-            "refresh",
-            provider_name(state.pending_provider.unwrap_or(state.active_provider)),
-            None,
+        let mut fields = vec![
+            AdminMutationEventField::new(
+                "fx_rate_provider",
+                provider_name(state.pending_provider.unwrap_or(state.active_provider)),
+            ),
+            AdminMutationEventField::new("revision", state.revision),
+        ];
+        fields.extend(AdminMutationEventField::optional(
+            "fact_id",
             refresh_observation_id(Some(&outcome)),
-            state.revision,
-        )
-        .await;
+        ));
+        self.emit_mutation_event(FxRateMutationEventKind::RefreshCompleted, fields)
+            .await;
         self.project_refresh(Some(outcome), state, now).await
     }
 
@@ -467,27 +502,19 @@ impl FxRateAdminService {
         })
     }
 
-    async fn run_audit(
+    async fn emit_mutation_event(
         &self,
-        action: &'static str,
-        source: &'static str,
-        pair: Option<String>,
-        fact_id: Option<i64>,
-        revision: i64,
+        event_kind: FxRateMutationEventKind,
+        fields: Vec<AdminMutationEventField>,
     ) {
-        let mut fields = vec![
-            AdminAuditField::new("action", action),
-            AdminAuditField::new("source", source),
-        ];
-        fields.extend(AdminAuditField::optional("pair", pair));
-        fields.extend(AdminAuditField::optional("fact_id", fact_id));
-        fields.push(AdminAuditField::new("revision", revision));
         let _ = self
             .mutation_runner
-            .execute(&[AdminMutationEffect::audit(AdminAuditEvent::with_fields(
-                "manager.fx_rate_mutation",
-                fields,
-            ))])
+            .execute(
+                &[AdminMutationEffect::event(AdminMutationEvent::with_fields(
+                    event_kind.event_name(),
+                    fields,
+                ))],
+            )
             .await;
     }
 }

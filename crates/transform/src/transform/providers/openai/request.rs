@@ -34,16 +34,13 @@ fn register_passthrough_field(
     passthrough_fields: &mut Vec<(String, Value)>,
     key: &str,
     value: Value,
-    context: &str,
+    _context: &str,
 ) {
     if is_registered_passthrough_key(key) {
         passthrough_fields.push((key.to_string(), value));
     } else {
         cyder_tools::log::warn!(
-            "[transform][passthrough] rejected_unregistered_key key={} context={} registered_keys={:?}",
-            key,
-            context,
-            REGISTERED_PASSTHROUGH_KEYS
+            "event=transform.passthrough_key_rejected reason_code=unregistered_key"
         );
     }
 }

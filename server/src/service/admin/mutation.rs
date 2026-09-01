@@ -12,7 +12,7 @@ use cyder_database::runtime::DatabaseRuntime;
 use cyder_tools::log::warn;
 use thiserror::Error;
 
-use super::audit::{AdminAuditEvent, AdminAuditLogger};
+use super::event::{AdminMutationEvent, AdminMutationEventLogger};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminModelCacheName {
@@ -178,7 +178,7 @@ pub(crate) enum AdminCatalogWriteError<E> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminMutationEffect {
     CatalogInvalidation(AdminCatalogInvalidation),
-    Audit(AdminAuditEvent),
+    Event(AdminMutationEvent),
 }
 
 impl AdminMutationEffect {
@@ -186,8 +186,8 @@ impl AdminMutationEffect {
         Self::CatalogInvalidation(invalidation)
     }
 
-    pub fn audit(event: AdminAuditEvent) -> Self {
-        Self::Audit(event)
+    pub fn event(event: AdminMutationEvent) -> Self {
+        Self::Event(event)
     }
 }
 
@@ -210,9 +210,9 @@ impl AdminMutationReport {
 
 pub(crate) struct AdminMutationRunner {
     catalog: Arc<CatalogService>,
-    audit_logger: AdminAuditLogger,
+    event_logger: AdminMutationEventLogger,
     #[cfg(test)]
-    emitted_audit_events: Mutex<Vec<AdminAuditEvent>>,
+    emitted_mutation_events: Mutex<Vec<AdminMutationEvent>>,
     #[cfg(test)]
     before_effects_gate: Mutex<Option<AdminMutationTestGate>>,
     #[cfg(test)]
@@ -246,9 +246,9 @@ impl AdminMutationRunner {
     pub(crate) fn new(catalog: Arc<CatalogService>) -> Self {
         Self {
             catalog,
-            audit_logger: AdminAuditLogger,
+            event_logger: AdminMutationEventLogger,
             #[cfg(test)]
-            emitted_audit_events: Mutex::new(Vec::new()),
+            emitted_mutation_events: Mutex::new(Vec::new()),
             #[cfg(test)]
             before_effects_gate: Mutex::new(None),
             #[cfg(test)]
@@ -294,7 +294,6 @@ impl AdminMutationRunner {
                             "cache.models_catalog_writer_recovery_failed",
                             mutation_kind = writer.kind(),
                             failure_stage = recovery_error.stage.as_str(),
-                            error = recovery_error.source.to_string(),
                         );
                     }
                     return Err(AdminCatalogWriteError::Operation(error));
@@ -338,7 +337,7 @@ impl AdminMutationRunner {
 
         // Post-commit effects always run in the same order:
         // 1. cache invalidation
-        // 2. management audit events
+        // 2. ordinary management mutation events
         for effect in effects {
             match effect {
                 AdminMutationEffect::CatalogInvalidation(invalidation) => {
@@ -346,15 +345,15 @@ impl AdminMutationRunner {
                         self.record_invalidation_failure(&mut report, invalidation, err);
                     }
                 }
-                AdminMutationEffect::Audit(_) => {}
+                AdminMutationEffect::Event(_) => {}
             }
         }
 
         for effect in effects {
-            if let AdminMutationEffect::Audit(event) = effect {
-                self.audit_logger.emit(event);
+            if let AdminMutationEffect::Event(event) = effect {
+                self.event_logger.emit(event);
                 #[cfg(test)]
-                self.record_audit_event_for_test(event.clone());
+                self.record_mutation_event_for_test(event.clone());
             }
         }
 
@@ -423,19 +422,19 @@ impl AdminMutationRunner {
     }
 
     #[cfg(test)]
-    fn record_audit_event_for_test(&self, event: AdminAuditEvent) {
-        self.emitted_audit_events
+    fn record_mutation_event_for_test(&self, event: AdminMutationEvent) {
+        self.emitted_mutation_events
             .lock()
-            .expect("admin mutation audit test sink should lock")
+            .expect("admin mutation event test sink should lock")
             .push(event);
     }
 
     #[cfg(test)]
-    pub(crate) fn drain_audit_events(&self) -> Vec<AdminAuditEvent> {
+    pub(crate) fn drain_mutation_events(&self) -> Vec<AdminMutationEvent> {
         let mut events = self
-            .emitted_audit_events
+            .emitted_mutation_events
             .lock()
-            .expect("admin mutation audit test sink should lock");
+            .expect("admin mutation event test sink should lock");
         std::mem::take(&mut *events)
     }
 
@@ -514,11 +513,7 @@ impl AdminMutationRunner {
             "{}",
             event_message_with_fields(
                 "manager.admin_catalog_invalidation_failed",
-                &[
-                    ("invalidation_kind", Some(invalidation.kind().to_string())),
-                    ("invalidation", Some(format!("{invalidation:?}"))),
-                    ("error", Some(error_message.clone())),
-                ],
+                &[("invalidation_kind", Some(invalidation.kind().to_string())),],
             )
         );
         report

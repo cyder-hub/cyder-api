@@ -1018,6 +1018,8 @@ mod generation;
 mod governance;
 #[path = "direct_execution_regression/logical_model.rs"]
 mod logical_model;
+#[path = "direct_execution_regression/observability.rs"]
+mod observability;
 #[path = "direct_execution_regression/streaming/mod.rs"]
 mod streaming;
 #[path = "direct_execution_regression/usage_cost_credit/mod.rs"]

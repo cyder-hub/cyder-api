@@ -17,6 +17,200 @@ struct MacroInvocation {
     snippet: String,
 }
 
+const STRICT_PROXY_EVENT_KEYS: [&str; 11] = [
+    "proxy.request_received",
+    "auth.request_accepted",
+    "auth.request_rejected",
+    "proxy.execution_plan_selected",
+    "proxy.execution_plan_build_failed",
+    "proxy.transform_summary",
+    "proxy.transform_failure",
+    "proxy.error_response",
+    "proxy.http_response_ready",
+    "proxy.stream_failure_observed",
+    "proxy.request_completed",
+];
+
+const STRICT_PROXY_ALLOWED_FIELDS: &[&str] = &[
+    "request_id",
+    "api_key_id",
+    "logical_model_id",
+    "provider_id",
+    "model_id",
+    "upstream_source_id",
+    "provider_api_key_id",
+    "downstream_protocol",
+    "upstream_protocol",
+    "query_param_count",
+    "credential_position",
+    "error_code",
+    "stage",
+    "response_visibility",
+    "operation",
+    "resolution_namespace",
+    "logical_model_revision",
+    "source_profile_type",
+    "selection_reason",
+    "failure_kind",
+    "segment",
+    "total_fact_count",
+    "internal_retained_count",
+    "internal_dropped_count",
+    "issue_group_retained_count",
+    "issue_omitted_fact_count",
+    "omitted_fatal_issue_fact_count",
+    "omitted_reject_issue_fact_count",
+    "omitted_major_loss_issue_fact_count",
+    "omitted_observation_degraded_issue_fact_count",
+    "omitted_minor_loss_issue_fact_count",
+    "highest_outcome",
+    "failure_origin",
+    "failure_phase",
+    "semantic_unit",
+    "reason_code",
+    "timeout_phase",
+    "error_http_status",
+    "upstream_status",
+    "upstream_payload_kind",
+    "upstream_captured_bytes",
+    "upstream_limit_bytes",
+    "upstream_truncated",
+    "operator_message",
+    "downstream_http_status",
+    "duration_ms",
+    "request_status",
+    "requested_response_mode",
+    "actual_response_mode",
+];
+
+const MANAGER_MUTATION_EVENT_KEYS: &[&str] = &[
+    "manager.api_key_created",
+    "manager.api_key_updated",
+    "manager.api_key_rotated",
+    "manager.api_key_deleted",
+    "manager.credit_account_adjusted",
+    "manager.credit_account_currency_changed",
+    "manager.credit_replenishment_plan_replaced",
+    "manager.credit_replenishment_plan_disabled",
+    "manager.fx_rate_manual_recorded",
+    "manager.fx_rate_automatic_source_enabled",
+    "manager.fx_rate_automatic_source_disabled",
+    "manager.fx_rate_refresh_completed",
+    "manager.logical_model_created",
+    "manager.logical_model_updated",
+    "manager.logical_model_renamed",
+    "manager.logical_model_quick_published",
+    "manager.logical_model_target_switched",
+    "manager.logical_model_lifecycle_deleted",
+    "manager.model_lifecycle_deleted",
+    "manager.provider_lifecycle_deleted",
+    "manager.model_created",
+    "manager.model_updated",
+    "manager.model_deleted",
+    "manager.model_source_config_created",
+    "manager.model_source_config_replaced",
+    "manager.model_rate_card_bound",
+    "manager.model_rate_card_unbound",
+    "manager.model_rate_card_quick_created_and_bound",
+    "manager.model_rate_card_draft_published_and_bound",
+    "manager.promotion_created",
+    "manager.promotion_updated",
+    "manager.promotion_cancelled",
+    "manager.promotion_terminated",
+    "manager.provider_created",
+    "manager.provider_updated",
+    "manager.provider_deleted",
+    "manager.provider_bootstrapped",
+    "manager.provider_source_created",
+    "manager.provider_source_updated",
+    "manager.provider_source_deleted",
+    "manager.provider_api_key_created",
+    "manager.provider_api_key_updated",
+    "manager.provider_api_key_deleted",
+    "manager.provider_api_key_replaced",
+    "manager.provider_api_key_revealed",
+    "manager.rate_card_created",
+    "manager.rate_card_metadata_updated",
+    "manager.rate_card_archived",
+    "manager.rate_card_restored",
+    "manager.rate_card_draft_replaced",
+    "manager.rate_card_draft_created",
+    "manager.rate_card_draft_discarded",
+    "manager.rate_card_version_published",
+    "manager.rate_card_version_cancelled",
+    "manager.rate_card_copied",
+    "manager.rate_card_deleted",
+    "manager.source_request_patch_variant_created",
+    "manager.source_request_patch_variant_updated",
+    "manager.source_request_patch_variant_deleted",
+    "manager.model_source_request_patch_variant_created",
+    "manager.model_source_request_patch_variant_updated",
+    "manager.model_source_request_patch_variant_deleted",
+];
+
+const FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS: &[&str] = &[
+    "request_path",
+    "client_request_id",
+    "requested_model",
+    "public_model_identity",
+    "source_base_url",
+    "api_key_name",
+    "logical_model_name",
+    "model_name",
+    "real_model_name",
+    "provider_name",
+    "provider_key",
+    "description",
+];
+
+const FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS: &[&str] = &["source_id", "provider_key_id", "target_id"];
+const FORBIDDEN_GENERIC_ERROR_FIELDS: &[&str] = &["error", "message"];
+const RETIRED_TERMINAL_EVENTS: &[&str] = &[
+    "proxy.response_ready",
+    "proxy.request_succeeded_debug",
+    "proxy.stream_terminal_error",
+];
+const RETIRED_EXECUTION_FIELDS: &[&str] = &[
+    "attempt_id",
+    "attempt_count",
+    "attempt_index",
+    "attempt_reason",
+    "candidate_id",
+    "candidate_count",
+    "candidate_index",
+    "candidate_reason",
+    "route_id",
+    "model_route_id",
+    "retry_count",
+    "retry_index",
+    "retry_reason",
+    "fallback_id",
+    "fallback_count",
+    "fallback_reason",
+    "replay_id",
+    "replay_count",
+    "request_bundle_id",
+    "request_bundle_count",
+];
+const RETIRED_EXECUTION_EVENT_TERMS: &[&str] = &[
+    "request_attempt",
+    "routing_candidate",
+    "model_route",
+    "request_retry",
+    "request_fallback",
+    "request_replay",
+    "request_bundle",
+];
+
+const ADMIN_AUDIT_IDENTIFIERS: &[&str] = &[
+    "AdminAudit",
+    "AdminMutationEffect::Audit",
+    "emitted_audit_events",
+    "drain_audit_events",
+    "run_audit",
+    "record_bootstrap_audit",
+];
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -54,9 +248,7 @@ fn run() -> Result<(), String> {
 }
 
 fn collect_log_lint_violations(root: &Path) -> Result<Vec<LintViolation>, String> {
-    let server_src = root.join("server").join("src");
-    let mut files = Vec::new();
-    collect_rust_files(&server_src, &mut files)?;
+    let files = collect_log_lint_source_files(root)?;
 
     let mut violations = Vec::new();
     for path in files {
@@ -64,6 +256,10 @@ fn collect_log_lint_violations(root: &Path) -> Result<Vec<LintViolation>, String
             .map_err(|err| format!("read source file {}: {err}", path.display()))?;
         violations.extend(scan_builder_usage(root, &path, &contents));
         violations.extend(scan_log_invocations(&path, &contents));
+        violations.extend(scan_global_log_semantics(&path, &contents));
+        violations.extend(scan_retired_admin_audit_identifiers(root, &path, &contents));
+        violations.extend(scan_strict_proxy_contract(root, &path, &contents));
+        violations.extend(scan_manager_mutation_contract(root, &path, &contents));
         violations.extend(scan_confirmed_transform_event_boundaries(
             root, &path, &contents,
         ));
@@ -77,6 +273,24 @@ fn collect_log_lint_violations(root: &Path) -> Result<Vec<LintViolation>, String
     });
 
     Ok(violations)
+}
+
+fn collect_log_lint_source_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    collect_rust_files(&root.join("server").join("src"), &mut files)?;
+    let crates_root = root.join("crates");
+    for entry in fs::read_dir(&crates_root)
+        .map_err(|err| format!("read directory {}: {err}", crates_root.display()))?
+    {
+        let entry =
+            entry.map_err(|err| format!("iterate directory {}: {err}", crates_root.display()))?;
+        let crate_src = entry.path().join("src");
+        if crate_src.is_dir() {
+            collect_rust_files(&crate_src, &mut files)?;
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -129,6 +343,268 @@ fn scan_builder_usage(root: &Path, path: &Path, contents: &str) -> Vec<LintViola
     }
 
     violations
+}
+
+fn scan_global_log_semantics(path: &Path, contents: &str) -> Vec<LintViolation> {
+    let mut invocations = extract_log_invocations(contents);
+    invocations.extend(extract_named_invocations(
+        contents,
+        &[
+            "log_structured_event",
+            "log_structured_event_for_context",
+            "log_proxy_error_event",
+        ],
+    ));
+    let mut violations = Vec::new();
+    for invocation in invocations {
+        for field in FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS {
+            if invocation_has_field(&invocation.snippet, field) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "arbitrary input or mutable display field logging is forbidden",
+                    excerpt: compact_excerpt(&invocation.snippet),
+                });
+            }
+        }
+        for field in FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS {
+            if invocation_has_field(&invocation.snippet, field) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "ambiguous identity field logging is forbidden",
+                    excerpt: compact_excerpt(&invocation.snippet),
+                });
+            }
+        }
+        for field in FORBIDDEN_GENERIC_ERROR_FIELDS {
+            if invocation_has_field(&invocation.snippet, field) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "generic error or message field logging is forbidden",
+                    excerpt: compact_excerpt(&invocation.snippet),
+                });
+            }
+        }
+        if RETIRED_TERMINAL_EVENTS
+            .iter()
+            .any(|event| invocation.snippet.contains(event))
+        {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "retired proxy terminal event logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+        for field in RETIRED_EXECUTION_FIELDS {
+            if invocation_has_field(&invocation.snippet, field) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "retired execution identity or routing field logging is forbidden",
+                    excerpt: compact_excerpt(&invocation.snippet),
+                });
+            }
+        }
+        if RETIRED_EXECUTION_EVENT_TERMS
+            .iter()
+            .any(|term| invocation.snippet.contains(term))
+        {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "retired execution event logging is forbidden",
+                excerpt: compact_excerpt(&invocation.snippet),
+            });
+        }
+    }
+    violations
+}
+
+fn scan_retired_admin_audit_identifiers(
+    root: &Path,
+    path: &Path,
+    contents: &str,
+) -> Vec<LintViolation> {
+    if path == root.join("server/src/bin/log_lint.rs") {
+        return Vec::new();
+    }
+    ADMIN_AUDIT_IDENTIFIERS
+        .iter()
+        .flat_map(|identifier| {
+            find_substring_violations(
+                path,
+                contents,
+                identifier,
+                "retired Admin Audit naming is forbidden",
+            )
+        })
+        .collect()
+}
+
+fn scan_strict_proxy_contract(root: &Path, path: &Path, contents: &str) -> Vec<LintViolation> {
+    let mut violations = Vec::new();
+    let contract_path = root.join("server/src/logging/contract.rs");
+    if path == contract_path {
+        let registry = contents
+            .find("pub(crate) const STRICT_PROXY_EVENT_SCHEMAS")
+            .and_then(|start| {
+                contents[start..]
+                    .find("pub(crate) fn strict_event_schema")
+                    .map(|end| &contents[start..start + end])
+            });
+        let Some(registry) = registry else {
+            return vec![LintViolation {
+                path: path.to_path_buf(),
+                line: 1,
+                reason: "strict Proxy event schema registry is missing",
+                excerpt: "STRICT_PROXY_EVENT_SCHEMAS".to_string(),
+            }];
+        };
+        for event in STRICT_PROXY_EVENT_KEYS {
+            if !registry.contains(&format!("\"{event}\"")) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    reason: "strict Proxy event key is missing from the schema registry",
+                    excerpt: event.to_string(),
+                });
+            }
+        }
+        for field in FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS
+            .iter()
+            .chain(FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS)
+            .chain(FORBIDDEN_GENERIC_ERROR_FIELDS)
+            .chain(RETIRED_EXECUTION_FIELDS)
+        {
+            if registry.contains(&format!("\"{field}\"")) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: 1,
+                    reason: "forbidden field appears in strict Proxy schema registry",
+                    excerpt: field.to_string(),
+                });
+            }
+        }
+    }
+
+    for invocation in extract_named_invocations(
+        contents,
+        &["log_structured_event", "log_structured_event_for_context"],
+    ) {
+        let literals = extract_string_literals(&invocation.snippet);
+        let Some(event) = literals
+            .iter()
+            .find(|value| STRICT_PROXY_EVENT_KEYS.contains(&value.as_str()))
+        else {
+            continue;
+        };
+        for field in tuple_field_names(&invocation.snippet) {
+            if !STRICT_PROXY_ALLOWED_FIELDS.contains(&field.as_str()) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: invocation.line,
+                    reason: "strict Proxy event call contains an undeclared field",
+                    excerpt: format!("event={event} field={field}"),
+                });
+            }
+        }
+    }
+    violations
+}
+
+fn scan_manager_mutation_contract(root: &Path, path: &Path, contents: &str) -> Vec<LintViolation> {
+    let admin_root = root.join("server/src/service/admin");
+    if !path.starts_with(&admin_root) {
+        return Vec::new();
+    }
+    let mut violations = Vec::new();
+    let event_path = admin_root.join("event.rs");
+    if path == event_path {
+        let registry = extract_braced_item(contents, "fn mutation_event_schema(");
+        let Some(registry) = registry else {
+            return vec![LintViolation {
+                path: path.to_path_buf(),
+                line: 1,
+                reason: "Manager mutation event schema registry is missing",
+                excerpt: "mutation_event_schema".to_string(),
+            }];
+        };
+        for event in MANAGER_MUTATION_EVENT_KEYS {
+            if !registry.snippet.contains(&format!("\"{event}\"")) {
+                violations.push(LintViolation {
+                    path: path.to_path_buf(),
+                    line: registry.line,
+                    reason: "Manager mutation event key is missing from the schema registry",
+                    excerpt: event.to_string(),
+                });
+            }
+        }
+    }
+
+    for invocation in extract_named_invocations(
+        contents,
+        &[
+            "AdminMutationEventField::new",
+            "AdminMutationEventField::optional",
+        ],
+    ) {
+        let Some(field) = extract_string_literals(&invocation.snippet)
+            .into_iter()
+            .next()
+        else {
+            continue;
+        };
+        if FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS.contains(&field.as_str())
+            || FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS.contains(&field.as_str())
+            || FORBIDDEN_GENERIC_ERROR_FIELDS.contains(&field.as_str())
+            || RETIRED_EXECUTION_FIELDS.contains(&field.as_str())
+        {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "forbidden Manager mutation event field",
+                excerpt: field,
+            });
+        }
+    }
+
+    for invocation in extract_named_invocations(contents, &["AdminMutationEvent::with_fields"]) {
+        let Some(event) = extract_string_literals(&invocation.snippet)
+            .into_iter()
+            .find(|value| value.starts_with("manager."))
+        else {
+            continue;
+        };
+        if !MANAGER_MUTATION_EVENT_KEYS.contains(&event.as_str()) {
+            violations.push(LintViolation {
+                path: path.to_path_buf(),
+                line: invocation.line,
+                reason: "unregistered Manager mutation event key",
+                excerpt: event,
+            });
+        }
+    }
+    violations
+}
+
+fn invocation_has_field(snippet: &str, field: &str) -> bool {
+    snippet.match_indices(field).any(|(index, _)| {
+        let previous_is_identifier = index > 0
+            && matches!(snippet.as_bytes()[index - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
+        let suffix = &snippet[index + field.len()..];
+        !previous_is_identifier && suffix.trim_start().starts_with('=')
+    }) || snippet.contains(&format!("(\"{field}\","))
+        || snippet.contains(&format!("(\n                \"{field}\","))
+}
+
+fn tuple_field_names(snippet: &str) -> Vec<String> {
+    extract_string_literals(snippet)
+        .into_iter()
+        .filter(|literal| snippet.contains(&format!("(\"{literal}\",")))
+        .collect()
 }
 
 fn scan_log_invocations(path: &Path, contents: &str) -> Vec<LintViolation> {
@@ -613,6 +1089,73 @@ fn extract_log_invocations(contents: &str) -> Vec<MacroInvocation> {
     invocations
 }
 
+fn extract_named_invocations(contents: &str, names: &[&str]) -> Vec<MacroInvocation> {
+    let bytes = contents.as_bytes();
+    let mut invocations = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let Some(name) = names.iter().find(|name| {
+            contents.as_bytes()[index..].starts_with(name.as_bytes())
+                && (index == 0
+                    || (!contents.as_bytes()[index - 1].is_ascii_alphanumeric()
+                        && contents.as_bytes()[index - 1] != b'_'))
+        }) else {
+            index += 1;
+            continue;
+        };
+        if contents[..index].ends_with("fn ") {
+            index += name.len();
+            continue;
+        }
+        let mut cursor = index + name.len();
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= bytes.len() || bytes[cursor] != b'(' {
+            index += 1;
+            continue;
+        }
+        if let Some(end) = find_invocation_end(contents, cursor) {
+            invocations.push(MacroInvocation {
+                line: line_number(contents, index),
+                snippet: contents[index..end].to_string(),
+            });
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    invocations
+}
+
+fn extract_string_literals(snippet: &str) -> Vec<String> {
+    let bytes = snippet.as_bytes();
+    let mut literals = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] != b'"' {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        index = start;
+        let mut escaped = false;
+        while index < bytes.len() {
+            if escaped {
+                escaped = false;
+            } else if bytes[index] == b'\\' {
+                escaped = true;
+            } else if bytes[index] == b'"' {
+                literals.push(snippet[start..index].to_string());
+                index += 1;
+                break;
+            }
+            index += 1;
+        }
+    }
+    literals
+}
+
 fn starts_with_macro(contents: &str, index: usize, macro_name: &str) -> bool {
     contents.as_bytes()[index..].starts_with(macro_name.as_bytes())
         && (index == 0
@@ -745,9 +1288,11 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        collect_log_lint_violations, compact_excerpt, extract_log_invocations,
-        logs_auth_header_value, scan_builder_usage, scan_confirmed_transform_event_boundaries,
-        scan_log_invocations, workspace_root,
+        collect_log_lint_source_files, collect_log_lint_violations, compact_excerpt,
+        extract_log_invocations, logs_auth_header_value, scan_builder_usage,
+        scan_confirmed_transform_event_boundaries, scan_global_log_semantics, scan_log_invocations,
+        scan_manager_mutation_contract, scan_retired_admin_audit_identifiers,
+        scan_strict_proxy_contract, workspace_root,
     };
 
     #[test]
@@ -1033,6 +1578,190 @@ mod tests {
             violations.is_empty(),
             "unexpected violations: {violations:#?}"
         );
+    }
+
+    #[test]
+    fn global_semantic_scan_rejects_each_new_field_and_event_category() {
+        let path = PathBuf::from("sample.rs");
+        let contents = concat!(
+            "crate::info_",
+            r#"event!("sample.display", request_path = path);
+               crate::info_"#,
+            r#"event!("sample.identity", source_id = 7);
+               crate::warn_"#,
+            r#"event!("sample.failure", error = failure);
+               crate::info_"#,
+            r#"event!("proxy.response_ready", request_id = request_id);
+               crate::info_"#,
+            r#"event!("sample.execution", attempt_id = 3);
+               crate::info_"#,
+            r#"event!("proxy.request_retry", request_id = request_id);"#,
+        );
+
+        let violations = scan_global_log_semantics(&path, contents);
+        for reason in [
+            "arbitrary input or mutable display field logging is forbidden",
+            "ambiguous identity field logging is forbidden",
+            "generic error or message field logging is forbidden",
+            "retired proxy terminal event logging is forbidden",
+            "retired execution identity or routing field logging is forbidden",
+            "retired execution event logging is forbidden",
+        ] {
+            assert!(
+                violations
+                    .iter()
+                    .any(|violation| violation.reason == reason),
+                "expected {reason}: {violations:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_semantic_scan_allows_canonical_identity_and_typed_failure_fields() {
+        let path = PathBuf::from("sample.rs");
+        let contents = r#"
+            crate::info_event!(
+                "proxy.safe_auxiliary_event",
+                request_id = request_id,
+                upstream_source_id = upstream_source_id,
+                provider_api_key_id = provider_api_key_id,
+                reason_code = reason_code,
+                operator_message = operator_message,
+                backend_degradation_reason = backend_degradation_reason,
+            );
+        "#;
+
+        assert!(scan_global_log_semantics(&path, contents).is_empty());
+    }
+
+    #[test]
+    fn retired_admin_audit_scan_rejects_legacy_names_and_allows_mutation_event_names() {
+        let root = PathBuf::from("/repo");
+        let path = root.join("server/src/service/admin/sample.rs");
+        let violations = scan_retired_admin_audit_identifiers(
+            &root,
+            &path,
+            "fn run_audit() -> AdminAuditRecord { todo!() }",
+        );
+        assert_eq!(violations.len(), 2);
+        assert!(
+            violations
+                .iter()
+                .all(|violation| violation.reason == "retired Admin Audit naming is forbidden")
+        );
+        assert!(
+            scan_retired_admin_audit_identifiers(
+                &root,
+                &path,
+                "fn emit_mutation_event() -> AdminMutationEvent { todo!() }",
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn strict_proxy_contract_scan_rejects_missing_keys_forbidden_registry_fields_and_unknown_calls()
+    {
+        let root = PathBuf::from("/repo");
+        let contract_path = root.join("server/src/logging/contract.rs");
+        let contract = r#"
+            pub(crate) const STRICT_PROXY_EVENT_SCHEMAS: [StrictEventSchema; 1] = [
+                StrictEventSchema {
+                    event: "proxy.request_received",
+                    required_fields: &["request_id", "request_path"],
+                    optional_fields: &[],
+                },
+            ];
+            pub(crate) fn strict_event_schema(event: &str) {}
+        "#;
+        let registry_violations = scan_strict_proxy_contract(&root, &contract_path, contract);
+        assert!(registry_violations.iter().any(|violation| {
+            violation.reason == "strict Proxy event key is missing from the schema registry"
+        }));
+        assert!(registry_violations.iter().any(|violation| {
+            violation.reason == "forbidden field appears in strict Proxy schema registry"
+        }));
+
+        let call_path = root.join("server/src/proxy/sample.rs");
+        let call = concat!(
+            "log_structured_",
+            r#"event(
+                "proxy.request_received",
+                level,
+                &[("request_id", Some(request_id)), ("display_label", Some(label))],
+            );"#,
+        );
+        let call_violations = scan_strict_proxy_contract(&root, &call_path, call);
+        assert_eq!(call_violations.len(), 1);
+        assert_eq!(
+            call_violations[0].reason,
+            "strict Proxy event call contains an undeclared field"
+        );
+
+        let safe_call = concat!(
+            "log_structured_",
+            r#"event(
+                "proxy.request_received",
+                level,
+                &[("request_id", Some(request_id)), ("query_param_count", Some(count))],
+            );"#,
+        );
+        assert!(scan_strict_proxy_contract(&root, &call_path, safe_call).is_empty());
+    }
+
+    #[test]
+    fn manager_mutation_contract_scan_rejects_forbidden_fields_and_unknown_keys() {
+        let root = PathBuf::from("/repo");
+        let path = root.join("server/src/service/admin/provider.rs");
+        let contents = r#"
+            AdminMutationEventField::new("provider_name", provider.name);
+            AdminMutationEvent::with_fields("manager.provider_retried", fields);
+        "#;
+
+        let violations = scan_manager_mutation_contract(&root, &path, contents);
+        assert_eq!(violations.len(), 2);
+        assert!(
+            violations
+                .iter()
+                .any(|violation| { violation.reason == "forbidden Manager mutation event field" })
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|violation| { violation.reason == "unregistered Manager mutation event key" })
+        );
+
+        let safe = r#"
+            AdminMutationEventField::new("provider_id", provider.id);
+            AdminMutationEvent::with_fields("manager.provider_updated", fields);
+        "#;
+        assert!(scan_manager_mutation_contract(&root, &path, safe).is_empty());
+    }
+
+    #[test]
+    fn source_collection_covers_server_and_every_shared_crate() {
+        let root = workspace_root();
+        let files = collect_log_lint_source_files(&root).expect("source collection should succeed");
+        assert!(
+            files
+                .iter()
+                .any(|path| path.starts_with(root.join("server/src")))
+        );
+
+        for entry in std::fs::read_dir(root.join("crates")).expect("crates directory should exist")
+        {
+            let crate_src = entry
+                .expect("crate entry should be readable")
+                .path()
+                .join("src");
+            if crate_src.is_dir() {
+                assert!(
+                    files.iter().any(|path| path.starts_with(&crate_src)),
+                    "shared crate source root was not scanned: {}",
+                    crate_src.display()
+                );
+            }
+        }
     }
 
     #[test]

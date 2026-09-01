@@ -19,8 +19,8 @@ use crate::service::catalog::{
 };
 
 use super::{
-    audit::{AdminAuditEvent, AdminAuditField},
     await_cancellation_safe,
+    event::{AdminMutationEvent, AdminMutationEventField},
     mutation::{
         AdminCatalogInvalidation, AdminModelCacheName, AdminModelsCatalogWriter,
         AdminMutationEffect, AdminMutationRunner,
@@ -318,7 +318,7 @@ async fn quick_publish_owned(
         )
         .await;
     let _ = runner
-        .execute(&[AdminMutationEffect::audit(quick_publish_audit_event(
+        .execute(&[AdminMutationEffect::event(quick_publish_mutation_event(
             logical_model.id,
             logical_model.revision,
         ))])
@@ -380,7 +380,7 @@ where
         .await;
 
     let mut effects = lifecycle_invalidation_effects(&preview);
-    effects.push(AdminMutationEffect::audit(lifecycle_audit_event(
+    effects.push(AdminMutationEffect::event(lifecycle_mutation_event(
         &preview,
         &result.receipt,
     )));
@@ -445,7 +445,6 @@ async fn recover_acl_uncommitted(
             operation = operation_name(operation),
             api_key_id = failure.api_key_id,
             failure_stage = failure.error.stage.as_str(),
-            error = failure.error.source.to_string(),
         );
     }
 }
@@ -463,7 +462,6 @@ async fn recover_models_uncommitted(
             "cache.lifecycle_models_uncommitted_recovery_failed",
             operation = operation_name(operation),
             failure_stage = error.stage.as_str(),
-            error = error.source.to_string(),
         );
     }
 }
@@ -556,32 +554,32 @@ fn lifecycle_invalidation_effects(preview: &LifecyclePreview) -> Vec<AdminMutati
     effects
 }
 
-fn quick_publish_audit_event(logical_model_id: i64, revision: i64) -> AdminAuditEvent {
-    AdminAuditEvent::with_fields(
+fn quick_publish_mutation_event(logical_model_id: i64, revision: i64) -> AdminMutationEvent {
+    AdminMutationEvent::with_fields(
         "manager.logical_model_quick_published",
         [
-            AdminAuditField::new(
+            AdminMutationEventField::new(
                 "operation",
                 operation_name(LifecycleOperation::QuickPublish),
             ),
-            AdminAuditField::new("root_kind", "logical_model"),
-            AdminAuditField::new("root_id", logical_model_id),
-            AdminAuditField::new("resulting_revision", revision),
-            AdminAuditField::new("provider_count", 0),
-            AdminAuditField::new("model_count", 1),
-            AdminAuditField::new("logical_model_count", 1),
-            AdminAuditField::new("acl_rule_count", 0),
-            AdminAuditField::new("api_key_count", 0),
-            AdminAuditField::new("dependent_count", 0),
-            AdminAuditField::new("stage", "committed"),
+            AdminMutationEventField::new("root_kind", "logical_model"),
+            AdminMutationEventField::new("root_id", logical_model_id),
+            AdminMutationEventField::new("resulting_revision", revision),
+            AdminMutationEventField::new("provider_count", 0),
+            AdminMutationEventField::new("model_count", 1),
+            AdminMutationEventField::new("logical_model_count", 1),
+            AdminMutationEventField::new("acl_rule_count", 0),
+            AdminMutationEventField::new("api_key_count", 0),
+            AdminMutationEventField::new("dependent_count", 0),
+            AdminMutationEventField::new("stage", "committed"),
         ],
     )
 }
 
-fn lifecycle_audit_event(
+fn lifecycle_mutation_event(
     preview: &LifecyclePreview,
     receipt: &LifecycleApplyReceipt,
-) -> AdminAuditEvent {
+) -> AdminMutationEvent {
     let projection = &preview.projection;
     let event_name = match receipt.operation {
         LifecycleOperation::TargetSwitch => "manager.logical_model_target_switched",
@@ -589,7 +587,7 @@ fn lifecycle_audit_event(
         LifecycleOperation::DeleteModel => "manager.model_lifecycle_deleted",
         LifecycleOperation::DeleteProvider => "manager.provider_lifecycle_deleted",
         LifecycleOperation::QuickPublish => {
-            unreachable!("quick publish uses its dedicated audit contract")
+            unreachable!("quick publish uses its dedicated event contract")
         }
     };
     let old_revision = projection
@@ -598,27 +596,30 @@ fn lifecycle_audit_event(
         .find(|logical| logical.id == receipt.root.id)
         .map(|logical| logical.revision);
     let mut fields = vec![
-        AdminAuditField::new("operation", operation_name(receipt.operation)),
-        AdminAuditField::new("root_kind", root_kind_name(receipt.root.clone())),
-        AdminAuditField::new("root_id", receipt.root.id),
-        AdminAuditField::new("provider_count", projection.providers().len()),
-        AdminAuditField::new("model_count", projection.physical_models().len()),
-        AdminAuditField::new("logical_model_count", projection.logical_models().len()),
-        AdminAuditField::new("acl_rule_count", projection.acl_rule_count()),
-        AdminAuditField::new(
+        AdminMutationEventField::new("operation", operation_name(receipt.operation)),
+        AdminMutationEventField::new("root_kind", root_kind_name(receipt.root.clone())),
+        AdminMutationEventField::new("root_id", receipt.root.id),
+        AdminMutationEventField::new("provider_count", projection.providers().len()),
+        AdminMutationEventField::new("model_count", projection.physical_models().len()),
+        AdminMutationEventField::new("logical_model_count", projection.logical_models().len()),
+        AdminMutationEventField::new("acl_rule_count", projection.acl_rule_count()),
+        AdminMutationEventField::new(
             "enabled_acl_rule_count",
             projection.enabled_acl_rule_count(),
         ),
-        AdminAuditField::new("api_key_count", projection.affected_api_key_count()),
-        AdminAuditField::new("dependent_count", projection.dependents().len()),
-        AdminAuditField::new("stage", "committed"),
+        AdminMutationEventField::new("api_key_count", projection.affected_api_key_count()),
+        AdminMutationEventField::new("dependent_count", projection.dependents().len()),
+        AdminMutationEventField::new("stage", "committed"),
     ];
-    fields.extend(AdminAuditField::optional("old_revision", old_revision));
-    fields.extend(AdminAuditField::optional(
+    fields.extend(AdminMutationEventField::optional(
+        "old_revision",
+        old_revision,
+    ));
+    fields.extend(AdminMutationEventField::optional(
         "resulting_revision",
         receipt.resulting_logical_revision,
     ));
-    AdminAuditEvent::with_fields(event_name, fields)
+    AdminMutationEvent::with_fields(event_name, fields)
 }
 
 const fn operation_name(operation: LifecycleOperation) -> &'static str {

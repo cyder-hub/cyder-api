@@ -544,7 +544,7 @@ impl WriterShared {
             crate::info_event!(
                 "persistence.request_evidence_recovered",
                 category = category.as_str(),
-                attempt_count = attempt_count,
+                recovery_attempt_count = attempt_count,
                 suppressed = suppressed,
             );
         }

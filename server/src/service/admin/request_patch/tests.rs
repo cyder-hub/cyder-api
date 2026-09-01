@@ -32,7 +32,7 @@ fn variant_input(source_id: i64, target: &str) -> RequestPatchVariantInput {
 }
 
 #[tokio::test]
-async fn aggregate_mutations_invalidate_catalog_and_audit_without_rule_values() {
+async fn aggregate_mutations_invalidate_catalog_and_mutation_event_without_rule_values() {
     let database = TestDatabase::new_sqlite_default("admin-request-patch-aggregate.sqlite").await;
     let runtime = database.runtime();
     (async {
@@ -90,17 +90,17 @@ async fn aggregate_mutations_invalidate_catalog_and_audit_without_rule_values() 
                 .expect("preview should not write")
                 .is_empty()
         );
-        assert!(runner.drain_audit_events().is_empty());
+        assert!(runner.drain_mutation_events().is_empty());
 
         let created = service
             .create_source_variant(9102, variant_input(9102, "/options/temperature"))
             .await
             .expect("variant create should commit");
-        let events = runner.drain_audit_events();
+        let events = runner.drain_mutation_events();
         let event = events
             .iter()
             .find(|event| event.event_name() == "manager.source_request_patch_variant_created")
-            .expect("create should emit an audit event");
+            .expect("create should emit an event event");
         assert!(
             event
                 .fields()
@@ -111,8 +111,14 @@ async fn aggregate_mutations_invalidate_catalog_and_audit_without_rule_values() 
             event
                 .fields()
                 .iter()
-                .all(|field| { field.key() != "value_json" && field.key() != "target" })
+                .any(|field| { field.key() == "upstream_source_id" && field.value() == "9102" })
         );
+        assert!(event.fields().iter().all(|field| {
+            !matches!(
+                field.key(),
+                "source_id" | "value_json" | "target" | "description" | "message"
+            )
+        }));
         let catalog_snapshot = catalog
             .get_models_catalog()
             .await
@@ -129,7 +135,7 @@ async fn aggregate_mutations_invalidate_catalog_and_audit_without_rule_values() 
             .expect("variant update should commit");
         assert_eq!(updated.rules[0].target, "/options/top_p");
         assert!(
-            runner.drain_audit_events().iter().any(|event| {
+            runner.drain_mutation_events().iter().any(|event| {
                 event.event_name() == "manager.source_request_patch_variant_updated"
             })
         );
@@ -146,7 +152,7 @@ async fn aggregate_mutations_invalidate_catalog_and_audit_without_rule_values() 
                 .is_empty()
         );
         assert!(
-            runner.drain_audit_events().iter().any(|event| {
+            runner.drain_mutation_events().iter().any(|event| {
                 event.event_name() == "manager.source_request_patch_variant_deleted"
             })
         );
@@ -214,7 +220,7 @@ async fn r53_destructive_suffix_mutations_use_admin_preview_apply_and_catalog_fe
         .create_source_variant(9202, variant_input(9202, "/options/temperature"))
         .await
         .unwrap();
-    runner.drain_audit_events();
+    runner.drain_mutation_events();
     let mut rule_only = variant_input(9202, "/options/top_p");
     rule_only.expose_in_models = false;
     service
@@ -259,7 +265,7 @@ async fn r53_destructive_suffix_mutations_use_admin_preview_apply_and_catalog_fe
     assert_eq!(applied.variant.suffix.as_deref(), Some("slow"));
     assert!(
         runner
-            .drain_audit_events()
+            .drain_mutation_events()
             .iter()
             .any(|event| { event.event_name() == "manager.source_request_patch_variant_updated" })
     );
@@ -280,7 +286,7 @@ async fn r53_destructive_suffix_mutations_use_admin_preview_apply_and_catalog_fe
     assert!(service.list_source_variants(9202).await.unwrap().is_empty());
     assert!(
         runner
-            .drain_audit_events()
+            .drain_mutation_events()
             .iter()
             .any(|event| { event.event_name() == "manager.source_request_patch_variant_deleted" })
     );

@@ -246,12 +246,36 @@ async fn source_reactivation_validates_variants_and_refreshes_catalog() {
             .await
             .expect("source reactivation should validate and commit");
         assert!(source.is_enabled && source.is_default);
-        assert!(
-            runner
-                .drain_audit_events()
-                .iter()
-                .any(|event| { event.event_name() == "manager.provider_source_updated" })
-        );
+        let events = runner.drain_mutation_events();
+        let event = events
+            .iter()
+            .find(|event| event.event_name() == "manager.provider_source_updated")
+            .expect("source update should emit a mutation event");
+        for (key, value) in [
+            ("provider_id", "9201"),
+            ("upstream_source_id", "9202"),
+            ("profile_type", "OPENAI"),
+            ("is_enabled", "true"),
+            ("is_default", "true"),
+        ] {
+            assert_eq!(
+                event
+                    .fields()
+                    .iter()
+                    .find(|field| field.key() == key)
+                    .map(|field| field.value()),
+                Some(value)
+            );
+        }
+        for forbidden in [
+            "source_id",
+            "provider_key",
+            "provider_name",
+            "description",
+            "base_url",
+        ] {
+            assert!(event.fields().iter().all(|field| field.key() != forbidden));
+        }
         assert_eq!(
             catalog
                 .get_models_catalog()
@@ -374,7 +398,7 @@ async fn r53_source_deletion_preview_merges_selection_and_public_name_impact_bef
         .unwrap();
     assert!(
         runner
-            .drain_audit_events()
+            .drain_mutation_events()
             .iter()
             .any(|event| { event.event_name() == "manager.provider_source_deleted" })
     );

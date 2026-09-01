@@ -30,7 +30,6 @@ use cyder_domain::provider::{
     ProviderAggregate, ProviderApiKeySummary, ProviderSummaryItem, UpstreamSource,
 };
 use cyder_domain::request_patch::RuntimeResolvedRequestPatch;
-use cyder_tools::log::info;
 use reqwest::{
     StatusCode, Url,
     header::{CONTENT_TYPE, HeaderMap, HeaderValue},
@@ -443,7 +442,7 @@ impl BootstrapCheckResult {
         }
     }
 
-    fn audit_success(&self) -> Option<bool> {
+    fn event_success(&self) -> Option<bool> {
         match self.status {
             BootstrapCheckStatus::Success => Some(true),
             BootstrapCheckStatus::Failed => Some(false),

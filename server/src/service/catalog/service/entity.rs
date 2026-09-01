@@ -327,14 +327,13 @@ impl CatalogService {
         snapshot: &Vec<CacheProviderKey>,
     ) {
         let cache_key = CacheKey::ProviderApiKeys(provider_id).to_compact_string();
-        if let Err(error) = self.provider_api_keys_cache.delete(&cache_key).await {
+        if let Err(_error) = self.provider_api_keys_cache.delete(&cache_key).await {
             crate::warn_event!(
                 "provider_credential.remote_cache_delete_failed",
                 provider_id = provider_id,
-                error = &error.to_string(),
             );
         }
-        if let Err(error) = self
+        if let Err(_error) = self
             .provider_api_keys_cache
             .set_positive(&cache_key, snapshot)
             .await
@@ -342,7 +341,6 @@ impl CatalogService {
             crate::warn_event!(
                 "provider_credential.remote_cache_write_failed",
                 provider_id = provider_id,
-                error = &error.to_string(),
             );
         }
     }

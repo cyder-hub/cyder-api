@@ -23,6 +23,7 @@ The codebase already has:
 - immutable UsageFact evidence for billable gateway operations
 - versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
 - provider runtime aggregation and dashboard operational signals
+- optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
 - request patch rules with explain/conflict/runtime trace
 - request-level log persistence with status, timing, and token summaries
 
@@ -180,6 +181,15 @@ Configuration is startup-only. Change the base config or an allowlisted environm
 Unknown top-level and nested fields in the base YAML and generated `config.default.yaml` are ignored during 1.0 development. Recognized fields still fail startup when their type, enum value, or validated value is invalid.
 
 Default `base_path` is `/ai`.
+
+When `prometheus.enabled=true`, the machine endpoint is always `GET /metrics`
+on the main listener and is not nested below `base_path`. A configured
+`prometheus.secret` requires its dedicated Bearer credential; without a secret,
+the endpoint is anonymous and startup emits a warning. The default bind address
+is `0.0.0.0`, so operators must use a secret and/or network isolation before
+exposing the listener beyond a trusted network. These metrics describe only the
+current process and never replay persistent metrics history. See
+[`docs/prometheus-metrics.md`](docs/prometheus-metrics.md).
 
 Manager routes are under:
 

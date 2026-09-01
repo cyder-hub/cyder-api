@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use chrono::Utc;
+
 use super::AppLifecycle;
 use crate::service::app_state::AppState;
 
@@ -121,6 +123,9 @@ fn spawn_metrics_reconciliation(lifecycle: &AppLifecycle, app_state: &Arc<AppSta
                     _ = interval.tick() => {}
                 }
                 let result = app_state.metrics().tick_reconciliation_worker().await;
+                app_state
+                    .process_metrics()
+                    .record_metrics_reconciliation_tick(&result, Utc::now().timestamp_millis());
                 if result.failed > 0 {
                     crate::warn_event!(
                         "metrics.reconciliation_worker_tick_degraded",

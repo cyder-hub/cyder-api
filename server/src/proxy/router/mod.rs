@@ -18,6 +18,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use {
     crate::ingress::client_identity::{ClientIdentityResolver, proxy_client_identity_middleware},
     crate::service::app_state::{AppState, StateRouter, create_state_router},
+    crate::service::metrics::process::ProcessMetrics,
     cyder_domain::enums::{DownstreamProtocol, RequestOperation},
 };
 
@@ -38,24 +39,52 @@ use routes::{
 };
 use surface::ProtocolSurface;
 
+#[cfg(test)]
 pub fn create_proxy_router(client_identity_resolver: Arc<ClientIdentityResolver>) -> StateRouter {
+    create_proxy_router_with_process_metrics(
+        client_identity_resolver,
+        Arc::new(ProcessMetrics::new(false)),
+    )
+}
+
+pub fn create_proxy_router_for_app_state(
+    client_identity_resolver: Arc<ClientIdentityResolver>,
+    app_state: &Arc<AppState>,
+) -> StateRouter {
+    create_proxy_router_with_process_metrics(
+        client_identity_resolver,
+        Arc::clone(app_state.process_metrics()),
+    )
+}
+
+fn create_proxy_router_with_process_metrics(
+    client_identity_resolver: Arc<ClientIdentityResolver>,
+    process_metrics: Arc<ProcessMetrics>,
+) -> StateRouter {
     let openai = ProtocolSurface::new(
         DownstreamProtocol::Openai,
         Arc::clone(&client_identity_resolver),
+        Arc::clone(&process_metrics),
     )
     .bind(create_openai_router());
     let responses = ProtocolSurface::new(
         DownstreamProtocol::Responses,
         Arc::clone(&client_identity_resolver),
+        Arc::clone(&process_metrics),
     )
     .bind(create_responses_router());
     let anthropic = ProtocolSurface::new(
         DownstreamProtocol::Anthropic,
         Arc::clone(&client_identity_resolver),
+        Arc::clone(&process_metrics),
     )
     .bind(create_anthropic_router());
-    let gemini = ProtocolSurface::new(DownstreamProtocol::Gemini, client_identity_resolver)
-        .bind(create_gemini_router());
+    let gemini = ProtocolSurface::new(
+        DownstreamProtocol::Gemini,
+        client_identity_resolver,
+        process_metrics,
+    )
+    .bind(create_gemini_router());
 
     create_state_router()
         .nest("/openai", openai)

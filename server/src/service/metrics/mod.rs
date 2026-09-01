@@ -1,5 +1,6 @@
 pub mod dashboard;
 mod ingest;
+pub(crate) mod process;
 pub mod provider_runtime;
 pub mod query;
 pub mod reconciliation;

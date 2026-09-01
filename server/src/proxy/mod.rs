@@ -37,5 +37,7 @@ pub(crate) use error::{
     classify_upstream_status_captured, protocol_transform_error, proxy_error_category,
 };
 pub(crate) use request_context::{ProxyRequestContext, RequestId};
+#[cfg(test)]
 pub use router::create_proxy_router;
+pub use router::create_proxy_router_for_app_state;
 pub(crate) use runtime::request_patch::apply_request_patches;

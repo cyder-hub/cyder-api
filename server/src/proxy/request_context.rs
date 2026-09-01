@@ -10,6 +10,7 @@ use super::ResponseVisibilityTracker;
 use crate::logging::RequestObservationContext;
 #[cfg(test)]
 use crate::logging::TestEventObserver;
+use crate::service::metrics::process::ProcessMetrics;
 use crate::service::request_evidence::RequestEvidenceHandle;
 use cyder_domain::enums::{DownstreamProtocol, RequestOperation, RequestStreamMode};
 
@@ -100,9 +101,26 @@ pub(crate) struct ProxyRequestContext {
 }
 
 impl ProxyRequestContext {
+    #[cfg(test)]
     pub(crate) fn from_headers(headers: &HeaderMap) -> Self {
+        Self::from_headers_with_process_metrics(
+            headers,
+            DownstreamProtocol::Openai,
+            Arc::new(ProcessMetrics::new(false)),
+        )
+    }
+
+    pub(crate) fn from_headers_with_process_metrics(
+        headers: &HeaderMap,
+        downstream_protocol: DownstreamProtocol,
+        process_metrics: Arc<ProcessMetrics>,
+    ) -> Self {
         let request_id = RequestId::new();
-        let observation = Arc::new(RequestObservationContext::new(request_id.clone()));
+        let observation = Arc::new(RequestObservationContext::new_with_process_metrics(
+            request_id.clone(),
+            downstream_protocol,
+            process_metrics,
+        ));
         Self::from_parts(headers, request_id, observation)
     }
 
@@ -111,11 +129,30 @@ impl ProxyRequestContext {
         headers: &HeaderMap,
         observer: TestEventObserver,
     ) -> Self {
-        let request_id = RequestId::new();
-        let observation = Arc::new(RequestObservationContext::with_test_observer(
-            request_id.clone(),
+        Self::from_headers_with_test_observer_and_process_metrics(
+            headers,
+            DownstreamProtocol::Openai,
+            Arc::new(ProcessMetrics::new(false)),
             observer,
-        ));
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_headers_with_test_observer_and_process_metrics(
+        headers: &HeaderMap,
+        downstream_protocol: DownstreamProtocol,
+        process_metrics: Arc<ProcessMetrics>,
+        observer: TestEventObserver,
+    ) -> Self {
+        let request_id = RequestId::new();
+        let observation = Arc::new(
+            RequestObservationContext::with_test_observer_and_process_metrics(
+                request_id.clone(),
+                downstream_protocol,
+                process_metrics,
+                observer,
+            ),
+        );
         Self::from_parts(headers, request_id, observation)
     }
 

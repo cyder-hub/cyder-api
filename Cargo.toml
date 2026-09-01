@@ -18,6 +18,7 @@ cyder-domain = { path = "crates/domain" }
 cyder-object-store = { path = "crates/object-store" }
 cyder-transform = { path = "crates/transform" }
 mime = "0.3.17"
+prometheus-client = "=0.25.0"
 rand = "0.9.2"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["raw_value"] }
@@ -25,6 +26,7 @@ serde_with = "3.16.1"
 sha2 = "0.10.9"
 strum = { version = "0.27.2", features = ["derive"] }
 strum_macros = "0.27.2"
+subtle = "2.6.1"
 thiserror = "2.0.18"
 url = "2.5.7"
 uuid = { version = "1.20.0", features = ["v4"] }

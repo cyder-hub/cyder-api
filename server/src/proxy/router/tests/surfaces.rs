@@ -1,5 +1,151 @@
 use super::*;
 
+fn metric_sum_for_protocol(body: &str, metric_name: &str, protocol: &str) -> f64 {
+    let protocol_label = format!("downstream_protocol=\"{protocol}\"");
+    body.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            let sample = fields.next()?;
+            let value = fields.next()?.parse::<f64>().ok()?;
+            let sample_name = sample.split_once('{').map_or(sample, |(name, _)| name);
+            (sample_name == metric_name && sample.contains(&protocol_label)).then_some(value)
+        })
+        .sum()
+}
+
+#[tokio::test]
+async fn four_protocol_proxy_metrics_are_exact_once_for_success_and_controlled_errors() {
+    let database = TestDatabase::new_sqlite_default("proxy-four-protocol-metrics.sqlite").await;
+    let created =
+        cyder_database::api_key::ApiKeyRepository::create_test_aggregate(&database, &payload())
+            .await
+            .expect("proxy key should create");
+    let api_key = created.reveal.api_key;
+    let app_state = Arc::new(
+        crate::service::bootstrap::TestAppStateBuilder::new(database)
+            .prometheus_config(crate::config::PrometheusConfig {
+                enabled: true,
+                secret: None,
+            })
+            .build()
+            .await,
+    );
+    let cases = [
+        (
+            "openai",
+            "/openai/v1/models",
+            header::AUTHORIZATION.as_str(),
+        ),
+        (
+            "responses",
+            "/responses/v1/models",
+            header::AUTHORIZATION.as_str(),
+        ),
+        ("anthropic", "/anthropic/v1/models", "x-api-key"),
+        ("gemini", "/gemini/v1/models", "x-goog-api-key"),
+    ];
+
+    for (protocol, models_path, header_name) in cases {
+        let success = create_proxy_router_for_app_state(client_identity_resolver(), &app_state)
+            .with_state(Arc::clone(&app_state))
+            .oneshot(request(models_path, header_name, Some(&api_key)))
+            .await
+            .expect("models request should respond");
+        assert_eq!(success.status(), StatusCode::OK, "{protocol} success");
+        to_bytes(success.into_body(), usize::MAX)
+            .await
+            .expect("models body should read");
+
+        let unauthorized =
+            create_proxy_router_for_app_state(client_identity_resolver(), &app_state)
+                .with_state(Arc::clone(&app_state))
+                .oneshot(request(models_path, header_name, None))
+                .await
+                .expect("unauthorized request should respond");
+        assert_eq!(
+            unauthorized.status(),
+            StatusCode::UNAUTHORIZED,
+            "{protocol} auth error"
+        );
+        to_bytes(unauthorized.into_body(), usize::MAX)
+            .await
+            .expect("auth error body should read");
+
+        let missing_path = format!("/{protocol}/not-a-route");
+        let not_found = create_proxy_router_for_app_state(client_identity_resolver(), &app_state)
+            .with_state(Arc::clone(&app_state))
+            .oneshot(request(&missing_path, header_name, None))
+            .await
+            .expect("not-found request should respond");
+        assert_eq!(not_found.status(), StatusCode::NOT_FOUND, "{protocol} 404");
+        to_bytes(not_found.into_body(), usize::MAX)
+            .await
+            .expect("not-found body should read");
+
+        let method_not_allowed =
+            create_proxy_router_for_app_state(client_identity_resolver(), &app_state)
+                .with_state(Arc::clone(&app_state))
+                .oneshot(method_request(Method::POST, models_path))
+                .await
+                .expect("method-not-allowed request should respond");
+        assert_eq!(
+            method_not_allowed.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{protocol} 405"
+        );
+        to_bytes(method_not_allowed.into_body(), usize::MAX)
+            .await
+            .expect("method-not-allowed body should read");
+    }
+
+    let body = app_state
+        .prometheus_exporter()
+        .expect("enabled AppState should own an exporter")
+        .encode()
+        .expect("metrics should encode");
+    for (protocol, _, _) in cases {
+        assert_eq!(
+            metric_sum_for_protocol(&body, "cyder_api_proxy_requests_started_total", protocol,),
+            4.0,
+            "{protocol} started"
+        );
+        assert_eq!(
+            metric_sum_for_protocol(&body, "cyder_api_proxy_requests_completed_total", protocol,),
+            4.0,
+            "{protocol} completed"
+        );
+        assert_eq!(
+            metric_sum_for_protocol(&body, "cyder_api_proxy_request_errors_total", protocol),
+            3.0,
+            "{protocol} errors"
+        );
+        assert_eq!(
+            metric_sum_for_protocol(
+                &body,
+                "cyder_api_proxy_request_duration_seconds_count",
+                protocol,
+            ),
+            4.0,
+            "{protocol} duration observations"
+        );
+        assert_eq!(
+            metric_sum_for_protocol(&body, "cyder_api_proxy_requests_in_flight", protocol,),
+            0.0,
+            "{protocol} in-flight"
+        );
+    }
+    for error_code in [
+        "authentication_error",
+        "route_not_found_error",
+        "method_not_allowed_error",
+    ] {
+        assert!(
+            body.contains(&format!("error_code=\"{error_code}\"")),
+            "missing controlled error label {error_code}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn r76_removed_api_key_secret_is_rejected_by_all_four_protocols() {
     const REMOVED_SECRET: &str = "cyder-r76-retired-secret-0076";

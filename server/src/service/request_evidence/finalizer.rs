@@ -7,7 +7,10 @@ use futures::FutureExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use crate::service::{artifact::ArtifactCaptureHandle, runtime::credit::CreditRuntimeLease};
+use crate::service::{
+    artifact::ArtifactCaptureHandle, metrics::process::ProcessMetrics,
+    runtime::credit::CreditRuntimeLease,
+};
 use cyder_domain::cost::rating::{
     CostFactDraft, RatingContextSnapshot, RatingIssueCode, RatingStatus, ReportedCostEvidence,
 };
@@ -152,6 +155,7 @@ struct EvidenceFinalizationState {
 
 pub(crate) struct EvidenceFinalizer {
     writer: Arc<EvidenceWriter>,
+    process_metrics: Arc<ProcessMetrics>,
     #[cfg(test)]
     capacity: usize,
     slots: Arc<Semaphore>,
@@ -162,9 +166,18 @@ pub(crate) struct EvidenceFinalizer {
 
 impl EvidenceFinalizer {
     pub(crate) fn new(writer: Arc<EvidenceWriter>, capacity: usize) -> Self {
+        Self::new_with_process_metrics(writer, capacity, Arc::new(ProcessMetrics::new(false)))
+    }
+
+    pub(crate) fn new_with_process_metrics(
+        writer: Arc<EvidenceWriter>,
+        capacity: usize,
+        process_metrics: Arc<ProcessMetrics>,
+    ) -> Self {
         let capacity = capacity.max(1);
         Self {
             writer,
+            process_metrics,
             #[cfg(test)]
             capacity,
             slots: Arc::new(Semaphore::new(capacity)),
@@ -184,6 +197,19 @@ impl EvidenceFinalizer {
     }
 
     pub(crate) fn submit(self: &Arc<Self>, frozen: FrozenRequestEvidence) -> RequestEvidenceFinish {
+        let upstream_protocol = frozen
+            .request_record
+            .target
+            .as_ref()
+            .and_then(|target| target.source.as_ref())
+            .map(|source| source.upstream_protocol);
+        self.process_metrics.record_frozen_facts(
+            frozen.request_record.downstream_protocol,
+            upstream_protocol,
+            frozen.usage_fact.as_ref(),
+            frozen.initial_cost_fact.as_ref(),
+            &frozen.diagnostic_events,
+        );
         let request_id = frozen.request_id.clone();
         let runtime = match tokio::runtime::Handle::try_current() {
             Ok(runtime) => runtime,

@@ -2,10 +2,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::AppState;
-use crate::config::{CONFIG, MetricsConfig, RedisConfig, RuntimeStateBackendType};
+use crate::config::{
+    CONFIG, MetricsConfig, PrometheusConfig, RedisConfig, RuntimeStateBackendType,
+};
 use crate::service::cost_analysis::{
     CostAnalysisInterval, CostAnalysisQueryRequest, CostAnalysisScopeRequest, CostAnalysisTimezone,
 };
+use crate::service::metrics::process::ScrapeResult;
 use crate::service::runtime::RuntimeStateBackendBundle;
 use bb8::Pool;
 use bb8_redis::RedisConnectionManager;
@@ -70,6 +73,8 @@ async fn app_state_exposes_target_module_handles() {
         app_state.database().as_ref(),
         app_state.metrics().database(),
     ));
+    assert!(!app_state.process_metrics().enabled());
+    assert!(app_state.prometheus_exporter().is_none());
     assert!(std::ptr::eq(
         app_state.database().as_ref(),
         app_state.api_key_governance().database(),
@@ -87,6 +92,49 @@ async fn app_state_exposes_target_module_handles() {
             .transform_context()
             .shares_id_generator(app_state.id_generator())
     );
+}
+
+#[tokio::test]
+async fn app_states_own_isolated_prometheus_registries() {
+    let first = crate::service::bootstrap::TestAppStateBuilder::new(
+        TestDatabase::new_sqlite_default("app-state-prometheus-first.sqlite").await,
+    )
+    .prometheus_config(PrometheusConfig {
+        enabled: true,
+        secret: None,
+    })
+    .build()
+    .await;
+    let second = crate::service::bootstrap::TestAppStateBuilder::new(
+        TestDatabase::new_sqlite_default("app-state-prometheus-second.sqlite").await,
+    )
+    .prometheus_config(PrometheusConfig {
+        enabled: true,
+        secret: None,
+    })
+    .build()
+    .await;
+
+    first
+        .process_metrics()
+        .record_scrape_result(ScrapeResult::Success);
+    let first_body = first
+        .prometheus_exporter()
+        .expect("enabled AppState should own an exporter")
+        .encode()
+        .expect("first registry should encode");
+    let second_body = second
+        .prometheus_exporter()
+        .expect("enabled AppState should own an exporter")
+        .encode()
+        .expect("second registry should encode");
+
+    assert!(first_body.contains("cyder_api_prometheus_scrapes_total{result=\"success\"} 1"));
+    assert!(!second_body.contains("cyder_api_prometheus_scrapes_total{result=\"success\"}"));
+    assert!(!Arc::ptr_eq(
+        first.process_metrics(),
+        second.process_metrics()
+    ));
 }
 
 #[tokio::test]
@@ -383,11 +431,30 @@ async fn cost_analysis_worker_remains_registered_when_metrics_are_disabled() {
         enabled: false,
         ..MetricsConfig::default()
     })
+    .prometheus_config(PrometheusConfig {
+        enabled: true,
+        secret: None,
+    })
     .build()
     .await;
     let app_state = Arc::new(app_state);
     app_state.start_background_workers();
     assert_eq!(app_state.worker_count(), 3);
+    let body = app_state
+        .prometheus_exporter()
+        .expect("Prometheus should be enabled for the disabled-worker assertion")
+        .encode()
+        .expect("runtime exposition should encode");
+    for absent in [
+        "cyder_api_metrics_reconciliation_ticks_total{",
+        "cyder_api_metrics_reconciliation_records_total{",
+        "cyder_api_metrics_reconciliation_last_tick_timestamp_seconds ",
+    ] {
+        assert!(
+            !body.contains(absent),
+            "historical metrics disabled must omit {absent}"
+        );
+    }
     app_state.shutdown_persistence().await;
     assert_eq!(app_state.worker_count(), 0);
 }

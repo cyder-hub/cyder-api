@@ -79,6 +79,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/service/admin` | Manager use cases, including Logical Model CRUD/rename/report, quick publish, target switch, public-name/lifecycle Preview/Apply, and Provider/Model/Source/Patch/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/lifecycle` | Periodic-worker registry and ordered graceful shutdown |
+| `server/src/service/metrics` | Two explicit metrics domains: `MetricsService` owns persistent historical rollups/read models, while `metrics/process` owns the per-AppState current-process Prometheus Registry, typed recorders, bounded entity collectors, runtime snapshot projection, and exporter |
 | `server/src/service/runtime` | Provider-key selection, API-key governance, credit admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
@@ -91,7 +92,7 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/proxy/runtime/executor` | Exactly-once upstream dispatch for the frozen plan |
 | `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, and terminal visibility |
 | `server/src/proxy/runtime/log_writer` | Terminal RequestRecord/evidence projection into the evidence service |
-| `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, and the real-wire Provider Source Check adapter |
+| `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, the fixed root Prometheus machine endpoint, and the real-wire Provider Source Check adapter |
 
 ## Runtime entry points
 
@@ -104,6 +105,9 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 3. `controller::create_manager_router` and `controller::create_system_router`
    own management/system HTTP entry points. `proxy::create_proxy_router` owns
    `/openai`, `/responses`, `/anthropic`, and `/gemini` below the base path.
+   When explicitly enabled, `controller::prometheus` mounts `GET /metrics` at
+   the listener root, independently of `base_path`, Manager authentication, and
+   Proxy middleware.
 4. The proxy resolves either a direct name or one enabled Logical Model to one
    physical Model and one Source, freezes that request identity and operation
    plan, materializes one upstream request, dispatches at most once, then
@@ -128,6 +132,40 @@ outcome; HTTP response formation is only `proxy.http_response_ready`. Early
 failures without Request Evidence use the same completion latch. The exact
 schema, safety, level, Manager-event, and verification contracts are in
 [`docs/observability.md`](observability.md).
+
+## Current-process metrics boundary
+
+R8.2 adds a per-AppState `ProcessMetrics` Registry and optional
+`PrometheusExporter`. It observes only events and synchronous Runtime Snapshots
+formed by the current process. Process restart resets Counters, Histograms,
+in-flight state, and entity budgets; the exporter never reads or replays
+database rollups. The existing `MetricsService`, its reconciliation worker, and
+Manager historical metrics remain the sole owners of persistent historical
+aggregation.
+
+The outer protocol surface records request start and in-flight state. The
+existing `RequestObservationContext` completion CAS records one terminal
+request observation and releases in-flight state, including failure and
+cancellation paths. `EvidenceFinalizer` projects immutable Usage, Cost,
+governance, and Transform facts before asynchronous writer admission. Custom
+collectors synchronously whitelist Evidence Writer, Artifact Writer, and
+Database Runtime snapshot fields; a scrape does not run a readiness probe,
+backend health check, or database history query.
+
+`GET /metrics` is disabled by default. When enabled it shares the main listener
+at the fixed root path and optionally requires a dedicated Bearer secret from
+startup configuration. Anonymous mode is an operator-selected exposure and
+emits one startup warning; network/TLS isolation remains deployment-owned. A
+single blocking encode permit, fixed two-second timeout, bounded error bodies,
+and panic isolation keep exporter failures outside Proxy and Evidence results.
+The complete endpoint, reset, labels, cardinality, and metric catalog is in
+[`docs/prometheus-metrics.md`](prometheus-metrics.md).
+
+This boundary deliberately does not define liveness, readiness, dependency
+criticality, or a unified health value; R8.4 owns those decisions. It also does
+not turn current-process samples into historical analytics or rebuild them from
+stored facts; R8.5 remains the sole owner of persistent Cost, governance, and
+Transform operations projections.
 
 The canonical public route and protocol evidence is
 `docs/protocol-compatibility.yaml`; `docs/protocol-compatibility.md` is generated
@@ -270,5 +308,7 @@ For the structured-log boundary specifically, use
 `direct_execution_regression::observability`, the related Streaming/Logical
 filters, and `log_lint` listed in the
 [Observability Contract](observability.md). The per-request observer used by
-those tests is test-only; no production log subscription, metrics, trace, OTLP,
-or reliable event-delivery interface exists in R8.1.
+those log-capture tests is test-only; production current-process metrics use the
+typed R8.2 recorders described in the
+[Prometheus Metrics Contract](prometheus-metrics.md). No production log
+subscription, trace, OTLP, or reliable event-delivery interface exists yet.

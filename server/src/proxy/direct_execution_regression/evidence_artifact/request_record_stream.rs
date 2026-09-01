@@ -1,5 +1,45 @@
 use super::*;
 
+fn process_metric_sum(body: &str, metric_name: &str, protocol: DownstreamProtocol) -> f64 {
+    let protocol = crate::logging::downstream_protocol_name(protocol);
+    let protocol_label = format!("downstream_protocol=\"{protocol}\"");
+    body.lines()
+        .filter_map(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            let sample = fields.next()?;
+            let value = fields.next()?.parse::<f64>().ok()?;
+            let sample_name = sample.split_once('{').map_or(sample, |(name, _)| name);
+            (sample_name == metric_name && sample.contains(&protocol_label)).then_some(value)
+        })
+        .sum()
+}
+
+fn assert_single_terminal_proxy_metric(
+    router: &RouterFixture,
+    protocol: DownstreamProtocol,
+    expected_errors: f64,
+) {
+    let body = router
+        .app_state
+        .prometheus_exporter()
+        .expect("enabled test fixture should own an exporter")
+        .encode()
+        .expect("metrics should encode");
+    for (metric_name, expected) in [
+        ("cyder_api_proxy_requests_started_total", 1.0),
+        ("cyder_api_proxy_requests_completed_total", 1.0),
+        ("cyder_api_proxy_request_duration_seconds_count", 1.0),
+        ("cyder_api_proxy_requests_in_flight", 0.0),
+        ("cyder_api_proxy_request_errors_total", expected_errors),
+    ] {
+        assert_eq!(
+            process_metric_sum(&body, metric_name, protocol),
+            expected,
+            "unexpected {metric_name} exposition:\n{body}"
+        );
+    }
+}
+
 #[test]
 fn request_record_provider_key_selection_failure_keeps_target_but_no_key_or_upstream_send() {
     let (name, fixture) = fixtures()
@@ -108,7 +148,8 @@ fn request_record_upstream_status_error_keeps_safe_error_and_null_summaries() {
             body: br#"{"error":{"message":"raw-provider-secret"},"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}"#.to_vec(),
         })
         .await;
-        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let router =
+            RouterFixture::new_with_process_metrics(context, &fixture, &upstream.base_url).await;
         let credit_before = configure_metered_ready_router(&router).await;
 
         let response = router
@@ -187,7 +228,8 @@ fn request_record_stream_eof_finishes_success_once() {
             dropped: Arc::clone(&dropped),
         })
         .await;
-        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let router =
+            RouterFixture::new_with_process_metrics(context, &fixture, &upstream.base_url).await;
         let sink = router.install_recording_persisted_sink();
 
         let response = router
@@ -230,6 +272,7 @@ fn request_record_stream_eof_finishes_success_once() {
             body
         );
         assert_eq!(sink.contexts.lock().await.len(), 1);
+        assert_single_terminal_proxy_metric(&router, fixture.protocol, 0.0);
         upstream.shutdown().await;
     });
 }
@@ -245,7 +288,8 @@ fn request_record_stream_interruption_finishes_error_once() {
             first_event: fixture.cancellation.first_upstream_event.clone(),
         })
         .await;
-        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let router =
+            RouterFixture::new_with_process_metrics(context, &fixture, &upstream.base_url).await;
         let credit_before = configure_metered_ready_router(&router).await;
         let sink = router.install_recording_persisted_sink();
 
@@ -293,6 +337,7 @@ fn request_record_stream_interruption_finishes_error_once() {
         .await;
         assert_metered_terminal_settlement_applied(&router, &record, &credit_before).await;
         assert_eq!(sink.contexts.lock().await.len(), 1);
+        assert_single_terminal_proxy_metric(&router, fixture.protocol, 1.0);
         upstream.shutdown().await;
     });
 }
@@ -310,7 +355,8 @@ fn request_record_body_drop_finishes_cancelled_once() {
             dropped: Arc::clone(&dropped),
         })
         .await;
-        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let router =
+            RouterFixture::new_with_process_metrics(context, &fixture, &upstream.base_url).await;
         let credit_before = configure_metered_ready_router(&router).await;
         let sink = router.install_recording_persisted_sink();
 
@@ -391,6 +437,7 @@ fn request_record_body_drop_finishes_cancelled_once() {
         assert_metered_terminal_settlement_applied(&router, &record, &credit_before).await;
         assert_eq!(upstream.requests().await.len(), 1);
         assert_eq!(sink.contexts.lock().await.len(), 1);
+        assert_single_terminal_proxy_metric(&router, fixture.protocol, 0.0);
         upstream.shutdown().await;
     });
 }
@@ -408,7 +455,8 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
             dropped: Arc::clone(&dropped),
         })
         .await;
-        let router = RouterFixture::new(context, &fixture, &upstream.base_url).await;
+        let router =
+            RouterFixture::new_with_process_metrics(context, &fixture, &upstream.base_url).await;
         let sink = router.install_recording_persisted_sink();
         let cancellation = ProxyCancellationContext::new();
 
@@ -497,6 +545,7 @@ fn request_record_explicit_stream_cancellation_finishes_once() {
         );
         assert_eq!(upstream.requests().await.len(), 1);
         assert_eq!(sink.contexts.lock().await.len(), 1);
+        assert_single_terminal_proxy_metric(&router, fixture.protocol, 0.0);
         upstream.shutdown().await;
     });
 }

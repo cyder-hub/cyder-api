@@ -8,6 +8,7 @@ mod cost;
 mod evidence;
 mod http;
 mod metrics;
+mod prometheus;
 mod runtime;
 mod security;
 
@@ -22,6 +23,7 @@ pub use cost::*;
 pub use evidence::*;
 pub use http::*;
 pub use metrics::*;
+pub use prometheus::*;
 pub use runtime::*;
 pub use security::*;
 
@@ -38,6 +40,8 @@ pub struct FinalConfig {
     pub max_body_size: usize,
     #[serde(default)]
     pub metrics: MetricsConfig,
+    #[serde(default)]
+    pub prometheus: PrometheusConfig,
     #[serde(default)]
     pub cost_analysis: CostAnalysisConfig,
     #[serde(default)]
@@ -169,6 +173,7 @@ pub(crate) fn programmatic_default_config() -> FinalConfig {
         timezone: None,
         max_body_size: 100 * 1024 * 1024, // 100MB
         metrics: MetricsConfig::default(),
+        prometheus: PrometheusConfig::default(),
         cost_analysis: CostAnalysisConfig::default(),
         evidence_writer: EvidenceWriterConfig::default(),
         request_artifact: RequestArtifactConfig::default(),

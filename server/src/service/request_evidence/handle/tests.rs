@@ -6,6 +6,7 @@ use super::*;
 use tokio::sync::{Barrier, Notify};
 use {
     crate::config::{DatabaseIoConfig, EvidenceWriterConfig},
+    crate::service::metrics::process::{ProcessMetrics, PrometheusExporter},
     cyder_database::{
         TestDatabase, error::PersistenceError, request_record::RequestRecordRepository,
         runtime::DatabaseWorkload,
@@ -156,6 +157,54 @@ fn error_facts() -> ErrorFacts {
         "Internal server error.",
     )
     .expect("error facts should be valid")
+}
+
+fn prepared_metered_handle(
+    writer: Arc<EvidenceWriter>,
+    finalizer: Arc<EvidenceFinalizer>,
+    request_id: &str,
+    target_id: i64,
+) -> RequestEvidenceHandle {
+    let handle = RequestEvidenceHandle::try_new_supervised(
+        writer,
+        finalizer,
+        metered_start(request_id, RequestOperation::Generation),
+    )
+    .expect("metered handle should construct");
+    assert!(handle.record_requested_model("gateway-model", "gateway-model", None));
+    assert!(handle.record_target(metered_target(
+        target_id,
+        UpstreamProtocol::Openai,
+        ModelKind::Chat,
+    )));
+    assert!(handle.record_upstream_request(
+        Some("POST".to_string()),
+        normalize_url("https://upstream.example/v1/chat/completions"),
+    ));
+    assert_eq!(
+        handle.begin_usage_observation(UsageProducerProfile::OpenAiGeneration, 0),
+        Ok(true),
+    );
+    freeze_test_dispatch_cost(&handle, UsageProducerProfile::OpenAiGeneration, target_id);
+    assert!(handle.record_timing(RequestEvidenceTimingFacts {
+        upstream_request_sent_after_ms: Some(1),
+        upstream_response_headers_after_ms: Some(2),
+        upstream_first_body_chunk_after_ms: Some(3),
+        first_response_body_after_ms: Some(3),
+        max_upstream_response_idle_ms: Some(1),
+        ..RequestEvidenceTimingFacts::default()
+    }));
+    assert!(handle.record_upstream_status(200));
+    assert!(handle.record_upstream_outcome(UpstreamOutcome::Succeeded));
+    assert!(handle.record_actual_response(ActualResponseMode::NonStreaming, Some(200)));
+    handle
+}
+
+fn process_metrics_body(metrics: &ProcessMetrics) -> String {
+    PrometheusExporter::from_process_metrics(metrics)
+        .expect("enabled process metrics should own an exporter")
+        .encode()
+        .expect("metrics should encode")
 }
 
 fn ready_artifact_handle(request_id: &str, kind: ArtifactKindV4) -> ArtifactCaptureHandle {
@@ -1188,6 +1237,131 @@ async fn finalizer_capacity_is_bounded_and_rejection_becomes_an_evidence_gap() {
         snapshot.gaps_by_reason[&EvidenceGapReason::AdmissionTaskUnavailable],
         1
     );
+    writer.close_and_drain().await;
+}
+
+#[test]
+fn frozen_facts_are_recorded_before_missing_runtime_rejection() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime should build");
+    let (handle, metrics, finalizer, writer) = runtime.block_on(async {
+        let database =
+            TestDatabase::new_sqlite_default("request-evidence-metrics-no-runtime.sqlite").await;
+        let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+        let metrics = Arc::new(ProcessMetrics::new(true));
+        let finalizer = Arc::new(EvidenceFinalizer::new_with_process_metrics(
+            Arc::clone(&writer),
+            1,
+            Arc::clone(&metrics),
+        ));
+        let handle = prepared_metered_handle(
+            Arc::clone(&writer),
+            Arc::clone(&finalizer),
+            "02bca105-ff00-40ed-b8f5-461d829142f0",
+            1,
+        );
+        (handle, metrics, finalizer, writer)
+    });
+    drop(runtime);
+
+    assert_eq!(
+        handle.finish_success(ResponseVisibility::HeadersCommitted),
+        RequestEvidenceFinish::WriterRejected,
+    );
+    let body = process_metrics_body(&metrics);
+    assert!(body.contains(
+        "cyder_api_usage_facts_total{billability=\"billable\",completeness=\"partial\",finality=\"final\"} 1"
+    ));
+    assert!(body.contains(
+        "cyder_api_cost_facts_total{billing_mode=\"metered\",rating_status=\"unrated\"} 1"
+    ));
+    assert_eq!(finalizer.snapshot().rejected, 1);
+    drop(handle);
+    drop(finalizer);
+    drop(writer);
+}
+
+#[tokio::test]
+async fn frozen_facts_are_recorded_before_slot_and_writer_rejections() {
+    let database =
+        TestDatabase::new_sqlite_default("request-evidence-metrics-rejections.sqlite").await;
+    let writer = Arc::new(EvidenceWriter::new(database.runtime()));
+    let metrics = Arc::new(ProcessMetrics::new(true));
+    let finalizer = Arc::new(EvidenceFinalizer::new_with_process_metrics(
+        Arc::clone(&writer),
+        1,
+        Arc::clone(&metrics),
+    ));
+    let first_id = "80b7e705-dda9-472b-93c8-445cbce695ee";
+    let first = prepared_metered_handle(Arc::clone(&writer), Arc::clone(&finalizer), first_id, 1);
+    let second = prepared_metered_handle(
+        Arc::clone(&writer),
+        Arc::clone(&finalizer),
+        "d4516b82-a452-4bc1-af70-595942825dc4",
+        2,
+    );
+    let fallback = artifact_manifest(first_id, ArtifactKindV4::DownstreamRequest);
+    let (_completion, capture) = ArtifactCaptureHandle::pending(fallback);
+    assert!(first.record_artifact_capture(ArtifactKindV4::DownstreamRequest, capture));
+
+    assert_eq!(
+        first
+            .finish_success_async(ResponseVisibility::HeadersCommitted)
+            .await,
+        RequestEvidenceFinish::Submitted,
+    );
+    assert_eq!(
+        second
+            .finish_success_async(ResponseVisibility::HeadersCommitted)
+            .await,
+        RequestEvidenceFinish::WriterRejected,
+    );
+    let body = process_metrics_body(&metrics);
+    assert!(body.contains(
+        "cyder_api_usage_facts_total{billability=\"billable\",completeness=\"partial\",finality=\"final\"} 2"
+    ));
+    assert!(body.contains(
+        "cyder_api_cost_facts_total{billing_mode=\"metered\",rating_status=\"unrated\"} 2"
+    ));
+    assert_eq!(finalizer.snapshot().rejected, 1);
+    finalizer.close_and_drain().await;
+    writer
+        .flush()
+        .await
+        .expect("accepted evidence should flush");
+
+    let writer_rejection_metrics = Arc::new(ProcessMetrics::new(true));
+    let closed_writer = Arc::new(EvidenceWriter::new(database.runtime()));
+    closed_writer.close_and_drain().await;
+    let writer_rejection_finalizer = Arc::new(EvidenceFinalizer::new_with_process_metrics(
+        Arc::clone(&closed_writer),
+        1,
+        Arc::clone(&writer_rejection_metrics),
+    ));
+    let rejected = prepared_metered_handle(
+        Arc::clone(&closed_writer),
+        Arc::clone(&writer_rejection_finalizer),
+        "d39725b3-61d0-49ef-a675-9273cd7bb7f5",
+        3,
+    );
+    assert_eq!(
+        rejected
+            .finish_success_async(ResponseVisibility::HeadersCommitted)
+            .await,
+        RequestEvidenceFinish::Submitted,
+    );
+    writer_rejection_finalizer.flush().await;
+    assert_eq!(writer_rejection_finalizer.snapshot().writer_rejected, 1);
+    let body = process_metrics_body(&writer_rejection_metrics);
+    assert!(body.contains(
+        "cyder_api_usage_facts_total{billability=\"billable\",completeness=\"partial\",finality=\"final\"} 1"
+    ));
+    assert!(body.contains(
+        "cyder_api_cost_facts_total{billing_mode=\"metered\",rating_status=\"unrated\"} 1"
+    ));
+    writer_rejection_finalizer.close_and_drain().await;
     writer.close_and_drain().await;
 }
 

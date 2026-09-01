@@ -43,14 +43,14 @@ use tower::ServiceExt;
 use super::{
     ExecutionStage, ResponseVisibility,
     cancellation::ProxyCancellationContext,
-    create_proxy_router,
+    create_proxy_router, create_proxy_router_for_app_state,
     request_context::{X_CLIENT_REQUEST_ID, X_REQUEST_ID},
 };
 use cyder_domain::cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange};
 use {
     crate::config::{
         ClientIdentityConfig, DatabaseIoConfig, EvidenceWriterConfig, OutboundHttpConfig,
-        ProxyRequestConfig, ProxyTimeoutConfig,
+        PrometheusConfig, ProxyRequestConfig, ProxyTimeoutConfig,
     },
     crate::ingress::client_identity::ClientIdentityResolver,
     crate::service::{
@@ -1020,6 +1020,8 @@ mod governance;
 mod logical_model;
 #[path = "direct_execution_regression/observability.rs"]
 mod observability;
+#[path = "direct_execution_regression/prometheus.rs"]
+mod prometheus;
 #[path = "direct_execution_regression/streaming/mod.rs"]
 mod streaming;
 #[path = "direct_execution_regression/usage_cost_credit/mod.rs"]

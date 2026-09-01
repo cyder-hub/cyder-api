@@ -28,6 +28,7 @@ use crate::service::fx_rate::FxRateService;
 use crate::service::infra::AppInfra;
 use crate::service::lifecycle::{AppLifecycle, WorkerPolicy};
 use crate::service::metrics::MetricsService;
+use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::request_evidence::{
     EvidenceFinalizer, EvidenceWriter, RequestRecordPersistedSink, RequestRecordPersistedSinkFanout,
 };
@@ -242,6 +243,7 @@ impl AppStateBuilder {
             Arc::clone(&database),
             config.metrics.clone(),
         ));
+        let process_metrics = Arc::new(ProcessMetrics::new(config.prometheus.enabled));
         let cost_analysis = Arc::new(CostAnalysisService::new(
             Arc::clone(&database),
             config.cost_analysis.clone(),
@@ -270,10 +272,19 @@ impl AppStateBuilder {
             config.evidence_writer.clone(),
             writer_sink,
         ));
-        let evidence_finalizer = Arc::new(EvidenceFinalizer::new(
+        let evidence_finalizer = Arc::new(EvidenceFinalizer::new_with_process_metrics(
             Arc::clone(&evidence_writer),
             evidence_finalization_capacity(&config),
+            Arc::clone(&process_metrics),
         ));
+        let prometheus_exporter = PrometheusExporter::from_process_metrics_and_runtime(
+            &process_metrics,
+            Arc::clone(&evidence_writer),
+            Arc::clone(&artifact_writer),
+            Arc::clone(&database),
+            &config.prometheus,
+        )
+        .map(Arc::new);
         let infra = Arc::new(
             AppInfra::new_with_config(
                 config.outbound_http.clone(),
@@ -365,6 +376,8 @@ impl AppStateBuilder {
             transform_context,
             services,
             runtime,
+            process_metrics,
+            prometheus_exporter,
             settings,
             lifecycle,
             #[cfg(test)]
@@ -386,6 +399,7 @@ impl TestAppStateBuilder {
         let mut inner = AppStateBuilder::new(database, id_generator);
         inner.force_memory_cache = true;
         inner.config.manager_auth.browser_origin = Some("http://127.0.0.1:29528".to_string());
+        inner.config.prometheus = crate::config::PrometheusConfig::default();
         inner.test_database = Some(test_database);
         Self { inner }
     }
@@ -404,6 +418,11 @@ impl TestAppStateBuilder {
 
     pub(crate) fn metrics_config(mut self, config: crate::config::MetricsConfig) -> Self {
         self.inner.config.metrics = config;
+        self
+    }
+
+    pub(crate) fn prometheus_config(mut self, config: crate::config::PrometheusConfig) -> Self {
+        self.inner.config.prometheus = config;
         self
     }
 

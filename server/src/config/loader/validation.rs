@@ -22,6 +22,10 @@ pub(super) fn validate_final_config(
         .validate_cost_analysis()
         .map_err(ConfigLoadError::DeserializeEffective)?;
     final_config
+        .prometheus
+        .validate()
+        .map_err(ConfigLoadError::DeserializeEffective)?;
+    final_config
         .evidence_writer
         .validate()
         .map_err(ConfigLoadError::DeserializeEffective)?;

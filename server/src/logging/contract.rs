@@ -1,7 +1,5 @@
-#[cfg(test)]
-use std::sync::Arc;
 use std::sync::{
-    OnceLock,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -11,6 +9,9 @@ use cyder_domain::enums::{
 };
 
 use crate::proxy::RequestId;
+use crate::service::metrics::process::{
+    ProcessMetrics, RecordingComponent, RecordingFailureReason,
+};
 
 #[cfg(test)]
 use super::test_observer::TestEventObserver;
@@ -525,6 +526,8 @@ pub(crate) fn request_completion_level(
 
 pub(crate) struct RequestObservationContext {
     request_id: RequestId,
+    downstream_protocol: DownstreamProtocol,
+    process_metrics: Arc<ProcessMetrics>,
     api_key: OnceLock<ApiKeyIdentity>,
     execution_target: OnceLock<ExecutionTargetIdentity>,
     provider_credential: OnceLock<ProviderCredentialIdentity>,
@@ -548,8 +551,25 @@ impl std::fmt::Debug for RequestObservationContext {
 
 impl RequestObservationContext {
     pub(crate) fn new(request_id: RequestId) -> Self {
+        Self::new_with_process_metrics(
+            request_id,
+            DownstreamProtocol::Openai,
+            Arc::new(ProcessMetrics::new(false)),
+        )
+    }
+
+    pub(crate) fn new_with_process_metrics(
+        request_id: RequestId,
+        downstream_protocol: DownstreamProtocol,
+        process_metrics: Arc<ProcessMetrics>,
+    ) -> Self {
+        best_effort_process_metrics(&process_metrics, || {
+            process_metrics.record_proxy_started(downstream_protocol);
+        });
         Self {
             request_id,
+            downstream_protocol,
+            process_metrics,
             api_key: OnceLock::new(),
             execution_target: OnceLock::new(),
             provider_credential: OnceLock::new(),
@@ -566,10 +586,22 @@ impl RequestObservationContext {
 
     #[cfg(test)]
     pub(crate) fn with_test_observer(request_id: RequestId, observer: TestEventObserver) -> Self {
-        Self {
-            observer: Some(observer),
-            ..Self::new(request_id)
-        }
+        let mut context = Self::new(request_id);
+        context.observer = Some(observer);
+        context
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_observer_and_process_metrics(
+        request_id: RequestId,
+        downstream_protocol: DownstreamProtocol,
+        process_metrics: Arc<ProcessMetrics>,
+        observer: TestEventObserver,
+    ) -> Self {
+        let mut context =
+            Self::new_with_process_metrics(request_id, downstream_protocol, process_metrics);
+        context.observer = Some(observer);
+        context
     }
 
     pub(crate) fn request_id(&self) -> &str {
@@ -661,6 +693,18 @@ impl RequestObservationContext {
             return false;
         }
 
+        let provider_source = self
+            .execution_target_identity()
+            .map(|identity| (identity.provider_id(), identity.upstream_source_id()));
+        best_effort_process_metrics(&self.process_metrics, || {
+            self.process_metrics
+                .record_proxy_completion(facts, provider_source);
+        });
+        best_effort_process_metrics(&self.process_metrics, || {
+            self.process_metrics
+                .release_proxy_in_flight(self.downstream_protocol);
+        });
+
         super::log_structured_event_for_context(
             self,
             facts.level(),
@@ -685,6 +729,29 @@ impl RequestObservationContext {
                 ("reason_code", Some(error.as_str().to_string())),
             ],
         );
+    }
+}
+
+impl Drop for RequestObservationContext {
+    fn drop(&mut self) {
+        if self.completed.load(Ordering::Acquire) {
+            return;
+        }
+        best_effort_process_metrics(&self.process_metrics, || {
+            self.process_metrics
+                .release_proxy_in_flight(self.downstream_protocol);
+        });
+    }
+}
+
+fn best_effort_process_metrics(process_metrics: &ProcessMetrics, action: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)).is_err() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            process_metrics.record_failure(
+                RecordingComponent::Proxy,
+                RecordingFailureReason::InternalError,
+            );
+        }));
     }
 }
 
@@ -722,6 +789,7 @@ mod tests {
     use crate::{
         logging::{TestEventObserver, with_request_observation_scope},
         proxy::ProxyRequestContext,
+        service::metrics::process::{ProcessMetrics, PrometheusExporter},
     };
 
     fn observed_context() -> (Arc<RequestObservationContext>, TestEventObserver) {
@@ -835,6 +903,96 @@ mod tests {
             Some("upstream_service_error")
         );
         assert_eq!(completions[0].field("operator_message"), None);
+    }
+
+    #[test]
+    fn process_metrics_share_the_completion_latch_and_release_in_flight_once() {
+        let metrics = Arc::new(ProcessMetrics::new(true));
+        let observer = TestEventObserver::default();
+        let context = RequestObservationContext::with_test_observer_and_process_metrics(
+            RequestId::from_test_value("metrics-completion-latch"),
+            DownstreamProtocol::Responses,
+            Arc::clone(&metrics),
+            observer,
+        );
+        context
+            .attach_execution_target(Some(21), 31, 41, 51)
+            .expect("execution target should attach");
+        let facts = RequestCompletionFacts {
+            request_status: RequestRecordStatus::Error,
+            stage: ExecutionStage::UpstreamResponse,
+            duration_ms: 250,
+            downstream_protocol: DownstreamProtocol::Responses,
+            operation: Some(RequestOperation::Generation),
+            requested_response_mode: Some(RequestStreamMode::Streaming),
+            actual_response_mode: Some(ActualResponseMode::Streaming),
+            downstream_http_status: Some(502),
+            response_visibility: Some(ResponseVisibility::BodyStarted),
+            upstream_protocol: Some(UpstreamProtocol::Openai),
+            error_code: Some(RequestCompletionError::Proxy(
+                ProxyErrorCode::UpstreamServiceError,
+            )),
+        };
+
+        assert!(context.complete(&facts));
+        assert!(!context.complete(&facts));
+        drop(context);
+
+        let body = PrometheusExporter::from_process_metrics(&metrics)
+            .expect("enabled metrics should build an exporter")
+            .encode()
+            .expect("metrics should encode");
+        assert!(body.contains(
+            "cyder_api_proxy_requests_started_total{downstream_protocol=\"responses\"} 1"
+        ));
+        assert!(body.contains(
+            "cyder_api_proxy_requests_completed_total{downstream_protocol=\"responses\",operation=\"generation\",status=\"error\",stage=\"upstream_response\"} 1"
+        ));
+        assert!(body.contains(
+            "cyder_api_proxy_request_errors_total{downstream_protocol=\"responses\",stage=\"upstream_response\",error_code=\"upstream_service_error\"} 1"
+        ));
+        assert!(body.contains(
+            "cyder_api_proxy_request_duration_seconds_count{downstream_protocol=\"responses\",operation=\"generation\",status=\"error\"} 1"
+        ));
+        assert!(
+            body.contains(
+                "cyder_api_proxy_requests_in_flight{downstream_protocol=\"responses\"} 0"
+            )
+        );
+        assert!(body.contains(
+            "cyder_api_provider_source_requests_total{provider_id=\"31\",source_id=\"51\",result=\"error\"} 1"
+        ));
+        assert!(body.contains(
+            "cyder_api_provider_source_errors_total{provider_id=\"31\",source_id=\"51\",error_code=\"upstream_service_error\"} 1"
+        ));
+        assert!(body.contains(
+            "cyder_api_provider_source_request_duration_seconds_count{provider_id=\"31\",source_id=\"51\"} 1"
+        ));
+    }
+
+    #[test]
+    fn dropping_uncompleted_observation_only_releases_in_flight() {
+        let metrics = Arc::new(ProcessMetrics::new(true));
+        let context = RequestObservationContext::new_with_process_metrics(
+            RequestId::from_test_value("metrics-drop-backstop"),
+            DownstreamProtocol::Gemini,
+            Arc::clone(&metrics),
+        );
+        drop(context);
+
+        let body = PrometheusExporter::from_process_metrics(&metrics)
+            .expect("enabled metrics should build an exporter")
+            .encode()
+            .expect("metrics should encode");
+        assert!(
+            body.contains(
+                "cyder_api_proxy_requests_started_total{downstream_protocol=\"gemini\"} 1"
+            )
+        );
+        assert!(
+            body.contains("cyder_api_proxy_requests_in_flight{downstream_protocol=\"gemini\"} 0")
+        );
+        assert!(!body.contains("cyder_api_proxy_requests_completed_total{"));
     }
 
     #[test]

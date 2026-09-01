@@ -11,9 +11,12 @@ use cyder_tools::log::warn;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
-use super::{SecretEncryptionConfig, paths::ConfigPaths, programmatic_default_config_for_paths};
+use super::{
+    PrometheusConfig, SecretEncryptionConfig, paths::ConfigPaths,
+    programmatic_default_config_for_paths,
+};
 
-pub const DEFAULT_CONFIG_SNAPSHOT_VERSION: u32 = 4;
+pub const DEFAULT_CONFIG_SNAPSHOT_VERSION: u32 = 5;
 
 pub const CYDER_DATA_DIR_ENV: &str = "CYDER_DATA_DIR";
 pub const CYDER_CONFIG_PATH_ENV: &str = "CYDER_CONFIG_PATH";
@@ -191,7 +194,7 @@ fn refresh_default_config_snapshot_if_stale(
 
     let managed_secret = managed_secret_snapshot(&value)?;
     let config = programmatic_default_config_for_paths(paths);
-    let yaml = serialize_default_config_snapshot(&config, managed_secret.as_ref())?;
+    let yaml = serialize_default_config_snapshot(&config, Some(&managed_secret))?;
     replace_file_atomically(
         &paths.default_config_path,
         "replace stale default configuration snapshot",
@@ -199,41 +202,78 @@ fn refresh_default_config_snapshot_if_stale(
     )
 }
 
+#[derive(Default)]
+struct ManagedSecretSnapshot {
+    secret_encryption: Option<serde_yaml::Mapping>,
+    prometheus_secret: Option<serde_yaml::Value>,
+}
+
 fn managed_secret_snapshot(
     value: &serde_yaml::Value,
-) -> Result<Option<serde_yaml::Mapping>, ConfigBootstrapError> {
-    let Some(secret_value) = value.get("secret_encryption") else {
-        return Ok(None);
-    };
-    let _: SecretEncryptionConfig =
-        serde_yaml::from_value(secret_value.clone()).map_err(|error| {
+) -> Result<ManagedSecretSnapshot, ConfigBootstrapError> {
+    let mut managed = ManagedSecretSnapshot::default();
+
+    if let Some(secret_value) = value.get("secret_encryption") {
+        let _: SecretEncryptionConfig =
+            serde_yaml::from_value(secret_value.clone()).map_err(|error| {
+                ConfigBootstrapError::InvalidDefaultSnapshot(format!(
+                    "secret_encryption cannot be safely carried forward: {error}"
+                ))
+            })?;
+        let Some(secret_map) = secret_value.as_mapping() else {
+            return Err(ConfigBootstrapError::InvalidDefaultSnapshot(
+                "secret_encryption must be a mapping".to_string(),
+            ));
+        };
+        let mut secret_encryption = serde_yaml::Mapping::new();
+        for field in ["encryption_key", "previous_encryption_key"] {
+            let key = serde_yaml::Value::String(field.to_string());
+            if let Some(raw_value) = secret_map.get(&key) {
+                if !raw_value.is_null() && raw_value.as_str().is_none() {
+                    return Err(ConfigBootstrapError::InvalidDefaultSnapshot(format!(
+                        "secret_encryption.{field} must be a string or null"
+                    )));
+                }
+                secret_encryption.insert(key, raw_value.clone());
+            }
+        }
+        managed.secret_encryption = Some(secret_encryption);
+    }
+
+    if let Some(prometheus_value) = value.get("prometheus") {
+        let prometheus: PrometheusConfig = serde_yaml::from_value(prometheus_value.clone())
+            .map_err(|error| {
+                ConfigBootstrapError::InvalidDefaultSnapshot(format!(
+                    "prometheus cannot be safely carried forward: {error}"
+                ))
+            })?;
+        prometheus.validate().map_err(|error| {
             ConfigBootstrapError::InvalidDefaultSnapshot(format!(
-                "secret_encryption cannot be safely carried forward: {error}"
+                "prometheus cannot be safely carried forward: {error}"
             ))
         })?;
-    let Some(secret_map) = secret_value.as_mapping() else {
-        return Err(ConfigBootstrapError::InvalidDefaultSnapshot(
-            "secret_encryption must be a mapping".to_string(),
-        ));
-    };
-    let mut managed = serde_yaml::Mapping::new();
-    for field in ["encryption_key", "previous_encryption_key"] {
-        let key = serde_yaml::Value::String(field.to_string());
-        if let Some(raw_value) = secret_map.get(&key) {
+        let Some(prometheus_map) = prometheus_value.as_mapping() else {
+            return Err(ConfigBootstrapError::InvalidDefaultSnapshot(
+                "prometheus must be a mapping".to_string(),
+            ));
+        };
+        let key = serde_yaml::Value::String("secret".to_string());
+        if let Some(raw_value) = prometheus_map.get(&key) {
             if !raw_value.is_null() && raw_value.as_str().is_none() {
-                return Err(ConfigBootstrapError::InvalidDefaultSnapshot(format!(
-                    "secret_encryption.{field} must be a string or null"
-                )));
+                return Err(ConfigBootstrapError::InvalidDefaultSnapshot(
+                    "prometheus.secret must be a string or null".to_string(),
+                ));
             }
-            managed.insert(key, raw_value.clone());
+            managed.prometheus_secret = Some(raw_value.clone());
         }
     }
-    Ok(Some(managed))
+
+    Ok(managed)
 }
 
 fn serialize_default_config_snapshot(
     config: &super::FinalConfig,
-    managed_secret: Option<&serde_yaml::Mapping>,
+    managed_secret: Option<&ManagedSecretSnapshot>,
 ) -> Result<String, ConfigBootstrapError> {
     let mut value = serde_yaml::to_value(config).map_err(ConfigBootstrapError::SerializeDefault)?;
     let Some(root) = value.as_mapping_mut() else {
@@ -245,10 +285,29 @@ fn serialize_default_config_snapshot(
         serde_yaml::Value::String("config_snapshot_version".to_string()),
         serde_yaml::Value::Number(serde_yaml::Number::from(DEFAULT_CONFIG_SNAPSHOT_VERSION)),
     );
-    if let Some(managed_secret) = managed_secret {
+    if let Some(secret_encryption) =
+        managed_secret.and_then(|managed| managed.secret_encryption.as_ref())
+    {
         root.insert(
             serde_yaml::Value::String("secret_encryption".to_string()),
-            serde_yaml::Value::Mapping(managed_secret.clone()),
+            serde_yaml::Value::Mapping(secret_encryption.clone()),
+        );
+    }
+    if let Some(prometheus_secret) =
+        managed_secret.and_then(|managed| managed.prometheus_secret.as_ref())
+    {
+        let key = serde_yaml::Value::String("prometheus".to_string());
+        let Some(prometheus) = root
+            .get_mut(&key)
+            .and_then(serde_yaml::Value::as_mapping_mut)
+        else {
+            return Err(ConfigBootstrapError::InvalidDefaultSnapshot(
+                "program defaults did not contain prometheus configuration".to_string(),
+            ));
+        };
+        prometheus.insert(
+            serde_yaml::Value::String("secret".to_string()),
+            prometheus_secret.clone(),
         );
     }
     serde_yaml::to_string(&value).map_err(ConfigBootstrapError::SerializeDefault)
@@ -874,7 +933,7 @@ mod tests {
     fn bootstrap_does_not_overwrite_existing_default_config() {
         let temp_dir = tempfile::tempdir().expect("temp dir should be created");
         let paths = ConfigPaths::for_test(temp_dir.path());
-        let existing = "config_snapshot_version: 4\nport: 9123\n";
+        let existing = "config_snapshot_version: 5\nport: 9123\n";
         write_test_config(&paths.default_config_path, existing);
 
         bootstrap_config_paths(&paths).expect("bootstrap should succeed");
@@ -901,7 +960,7 @@ mod tests {
         bootstrap_config_paths(&paths).expect("old default snapshot should be rebuilt");
         let rebuilt = fs::read_to_string(&paths.default_config_path)
             .expect("rebuilt default snapshot should read");
-        assert!(rebuilt.contains("config_snapshot_version: 4"));
+        assert!(rebuilt.contains("config_snapshot_version: 5"));
         assert!(rebuilt.contains("request_artifact:"));
         assert!(rebuilt.contains("type: LOCAL"));
         assert!(rebuilt.contains("root: null"));
@@ -912,6 +971,66 @@ mod tests {
         assert!(!rebuilt.contains("connect_timeout_seconds: 10\n  first_byte_timeout_seconds"));
         assert!(!rebuilt.contains("first_byte_timeout_seconds"));
         assert!(!rebuilt.contains("\n  total_timeout_seconds:"));
+    }
+
+    #[test]
+    fn bootstrap_preserves_prometheus_secret_when_refreshing_stale_default_snapshot() {
+        let temp_dir = tempfile::tempdir().expect("temp dir should be created");
+        let paths = ConfigPaths::for_test(temp_dir.path());
+        let encryption_key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        let prometheus_secret = "stale-prometheus-secret-marker-1234567890";
+        write_test_config(
+            &paths.default_config_path,
+            &format!(
+                "config_snapshot_version: 4\nsecret_encryption:\n  encryption_key: '{encryption_key}'\nprometheus:\n  enabled: true\n  secret: '{prometheus_secret}'\n"
+            ),
+        );
+
+        bootstrap_config_paths(&paths).expect("stale snapshot should be refreshed");
+        let rebuilt = fs::read_to_string(&paths.default_config_path)
+            .expect("rebuilt default snapshot should read");
+        assert!(rebuilt.contains("config_snapshot_version: 5"));
+        assert!(rebuilt.contains(prometheus_secret));
+        assert!(rebuilt.contains("prometheus:"));
+        assert!(rebuilt.contains("enabled: false"));
+
+        let loaded = crate::config::loader::load_effective_config(
+            &paths,
+            crate::config::loader::ConfigLoadOptions {
+                include_environment: false,
+            },
+        )
+        .expect("preserved Prometheus secret should remain loadable");
+        assert_eq!(
+            loaded
+                .prometheus
+                .secret
+                .as_ref()
+                .map(super::super::PrometheusSecret::expose),
+            Some(prometheus_secret)
+        );
+    }
+
+    #[test]
+    fn bootstrap_rejects_invalid_prometheus_secret_without_disclosing_or_overwriting_it() {
+        let temp_dir = tempfile::tempdir().expect("temp dir should be created");
+        let paths = ConfigPaths::for_test(temp_dir.path());
+        let invalid_secret = "short-prometheus-secret-marker";
+        let original = format!(
+            "config_snapshot_version: 4\nprometheus:\n  enabled: true\n  secret: '{invalid_secret}'\n"
+        );
+        write_test_config(&paths.default_config_path, &original);
+
+        let error = bootstrap_config_paths(&paths)
+            .expect_err("invalid Prometheus secret should block snapshot rebuild");
+        let message = error.to_string();
+        assert!(message.contains("prometheus.secret"));
+        assert!(!message.contains(invalid_secret));
+        assert_eq!(
+            fs::read_to_string(&paths.default_config_path)
+                .expect("original snapshot should remain readable"),
+            original
+        );
     }
 
     #[test]

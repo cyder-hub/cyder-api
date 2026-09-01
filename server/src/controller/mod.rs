@@ -2,6 +2,7 @@ use crate::ingress::{
     client_identity::{ClientIdentityRequestError, ClientIdentityResolver, resolve_http_request},
     web_security::manager_web_security_middleware,
 };
+use crate::proxy::create_proxy_router_for_app_state;
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
 use crate::utils::auth::authorization_access_middleware;
 use api_key::create_api_key_management_router;
@@ -45,6 +46,7 @@ mod fx_rate;
 mod lifecycle;
 mod logical_model;
 mod model;
+mod prometheus;
 mod promotion;
 mod provider;
 mod provider_runtime;
@@ -55,7 +57,36 @@ mod stat;
 mod system;
 
 use error::ManagerApiError;
+pub(crate) use prometheus::create_prometheus_router;
+pub use prometheus::log_anonymous_access_warning;
 pub use system::create_system_router;
+
+pub fn create_application_router(
+    app_state: Arc<AppState>,
+    client_identity_resolver: Arc<ClientIdentityResolver>,
+    base_path: &str,
+) -> StateRouter {
+    let application = create_state_router()
+        .merge(create_system_router())
+        .merge(create_manager_router(
+            Arc::clone(&app_state),
+            Arc::clone(&client_identity_resolver),
+        ))
+        .merge(create_proxy_router_for_app_state(
+            client_identity_resolver,
+            &app_state,
+        ))
+        .fallback(handle_404);
+    let mut router = if base_path == "/" {
+        create_state_router().merge(application)
+    } else {
+        create_state_router().nest(base_path, application)
+    };
+    if let Some(exporter) = app_state.prometheus_exporter() {
+        router = router.merge(create_prometheus_router(Arc::clone(exporter)));
+    }
+    router
+}
 
 pub fn create_manager_router(
     app_state: Arc<AppState>,

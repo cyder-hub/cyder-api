@@ -23,7 +23,9 @@ use cyder_database::request_record::{
 };
 use cyder_domain::enums::{Action, DownstreamProtocol, RequestOperation, RequestRecordStatus};
 
-use super::{X_CLIENT_REQUEST_ID, X_REQUEST_ID, create_proxy_router};
+use super::{
+    X_CLIENT_REQUEST_ID, X_REQUEST_ID, create_proxy_router, create_proxy_router_for_app_state,
+};
 
 async fn handle_404() -> (StatusCode, &'static str) {
     (StatusCode::NOT_FOUND, "not found")

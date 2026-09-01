@@ -23,6 +23,20 @@
 host: 0.0.0.0
 port: 8000
 base_path: /ai
+# Optional current-process OpenMetrics endpoint at the fixed root path
+# GET /metrics. It shares this host/port and is not nested under base_path.
+prometheus:
+  # Disabled by default. Enabling without a secret allows anonymous access;
+  # with the default host 0.0.0.0, every network that can reach this listener
+  # can then read operational metrics. Restrict access with network policy or
+  # set a Bearer secret before enabling.
+  enabled: false
+  # Startup-only, 32..=256 bytes of non-whitespace printable ASCII. Prometheus
+  # must send it as `Authorization: Bearer <secret>`. Manager tokens and Proxy
+  # API keys are deliberately not accepted. This unusable placeholder shows
+  # the shape only; replace it in config.yaml and never commit a real secret.
+  secret: null
+  # secret: "replace-with-an-independent-32-byte-or-longer-secret"
 # Independent Manager JWT root secret, at least 32 bytes. Replacing it is a
 # hard cutover that invalidates every Manager session but not Proxy API keys.
 # Previous-secret overlap/rotation is intentionally unsupported.

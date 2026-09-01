@@ -7,6 +7,25 @@ impl RouterFixture {
         Self::new_with_default_action(context, fixture, base_url, Action::Allow).await
     }
 
+    pub(super) async fn new_with_process_metrics(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+    ) -> Self {
+        Self::new_with_default_action_identity_kind_and_process_metrics(
+            context,
+            fixture,
+            base_url,
+            Action::Allow,
+            "baseline-provider",
+            "Baseline Provider",
+            "baseline-model",
+            ModelKind::Chat,
+            true,
+        )
+        .await
+    }
+
     pub(super) async fn new_deepseek(
         context: TestDatabase,
         fixture: &DirectExecutionFixture,
@@ -111,6 +130,32 @@ impl RouterFixture {
         model_name: &str,
         model_kind: ModelKind,
     ) -> Self {
+        Self::new_with_default_action_identity_kind_and_process_metrics(
+            context,
+            fixture,
+            base_url,
+            default_action,
+            provider_key_prefix,
+            provider_name_prefix,
+            model_name,
+            model_kind,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn new_with_default_action_identity_kind_and_process_metrics(
+        context: TestDatabase,
+        fixture: &DirectExecutionFixture,
+        base_url: &str,
+        default_action: Action,
+        provider_key_prefix: &str,
+        provider_name_prefix: &str,
+        model_name: &str,
+        model_kind: ModelKind,
+        process_metrics_enabled: bool,
+    ) -> Self {
         let nonce = crate::service::id_generator::generate_id();
         let endpoint = match fixture.profile_type {
             UpstreamProfileType::Gemini => format!("{base_url}/v1beta/models"),
@@ -118,7 +163,22 @@ impl RouterFixture {
         };
         let provider_key = format!("{provider_key_prefix}-{nonce}");
         let provider_name = format!("{provider_name_prefix} {nonce}");
-        let app_state = create_test_app_state(context).await;
+        let app_state = if process_metrics_enabled {
+            let app_state = Arc::new(
+                crate::service::bootstrap::TestAppStateBuilder::new(context)
+                    .prometheus_config(PrometheusConfig {
+                        enabled: true,
+                        secret: None,
+                    })
+                    .build()
+                    .await,
+            );
+            app_state.catalog().clear_cache().await;
+            app_state.catalog().reload().await;
+            app_state
+        } else {
+            create_test_app_state(context).await
+        };
         let bootstrapped = app_state
             .admin()
             .provider
@@ -828,7 +888,7 @@ impl RouterFixture {
         if let Some(observer) = observer {
             request.extensions_mut().insert(observer);
         }
-        let response = create_proxy_router(resolver)
+        let response = create_proxy_router_for_app_state(resolver, &self.app_state)
             .with_state(Arc::clone(&self.app_state))
             .oneshot(request)
             .await

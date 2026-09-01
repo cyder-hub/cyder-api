@@ -1,11 +1,10 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use cyder_api::config::CONFIG;
-use cyder_api::controller::{create_manager_router, create_system_router, handle_404};
+use cyder_api::controller::{create_application_router, log_anonymous_access_warning};
 use cyder_api::ingress::client_identity::ClientIdentityResolver;
 use cyder_api::logging::{self, THIRD_PARTY_DEBUG_ENV};
-use cyder_api::proxy::create_proxy_router;
-use cyder_api::service::app_state::{create_app_state, create_state_router};
+use cyder_api::service::app_state::create_app_state;
 use cyder_api::service::id_generator::install_process_id_generator;
 use cyder_api::service::secret_encryption::{
     ManagerTotpPreparationState, prepare_secrets_before_startup,
@@ -149,24 +148,16 @@ async fn main() {
         base_path = &CONFIG.base_path,
         log_level = &CONFIG.log_level,
     );
+    log_anonymous_access_warning(&app_state, &target_addr);
     axum::serve(
         listener,
-        create_state_router()
-            .nest(
-                &CONFIG.base_path,
-                create_state_router()
-                    .merge(create_system_router())
-                    .merge(create_manager_router(
-                        std::sync::Arc::clone(&app_state),
-                        std::sync::Arc::clone(&client_identity_resolver),
-                    ))
-                    .merge(create_proxy_router(std::sync::Arc::clone(
-                        &client_identity_resolver,
-                    )))
-                    .fallback(handle_404),
-            )
-            .with_state(app_state) // Call with_state before into_make_service
-            .into_make_service_with_connect_info::<SocketAddr>(),
+        create_application_router(
+            Arc::clone(&app_state),
+            Arc::clone(&client_identity_resolver),
+            &CONFIG.base_path,
+        )
+        .with_state(app_state) // Call with_state before into_make_service
+        .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await

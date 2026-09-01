@@ -1,9 +1,13 @@
 use std::fs;
 
+use crate::config::PrometheusSecret;
+
 use super::*;
 
 const TEST_ENCRYPTION_KEY: &str =
     "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+const DEFAULT_PROMETHEUS_SECRET: &str = "default-prometheus-secret-marker-1234567890";
+const USER_PROMETHEUS_SECRET: &str = "user-prometheus-secret-marker-0987654321";
 
 fn load_user_yaml(yaml: &str) -> Result<FinalConfig, ConfigLoadError> {
     load_user_yaml_with_managed_key(yaml, true)
@@ -41,6 +45,170 @@ fn effective_config_ignores_unknown_top_level_fields() {
         .expect("unknown top-level fields should be ignored");
 
     assert_eq!(config.port, 9123);
+}
+
+#[test]
+fn prometheus_config_defaults_to_disabled_and_accepts_anonymous_enablement() {
+    let omitted = load_user_yaml("").expect("legacy config without Prometheus should load");
+    assert!(!omitted.prometheus.enabled);
+    assert!(omitted.prometheus.secret.is_none());
+
+    let anonymous = load_user_yaml("prometheus:\n  enabled: true\n  secret: null\n")
+        .expect("enabled Prometheus without a secret should load");
+    assert!(anonymous.prometheus.enabled);
+    assert!(anonymous.prometheus.secret.is_none());
+
+    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
+    let paths = ConfigPaths::new(
+        temp_dir.path().join("config.default.yaml"),
+        temp_dir.path().join("config.yaml"),
+    );
+    let generated = load_default_config(&paths).expect("default snapshot should serialize");
+    assert!(generated.merged_yaml.contains("prometheus:"));
+    assert!(generated.merged_yaml.contains("enabled: false"));
+    assert!(generated.merged_yaml.contains("secret: null"));
+}
+
+#[test]
+fn prometheus_config_validates_secret_boundaries_without_disclosing_values() {
+    for secret in ["a".repeat(32), "z".repeat(256)] {
+        let config = load_user_yaml(&format!(
+            "prometheus:\n  enabled: true\n  secret: '{secret}'\n"
+        ))
+        .expect("inclusive Prometheus secret boundary should load");
+        assert_eq!(
+            config
+                .prometheus
+                .secret
+                .as_ref()
+                .map(PrometheusSecret::expose),
+            Some(secret.as_str())
+        );
+    }
+
+    let invalid = [
+        ("empty-prometheus-secret-marker", "''".to_string()),
+        ("short-prometheus-secret-marker", "'short'".to_string()),
+        (
+            "long-prometheus-secret-marker",
+            format!("'{}'", "x".repeat(257)),
+        ),
+        (
+            "whitespace-prometheus-secret-marker",
+            "'prometheus-secret-marker-has space-123456'".to_string(),
+        ),
+        (
+            "control-prometheus-secret-marker",
+            "\"prometheus-secret-marker-123456789\\u0001\"".to_string(),
+        ),
+        (
+            "unicode-prometheus-secret-marker",
+            "'prometheus-secret-marker-123456789界'".to_string(),
+        ),
+    ];
+    for (case_marker, encoded_secret) in invalid {
+        let error = load_user_yaml(&format!(
+            "prometheus:\n  enabled: true\n  secret: {encoded_secret}\n"
+        ))
+        .expect_err("invalid Prometheus secret should fail startup");
+        let message = error.to_string();
+        assert!(
+            message.contains("prometheus.secret"),
+            "unexpected error: {message}"
+        );
+        assert!(!message.contains(case_marker));
+        assert!(!message.contains(&encoded_secret));
+    }
+}
+
+#[test]
+fn malformed_prometheus_config_does_not_disclose_values_in_startup_errors() {
+    let secret_marker = "misplaced-prometheus-secret-marker-1234567890";
+    let cases = [
+        (
+            format!("prometheus: '{secret_marker}'\n"),
+            "prometheus must be a mapping",
+        ),
+        (
+            format!("prometheus:\n  enabled: '{secret_marker}'\n"),
+            "prometheus.enabled must be a boolean",
+        ),
+        (
+            format!("prometheus:\n  secret:\n    nested: '{secret_marker}'\n"),
+            "prometheus.secret must be a string or null",
+        ),
+    ];
+
+    for (yaml, expected_error) in cases {
+        let error = load_user_yaml(&yaml)
+            .expect_err("malformed Prometheus configuration should fail startup")
+            .to_string();
+        assert!(
+            error.contains(expected_error),
+            "unexpected startup error: {error}"
+        );
+        assert!(!error.contains(secret_marker));
+    }
+}
+
+#[test]
+fn prometheus_secret_is_restored_from_raw_default_and_user_sources() {
+    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
+    let paths = ConfigPaths::new(
+        temp_dir.path().join("config.default.yaml"),
+        temp_dir.path().join("config.yaml"),
+    );
+    fs::write(
+        &paths.default_config_path,
+        format!(
+            "secret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\nprometheus:\n  enabled: true\n  secret: '{DEFAULT_PROMETHEUS_SECRET}'\n"
+        ),
+    )
+    .expect("managed default should be written");
+
+    let from_default = load_effective_config(
+        &paths,
+        ConfigLoadOptions {
+            include_environment: false,
+        },
+    )
+    .expect("Prometheus secret should be restored from the raw default source");
+    assert_eq!(
+        from_default
+            .prometheus
+            .secret
+            .as_ref()
+            .map(PrometheusSecret::expose),
+        Some(DEFAULT_PROMETHEUS_SECRET)
+    );
+
+    fs::write(
+        &paths.user_config_path,
+        format!("prometheus:\n  enabled: true\n  secret: '{USER_PROMETHEUS_SECRET}'\n"),
+    )
+    .expect("user config should be written");
+    let from_user = load_effective_config(
+        &paths,
+        ConfigLoadOptions {
+            include_environment: false,
+        },
+    )
+    .expect("user Prometheus secret should override the default source");
+    assert_eq!(
+        from_user
+            .prometheus
+            .secret
+            .as_ref()
+            .map(PrometheusSecret::expose),
+        Some(USER_PROMETHEUS_SECRET)
+    );
+
+    let debug = format!("{from_user:?}");
+    let serialized = serde_yaml::to_string(&from_user).expect("config should serialize safely");
+    for output in [debug, serialized] {
+        assert!(!output.contains(DEFAULT_PROMETHEUS_SECRET));
+        assert!(!output.contains(USER_PROMETHEUS_SECRET));
+    }
 }
 
 #[test]

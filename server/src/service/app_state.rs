@@ -16,6 +16,7 @@ use crate::service::fx_rate::FxRateService;
 use crate::service::infra::AppInfra;
 use crate::service::lifecycle::AppLifecycle;
 use crate::service::metrics::MetricsService;
+use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
 use crate::service::runtime::{
     ApiKeyGovernanceService, CreditRuntimeService, ProviderKeySelector, RuntimeStateBackendHealth,
@@ -91,6 +92,8 @@ pub struct AppState {
     transform: TransformContext,
     services: ServiceContext,
     runtime: RuntimeContext,
+    process_metrics: Arc<ProcessMetrics>,
+    prometheus_exporter: Option<Arc<PrometheusExporter>>,
     settings: RequestSettings,
     lifecycle: Arc<AppLifecycle>,
     #[cfg(test)]
@@ -137,6 +140,8 @@ impl AppState {
         transform: TransformContext,
         services: ServiceContext,
         runtime: RuntimeContext,
+        process_metrics: Arc<ProcessMetrics>,
+        prometheus_exporter: Option<Arc<PrometheusExporter>>,
         settings: RequestSettings,
         lifecycle: Arc<AppLifecycle>,
         #[cfg(test)] test: TestContext,
@@ -146,6 +151,8 @@ impl AppState {
             transform,
             services,
             runtime,
+            process_metrics,
+            prometheus_exporter,
             settings,
             lifecycle,
             #[cfg(test)]
@@ -207,6 +214,22 @@ impl AppState {
 
     pub(crate) fn metrics(&self) -> &Arc<MetricsService> {
         &self.services.metrics
+    }
+
+    pub(crate) fn process_metrics(&self) -> &Arc<ProcessMetrics> {
+        &self.process_metrics
+    }
+
+    pub(crate) fn prometheus_exporter(&self) -> Option<&Arc<PrometheusExporter>> {
+        self.prometheus_exporter.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_prometheus_exporter_for_test(
+        &mut self,
+        exporter: Arc<PrometheusExporter>,
+    ) {
+        self.prometheus_exporter = Some(exporter);
     }
 
     pub(crate) fn cost_analysis(&self) -> &Arc<CostAnalysisService> {

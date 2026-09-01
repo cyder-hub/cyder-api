@@ -15,12 +15,13 @@ use super::{
 };
 use {
     crate::service::{
-        app_state::AppState, cache::types::CacheApiKey, upstream_profile::UpstreamOperation,
+        app_state::AppState,
+        cache::types::{CacheApiKey, CacheUpstreamSource},
+        model_availability::evaluate_selected_source_capability,
+        upstream_profile::UpstreamOperation,
     },
-    cyder_domain::enums::{
-        DownstreamProtocol, ModelKind, RequestOperation, UpstreamProfileType, UpstreamProtocol,
-    },
-    cyder_domain::model::required_model_kind,
+    cyder_domain::enums::{DownstreamProtocol, RequestOperation, UpstreamProfileType},
+    cyder_domain::logical_model::AvailabilityCellKey,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,11 +47,6 @@ pub(crate) struct UtilityOperation {
 }
 
 impl UtilityOperation {
-    pub(crate) fn required_model_kind(&self) -> ModelKind {
-        required_model_kind(self.request_operation)
-            .expect("registered utility operation must use a model execution operation")
-    }
-
     pub(crate) fn upstream_operation(&self) -> Option<UpstreamOperation> {
         if self.protocol != UtilityProtocol::OpenaiCompatible {
             return None;
@@ -89,17 +85,22 @@ pub(super) struct UtilityExecutionInput {
 
 pub(super) fn validate_utility_target(
     operation: &UtilityOperation,
-    upstream_protocol: UpstreamProtocol,
-    profile_type: UpstreamProfileType,
+    source: &CacheUpstreamSource,
 ) -> Result<(), ProxyError> {
-    match (operation.protocol, upstream_protocol, profile_type) {
-        (UtilityProtocol::OpenaiCompatible, UpstreamProtocol::Openai, _) => Ok(()),
-        (
-            UtilityProtocol::GeminiCompatible,
-            UpstreamProtocol::Gemini,
-            UpstreamProfileType::Gemini | UpstreamProfileType::Vertex,
-        ) => Ok(()),
-        (UtilityProtocol::OpenaiCompatible, _, _) => {
+    let supported =
+        AvailabilityCellKey::try_new(operation.downstream_protocol, operation.request_operation)
+            .is_ok_and(|cell| {
+                let capability = evaluate_selected_source_capability(cell, source);
+                capability.protocol_bridge.status
+            == cyder_domain::logical_model::AvailabilityStageStatus::Passed
+            && capability.upstream_operation.reason_code
+                != cyder_domain::logical_model::AvailabilityReasonCode::UpstreamOperationUnsupported
+            });
+    if supported {
+        return Ok(());
+    }
+    match operation.protocol {
+        UtilityProtocol::OpenaiCompatible => {
             let message = format!(
                 "'{}' is only supported for OpenAI-compatible providers.",
                 operation.name
@@ -112,7 +113,7 @@ pub(super) fn validate_utility_target(
                 message,
             ))
         }
-        (UtilityProtocol::GeminiCompatible, _, _) => {
+        UtilityProtocol::GeminiCompatible => {
             let message = format!(
                 "Action '{}' is only supported for Gemini-compatible providers.",
                 operation.name
@@ -583,11 +584,29 @@ mod tests {
         validate_utility_target,
     };
     use {
-        crate::proxy::ProxyErrorCode,
+        crate::{proxy::ProxyErrorCode, service::cache::types::CacheUpstreamSource},
         cyder_domain::enums::{
-            DownstreamProtocol, RequestOperation, UpstreamProfileType, UpstreamProtocol,
+            DownstreamProtocol, ReportedCostProfile, RequestOperation, UpstreamProfileType,
         },
     };
+
+    fn utility_source(profile_type: UpstreamProfileType) -> CacheUpstreamSource {
+        CacheUpstreamSource {
+            id: 1,
+            profile_type,
+            reported_cost_profile: ReportedCostProfile::None,
+            base_url: "https://example.test".to_string(),
+            use_proxy: false,
+            chat_completions_enabled: Some(true),
+            chat_completions_path_override: None,
+            embeddings_enabled: Some(true),
+            embeddings_path_override: None,
+            rerank_enabled: Some(true),
+            rerank_path_override: None,
+            is_enabled: true,
+            is_default: true,
+        }
+    }
 
     #[test]
     fn validate_utility_target_enforces_openai_compatibility() {
@@ -600,19 +619,12 @@ mod tests {
         };
 
         assert!(
-            validate_utility_target(
-                &operation,
-                UpstreamProtocol::Openai,
-                UpstreamProfileType::Openai,
-            )
-            .is_ok()
+            validate_utility_target(&operation, &utility_source(UpstreamProfileType::Openai))
+                .is_ok()
         );
-        let error = validate_utility_target(
-            &operation,
-            UpstreamProtocol::Gemini,
-            UpstreamProfileType::Gemini,
-        )
-        .unwrap_err();
+        let error =
+            validate_utility_target(&operation, &utility_source(UpstreamProfileType::Gemini))
+                .unwrap_err();
         assert_eq!(error.code(), ProxyErrorCode::UnsupportedCapabilityError);
     }
 
@@ -627,17 +639,11 @@ mod tests {
         };
 
         for profile_type in [UpstreamProfileType::Gemini, UpstreamProfileType::Vertex] {
-            assert!(
-                validate_utility_target(&operation, UpstreamProtocol::Gemini, profile_type,)
-                    .is_ok()
-            );
+            assert!(validate_utility_target(&operation, &utility_source(profile_type)).is_ok());
         }
-        let error = validate_utility_target(
-            &operation,
-            UpstreamProtocol::Openai,
-            UpstreamProfileType::Openai,
-        )
-        .unwrap_err();
+        let error =
+            validate_utility_target(&operation, &utility_source(UpstreamProfileType::Openai))
+                .unwrap_err();
         assert_eq!(error.code(), ProxyErrorCode::UnsupportedCapabilityError);
     }
 

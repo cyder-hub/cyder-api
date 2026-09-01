@@ -1,7 +1,7 @@
 use axum::{
     Json,
     body::Body,
-    extract::{Path, Query, RawQuery, State},
+    extract::{Path, Query, RawQuery, State, rejection::QueryRejection},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{
@@ -33,6 +33,7 @@ use {
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
+    cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
     cyder_domain::request_evidence::{
         ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
         ArtifactKindV4, ArtifactStorageBackendV4, EVIDENCE_ENVELOPE_SCHEMA_VERSION_V12,

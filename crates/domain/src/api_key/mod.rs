@@ -8,7 +8,8 @@ pub use acl::{
     ApiKeyAclRule, ApiKeyAclRuleInput, ApiKeyAclValidationError, validate_acl_rule_input,
 };
 pub use entity::{
-    ApiKey, ApiKeyAuthenticationState, classify_api_key_authentication, hash_api_key,
+    ApiKey, ApiKeyAuthenticationState, classify_api_key_authentication,
+    classify_api_key_authentication_snapshot, hash_api_key,
 };
 pub use governance::{
     ApiKeyGovernanceAdmissionError, ApiKeyGovernancePolicy, ApiKeyGovernanceSnapshot,

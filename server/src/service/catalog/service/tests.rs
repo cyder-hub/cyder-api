@@ -804,6 +804,102 @@ async fn api_key_acl_fence_is_per_key_and_committed_deny_singleflight_replaces_o
 }
 
 #[tokio::test]
+async fn r54_availability_api_key_catalog_is_complete_read_only_and_fail_closed() {
+    let database = TestDatabase::new_sqlite_default("r54-availability-key-catalog.sqlite").await;
+    database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO api_key (
+                id, api_key_hash, key_prefix, key_last4, name, default_action,
+                is_enabled, expires_at, created_at, updated_at, deleted_at
+             ) VALUES
+                (85401, 'r54-availability-active', 'active', '5401', 'active', 'ALLOW',
+                 TRUE, NULL, 1, 1, NULL),
+                (85402, 'r54-availability-disabled', 'disable', '5402', 'disabled', 'DENY',
+                 FALSE, NULL, 1, 1, NULL),
+                (85403, 'r54-availability-expired', 'expired', '5403', 'expired', 'ALLOW',
+                 TRUE, 1, 1, 1, NULL);",
+        )
+        .await;
+    let cache = Arc::new(SwitchableCacheRepository::<CacheApiKey>::new());
+    let mut catalog = CatalogService::new(database.runtime(), true).await;
+    catalog.set_api_key_cache_for_test(cache.clone());
+    let catalog = Arc::new(catalog);
+    catalog.reload().await;
+
+    cache.fail(InjectedCacheOperation::Get);
+    let disabled = catalog
+        .trusted_availability_api_key_snapshot(85_402)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!disabled.is_enabled);
+    let expired = catalog
+        .trusted_availability_api_key_snapshot(85_403)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(expired.expires_at, Some(1));
+    assert!(
+        catalog
+            .trusted_availability_api_key_snapshot(999_999)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let fence = catalog
+        .begin_api_key_acl_mutation(85_402, &disabled.api_key_hash)
+        .await;
+    assert!(
+        catalog
+            .trusted_availability_api_key_snapshot(85_402)
+            .await
+            .is_err(),
+        "a mutating key snapshot must fail closed without DB/cache repair"
+    );
+    cache.fail(InjectedCacheOperation::None);
+    catalog
+        .finish_api_key_acl_mutation_uncommitted(fence)
+        .await
+        .unwrap();
+
+    database
+        .execute_unbounded_fixture_batch(
+            "UPDATE api_key SET deleted_at = 2, updated_at = 2 WHERE id = 85402;",
+        )
+        .await;
+    catalog.invalidate_api_key_id(85_402).await.unwrap();
+    assert!(
+        catalog
+            .trusted_availability_api_key_snapshot(85_402)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    database
+        .execute_unbounded_fixture_batch("DROP TABLE api_key_acl_rule;")
+        .await;
+    catalog.reload().await;
+    assert!(
+        catalog
+            .trusted_availability_api_key_snapshot(85_401)
+            .await
+            .is_err(),
+        "an API Key Catalog load error must publish only a fail-closed state"
+    );
+
+    catalog.clear_cache().await;
+    assert!(
+        catalog
+            .trusted_availability_api_key_snapshot(85_401)
+            .await
+            .is_err(),
+        "a cleared/stale explain catalog must never fall back to persistence"
+    );
+}
+
+#[tokio::test]
 async fn promotion_cache_memory_resolves_override_negative_and_invalidation() {
     let database = TestDatabase::new_sqlite_default("promotion-cache-memory.sqlite").await;
     let runtime = database.runtime();
@@ -1203,18 +1299,33 @@ async fn rate_card_cache_reload_and_model_invalidation_refresh_binding_snapshot(
 #[tokio::test]
 #[ignore = "requires an isolated Redis 7 CYDER_R53_REDIS_URL instance"]
 async fn r53_models_catalog_redis_contract() {
+    let url = std::env::var("CYDER_R53_REDIS_URL")
+        .expect("CYDER_R53_REDIS_URL must be set for this ignored test");
+    models_catalog_redis_contract(&url, "r53").await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated Redis 7 CYDER_R54_REDIS_URL instance"]
+async fn r54_models_catalog_redis_contract() {
+    let url = std::env::var("CYDER_R54_REDIS_URL")
+        .expect("CYDER_R54_REDIS_URL must be set for this ignored test");
+    models_catalog_redis_contract(&url, "r54").await;
+}
+
+async fn models_catalog_redis_contract(url: &str, release: &str) {
     use crate::service::cache::{
         memory::MemoryCacheBackend, redis::RedisCacheBackend, repository::CacheRepository,
     };
+    use crate::service::model_availability::{ModelAvailabilityInput, evaluate_model_availability};
     use bb8::Pool;
     use bb8_redis::RedisConnectionManager;
+    use cyder_domain::logical_model::availability_cell_specs;
 
-    let url = std::env::var("CYDER_R53_REDIS_URL")
-        .expect("CYDER_R53_REDIS_URL must be set for this ignored test");
-    let manager = RedisConnectionManager::new(url.as_str()).unwrap();
+    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "r53:");
+    let manager = RedisConnectionManager::new(url).unwrap();
     let pool = Pool::builder().max_size(2).build(manager).await.unwrap();
     let unique = format!(
-        "cyder:test:r53:{}:{}:",
+        "cyder:test:{release}:{}:{}:",
         std::process::id(),
         Utc::now().timestamp_micros()
     );
@@ -1667,21 +1778,59 @@ async fn r53_models_catalog_redis_contract() {
         .await
         .unwrap();
     assert!(repair_report.is_trusted());
+    let trusted_snapshot = repair_catalog
+        .trusted_models_catalog_snapshot()
+        .await
+        .unwrap();
+    assert_eq!(trusted_snapshot.logical_public_names, repair_report.entries);
+    let redis_snapshot = redis_catalog
+        .get(&CacheKey::ModelsCatalog.to_compact_string())
+        .await
+        .unwrap()
+        .expect("trusted Models Catalog snapshot should be published to Redis");
+    let trusted_bytes = bincode::encode_to_vec(&*trusted_snapshot, bincode::config::standard())
+        .expect("trusted in-memory snapshot should encode");
+    let redis_bytes = bincode::encode_to_vec(&*redis_snapshot, bincode::config::standard())
+        .expect("trusted Redis snapshot should encode");
     assert_eq!(
-        repair_catalog
-            .get_models_catalog()
-            .await
-            .unwrap()
-            .logical_public_names,
-        repair_report.entries
+        trusted_bytes, redis_bytes,
+        "Redis and in-memory consumers must observe the same trusted snapshot"
     );
-    assert!(
-        redis_catalog
-            .get(&CacheKey::ModelsCatalog.to_compact_string())
-            .await
-            .unwrap()
-            .is_some()
-    );
+    for public_name in &trusted_snapshot.logical_public_names {
+        let redis_public_name = redis_snapshot
+            .logical_public_names
+            .iter()
+            .find(|candidate| *candidate == public_name)
+            .expect("Redis snapshot should preserve each public name");
+        let logical_model = trusted_snapshot
+            .logical_models
+            .iter()
+            .find(|logical| logical.id == public_name.logical_model_id)
+            .expect("trusted public name should reference a Logical Model");
+        for spec in availability_cell_specs(logical_model.model_kind) {
+            let memory_evaluation = evaluate_model_availability(ModelAvailabilityInput {
+                catalog: &trusted_snapshot,
+                public_name,
+                cell: spec.key,
+                api_key: None,
+                now_ms: 1_000,
+            })
+            .expect("trusted in-memory snapshot should evaluate");
+            let redis_evaluation = evaluate_model_availability(ModelAvailabilityInput {
+                catalog: &redis_snapshot,
+                public_name: redis_public_name,
+                cell: spec.key,
+                api_key: None,
+                now_ms: 1_000,
+            })
+            .expect("trusted Redis snapshot should evaluate");
+            assert_eq!(
+                memory_evaluation.cell, redis_evaluation.cell,
+                "Availability parity must hold for {} / {:?}",
+                public_name.public_name, spec.key
+            );
+        }
+    }
 
     redis.clear().await.unwrap();
     retired_r52.clear().await.unwrap();

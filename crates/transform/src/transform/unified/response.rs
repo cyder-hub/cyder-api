@@ -16,12 +16,14 @@ pub struct UnifiedSyntheticMetadata {
     pub gemini_safety_ratings: bool,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnifiedOpenAiResponseExtension {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_fingerprint: Option<String>,
 }
 
+#[cfg(test)]
 impl UnifiedOpenAiResponseExtension {
     pub fn is_empty(&self) -> bool {
         self.system_fingerprint.is_none()
@@ -165,12 +167,14 @@ pub struct UnifiedProviderSessionMetadata {
     pub responses: Option<UnifiedResponsesResponseMetadata>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnifiedResponseExtensions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub openai: Option<UnifiedOpenAiResponseExtension>,
 }
 
+#[cfg(test)]
 impl UnifiedResponseExtensions {
     pub fn is_empty(&self) -> bool {
         self.openai
@@ -179,6 +183,7 @@ impl UnifiedResponseExtensions {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnifiedResponseCore {
     pub id: String,
@@ -190,6 +195,7 @@ pub struct UnifiedResponseCore {
     pub object: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnifiedResponseContext {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,16 +204,6 @@ pub struct UnifiedResponseContext {
     pub provider_metadata: Option<UnifiedProviderResponseMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub synthetic_metadata: Option<UnifiedSyntheticMetadata>,
-}
-
-impl UnifiedResponseContext {
-    pub fn is_empty(&self) -> bool {
-        self.extensions
-            .as_ref()
-            .is_none_or(UnifiedResponseExtensions::is_empty)
-            && self.provider_metadata.is_none()
-            && self.synthetic_metadata.is_none()
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -248,6 +244,7 @@ pub struct UnifiedResponse {
     pub synthetic_metadata: Option<UnifiedSyntheticMetadata>,
 }
 
+#[cfg(test)]
 impl UnifiedResponse {
     pub fn core(&self) -> UnifiedResponseCore {
         UnifiedResponseCore {
@@ -299,31 +296,6 @@ impl UnifiedResponse {
             provider_response_metadata: context.provider_metadata,
             synthetic_metadata: context.synthetic_metadata,
         }
-    }
-
-    pub fn into_core_and_context(self) -> (UnifiedResponseCore, UnifiedResponseContext) {
-        let system_fingerprint = self.system_fingerprint;
-        (
-            UnifiedResponseCore {
-                id: self.id,
-                model: self.model,
-                choices: self.choices,
-                usage: self.usage,
-                created: self.created,
-                object: self.object,
-            },
-            UnifiedResponseContext {
-                extensions: (!UnifiedOpenAiResponseExtension {
-                    system_fingerprint: system_fingerprint.clone(),
-                }
-                .is_empty())
-                .then(|| UnifiedResponseExtensions {
-                    openai: Some(UnifiedOpenAiResponseExtension { system_fingerprint }),
-                }),
-                provider_metadata: self.provider_response_metadata,
-                synthetic_metadata: self.synthetic_metadata,
-            },
-        )
     }
 
     pub fn system_fingerprint(&self) -> Option<&str> {

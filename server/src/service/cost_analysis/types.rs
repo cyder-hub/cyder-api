@@ -2,11 +2,12 @@ use serde::{Deserialize, Serialize};
 
 use {
     cyder_domain::cost::{
-        analysis::{CostAnalysisFilter, CostAnalysisTimeRange},
+        analysis::{CostAnalysisFilter, CostAnalysisLogicalBucket, CostAnalysisTimeRange},
         rate_card::CurrencyCode,
         rating::{RatingContextState, RatingStatus, ReportedCostProfile, ReportedCostState},
     },
     cyder_domain::enums::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
+    cyder_domain::logical_model::RequestedModelIdentity,
     cyder_domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFinality,
         UsageMeter,
@@ -91,6 +92,7 @@ pub enum CostAnalysisTopDimension {
     Model,
     ApiKey,
     Source,
+    LogicalModel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -210,6 +212,15 @@ pub struct FacetOption {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LogicalFacetOption {
+    pub id: i64,
+    pub snapshot_label: String,
+    pub exists: bool,
+    pub request_count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CurrencyFacetOption {
     pub currency_code: CurrencyCode,
     pub request_count: u64,
@@ -222,6 +233,10 @@ pub struct CostAnalysisFacets {
     pub providers: Vec<FacetOption>,
     pub models: Vec<FacetOption>,
     pub sources: Vec<FacetOption>,
+    pub logical_models: Vec<LogicalFacetOption>,
+    pub direct_request_count: u64,
+    pub unresolved_logical_request_count: u64,
+    pub unknown_namespace_request_count: u64,
     pub currencies: Vec<CurrencyFacetOption>,
     pub unassigned_currency_request_count: u64,
 }
@@ -329,14 +344,78 @@ pub struct CostAnalysisTrendPoint {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CostAnalysisTopRow {
-    pub dimension: CostAnalysisTopDimension,
-    pub id: i64,
-    pub snapshot_label: String,
-    pub request_count: u64,
-    pub rated_request_count: u64,
-    pub known_cost_micros: i64,
+#[serde(
+    tag = "dimension",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+pub enum CostAnalysisTopRow {
+    Provider {
+        id: i64,
+        snapshot_label: String,
+        request_count: u64,
+        rated_request_count: u64,
+        known_cost_micros: i64,
+    },
+    Model {
+        id: i64,
+        snapshot_label: String,
+        request_count: u64,
+        rated_request_count: u64,
+        known_cost_micros: i64,
+    },
+    ApiKey {
+        id: i64,
+        snapshot_label: String,
+        request_count: u64,
+        rated_request_count: u64,
+        known_cost_micros: i64,
+    },
+    Source {
+        id: i64,
+        snapshot_label: String,
+        request_count: u64,
+        rated_request_count: u64,
+        known_cost_micros: i64,
+    },
+    LogicalModel {
+        bucket: CostAnalysisLogicalBucket,
+        request_count: u64,
+        rated_request_count: u64,
+        known_cost_micros: i64,
+    },
+}
+
+impl CostAnalysisTopRow {
+    pub const fn dimension(&self) -> CostAnalysisTopDimension {
+        match self {
+            Self::Provider { .. } => CostAnalysisTopDimension::Provider,
+            Self::Model { .. } => CostAnalysisTopDimension::Model,
+            Self::ApiKey { .. } => CostAnalysisTopDimension::ApiKey,
+            Self::Source { .. } => CostAnalysisTopDimension::Source,
+            Self::LogicalModel { .. } => CostAnalysisTopDimension::LogicalModel,
+        }
+    }
+
+    pub const fn known_cost_micros(&self) -> i64 {
+        match self {
+            Self::Provider {
+                known_cost_micros, ..
+            }
+            | Self::Model {
+                known_cost_micros, ..
+            }
+            | Self::ApiKey {
+                known_cost_micros, ..
+            }
+            | Self::Source {
+                known_cost_micros, ..
+            }
+            | Self::LogicalModel {
+                known_cost_micros, ..
+            } => *known_cost_micros,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -437,6 +516,15 @@ pub struct RequestReportedComparisonDetail {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RequestLogicalModelSnapshot {
+    pub id: i64,
+    pub name_snapshot: String,
+    pub revision: i64,
+    pub exists: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CostRequestDetail {
     pub request_record_id: i64,
     pub request_id: String,
@@ -447,6 +535,8 @@ pub struct CostRequestDetail {
     pub api_key_name: String,
     pub api_key_prefix: String,
     pub api_key_last4: String,
+    pub requested_model: RequestedModelIdentity,
+    pub logical_model: Option<RequestLogicalModelSnapshot>,
     pub provider_id: Option<i64>,
     pub provider_name: Option<String>,
     pub provider_exists: bool,
@@ -579,6 +669,42 @@ mod tests {
         .unwrap();
         assert!(detail.contains("calculated_amount_picos"));
         assert!(!detail.contains(r#"\"amount\":"#));
+    }
+
+    #[test]
+    fn r54_cost_top_logical_dimension_uses_a_strict_tagged_bucket() {
+        let row = CostAnalysisTopRow::LogicalModel {
+            bucket: CostAnalysisLogicalBucket::logical_model(7, "request-time label".into(), false)
+                .unwrap(),
+            request_count: 3,
+            rated_request_count: 2,
+            known_cost_micros: 11,
+        };
+        assert_eq!(
+            serde_json::to_value(&row).unwrap(),
+            serde_json::json!({
+                "dimension": "LOGICAL_MODEL",
+                "bucket": {
+                    "kind": "LOGICAL_MODEL",
+                    "logical_model_id": 7,
+                    "snapshot_label": "request-time label",
+                    "exists": false
+                },
+                "request_count": 3,
+                "rated_request_count": 2,
+                "known_cost_micros": 11
+            })
+        );
+        assert!(
+            serde_json::from_value::<CostAnalysisTopRow>(serde_json::json!({
+                "dimension": "LOGICAL_MODEL",
+                "bucket": {"kind": "DIRECT", "logical_model_id": 0},
+                "request_count": 1,
+                "rated_request_count": 0,
+                "known_cost_micros": 0
+            }))
+            .is_err()
+        );
     }
 
     fn query_response_fixture() -> CostAnalysisQueryResponse {

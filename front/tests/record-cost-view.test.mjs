@@ -17,7 +17,7 @@ const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
 const translate = (key) => key;
 
 const runtime = (overrides = {}) => ({
-  evidence_schema_version: 11,
+  evidence_schema_version: 12,
   lifecycle: "OPEN",
   accepting: true,
   degraded: false,

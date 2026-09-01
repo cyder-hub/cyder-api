@@ -13,6 +13,7 @@ use {
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
+    cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
     cyder_domain::request_evidence::{ArtifactCaptureOutcomeV4, ArtifactKindV4},
 };
 
@@ -65,6 +66,9 @@ pub struct RequestRecordListFiltersInput {
     pub model_id: Option<i64>,
     pub source_id: Option<i64>,
     pub provider_key_id: Option<i64>,
+    pub logical_model_id: Option<i64>,
+    pub requested_model_namespace: Option<RequestedModelNamespace>,
+    pub requested_model_variant: Option<RequestedModelVariant>,
     pub operation: Option<RequestOperation>,
     pub status: Option<RequestRecordStatus>,
     pub stream_mode: Option<RequestStreamMode>,
@@ -100,6 +104,9 @@ impl From<RequestRecordListInput> for RequestRecordListQuery {
                 model_id: filters.model_id,
                 source_id: filters.source_id,
                 provider_key_id: filters.provider_key_id,
+                logical_model_id: filters.logical_model_id,
+                requested_model_namespace: filters.requested_model_namespace,
+                requested_model_variant: filters.requested_model_variant,
                 operation: filters.operation,
                 status: filters.status,
                 stream_mode: filters.stream_mode,
@@ -136,12 +143,20 @@ impl RequestRecordReadService {
     ) -> Result<RequestRecordListView, RequestRecordReadError> {
         let page = RequestRecordRepository::list(&self.database, input.into()).await?;
         let mut usage_facts = page.usage_facts;
+        let existing_logical_model_ids = page.existing_logical_model_ids;
         let items = page
             .items
             .into_iter()
             .map(|row| {
                 let usage_fact = usage_facts.remove(&row.record_id());
-                record::RequestRecordListItemResponse::try_from((row, usage_fact))
+                let logical_model_exists = row
+                    .logical_model_id()
+                    .is_some_and(|id| existing_logical_model_ids.contains(&id));
+                record::RequestRecordListItemResponse::try_from((
+                    row,
+                    usage_fact,
+                    logical_model_exists,
+                ))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(RequestRecordListView {
@@ -154,9 +169,19 @@ impl RequestRecordReadService {
         &self,
         request_id: &str,
     ) -> Result<RequestRecordDetailView, RequestRecordReadError> {
-        RequestRecordRepository::get_with_usage_fact_by_request_id(&self.database, request_id)
-            .await?
-            .try_into()
+        let (row, usage_fact) =
+            RequestRecordRepository::get_with_usage_fact_by_request_id(&self.database, request_id)
+                .await?;
+        let logical_model_ids = row.logical_model_id.into_iter().collect::<Vec<_>>();
+        let existing = RequestRecordRepository::load_existing_logical_model_ids(
+            &self.database,
+            &logical_model_ids,
+        )
+        .await?;
+        let logical_model_exists = logical_model_ids
+            .first()
+            .is_some_and(|id| existing.contains(id));
+        (row, usage_fact, logical_model_exists).try_into()
     }
 
     pub(crate) async fn diagnostics(

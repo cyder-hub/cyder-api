@@ -115,9 +115,16 @@ impl CostAnalysisRepository {
             "SELECT \
                 CAST((SELECT COUNT(*) FROM request_record) AS BIGINT) AS source_count, \
                 CAST((SELECT COUNT(*) FROM cost_analysis_request_projection p WHERE p.projection_epoch = {active_epoch}) AS BIGINT) AS projection_count, \
+                CAST((SELECT COUNT(*) FROM cost_analysis_usage_projection u WHERE u.projection_epoch = {active_epoch}) AS BIGINT) AS usage_projection_count, \
                 CAST((SELECT COUNT(*) FROM request_record r \
                     LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
-                    WHERE p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch}) AS BIGINT) AS inconsistent_count, \
+                    LEFT JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
+                    WHERE p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch} \
+                        OR u.request_record_id IS NULL OR u.projection_epoch <> {active_epoch}) AS BIGINT) AS inconsistent_count, \
+                CAST((SELECT COUNT(*) FROM cost_analysis_usage_projection u \
+                    LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = u.request_record_id \
+                        AND p.projection_epoch = u.projection_epoch \
+                    WHERE p.request_record_id IS NULL) AS BIGINT) AS orphan_usage_count, \
                 CAST((SELECT COUNT(*) FROM cost_analysis_gap_projection g \
                     LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = g.request_record_id \
                         AND p.projection_epoch = g.projection_epoch \
@@ -146,7 +153,9 @@ impl CostAnalysisRepository {
                         .map(|row| CostAnalysisRebuildValidation {
                             source_count: row.source_count,
                             projection_count: row.projection_count,
+                            usage_projection_count: row.usage_projection_count,
                             inconsistent_count: row.inconsistent_count,
+                            orphan_usage_count: row.orphan_usage_count,
                             orphan_gap_count: row.orphan_gap_count,
                             source_watermark_at: row.source_watermark_at,
                             projected_watermark_at: row.projected_watermark_at,

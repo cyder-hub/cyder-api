@@ -298,20 +298,25 @@ async fn provider_aggregate_update_and_delete_keep_source_state_atomic() {
                 .await
                 .expect("source should remain soft deleted");
         assert!(deleted_at.is_some());
-        let database_url = database.database_url().to_string();
-        let model_state = tokio::task::spawn_blocking(move || {
-            use crate::_sqlite_schema::model;
-            use diesel::{Connection, QueryDsl, RunQueryDsl};
-            let mut connection = diesel::SqliteConnection::establish(&database_url)
-                .expect("SQLite verification connection should open");
-            model::table
-                .find(model.id)
-                .select(model::dsl::is_direct_access_enabled)
-                .first::<bool>(&mut connection)
-                .expect("provider-owned Model should remain queryable as a row")
-        })
-        .await
-        .expect("SQLite verification task should join");
+        let model_id = model.id;
+        let model_state = database
+            .runtime()
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::first::<bool>(
+                            model::table
+                                .find(model_id)
+                                .select(model::dsl::is_direct_access_enabled),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)
+                    })
+                })
+            })
+            .await
+            .expect("provider-owned Model should remain queryable as a row");
         assert!(!model_state);
     })
     .await;

@@ -10,6 +10,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::{
+    service::admin::logical_model::LogicalModelAvailabilityView,
     service::app_state::{AppState, StateRouter, create_state_router},
     utils::HttpResult,
 };
@@ -76,6 +77,29 @@ async fn get_logical_model(
 ) -> Result<HttpResult<StoredLogicalModelDetail>, ManagerApiError> {
     Ok(HttpResult::new(
         app_state.admin().logical_model.get(id).await?,
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogicalModelAvailabilityQuery {
+    api_key_id: Option<i64>,
+}
+
+async fn get_logical_model_availability(
+    State(app_state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    query: Result<Query<LogicalModelAvailabilityQuery>, QueryRejection>,
+) -> Result<HttpResult<LogicalModelAvailabilityView>, ManagerApiError> {
+    let Query(query) = query.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!("invalid query parameters: {error}")))
+    })?;
+    Ok(HttpResult::new(
+        app_state
+            .admin()
+            .logical_model
+            .availability(id, query.api_key_id)
+            .await?,
     ))
 }
 
@@ -166,6 +190,7 @@ pub(super) fn create_logical_model_router() -> StateRouter {
             .route("/list", get(list_logical_models))
             .route("/public-name-registry", get(get_public_name_registry))
             .route("/{id}", get(get_logical_model).put(update_logical_model))
+            .route("/{id}/availability", get(get_logical_model_availability))
             .route("/{id}/rename/preview", post(preview_logical_model_rename))
             .route("/{id}/rename/apply", post(apply_logical_model_rename))
             .route(

@@ -1,6 +1,20 @@
 use super::*;
 
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex;
+
+#[cfg(any(test, feature = "test-support"))]
+static FAIL_WRITE_AFTER_PARENT_REQUEST_ID: Mutex<Option<String>> = Mutex::new(None);
+
 impl CostAnalysisRepository {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_projection_write_after_parent_once_for_test(request_id: &str) {
+        *FAIL_WRITE_AFTER_PARENT_REQUEST_ID
+            .lock()
+            .expect("cost analysis write failpoint mutex should not be poisoned") =
+            Some(request_id.to_string());
+    }
+
     pub async fn write_projection(
         database: &DatabaseRuntime,
         projection: &ProjectedCostAnalysisRequest,
@@ -25,6 +39,7 @@ impl CostAnalysisRepository {
     ) -> Result<ProjectionWriteOutcome, CostAnalysisRepositoryError> {
         validate_projection(projection)?;
         let parent = projection.parent.clone();
+        let usage = projection.usage.clone();
         let gaps = projection.gaps.clone();
         let backend = database.backend();
         database
@@ -112,6 +127,35 @@ impl CostAnalysisRepository {
                                         db_error("load existing cost analysis projection", source)
                                     })?
                                     .map(CostAnalysisRequestProjectionRowDb::from_db);
+                                let existing_usage_epoch =
+                                    diesel_async::RunQueryDsl::first::<i64>(
+                                        cost_analysis_usage_projection::table
+                                            .filter(
+                                                cost_analysis_usage_projection::dsl::request_record_id
+                                                    .eq(parent.request_record_id),
+                                            )
+                                            .select(
+                                                cost_analysis_usage_projection::dsl::projection_epoch,
+                                            ),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .optional()
+                                    .map_err(|source| {
+                                        db_error(
+                                            "load existing cost analysis usage projection",
+                                            source,
+                                        )
+                                    })?;
+                                if let Some(existing) = existing.as_ref()
+                                    && existing_usage_epoch != Some(existing.projection_epoch)
+                                    && !replace_matching_projection
+                                {
+                                    return Err(integrity(format!(
+                                        "RequestRecord {} has a missing or epoch-mismatched usage projection",
+                                        parent.request_record_id
+                                    )));
+                                }
                                 let outcome = match existing.as_ref() {
                                     None => ProjectionWriteOutcome::Inserted,
                                     Some(existing)
@@ -145,6 +189,22 @@ impl CostAnalysisRepository {
                                 if existing.is_some() {
                                     diesel_async::RunQueryDsl::execute(
                                         diesel::delete(
+                                            cost_analysis_usage_projection::table.filter(
+                                                cost_analysis_usage_projection::dsl::request_record_id
+                                                    .eq(parent.request_record_id),
+                                            ),
+                                        ),
+                                        &mut *conn,
+                                    )
+                                    .await
+                                    .map_err(|source| {
+                                        db_error(
+                                            "delete replaced cost analysis usage projection",
+                                            source,
+                                        )
+                                    })?;
+                                    diesel_async::RunQueryDsl::execute(
+                                        diesel::delete(
                                             cost_analysis_request_projection::table.filter(
                                                 cost_analysis_request_projection::dsl::request_record_id
                                                     .eq(parent.request_record_id),
@@ -169,6 +229,38 @@ impl CostAnalysisRepository {
                                 if affected != 1 {
                                     return Err(integrity(
                                         "cost analysis projection insert affected no row",
+                                    ));
+                                }
+                                #[cfg(any(test, feature = "test-support"))]
+                                let inject_failure = {
+                                    let mut request_id = FAIL_WRITE_AFTER_PARENT_REQUEST_ID
+                                        .lock()
+                                        .expect("cost analysis write failpoint mutex should not be poisoned");
+                                    if request_id.as_deref() == Some(parent.request_id.as_str()) {
+                                        *request_id = None;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                #[cfg(any(test, feature = "test-support"))]
+                                if inject_failure {
+                                    return Err(integrity(
+                                        "injected cost analysis aggregate write failure",
+                                    ));
+                                }
+                                let affected = diesel_async::RunQueryDsl::execute(
+                                    diesel::insert_into(cost_analysis_usage_projection::table)
+                                        .values(CostAnalysisUsageProjectionRowDb::to_db(&usage)),
+                                    &mut *conn,
+                                )
+                                .await
+                                .map_err(|source| {
+                                    db_error("insert cost analysis usage projection", source)
+                                })?;
+                                if affected != 1 {
+                                    return Err(integrity(
+                                        "cost analysis usage projection insert affected no row",
                                     ));
                                 }
                                 if !gaps.is_empty() {

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, Gauge, Shield } from "lucide-vue-next";
+import { Activity, ExternalLink, Gauge, Shield } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { buildLogicalAvailabilityLocation } from "@/pages/logical-model/composables/logicalOperationsLinks";
 import { formatTimestamp } from "@/utils/datetime";
 import type {
   ApiKeyDetail,
@@ -189,6 +191,25 @@ const logicalModelById = computed(
             class="mt-1 text-xs leading-5 text-gray-500"
           >
             {{ logicalAclRuleSummary(rule, logicalModelById, t) }}
+          </p>
+          <Button
+            v-if="rule.scope === 'LOGICAL_MODEL' && rule.logical_model_id && logicalModelById.has(rule.logical_model_id)"
+            as-child
+            variant="outline"
+            size="sm"
+            class="mt-2 w-full sm:w-auto"
+          >
+            <RouterLink :to="buildLogicalAvailabilityLocation(rule.logical_model_id, detail.id)">
+              <Activity class="h-3.5 w-3.5" />
+              {{ t("apiKeyPage.actions.explainLogicalAcl") }}
+              <ExternalLink class="h-3.5 w-3.5" />
+            </RouterLink>
+          </Button>
+          <p
+            v-else-if="rule.scope === 'LOGICAL_MODEL' && rule.logical_model_id"
+            class="mt-2 text-xs leading-5 text-amber-700"
+          >
+            {{ t("apiKeyPage.rule.logicalUnavailable") }}
           </p>
           <p class="mt-1 text-xs text-gray-500">
             {{ t("apiKeyPage.rule.priority", { value: rule.priority }) }}

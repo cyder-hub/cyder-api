@@ -788,6 +788,24 @@ async fn evidence_storage_facts(database: &TestDatabase, request_id: &str) -> Ev
             .expect("evidence storage facts should query")
 }
 
+async fn request_record_url_snapshot_count(database: &TestDatabase) -> i64 {
+    database
+        .run_db(DatabaseWorkload::Foreground, move |connection| {
+            Box::pin(async move {
+                async_db_execute!(connection as conn, {
+                    diesel_async::RunQueryDsl::get_result::<i64>(
+                        request_record_url_snapshot::table.count(),
+                        &mut **conn,
+                    )
+                    .await
+                    .map_err(Into::into)
+                })
+            })
+        })
+        .await
+        .expect("URL snapshot count should query")
+}
+
 async fn diagnostic_storage_facts(
     database: &TestDatabase,
     request_id: &str,

@@ -33,6 +33,23 @@
       </Button>
     </div>
 
+    <div v-if="logicalIdentityFilterChips.length" class="mt-3 flex flex-wrap gap-2" :aria-label="t('recordPage.filter.appliedLogicalFilters')">
+      <button
+        v-for="chip in logicalIdentityFilterChips"
+        :key="chip.key"
+        type="button"
+        class="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+        :aria-label="t('recordPage.filter.removeFilter', { label: chip.label })"
+        @click="$emit('removeFilter', chip.key)"
+      >
+        <Badge variant="outline" class="gap-1 bg-gray-50 font-normal">
+          <span class="text-gray-500">{{ chip.label }}:</span>
+          <span class="font-mono text-gray-800">{{ chip.value }}</span>
+          <span aria-hidden="true">×</span>
+        </Badge>
+      </button>
+    </div>
+
     <div :class="['mt-4 space-y-4', panelOpen ? 'block' : 'hidden md:block']">
       <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-6">
         <FilterInput
@@ -95,6 +112,24 @@
           v-if="advancedOpen"
           class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4"
         >
+          <FilterInput
+            :label="t('recordPage.filter.logicalModelIdLabel')"
+            :model-value="filters.logical_model_id"
+            inputmode="numeric"
+            @update:model-value="update('logical_model_id', $event)"
+          />
+          <FilterSelect
+            :label="t('recordPage.filter.requestedNamespaceLabel')"
+            :model-value="filters.requested_model_namespace"
+            :options="requestedNamespaceOptions"
+            @update:model-value="update('requested_model_namespace', $event)"
+          />
+          <FilterSelect
+            :label="t('recordPage.filter.requestedVariantLabel')"
+            :model-value="filters.requested_model_variant"
+            :options="requestedVariantOptions"
+            @update:model-value="update('requested_model_variant', $event)"
+          />
           <FilterInput
             :label="t('recordPage.filter.apiKeyIdLabel')"
             :model-value="filters.api_key_id"
@@ -230,6 +265,7 @@ import {
 
 const props = defineProps<{
   filters: RecordFilters;
+  appliedFilters: RecordFilters;
   panelOpen: boolean;
   advancedOpen: boolean;
 }>();
@@ -240,6 +276,7 @@ const emit = defineEmits<{
   toggleAdvanced: [];
   apply: [];
   reset: [];
+  removeFilter: [key: keyof RecordFilters];
 }>();
 
 const { t } = useI18n();
@@ -259,6 +296,20 @@ const advancedActiveFilterCount = computed(
     ).length,
 );
 
+const logicalIdentityFilterChips = computed(() =>
+  ([
+    ["logical_model_id", t("recordPage.filter.logicalModelIdLabel")],
+    ["requested_model_namespace", t("recordPage.filter.requestedNamespaceLabel")],
+    ["requested_model_variant", t("recordPage.filter.requestedVariantLabel")],
+  ] as const)
+    .filter(([key]) => props.appliedFilters[key] !== DEFAULT_RECORD_FILTERS[key])
+    .map(([key, label]) => ({
+      key,
+      label,
+      value: props.appliedFilters[key],
+    })),
+);
+
 const all = (): FilterOption => ({ value: "ALL", label: t("recordPage.filter.all") });
 const rawOptions = (values: string[]): FilterOption[] => [
   all(),
@@ -273,6 +324,12 @@ const operationOptions = computed(() =>
 );
 const protocolOptions = computed(() =>
   rawOptions(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]),
+);
+const requestedNamespaceOptions = computed(() =>
+  rawOptions(["DIRECT", "LOGICAL", "UNKNOWN"]),
+);
+const requestedVariantOptions = computed(() =>
+  rawOptions(["BASE", "SUFFIX", "UNKNOWN"]),
 );
 const streamOptions = computed(() =>
   rawOptions(["STREAMING", "NON_STREAMING", "UNKNOWN"]),

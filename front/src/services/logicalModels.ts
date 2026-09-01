@@ -4,6 +4,7 @@ import { expectedTargetSwitchRevision } from "../composables/lifecycleTargetSwit
 import type {
   CreateLogicalModelPayload,
   LogicalModelDetail,
+  LogicalModelAvailabilityData,
   LogicalModelListQuery,
   LogicalModelRenamePreview,
   LogicalPublicNameRegistryReport,
@@ -37,6 +38,15 @@ export function getLogicalModelList(
 
 export function getLogicalModel(id: number): Promise<LogicalModelDetail> {
   return request.get(`${LOGICAL_MODEL_BASE}/${id}`);
+}
+
+export function getLogicalModelAvailability(
+  id: number,
+  apiKeyId: number | null = null,
+): Promise<LogicalModelAvailabilityData> {
+  return request.get(`${LOGICAL_MODEL_BASE}/${id}/availability`, {
+    params: apiKeyId === null ? undefined : { api_key_id: apiKeyId },
+  });
 }
 
 export function getLogicalPublicNameRegistry(): Promise<LogicalPublicNameRegistryReport> {

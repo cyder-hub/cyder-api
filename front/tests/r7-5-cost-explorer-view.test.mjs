@@ -155,6 +155,10 @@ function facets() {
       providers: [],
       models: [],
       sources: [],
+      logical_models: [],
+      direct_request_count: 0,
+      unresolved_logical_request_count: 0,
+      unknown_namespace_request_count: 0,
       currencies: [],
       unassigned_currency_request_count: 0,
     },
@@ -422,7 +426,8 @@ test("Cost Explorer page exposes the complete operator surface without frontend 
   assert.match(page, /v-if="analysisEnabled"/);
   assert.match(freshnessPanel, /costPage\.projection\.lag/);
   for (const key of [
-    "apiKeyId", "providerId", "modelId", "sourceId", "downstreamProtocol",
+    "apiKeyId", "providerId", "modelId", "sourceId", "logicalModelId",
+    "requestedNamespace", "requestedVariant", "downstreamProtocol",
     "upstreamProtocol", "modelKind", "requestStatus", "usageCompleteness",
     "usageFinality", "ratingStatus", "currency", "interval", "topN",
   ]) assert.ok(filters.includes(key), `${key} filter is wired`);

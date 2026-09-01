@@ -1047,6 +1047,36 @@ impl ApiKeyRepository {
             .await
     }
 
+    /// Lists every non-deleted API key for runtime explain snapshots.
+    ///
+    /// Unlike request admission, Availability must retain disabled and expired
+    /// keys so their configured blockers can be explained without a live DB
+    /// lookup on the Manager read path.
+    pub async fn list_all_undeleted(database: &DatabaseRuntime) -> DbResult<Vec<ApiKey>> {
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        let query = api_key::table
+                            .filter(api_key::dsl::deleted_at.is_null())
+                            .order((api_key::dsl::created_at.desc(), api_key::dsl::id.desc()))
+                            .select(ApiKeyDb::as_select());
+                        let rows: Vec<ApiKeyDb> =
+                            diesel_async::RunQueryDsl::load(query, &mut **conn)
+                                .await
+                                .map_err(|error| {
+                                    PersistenceError::DatabaseFatal(Some(format!(
+                                        "Failed to list undeleted api keys: {error}"
+                                    )))
+                                })?;
+
+                        Ok(rows.into_iter().map(ApiKeyDb::from_db).collect())
+                    })
+                })
+            })
+            .await
+    }
+
     pub async fn get_by_id(database: &DatabaseRuntime, id_value: i64) -> DbResult<ApiKey> {
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {

@@ -10,6 +10,7 @@
 
         <RecordFilters
           :filters="draftFilters"
+          :applied-filters="store.filters"
           :panel-open="filterPanelOpen"
           :advanced-open="advancedFiltersOpen"
           @update-filter="updateDraftFilter"
@@ -17,6 +18,7 @@
           @toggle-advanced="advancedFiltersOpen = !advancedFiltersOpen"
           @apply="applyFilters"
           @reset="resetFilters"
+          @remove-filter="removeAppliedFilter"
         />
 
         <RecordTable
@@ -302,6 +304,16 @@ const resetFilters = async () => {
   advancedFiltersOpen.value = false;
   filterPanelOpen.value = false;
   await replaceListFilters();
+};
+
+const removeAppliedFilter = async (key: keyof RecordFilterState) => {
+  const parsed = parseRecordRouteState(route.query);
+  const filters: RecordFilterState = {
+    ...parsed.filters,
+    [key]: DEFAULT_RECORD_FILTERS[key],
+  };
+  Object.assign(draftFilters, filters);
+  await router.replace({ query: mergeRecordFiltersIntoQuery(route.query, filters) });
 };
 
 const openRecord = async (requestId: string) => {

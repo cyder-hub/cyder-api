@@ -1197,6 +1197,8 @@ async fn sqlite_transaction_failpoints_rollback_record_every_detail_and_receipt(
     let api_key_id = create_rollup_api_key(&database).await;
 
     for (index, failpoint) in [
+        PersistEnvelopeFailpoint::BeforeRequestRecordInsert,
+        PersistEnvelopeFailpoint::BeforeRequestRecordUrlSnapshotInsert,
         PersistEnvelopeFailpoint::AfterRequestRecordInsert,
         PersistEnvelopeFailpoint::AfterUsageFactInsert,
         PersistEnvelopeFailpoint::AfterInitialCostFactInsert,
@@ -1267,6 +1269,11 @@ async fn sqlite_transaction_failpoints_rollback_record_every_detail_and_receipt(
                 record_persisted_at: None,
                 receipt_persisted_at: None,
             }
+        );
+        assert_eq!(
+            request_record_url_snapshot_count(&database).await,
+            0,
+            "RequestRecord parent/URL child must roll back together"
         );
         assert_eq!(
             diagnostic_storage_facts(&database, &request_id).await,

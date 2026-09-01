@@ -59,6 +59,9 @@ const COST_ROUTE_KEYS = [
   "provider_id",
   "model_id",
   "source_id",
+  "logical_model_id",
+  "requested_model_namespace",
+  "requested_model_variant",
   "downstream_protocol",
   "upstream_protocol",
   "model_kind",
@@ -76,6 +79,8 @@ const COST_ROUTE_KEY_SET = new Set<string>(COST_ROUTE_KEYS);
 const DOWNSTREAM_PROTOCOLS = new Set(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]);
 const UPSTREAM_PROTOCOLS = new Set(["OPENAI", "RESPONSES", "ANTHROPIC", "GEMINI"]);
 const MODEL_KINDS = new Set(["CHAT", "EMBEDDING", "RERANK"]);
+const REQUESTED_MODEL_NAMESPACES = new Set(["DIRECT", "LOGICAL", "UNKNOWN"]);
+const REQUESTED_MODEL_VARIANTS = new Set(["BASE", "SUFFIX", "UNKNOWN"]);
 const REQUEST_STATUSES = new Set(["SUCCESS", "ERROR", "CANCELLED"]);
 const USAGE_COMPLETENESS = new Set(["COMPLETE", "PARTIAL"]);
 const USAGE_FINALITY = new Set(["FINAL", "NON_FINAL"]);
@@ -240,6 +245,19 @@ function parseFilters(
     provider_id: positiveId(query, "provider_id", issues),
     model_id: positiveId(query, "model_id", issues),
     source_id: positiveId(query, "source_id", issues),
+    logical_model_id: positiveId(query, "logical_model_id", issues),
+    requested_model_namespace: closedValue(
+      query,
+      "requested_model_namespace",
+      REQUESTED_MODEL_NAMESPACES,
+      issues,
+    ),
+    requested_model_variant: closedValue(
+      query,
+      "requested_model_variant",
+      REQUESTED_MODEL_VARIANTS,
+      issues,
+    ),
     downstream_protocol: closedValue(
       query,
       "downstream_protocol",
@@ -320,7 +338,13 @@ export function buildCostRouteQuery(state: CostRouteState): CostRouteQueryRaw {
   };
   if (state.timezone) query.timezone = state.timezone;
   const filters = compactFilters(state.filters);
-  for (const key of ["api_key_id", "provider_id", "model_id", "source_id"] as const) {
+  for (const key of [
+    "api_key_id",
+    "provider_id",
+    "model_id",
+    "source_id",
+    "logical_model_id",
+  ] as const) {
     const value = filters[key];
     if (value !== undefined && value !== null) query[key] = String(value);
   }
@@ -332,6 +356,8 @@ export function buildCostRouteQuery(state: CostRouteState): CostRouteQueryRaw {
     "usage_completeness",
     "usage_finality",
     "rating_status",
+    "requested_model_namespace",
+    "requested_model_variant",
   ] as const) {
     const value = filters[key];
     if (value) query[key] = value;

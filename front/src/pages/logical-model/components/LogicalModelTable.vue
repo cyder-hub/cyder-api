@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Pencil, Repeat2, Signature, Trash2 } from "lucide-vue-next";
+import { Activity, BadgeDollarSign, Pencil, Repeat2, ScrollText, Signature, Trash2 } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { LogicalModelDetail } from "@/services/types";
+import {
+  buildLogicalCostLocation,
+  buildLogicalRecordLocation,
+} from "../composables/logicalOperationsLinks";
 
 defineProps<{
   items: LogicalModelDetail[];
@@ -19,6 +23,7 @@ defineProps<{
 }>();
 
 defineEmits<{
+  availability: [id: number];
   edit: [id: number];
   rename: [item: LogicalModelDetail];
   switch: [item: LogicalModelDetail];
@@ -93,6 +98,19 @@ defineEmits<{
           </TableCell>
           <TableCell class="text-right">
             <div class="flex justify-end gap-1">
+              <Button variant="ghost" size="icon-sm" :aria-label="$t('logicalModelPage.availability.action')" :disabled="busyId === item.logical_model.id" @click="$emit('availability', item.logical_model.id)">
+                <Activity class="h-3.5 w-3.5" />
+              </Button>
+              <Button as-child variant="ghost" size="icon-sm">
+                <RouterLink :to="buildLogicalRecordLocation(item.logical_model.id)" :aria-label="$t('logicalModelPage.actions.viewRecords')">
+                  <ScrollText class="h-3.5 w-3.5" />
+                </RouterLink>
+              </Button>
+              <Button as-child variant="ghost" size="icon-sm">
+                <RouterLink :to="buildLogicalCostLocation(item.logical_model.id)" :aria-label="$t('logicalModelPage.actions.viewCosts')">
+                  <BadgeDollarSign class="h-3.5 w-3.5" />
+                </RouterLink>
+              </Button>
               <Button variant="ghost" size="sm" :disabled="busyId === item.logical_model.id" @click="$emit('switch', item)">
                 <Repeat2 class="mr-1.5 h-3.5 w-3.5" />
                 {{ $t("lifecycle.switch.action") }}

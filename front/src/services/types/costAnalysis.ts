@@ -2,7 +2,11 @@ import type { ModelKind } from "./models";
 import type { ReportedCostProfile } from "./providers";
 import type {
   DownstreamProtocol,
+  RequestLogicalModelSnapshot,
   RequestRecordStatus,
+  RequestedModelIdentity,
+  RequestedModelNamespace,
+  RequestedModelVariant,
   UpstreamProtocol,
 } from "./records";
 import type { UsageMeter } from "./rateCards";
@@ -79,7 +83,8 @@ export type CostAnalysisTopDimension =
   | "PROVIDER"
   | "MODEL"
   | "API_KEY"
-  | "SOURCE";
+  | "SOURCE"
+  | "LOGICAL_MODEL";
 export type CostAnalysisReportedCostState =
   | "ABSENT"
   | "REPORTED"
@@ -132,6 +137,9 @@ export interface CostAnalysisFilter {
   provider_id?: number | null;
   model_id?: number | null;
   source_id?: number | null;
+  logical_model_id?: number | null;
+  requested_model_namespace?: RequestedModelNamespace | null;
+  requested_model_variant?: RequestedModelVariant | null;
   downstream_protocol?: DownstreamProtocol | null;
   upstream_protocol?: UpstreamProtocol | null;
   model_kind?: ModelKind | null;
@@ -217,6 +225,10 @@ export interface CostAnalysisFacetOption {
   request_count: number;
 }
 
+export interface CostAnalysisLogicalFacetOption extends CostAnalysisFacetOption {
+  exists: boolean;
+}
+
 export interface CostAnalysisCurrencyFacetOption {
   currency_code: string;
   request_count: number;
@@ -227,6 +239,10 @@ export interface CostAnalysisFacets {
   providers: CostAnalysisFacetOption[];
   models: CostAnalysisFacetOption[];
   sources: CostAnalysisFacetOption[];
+  logical_models: CostAnalysisLogicalFacetOption[];
+  direct_request_count: number;
+  unresolved_logical_request_count: number;
+  unknown_namespace_request_count: number;
   currencies: CostAnalysisCurrencyFacetOption[];
   unassigned_currency_request_count: number;
 }
@@ -321,14 +337,42 @@ export interface CostAnalysisTrendPoint {
   usage_details: CostAnalysisUsageDetailAggregate[];
 }
 
-export interface CostAnalysisTopRow {
-  dimension: CostAnalysisTopDimension;
+export type CostAnalysisPhysicalTopDimension = Exclude<
+  CostAnalysisTopDimension,
+  "LOGICAL_MODEL"
+>;
+
+export interface CostAnalysisPhysicalTopRow {
+  dimension: CostAnalysisPhysicalTopDimension;
   id: number;
   snapshot_label: string;
   request_count: number;
   rated_request_count: number;
   known_cost_micros: CostAnalysisAmountMicros;
 }
+
+export type CostAnalysisLogicalBucket =
+  | {
+      kind: "LOGICAL_MODEL";
+      logical_model_id: number;
+      snapshot_label: string;
+      exists: boolean;
+    }
+  | { kind: "DIRECT" }
+  | { kind: "UNRESOLVED_LOGICAL" }
+  | { kind: "UNKNOWN" };
+
+export interface CostAnalysisLogicalTopRow {
+  dimension: "LOGICAL_MODEL";
+  bucket: CostAnalysisLogicalBucket;
+  request_count: number;
+  rated_request_count: number;
+  known_cost_micros: CostAnalysisAmountMicros;
+}
+
+export type CostAnalysisTopRow =
+  | CostAnalysisPhysicalTopRow
+  | CostAnalysisLogicalTopRow;
 
 export interface CostAnalysisGapDistributionRow {
   code: CostAnalysisGapCode;
@@ -418,6 +462,8 @@ export interface CostAnalysisRequestDetail {
   api_key_name: string;
   api_key_prefix: string;
   api_key_last4: string;
+  requested_model: RequestedModelIdentity;
+  logical_model: RequestLogicalModelSnapshot | null;
   provider_id: number | null;
   provider_name: string | null;
   provider_exists: boolean;

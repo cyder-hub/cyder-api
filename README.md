@@ -171,7 +171,7 @@ Default `base_path` is `/ai`.
 
 ### Logical Models
 
-R5.1—R5.3 provide a single-target Logical Model namespace for stable downstream
+R5.1—R5.4 provide a single-target Logical Model namespace for stable downstream
 names. Names containing `/` remain direct `provider/model` requests; valid names
 without `/` resolve only through the exact Logical public-name Registry and
 never fall back to a physical Model. Each Logical Model has one physical target,
@@ -192,6 +192,15 @@ Models directory. Responses retain the full requested Logical name, while
 upstream requests, UsageFact, CostFact, credit settlement, upstream Artifacts,
 and Evidence V12 keep the physical execution facts. R5.3 does not introduce an
 Evidence V13 or a second execution path.
+
+R5.4 adds a read-only Availability Explain for every base/derived public name
+and applicable protocol/operation cell. It evaluates the same trusted Catalog
+snapshot, Logical ACL, Source selection, Patch plan, upstream operation, and
+protocol bridge used by the real resolver and Models directories. The optional
+API-key overlay is also read-only. Explain never selects or decrypts a Provider
+credential, consumes governance capacity, probes runtime health, sends a
+network request, or persists a trace; stale Catalog or API-key snapshots fail
+closed.
 
 Every physical Model also has `is_direct_access_enabled`, defaulting to true and
 independent of `is_enabled`. Closing direct access removes and rejects the base
@@ -224,9 +233,17 @@ deletion are documented in
 Model Source Config, Source/Model Patch governance, Provider Source deletion,
 direct fields, and deletion lifecycles are in
 [`docs/openapi/manager-provider.openapi.yaml`](docs/openapi/manager-provider.openapi.yaml).
-Availability Explain and Logical analysis dimensions (R5.4), retry/fallback,
-and multi-target routing remain later-stage contracts and have no fallback or
-disabled placeholders in the R5.3 implementation.
+The Logical OpenAPI also defines
+`GET /ai/manager/api/logical_model/{id}/availability` at version
+`1.0.0-pre.8`. RequestRecord list/detail now expose immutable requested Logical
+identity independently from physical execution, with the three bounded URL
+triplets stored in an immutable one-to-one child. Cost Analysis supports
+current Logical ID, exact historical Logical name, namespace, and tagged
+Logical grouping while continuing to rate only UsageFact/CostFact physical
+evidence. Schema upgrades clear these projections into an explicit
+rebuild-required state; rebuild is never an implicit read-side action.
+Retry/fallback and multi-target routing remain later-stage contracts without
+disabled placeholders.
 
 ### Proxy Request Identity
 

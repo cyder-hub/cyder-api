@@ -171,9 +171,12 @@ impl ApiKeyAdminService {
         let created = ApiKeyDetailWithSecret { detail, reveal };
         self.publish_credit_runtime(created.detail.credit_account.id)
             .await;
-        self.run_post_commit_effects(vec![AdminMutationEffect::audit(
-            api_key_create_audit_event(&created.detail),
-        )])
+        self.run_post_commit_effects(vec![
+            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId {
+                id: created.detail.id,
+            }),
+            AdminMutationEffect::audit(api_key_create_audit_event(&created.detail)),
+        ])
         .await;
         Ok(created)
     }

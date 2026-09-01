@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Cost Analysis Living Contract
-  version: 1.0.0-pre.1
+  version: 1.0.0-pre.8
   description: Revision-aware cost projection status, analysis, request drill-down, reconciliation, and rebuild operations for the single-manager gateway control plane.
 servers:
   - url: /
@@ -195,6 +195,7 @@ components:
       content: { application/json: { schema: { $ref: "#/components/schemas/ExportPreviewEnvelope" } } }
     CsvExportSuccess:
       description: Fully spooled UTF-8 CSV attachment with RFC-compatible quoting and spreadsheet formula guards
+      x-cyder-csv-columns: [request_id, cost_event_at_ms, cost_event_at_utc, received_at_ms, received_at_utc, completed_at_ms, completed_at_utc, api_key_id, api_key_name, api_key_prefix, api_key_last4, provider_id, provider_name, source_id, source_name, model_id, model_name, requested_model_namespace, requested_model_variant, requested_model_full_name, requested_model_base_name, requested_model_suffix, logical_model_bucket_kind, logical_model_id, logical_model_name_snapshot, logical_model_revision, logical_model_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, token_uncached_input_quantity, token_uncached_input_source, token_cache_write_quantity, token_cache_write_source, token_cache_read_quantity, token_cache_read_source, token_output_quantity, token_output_source, request_count_quantity, request_count_source, image_input_count_quantity, image_input_count_source, image_output_count_quantity, image_output_count_source, reasoning_output_tokens_quantity, reasoning_output_tokens_source, image_input_tokens_quantity, image_input_tokens_source, image_output_tokens_quantity, image_output_tokens_source, rating_status, context_state, rate_card_id, rate_card_version_id, rate_card_version_number, promotion_id, local_currency_code, calculated_amount_picos, known_subtotal_amount_picos, issues_json, reported_profile, reported_state, reported_currency_code, reported_amount_picos, comparison_state, comparison_reason, difference_amount_picos]
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
         Content-Disposition:
@@ -292,7 +293,9 @@ components:
     CostAnalysisInterval: { type: string, enum: [AUTO, MINUTE, HOUR, DAY, MONTH] }
     BucketGranularity: { type: string, enum: [MINUTE, HOUR, DAY, MONTH] }
     KnownCostContributionKind: { type: string, enum: [COMPLETE_RATED, PARTIALLY_RATED_KNOWN, RATING_FAILED_KNOWN] }
-    TopDimension: { type: string, enum: [PROVIDER, MODEL, API_KEY, SOURCE] }
+    RequestedModelNamespace: { type: string, enum: [DIRECT, LOGICAL, UNKNOWN] }
+    RequestedModelVariant: { type: string, enum: [BASE, SUFFIX, UNKNOWN] }
+    TopDimension: { type: string, enum: [PROVIDER, MODEL, API_KEY, SOURCE, LOGICAL_MODEL] }
     GapCode:
       type: string
       enum: [RATING_EVIDENCE_MISSING, USAGE_EVIDENCE_MISSING, MISSING_BINDING, MISSING_EFFECTIVE_VERSION, MISSING_USAGE, MISSING_PRICE, TIER_BASIS_UNAVAILABLE, OVERFLOW, CONTEXT_RESOLUTION_FAILED, INTERNAL_RATING_FAILURE, REPORTED_COST_MISSING, REPORTED_COST_INVALID, REPORTED_CURRENCY_MISMATCH, PROJECTION_INTEGRITY]
@@ -313,6 +316,9 @@ components:
         provider_id: { type: [integer, "null"], format: int64, minimum: 1 }
         model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         source_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        logical_model_id: { type: [integer, "null"], format: int64, minimum: 1 }
+        requested_model_namespace: { oneOf: [{ $ref: "#/components/schemas/RequestedModelNamespace" }, { type: "null" }] }
+        requested_model_variant: { oneOf: [{ $ref: "#/components/schemas/RequestedModelVariant" }, { type: "null" }] }
         downstream_protocol: { oneOf: [{ $ref: "#/components/schemas/DownstreamProtocol" }, { type: "null" }] }
         upstream_protocol: { oneOf: [{ $ref: "#/components/schemas/UpstreamProtocol" }, { type: "null" }] }
         model_kind: { oneOf: [{ $ref: "#/components/schemas/ModelKind" }, { type: "null" }] }
@@ -386,15 +392,28 @@ components:
       properties:
         currency_code: { $ref: "#/components/schemas/CurrencyCode" }
         request_count: { $ref: "#/components/schemas/Count" }
+    LogicalFacetOption:
+      type: object
+      additionalProperties: false
+      required: [id, snapshot_label, exists, request_count]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        snapshot_label: { type: string, minLength: 1 }
+        exists: { type: boolean }
+        request_count: { $ref: "#/components/schemas/Count" }
     CostAnalysisFacets:
       type: object
       additionalProperties: false
-      required: [api_keys, providers, models, sources, currencies, unassigned_currency_request_count]
+      required: [api_keys, providers, models, sources, logical_models, direct_request_count, unresolved_logical_request_count, unknown_namespace_request_count, currencies, unassigned_currency_request_count]
       properties:
         api_keys: { type: array, items: { $ref: "#/components/schemas/FacetOption" } }
         providers: { type: array, items: { $ref: "#/components/schemas/FacetOption" } }
         models: { type: array, items: { $ref: "#/components/schemas/FacetOption" } }
         sources: { type: array, items: { $ref: "#/components/schemas/FacetOption" } }
+        logical_models: { type: array, items: { $ref: "#/components/schemas/LogicalFacetOption" } }
+        direct_request_count: { $ref: "#/components/schemas/Count" }
+        unresolved_logical_request_count: { $ref: "#/components/schemas/Count" }
+        unknown_namespace_request_count: { $ref: "#/components/schemas/Count" }
         currencies: { type: array, items: { $ref: "#/components/schemas/CurrencyFacetOption" } }
         unassigned_currency_request_count: { $ref: "#/components/schemas/Count" }
     CostAnalysisFacetsResponse:
@@ -519,17 +538,79 @@ components:
         known_cost_micros: { $ref: "#/components/schemas/NullableAmountMicros" }
         usage_meters: { type: array, items: { $ref: "#/components/schemas/UsageMeterAggregate" } }
         usage_details: { type: array, items: { $ref: "#/components/schemas/UsageDetailAggregate" } }
-    TopRow:
+    PhysicalTopRow:
       type: object
       additionalProperties: false
       required: [dimension, id, snapshot_label, request_count, rated_request_count, known_cost_micros]
       properties:
-        dimension: { $ref: "#/components/schemas/TopDimension" }
+        dimension: { type: string, enum: [PROVIDER, MODEL, API_KEY, SOURCE] }
         id: { type: integer, format: int64, minimum: 1 }
-        snapshot_label: { type: string }
+        snapshot_label: { type: string, minLength: 1 }
         request_count: { $ref: "#/components/schemas/Count" }
         rated_request_count: { $ref: "#/components/schemas/Count" }
         known_cost_micros: { $ref: "#/components/schemas/AmountMicros" }
+    LogicalModelBucket:
+      type: object
+      additionalProperties: false
+      required: [kind, logical_model_id, snapshot_label, exists]
+      properties:
+        kind: { type: string, const: LOGICAL_MODEL }
+        logical_model_id: { type: integer, format: int64, minimum: 1 }
+        snapshot_label: { type: string, minLength: 1 }
+        exists: { type: boolean }
+    DirectLogicalBucket:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, const: DIRECT }
+    UnresolvedLogicalBucket:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, const: UNRESOLVED_LOGICAL }
+    UnknownLogicalBucket:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: { type: string, const: UNKNOWN }
+    CostAnalysisLogicalBucket:
+      oneOf:
+        - { $ref: "#/components/schemas/LogicalModelBucket" }
+        - { $ref: "#/components/schemas/DirectLogicalBucket" }
+        - { $ref: "#/components/schemas/UnresolvedLogicalBucket" }
+        - { $ref: "#/components/schemas/UnknownLogicalBucket" }
+      discriminator:
+        propertyName: kind
+        mapping:
+          LOGICAL_MODEL: "#/components/schemas/LogicalModelBucket"
+          DIRECT: "#/components/schemas/DirectLogicalBucket"
+          UNRESOLVED_LOGICAL: "#/components/schemas/UnresolvedLogicalBucket"
+          UNKNOWN: "#/components/schemas/UnknownLogicalBucket"
+    LogicalTopRow:
+      type: object
+      additionalProperties: false
+      required: [dimension, bucket, request_count, rated_request_count, known_cost_micros]
+      properties:
+        dimension: { type: string, const: LOGICAL_MODEL }
+        bucket: { $ref: "#/components/schemas/CostAnalysisLogicalBucket" }
+        request_count: { $ref: "#/components/schemas/Count" }
+        rated_request_count: { $ref: "#/components/schemas/Count" }
+        known_cost_micros: { $ref: "#/components/schemas/AmountMicros" }
+    TopRow:
+      oneOf:
+        - { $ref: "#/components/schemas/PhysicalTopRow" }
+        - { $ref: "#/components/schemas/LogicalTopRow" }
+      discriminator:
+        propertyName: dimension
+        mapping:
+          PROVIDER: "#/components/schemas/PhysicalTopRow"
+          MODEL: "#/components/schemas/PhysicalTopRow"
+          API_KEY: "#/components/schemas/PhysicalTopRow"
+          SOURCE: "#/components/schemas/PhysicalTopRow"
+          LOGICAL_MODEL: "#/components/schemas/LogicalTopRow"
     GapDistributionRow:
       type: object
       additionalProperties: false
@@ -657,10 +738,29 @@ components:
         state: { $ref: "#/components/schemas/ReportedComparisonState" }
         reason: { $ref: "#/components/schemas/ReportedComparisonReason" }
         difference_amount_picos: { $ref: "#/components/schemas/SignedAmountPicos" }
+    RequestedModelIdentity:
+      type: object
+      additionalProperties: false
+      required: [namespace, variant, full_name, base_name, suffix]
+      properties:
+        namespace: { $ref: "#/components/schemas/RequestedModelNamespace" }
+        variant: { $ref: "#/components/schemas/RequestedModelVariant" }
+        full_name: { type: [string, "null"] }
+        base_name: { type: [string, "null"] }
+        suffix: { type: [string, "null"] }
+    RequestLogicalModelSnapshot:
+      type: object
+      additionalProperties: false
+      required: [id, name_snapshot, revision, exists]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name_snapshot: { type: string, minLength: 1 }
+        revision: { type: integer, format: int64, minimum: 0 }
+        exists: { type: boolean }
     CostRequestDetail:
       type: object
       additionalProperties: false
-      required: [request_record_id, request_id, cost_event_at, received_at, completed_at, api_key_id, api_key_name, api_key_prefix, api_key_last4, provider_id, provider_name, provider_exists, model_id, model_name, model_exists, source_id, source_name, source_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, usage_meters, usage_details, local_cost, reported_cost, reported_comparison, gaps]
+      required: [request_record_id, request_id, cost_event_at, received_at, completed_at, api_key_id, api_key_name, api_key_prefix, api_key_last4, requested_model, logical_model, provider_id, provider_name, provider_exists, model_id, model_name, model_exists, source_id, source_name, source_exists, downstream_protocol, upstream_protocol, model_kind, request_status, usage_billability, usage_completeness, usage_finality, usage_meters, usage_details, local_cost, reported_cost, reported_comparison, gaps]
       properties:
         request_record_id: { type: integer, format: int64, minimum: 1 }
         request_id: { type: string, format: uuid }
@@ -671,6 +771,8 @@ components:
         api_key_name: { type: string }
         api_key_prefix: { type: string }
         api_key_last4: { type: string }
+        requested_model: { $ref: "#/components/schemas/RequestedModelIdentity" }
+        logical_model: { oneOf: [{ $ref: "#/components/schemas/RequestLogicalModelSnapshot" }, { type: "null" }] }
         provider_id: { type: [integer, "null"], format: int64, minimum: 1 }
         provider_name: { type: [string, "null"] }
         provider_exists: { type: boolean }

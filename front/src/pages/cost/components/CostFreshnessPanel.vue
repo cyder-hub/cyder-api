@@ -94,7 +94,7 @@ function formatLag(value: number): string {
           v-else-if="status?.mode === 'REBUILD_FAILED'"
           class="mt-2 max-w-3xl text-sm leading-6 text-red-700"
         >
-          {{ t("costPage.projection.rebuildFailedDescription") }}
+          {{ status.last_safe_error_code === 'SCHEMA_UPGRADE_REBUILD_REQUIRED' ? t("costPage.projection.upgradeRebuildRequired") : t("costPage.projection.rebuildFailedDescription") }}
         </p>
         <p v-else class="mt-2 max-w-3xl text-sm leading-6 text-gray-500">
           {{ t("costPage.projection.description") }}

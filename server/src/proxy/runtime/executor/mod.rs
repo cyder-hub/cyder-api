@@ -30,7 +30,7 @@ use {
                 preflight_generation_request,
             },
             request_patch::record_runtime_request_patch_diagnostics,
-            route_resolver::ExecutionPlan,
+            route_resolver::{ExecutionPlan, RequestedModelNamespace},
             transport::send_materialized_request,
         },
         utility::{UtilityOperation, validate_utility_target},
@@ -320,12 +320,10 @@ pub(in crate::proxy) async fn execute_request(
             )
             .await;
         }
-        if let Err(error) = validate_utility_target(
-            operation,
-            target.upstream_protocol,
-            target.upstream_source.profile_type,
-        ) {
-            return fail_before_send(&app_state, evidence_context, error).await;
+        if execution_plan.resolution_namespace == RequestedModelNamespace::Direct {
+            if let Err(error) = validate_utility_target(operation, &target.upstream_source) {
+                return fail_before_send(&app_state, evidence_context, error).await;
+            }
         }
     }
 

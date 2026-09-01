@@ -25,9 +25,14 @@ use crate::{
 };
 use cyder_database::{
     TestDatabase,
+    api_key::{CreateApiKeyCreditAccountPayload, CreateApiKeyPayload},
     provider::{NewProvider, NewUpstreamSource},
 };
-use cyder_domain::enums::{BillingMode, ModelKind, ProviderApiKeyMode, UpstreamProfileType};
+use cyder_domain::{
+    api_key::ApiKeyAclRuleInput,
+    credit::AccountCurrency,
+    enums::{Action, BillingMode, ModelKind, ProviderApiKeyMode, RuleScope, UpstreamProfileType},
+};
 
 async fn seed_target(database: &TestDatabase) -> i64 {
     let runtime = database.runtime();
@@ -70,6 +75,44 @@ async fn seed_target(database: &TestDatabase) -> i64 {
     .await
     .unwrap()
     .id
+}
+
+fn availability_key_payload(
+    name: &str,
+    logical_model_id: i64,
+    is_enabled: bool,
+    expires_at: Option<i64>,
+    default_action: Action,
+    rule_effect: Option<Action>,
+) -> CreateApiKeyPayload {
+    CreateApiKeyPayload {
+        name: name.to_string(),
+        description: Some("availability contract key".to_string()),
+        default_action: Some(default_action),
+        is_enabled: Some(is_enabled),
+        expires_at,
+        rate_limit_rpm: None,
+        max_concurrent_requests: None,
+        quota_daily_requests: None,
+        quota_daily_tokens: None,
+        quota_monthly_tokens: None,
+        acl_rules: rule_effect.map(|effect| {
+            vec![ApiKeyAclRuleInput {
+                id: None,
+                effect,
+                scope: RuleScope::LogicalModel,
+                provider_id: None,
+                model_id: None,
+                logical_model_id: Some(logical_model_id),
+                priority: 1,
+                is_enabled: Some(true),
+                description: Some("availability logical rule".to_string()),
+            }]
+        }),
+        credit_account: CreateApiKeyCreditAccountPayload::zero_balance_for_test(
+            AccountCurrency::Cny,
+        ),
+    }
 }
 
 async fn response_json(response: axum::response::Response) -> Value {
@@ -367,7 +410,6 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
         (Method::DELETE, format!("/logical_model/{id}")),
         (Method::POST, format!("/logical_model/{id}/switch-target")),
         (Method::GET, format!("/logical_model/{id}/impact")),
-        (Method::GET, format!("/logical_model/{id}/availability")),
         (Method::GET, format!("/logical_model/{id}/rename/preview")),
     ] {
         let response = send(
@@ -384,6 +426,407 @@ async fn logical_manager_routes_cover_crud_filters_strict_dtos_and_conflicts() {
             StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_FOUND
         ));
     }
+}
+
+#[tokio::test]
+async fn r54_availability_route_returns_complete_family_cells_and_read_only_key_overlay() {
+    let database = TestDatabase::new_sqlite_default("r54-availability-controller.sqlite").await;
+    let target_model_id = seed_target(&database).await;
+    database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO request_patch_variant (
+                id, source_id, model_id, suffix, enabled, expose_in_models,
+                deleted_at, created_at, updated_at
+             ) VALUES (87003, 87002, NULL, 'fast', TRUE, TRUE, NULL, 1, 1);",
+        )
+        .await;
+    let app_state = create_test_app_state(database.clone()).await;
+    let created = send(
+        &app_state,
+        json_request(
+            Method::POST,
+            "/logical_model",
+            json!({
+                "name": "AvailabilityChat",
+                "description": null,
+                "target_model_id": target_model_id,
+                "is_enabled": true
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let logical_model_id = response_json(created).await["data"]["logical_model"]["id"]
+        .as_i64()
+        .unwrap();
+
+    let response = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/logical_model/{logical_model_id}/availability"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let no_key = response_json(response).await;
+    assert_eq!(no_key["code"], 0);
+    assert!(no_key["data"]["evaluated_at"].as_i64().unwrap() > 0);
+    assert_eq!(no_key["data"]["logical_model"]["id"], logical_model_id);
+    assert_eq!(
+        no_key["data"]["target"]["model"]["direct_access_enabled"],
+        true
+    );
+    assert!(no_key["data"]["api_key"].is_null());
+    let families = no_key["data"]["public_names"].as_array().unwrap();
+    assert_eq!(families.len(), 2);
+    assert_eq!(families[0]["public_name"], "AvailabilityChat");
+    assert!(families[0]["suffix"].is_null());
+    assert_eq!(families[1]["public_name"], "AvailabilityChat-fast");
+    assert_eq!(families[1]["suffix"], "fast");
+    let expected_cells = [
+        ("OPENAI", "GENERATION"),
+        ("RESPONSES", "GENERATION"),
+        ("ANTHROPIC", "GENERATION"),
+        ("GEMINI", "GENERATION"),
+        ("GEMINI", "COUNT_TOKENS"),
+    ];
+    for family in families {
+        let cells = family["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), expected_cells.len());
+        for (cell, (protocol, operation)) in cells.iter().zip(expected_cells) {
+            assert_eq!(cell["key"]["downstream_protocol"], protocol);
+            assert_eq!(cell["key"]["operation"], operation);
+            let trace = cell["trace"].as_array().unwrap();
+            assert_eq!(trace.len(), 9);
+            assert_eq!(trace[0]["stage"], "LOGICAL_MODEL_STATE");
+            assert_eq!(trace[8]["stage"], "REQUEST_PATCH");
+            assert!(cell["request_usable"].is_null());
+        }
+    }
+    let suffix_count_tokens = &families[1]["cells"][4];
+    assert_eq!(suffix_count_tokens["conclusion"], "NOT_APPLICABLE");
+    assert!(suffix_count_tokens["primary_blocker"].is_null());
+    assert_eq!(
+        suffix_count_tokens["trace"][4]["reason_code"],
+        "SUFFIX_OPERATION_NOT_APPLICABLE"
+    );
+
+    let disabled = app_state
+        .admin()
+        .api_key
+        .create_api_key(availability_key_payload(
+            "availability-disabled",
+            logical_model_id,
+            false,
+            None,
+            Action::Deny,
+            Some(Action::Allow),
+        ))
+        .await
+        .unwrap();
+    let disabled_id = disabled.detail.id;
+    let response = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/logical_model/{logical_model_id}/availability?api_key_id={disabled_id}"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let keyed = response_json(response).await;
+    assert_eq!(keyed["data"]["api_key"]["state"], "DISABLED");
+    assert_eq!(keyed["data"]["api_key"]["acl"]["effect"], "ALLOW");
+    assert_eq!(keyed["data"]["api_key"]["acl"]["origin"], "RULE");
+    assert_eq!(
+        keyed["data"]["api_key"]["acl"]["matched_rule"]["scope"],
+        "LOGICAL_MODEL"
+    );
+    assert!(
+        keyed["data"]["api_key"]["acl"]["matched_rule"]["id"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        keyed["data"]["public_names"][0]["cells"][0]["request_usable"],
+        false
+    );
+    let serialized = serde_json::to_string(&keyed).unwrap();
+    for forbidden in [
+        "api_key_hash",
+        "key_prefix",
+        "key_last4",
+        "base_url",
+        "value_json",
+    ] {
+        assert!(!serialized.contains(forbidden), "leaked field {forbidden}");
+    }
+
+    let disabled_row = cyder_database::api_key::ApiKeyRepository::get_by_id(
+        database.runtime().as_ref(),
+        disabled_id,
+    )
+    .await
+    .unwrap();
+    let catalog = app_state.admin().logical_model.mutation_runner().catalog();
+    let key_fence = catalog
+        .begin_api_key_acl_mutation(disabled_id, &disabled_row.api_key_hash)
+        .await;
+    let key_mutating = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/logical_model/{logical_model_id}/availability?api_key_id={disabled_id}"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(key_mutating.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_json(key_mutating).await["code"], 1220);
+    catalog
+        .finish_api_key_acl_mutation_uncommitted(key_fence)
+        .await
+        .unwrap();
+
+    let expired = app_state
+        .admin()
+        .api_key
+        .create_api_key(availability_key_payload(
+            "availability-expired",
+            logical_model_id,
+            true,
+            None,
+            Action::Allow,
+            None,
+        ))
+        .await
+        .unwrap();
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "UPDATE api_key SET expires_at = created_at WHERE id = {};",
+            expired.detail.id
+        ))
+        .await;
+    app_state
+        .admin()
+        .logical_model
+        .mutation_runner()
+        .catalog()
+        .invalidate_api_key_id(expired.detail.id)
+        .await
+        .unwrap();
+    let response = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/logical_model/{logical_model_id}/availability?api_key_id={}",
+                expired.detail.id
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let expired_body = response_json(response).await;
+    assert_eq!(expired_body["data"]["api_key"]["state"], "EXPIRED");
+    assert_eq!(expired_body["data"]["api_key"]["acl"]["origin"], "DEFAULT");
+    assert!(expired_body["data"]["api_key"]["acl"]["matched_rule"].is_null());
+
+    let invalid = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/logical_model/{logical_model_id}/availability?api_key_id=0"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let unknown_query = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/logical_model/{logical_model_id}/availability?unknown=true"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unknown_query.status(), StatusCode::BAD_REQUEST);
+
+    app_state
+        .admin()
+        .api_key
+        .delete_api_key(disabled_id)
+        .await
+        .unwrap();
+    let deleted = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/logical_model/{logical_model_id}/availability?api_key_id={disabled_id}"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::NOT_FOUND);
+
+    let missing = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/logical_model/{logical_model_id}/availability?api_key_id=999999"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn r54_availability_fails_closed_for_catalog_states_and_logs_safe_invariants() {
+    let database = TestDatabase::new_sqlite_default("r54-availability-trust.sqlite").await;
+    let target_model_id = seed_target(&database).await;
+    let app_state = create_test_app_state(database.clone()).await;
+    let created = send(
+        &app_state,
+        json_request(
+            Method::POST,
+            "/logical_model",
+            json!({
+                "name": "AvailabilityTrust",
+                "description": null,
+                "target_model_id": target_model_id,
+                "is_enabled": true
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let logical_model_id = response_json(created).await["data"]["logical_model"]["id"]
+        .as_i64()
+        .unwrap();
+    let catalog = app_state.admin().logical_model.mutation_runner().catalog();
+
+    let fence = catalog.begin_models_catalog_mutation().await;
+    let mutating = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/logical_model/{logical_model_id}/availability"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(mutating.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let mutating = response_json(mutating).await;
+    assert_eq!(mutating["code"], 1220);
+    assert_eq!(mutating["symbol"], "MODELS_CATALOG_UNAVAILABLE");
+    catalog.finish_models_catalog_mutation_noop(fence).await;
+
+    let mut corrupted = (*catalog.trusted_models_catalog_snapshot().await.unwrap()).clone();
+    corrupted
+        .logical_public_names
+        .iter_mut()
+        .find(|entry| entry.logical_model_id == logical_model_id)
+        .unwrap()
+        .base_name = "DifferentFamily".to_string();
+    catalog
+        .install_models_catalog_snapshot_for_test(corrupted)
+        .await;
+    let invariant = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/logical_model/{logical_model_id}/availability"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(invariant.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let invariant = response_json(invariant).await;
+    assert_eq!(invariant["code"], 1221);
+    assert_eq!(invariant["symbol"], "MODEL_AVAILABILITY_INVARIANT");
+    let invariant_text = serde_json::to_string(&invariant).unwrap();
+    for forbidden in ["api_key_hash", "base_url", "value_json", "DifferentFamily"] {
+        assert!(!invariant_text.contains(forbidden));
+    }
+
+    catalog.reload().await;
+    database
+        .execute_unbounded_fixture_batch(
+            "UPDATE provider SET is_enabled = FALSE, updated_at = 2 WHERE id = 87001;",
+        )
+        .await;
+    catalog.reload().await;
+    let configured_blocker = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/logical_model/{logical_model_id}/availability"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(configured_blocker.status(), StatusCode::OK);
+    let configured_blocker = response_json(configured_blocker).await;
+    assert_eq!(
+        configured_blocker["data"]["public_names"][0]["cells"][0]["conclusion"],
+        "BLOCKED"
+    );
+    assert_eq!(
+        configured_blocker["data"]["public_names"][0]["cells"][0]["primary_blocker"]["reason_code"],
+        "TARGET_PROVIDER_DISABLED"
+    );
+
+    let deleted_at = chrono::Utc::now().timestamp_millis();
+    database
+        .execute_unbounded_fixture_batch(format!(
+            "UPDATE logical_model SET deleted_at = {deleted_at}, updated_at = {deleted_at} \
+             WHERE id = {logical_model_id};"
+        ))
+        .await;
+    catalog.reload().await;
+    let deleted = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/logical_model/{logical_model_id}/availability"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::NOT_FOUND);
+
+    catalog.invalidate_models_catalog().await.unwrap();
+    let stale = send(
+        &app_state,
+        Request::builder()
+            .method(Method::GET)
+            .uri(format!("/logical_model/{logical_model_id}/availability"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_json(stale).await["code"], 1220);
+    assert_eq!(catalog.models_catalog_trust_state_for_test().await, "stale");
 }
 
 #[tokio::test]
@@ -474,13 +917,13 @@ async fn logical_manager_routes_are_behind_existing_manager_access_auth() {
 }
 
 #[test]
-fn r53_logical_suffix_manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
+fn r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors() {
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../../../docs/openapi/manager-logical-model.openapi.yaml"
     ))
     .expect("manager Logical Model OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.7"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.8"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
@@ -491,6 +934,7 @@ fn r53_logical_suffix_manager_logical_model_openapi_matches_routes_strict_dtos_a
         ("/ai/manager/api/logical_model/public-name-registry", "get"),
         ("/ai/manager/api/logical_model/{id}", "get"),
         ("/ai/manager/api/logical_model/{id}", "put"),
+        ("/ai/manager/api/logical_model/{id}/availability", "get"),
         ("/ai/manager/api/logical_model/{id}/rename/preview", "post"),
         ("/ai/manager/api/logical_model/{id}/rename/apply", "post"),
         (
@@ -517,7 +961,6 @@ fn r53_logical_suffix_manager_logical_model_openapi_matches_routes_strict_dtos_a
     for path in [
         "/ai/manager/api/logical_model/{id}/switch-target",
         "/ai/manager/api/logical_model/{id}/impact",
-        "/ai/manager/api/logical_model/{id}/availability",
         "/ai/manager/api/model/{id}/logical-model",
     ] {
         assert!(
@@ -538,6 +981,14 @@ fn r53_logical_suffix_manager_logical_model_openapi_matches_routes_strict_dtos_a
         "LogicalPublicNameConflictError",
         "PublicNameStateConflictError",
         "PublicNamePreviewRequiredError",
+        "LogicalModelAvailabilityData",
+        "AvailabilityCell",
+        "AvailabilityStageDecision",
+        "AvailabilityApiKeySnapshot",
+        "AvailabilityAclSnapshot",
+        "AvailabilitySelectedSource",
+        "ModelsCatalogUnavailableError",
+        "ModelAvailabilityInvariantError",
     ] {
         assert_eq!(
             document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
@@ -588,5 +1039,62 @@ fn r53_logical_suffix_manager_logical_model_openapi_matches_routes_strict_dtos_a
             ["committed"]["const"]
             .as_bool(),
         Some(true)
+    );
+    let availability_path =
+        &document["paths"]["/ai/manager/api/logical_model/{id}/availability"]["get"];
+    assert_eq!(
+        availability_path["parameters"][0]["name"].as_str(),
+        Some("api_key_id")
+    );
+    assert_eq!(
+        availability_path["parameters"][0]["schema"]["minimum"].as_i64(),
+        Some(1)
+    );
+    assert_eq!(
+        availability_path["responses"]["503"]["$ref"].as_str(),
+        Some("#/components/responses/ModelsCatalogUnavailable")
+    );
+    assert_eq!(
+        document["components"]["schemas"]["AvailabilityStage"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        vec![
+            "LOGICAL_MODEL_STATE",
+            "API_KEY_STATE",
+            "LOGICAL_ACL",
+            "TARGET_RESOLUTION",
+            "OPERATION_CAPABILITY",
+            "SOURCE_SELECTION",
+            "UPSTREAM_OPERATION",
+            "PROTOCOL_BRIDGE",
+            "REQUEST_PATCH",
+        ]
+    );
+    assert_eq!(
+        document["components"]["schemas"]["AvailabilityReasonCode"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .len(),
+        34
+    );
+    assert_eq!(
+        document["components"]["schemas"]["AvailabilityCell"]["properties"]["trace"]["minItems"],
+        9
+    );
+    assert_eq!(
+        document["components"]["schemas"]["AvailabilityCell"]["properties"]["trace"]["maxItems"],
+        9
+    );
+    assert_eq!(
+        document["components"]["schemas"]["ModelsCatalogUnavailableError"]["properties"]["code"]["const"],
+        1220
+    );
+    assert_eq!(
+        document["components"]["schemas"]["ModelAvailabilityInvariantError"]["properties"]["code"]
+            ["const"],
+        1221
     );
 }

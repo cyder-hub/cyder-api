@@ -176,6 +176,21 @@ test("Logical Model page state distinguishes initial and searched empty results"
   assert.equal(buildLogicalModelPageState([detail()], "public").items.length, 1);
 });
 
+test("Provider model editor reloads the complete Logical Model catalog", async () => {
+  const providerModelList = await readSource(
+    "src/pages/provider-edit/components/ProviderModelList.vue",
+  );
+  const mountedHook = providerModelList.match(/onMounted\(\(\) => \{([\s\S]*?)\n\}\);/);
+
+  assert.ok(mountedHook, "Provider model editor should load Logical Models on mount");
+  assert.match(mountedHook[1], /logicalModelStore\.fetchList\(\)/);
+  assert.doesNotMatch(
+    mountedHook[1],
+    /logicalModelStore\.(?:items|loading)/,
+    "a nonempty searched subset must not suppress the unfiltered reload",
+  );
+});
+
 test("Logical Model page is routed, responsive, localized, and omits later-stage controls", async () => {
   const [router, service, page, drawer, en, zh] = await Promise.all([
     readSource("src/router/index.ts"),

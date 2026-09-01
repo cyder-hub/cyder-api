@@ -533,6 +533,15 @@
       "provider": "Provider",
       "model": "Model",
       "source": "Source",
+      "logicalModel": "Logical Model",
+      "requestedNamespace": "Requested namespace",
+      "requestedVariant": "Requested variant",
+      "deletedSnapshot": "deleted snapshot",
+      "directRequests": "Direct requests",
+      "unresolvedLogicalRequests": "Unresolved Logical requests",
+      "unknownNamespaceRequests": "Unknown namespace requests",
+      "appliedLogicalFilters": "Applied Logical identity filters",
+      "removeFilter": "Remove {label} filter",
       "snapshotUnavailable": "Historical snapshot",
       "advanced": "Protocol and evidence filters",
       "downstreamProtocol": "Downstream protocol",
@@ -629,6 +638,7 @@
       "epoch": "Epoch {epoch}",
       "rebuildingDescription": "The projection is rebuilding. Superseded analysis is hidden until the new epoch is ready.",
       "rebuildFailedDescription": "The latest rebuild failed. Review recovery state before starting another rebuild.",
+      "upgradeRebuildRequired": "The projection schema changed and analysis is intentionally unavailable. Review the recovery boundary, then explicitly start a V2 rebuild; no facts will be rewritten.",
       "analysisHiddenRebuilding": "Analysis is hidden while the new projection epoch is rebuilding.",
       "analysisHiddenFailed": "Analysis is hidden because the projection rebuild failed.",
       "lag": "Freshness lag",
@@ -651,6 +661,7 @@
       "run": "Run repair",
       "rebuildTitle": "Full rebuild",
       "rebuildDescription": "A rebuild creates a new projection epoch and hides superseded analysis until validation succeeds.",
+      "upgradeRebuildDescription": "This schema upgrade cleared only the rebuildable projection. Starting the V2 rebuild is an explicit administrator action; RequestRecord, UsageFact, CostFact, Evidence, and Artifact history remain unchanged.",
       "rebuild": "Start full rebuild",
       "counts": {
         "scanned": "Scanned",
@@ -673,7 +684,12 @@
       "range": "Half-open range",
       "sensitiveWarning": "The CSV contains operational request metadata, API Key prefixes and last four characters, context snapshots, and request-level cost evidence. Store and share it carefully.",
       "confirm": "Confirm and download",
-      "browserSaveFailed": "The browser could not save the generated CSV. Retry the download."
+      "browserSaveFailed": "The browser could not save the generated CSV. Retry the download.",
+      "identityTitle": "Identity columns and active scope",
+      "identityDescription": "Every exported row includes request-time requested identity, immutable Logical snapshot/current existence, and actual physical Provider/Model/Source columns.",
+      "requestedIdentity": "Requested identity",
+      "logicalIdentity": "Logical identity",
+      "physicalIdentity": "Physical identity"
     },
     "analysis": {
       "loading": "Loading cost analysis...",
@@ -738,7 +754,14 @@
       "model": "Top models",
       "apiKey": "Top API Keys",
       "source": "Top Sources",
+      "logicalModel": "Top requested Logical identity",
       "empty": "No ranked rows in this scope."
+    },
+    "logicalBucket": {
+      "direct": "Direct requests",
+      "unresolved": "Unresolved Logical requests",
+      "unknown": "Unknown requested identity",
+      "deleted": "Deleted snapshot"
     },
     "gaps": {
       "title": "Evidence gaps",
@@ -777,7 +800,7 @@
       "title": "Request evidence",
       "loading": "Loading request evidence...",
       "empty": "No request rows match this scope.",
-      "request": "Request",
+      "request": "Request identity",
       "context": "Context snapshot",
       "status": "Status",
       "rating": "Rating",
@@ -791,6 +814,17 @@
     "detail": {
       "title": "Request cost evidence",
       "identity": "Request and context snapshot",
+      "requestIdentity": "Requested and Logical identity",
+      "requestedFullName": "Requested full name",
+      "requestedBaseName": "Requested base name",
+      "requestedNamespaceVariant": "Namespace / variant",
+      "requestedSuffix": "Requested suffix",
+      "logicalSnapshot": "Immutable Logical snapshot",
+      "unresolvedLogical": "The request used the Logical namespace, but no valid immutable Logical snapshot was formed.",
+      "currentLogicalHint": "The current Logical Model exists. Open it for present Availability; this request-time snapshot is unchanged.",
+      "deletedLogicalReadOnly": "The current Logical Model was deleted. This historical snapshot stays read-only and has no mutation link.",
+      "unresolvedLogicalReadOnly": "No valid Logical snapshot was formed, so there is no current object to open.",
+      "openLogical": "Open current Logical Model",
       "costEvent": "Cost event time",
       "protocol": "Wire protocols",
       "localCost": "Local cost evidence",
@@ -942,6 +976,11 @@
       "modelIdLabel": "Model ID",
       "sourceIdLabel": "Source ID",
       "providerKeyIdLabel": "Provider Key ID",
+      "logicalModelIdLabel": "Logical Model ID",
+      "requestedNamespaceLabel": "Requested namespace",
+      "requestedVariantLabel": "Requested variant",
+      "appliedLogicalFilters": "Applied requested-identity filters",
+      "removeFilter": "Remove {label} filter",
       "operationLabel": "Operation",
       "statusLabel": "Status",
       "streamModeLabel": "Stream mode",
@@ -966,7 +1005,7 @@
       "summaryAll": "All request records, no filters applied."
     },
     "table": {
-      "model": "Model",
+      "model": "Requested identity",
       "target": "Target",
       "provider": "Provider",
       "operation": "Operation",
@@ -979,6 +1018,22 @@
       "noRecordsMatch": "No records found matching your criteria.",
       "view": "View",
       "viewDetails": "View Details"
+    },
+    "identity": {
+      "states": {
+        "LOGICAL_CURRENT": "Logical",
+        "LOGICAL_DELETED": "Deleted Logical snapshot",
+        "LOGICAL_UNRESOLVED": "Unresolved Logical",
+        "DIRECT": "Direct",
+        "UNKNOWN": "Unknown identity"
+      },
+      "current": "Current Logical Model exists",
+      "deletedSnapshot": "Historical snapshot; current Logical Model no longer exists",
+      "currentLogicalTitle": "Current Logical Model context",
+      "currentLogicalHint": "Open the current object to inspect present configuration and Availability. The request-time snapshot above remains immutable.",
+      "openLogical": "Open current Logical Model",
+      "deletedReadOnly": "This request keeps a read-only Logical snapshot. The current object was deleted, so no writable navigation is offered.",
+      "unresolvedReadOnly": "This Logical request did not form a valid Logical snapshot. There is no current object to open."
     },
     "cursor": {
       "loaded": "{count} records loaded",
@@ -1928,6 +1983,7 @@
       "sections": {
         "identity": "Identity",
         "request": "Request",
+        "requestIdentity": "Requested model identity",
         "target": "Target",
         "upstream": "Upstream",
         "outcome": "Outcome",
@@ -1945,9 +2001,15 @@
         "streamMode": "Stream mode",
         "method": "HTTP method",
         "requestUrl": "Request URL",
+        "identityState": "Identity state",
+        "requestedNamespace": "Requested namespace",
+        "requestedVariant": "Requested variant",
         "requestedModel": "Requested model",
         "baseModel": "Base requested model",
         "patchSuffix": "Resolved patch suffix",
+        "logicalModel": "Logical Model snapshot",
+        "logicalRevision": "Request-time Logical revision",
+        "logicalExists": "Current existence",
         "provider": "Provider",
         "providerKey": "Provider identity key",
         "model": "Model",
@@ -2307,7 +2369,112 @@
     "searchPlaceholder": "Search logical name, target model, or provider",
     "targetInactive": "Target inactive",
     "actions": {
-      "create": "Create Logical Model"
+      "create": "Create Logical Model",
+      "viewRecords": "View Records",
+      "viewCosts": "View costs"
+    },
+    "availability": {
+      "action": "Availability",
+      "title": "Availability explain",
+      "description": "Static plan, directory, and request availability for one public-name family. Runtime health and credentials are not evaluated.",
+      "loading": "Evaluating availability...",
+      "refreshing": "Updating this explanation for the selected API Key...",
+      "loadFailed": "Availability could not be loaded.",
+      "staleError": "The previous explanation is shown because the refresh failed.",
+      "evaluatedAt": "Evaluated {value}",
+      "apiKeySelector": "API Key context",
+      "noApiKey": "No API Key — configuration only",
+      "targetTitle": "Physical target",
+      "provider": "Provider",
+      "model": "Model",
+      "targetState": "Provider and model",
+      "directAccess": "Direct access",
+      "apiKeyTitle": "API Key and Logical ACL",
+      "apiKeyNotEvaluated": "Select an API Key to evaluate its state and Logical Model ACL. Configuration-only results remain distinct from request usability.",
+      "apiKey": "API Key",
+      "keyState": "Key state",
+      "aclDecision": "Logical ACL",
+      "matchedRule": "Matched rule",
+      "familyTitle": "Protocol and operation cells",
+      "familyDescription": "The backend evaluates the complete family once. Choose one public name to inspect its cells and traces.",
+      "publicName": "Public name",
+      "baseName": "base name",
+      "cellCount": "{count} cell(s)",
+      "empty": "No public-name cells were returned.",
+      "primaryBlocker": "Primary blocker",
+      "noBlocker": "No blocker",
+      "selectedSource": "Selected Source",
+      "trace": "Decision trace",
+      "unknownReason": "Unknown server reason",
+      "flags": {
+        "plan": "Plan executable",
+        "directory": "Directory visible",
+        "request": "Request usable",
+        "requestDirectory": "Request directory"
+      },
+      "values": {
+        "available": "Yes",
+        "unavailable": "No",
+        "notEvaluated": "Not evaluated"
+      },
+      "status": {
+        "PASSED": "Passed",
+        "BLOCKED": "Blocked",
+        "NOT_EVALUATED": "Not evaluated",
+        "NOT_APPLICABLE": "Not applicable"
+      },
+      "conclusion": {
+        "EXECUTABLE": "Executable",
+        "BLOCKED": "Blocked",
+        "NOT_APPLICABLE": "Not applicable"
+      },
+      "stages": {
+        "LOGICAL_MODEL_STATE": "Logical Model state",
+        "API_KEY_STATE": "API Key state",
+        "LOGICAL_ACL": "Logical ACL",
+        "TARGET_RESOLUTION": "Target resolution",
+        "OPERATION_CAPABILITY": "Operation capability",
+        "SOURCE_SELECTION": "Source selection",
+        "UPSTREAM_OPERATION": "Upstream operation",
+        "PROTOCOL_BRIDGE": "Protocol bridge",
+        "REQUEST_PATCH": "Request Patch"
+      },
+      "reasons": {
+        "LOGICAL_MODEL_ENABLED": "Logical Model is enabled",
+        "LOGICAL_MODEL_DISABLED": "Logical Model is disabled",
+        "API_KEY_NOT_SELECTED": "No API Key selected",
+        "API_KEY_ACTIVE": "API Key is active",
+        "API_KEY_DISABLED": "API Key is disabled",
+        "API_KEY_EXPIRED": "API Key is expired",
+        "LOGICAL_ACL_NOT_EVALUATED": "Logical ACL was not evaluated",
+        "LOGICAL_ACL_ALLOWED_BY_RULE": "Allowed by a Logical ACL rule",
+        "LOGICAL_ACL_DENIED_BY_RULE": "Denied by a Logical ACL rule",
+        "LOGICAL_ACL_ALLOWED_BY_DEFAULT": "Allowed by the default ACL action",
+        "LOGICAL_ACL_DENIED_BY_DEFAULT": "Denied by the default ACL action",
+        "TARGET_RESOLVED": "Physical target resolved",
+        "TARGET_PROVIDER_MISSING": "Target Provider is missing",
+        "TARGET_PROVIDER_DISABLED": "Target Provider is disabled",
+        "TARGET_MODEL_MISSING": "Target Model is missing",
+        "TARGET_MODEL_DISABLED": "Target Model is disabled",
+        "TARGET_KIND_INVARIANT": "Logical and physical Model kinds disagree",
+        "OPERATION_SUPPORTED": "Operation is supported by this Model kind",
+        "OPERATION_MODEL_KIND_MISMATCH": "Operation does not apply to this Model kind",
+        "SUFFIX_OPERATION_NOT_APPLICABLE": "This suffix does not apply to the operation",
+        "SOURCE_SELECTED": "A Source was selected",
+        "SOURCE_SELECTION_UNAVAILABLE": "No eligible Source is available",
+        "SOURCE_SELECTION_INVARIANT": "Source selection configuration is inconsistent",
+        "UPSTREAM_OPERATION_SUPPORTED": "Selected Source supports the upstream operation",
+        "UPSTREAM_OPERATION_UNSUPPORTED": "Selected Source does not support the upstream operation",
+        "UPSTREAM_PROFILE_INVARIANT": "Selected Source profile is inconsistent",
+        "PROTOCOL_BRIDGE_SUPPORTED": "Protocol bridge is supported",
+        "PROTOCOL_BRIDGE_UNSUPPORTED": "Protocol bridge is unsupported",
+        "PATCH_PLAN_EXECUTABLE": "Request Patch plan is executable",
+        "PATCH_SUFFIX_UNAVAILABLE": "Request Patch suffix is unavailable",
+        "PATCH_CONFIGURATION_CONFLICT": "Request Patch configuration conflicts",
+        "PATCH_CONFIGURATION_INVALID": "Request Patch configuration is invalid",
+        "REQUEST_INPUT_REQUIRED": "Request input is required for a final decision",
+        "PREREQUISITE_BLOCKED": "An earlier stage blocked evaluation"
+      }
     },
     "registry": {
       "title": "Public-name Registry report",
@@ -2725,7 +2892,8 @@
       "reveal": "Reveal",
       "rotate": "Rotate",
       "copySecret": "Copy Secret",
-      "viewCosts": "View costs"
+      "viewCosts": "View costs",
+      "explainLogicalAcl": "Explain this Logical ACL"
     },
     "status": {
       "active": "Active",
@@ -2768,6 +2936,7 @@
       "monthlyTokens": "At monthly token quota"
    },
     "rule": {
+      "logicalUnavailable": "This rule keeps a stable Logical ID, but the current object is unavailable. No writable Availability link is offered.",
       "enabled": "Enabled",
       "disabled": "Disabled",
       "priority": "Priority {value}",
@@ -3128,6 +3297,13 @@
     "modelSourceConfig": {
       "title": "Source Config",
       "warningCount": "{count} warning(s)"
+    },
+    "linkedLogical": {
+      "title": "Associated Logical Models",
+      "loading": "Loading current Logical targets...",
+      "loadFailed": "Associated Logical Models are temporarily unavailable; quick publish remains independent.",
+      "empty": "No current Logical Model targets this physical model.",
+      "open": "Open Availability for {name}"
     },
     "preview": {
       "title": "Identity Preview",

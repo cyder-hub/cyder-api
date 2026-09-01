@@ -40,6 +40,8 @@ pub enum ManagerApiError {
         root_type: &'static str,
         root_id: i64,
     },
+    ModelsCatalogUnavailable,
+    ModelAvailabilityInvariant,
     RuntimeSyncFailed(ManagerRuntimeSyncResource),
     Unauthorized(Option<String>),
     StoreError(Option<String>), // For AppStoreError
@@ -174,6 +176,28 @@ impl From<crate::service::admin::logical_model::LogicalModelAdminError> for Mana
                 map_public_name_repository_error(error)
             }
             LogicalModelAdminError::Internal => Self::InternalServerError(None),
+        }
+    }
+}
+
+impl From<crate::service::admin::logical_model::LogicalModelAvailabilityError> for ManagerApiError {
+    fn from(error: crate::service::admin::logical_model::LogicalModelAvailabilityError) -> Self {
+        use crate::service::admin::logical_model::LogicalModelAvailabilityError;
+
+        match error {
+            LogicalModelAvailabilityError::InvalidApiKeyId => {
+                Self::ParamInvalid(Some("api_key_id must be a positive integer".to_string()))
+            }
+            LogicalModelAvailabilityError::CatalogUnavailable(_) => Self::ModelsCatalogUnavailable,
+            LogicalModelAvailabilityError::LogicalModelNotFound { logical_model_id } => {
+                Self::NotFound(Some(format!(
+                    "Logical Model {logical_model_id} was not found"
+                )))
+            }
+            LogicalModelAvailabilityError::ApiKeyNotFound { api_key_id } => {
+                Self::NotFound(Some(format!("API Key {api_key_id} was not found")))
+            }
+            LogicalModelAvailabilityError::Invariant(_) => Self::ModelAvailabilityInvariant,
         }
     }
 }
@@ -592,6 +616,28 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
+            ManagerApiError::ModelsCatalogUnavailable => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "code": 1220,
+                        "symbol": "MODELS_CATALOG_UNAVAILABLE",
+                        "msg": "Models Catalog is not in a trusted readable state",
+                    })),
+                )
+                    .into_response();
+            }
+            ManagerApiError::ModelAvailabilityInvariant => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "code": 1221,
+                        "symbol": "MODEL_AVAILABILITY_INVARIANT",
+                        "msg": "Model Availability snapshot is internally inconsistent",
+                    })),
+                )
+                    .into_response();
+            }
             ManagerApiError::RuntimeSyncFailed(resource) => {
                 let resource = match resource {
                     ManagerRuntimeSyncResource::LogicalModel { id, revision } => json!({
@@ -720,6 +766,8 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::LifecycleStateConflict { .. }
             | ManagerApiError::PublicNameStateConflict { .. }
             | ManagerApiError::PublicNamePreviewRequired { .. }
+            | ManagerApiError::ModelsCatalogUnavailable
+            | ManagerApiError::ModelAvailabilityInvariant
             | ManagerApiError::RuntimeSyncFailed(_) => {
                 unreachable!("structured Manager errors are handled before simple errors")
             }

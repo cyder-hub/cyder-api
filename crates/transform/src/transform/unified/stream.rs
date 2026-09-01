@@ -71,18 +71,13 @@ pub struct UnifiedChunkResponseCore {
     pub object: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnifiedChunkResponseContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_session_metadata: Option<UnifiedProviderSessionMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub synthetic_metadata: Option<UnifiedSyntheticMetadata>,
-}
-
-impl UnifiedChunkResponseContext {
-    pub fn is_empty(&self) -> bool {
-        self.provider_session_metadata.is_none() && self.synthetic_metadata.is_none()
-    }
 }
 
 impl UnifiedChunkResponse {
@@ -97,13 +92,7 @@ impl UnifiedChunkResponse {
         }
     }
 
-    pub fn context(&self) -> UnifiedChunkResponseContext {
-        UnifiedChunkResponseContext {
-            provider_session_metadata: self.provider_session_metadata.clone(),
-            synthetic_metadata: self.synthetic_metadata.clone(),
-        }
-    }
-
+    #[cfg(test)]
     pub fn from_core_and_context(
         core: UnifiedChunkResponseCore,
         context: UnifiedChunkResponseContext,
@@ -120,6 +109,7 @@ impl UnifiedChunkResponse {
         }
     }
 
+    #[cfg(test)]
     pub fn into_core_and_context(self) -> (UnifiedChunkResponseCore, UnifiedChunkResponseContext) {
         (
             UnifiedChunkResponseCore {
@@ -137,10 +127,12 @@ impl UnifiedChunkResponse {
         )
     }
 
+    #[cfg(test)]
     pub fn synthetic_metadata(&self) -> Option<&UnifiedSyntheticMetadata> {
         self.synthetic_metadata.as_ref()
     }
 
+    #[cfg(test)]
     pub fn provider_session_metadata(&self) -> Option<&UnifiedProviderSessionMetadata> {
         self.provider_session_metadata.as_ref()
     }

@@ -11,7 +11,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useAppI18n } from "@/i18n";
-import type { CostAnalysisExportPreview } from "@/services/types";
+import type {
+  CostAnalysisExportPreview,
+  CostAnalysisFilter,
+} from "@/services/types";
 import { formatTimestamp } from "@/utils/datetime";
 import { formatNumberValue } from "@/utils/number";
 
@@ -20,6 +23,7 @@ defineProps<{
   preview: CostAnalysisExportPreview | null;
   loading: boolean;
   error: string | null;
+  filters: CostAnalysisFilter;
 }>();
 
 const emit = defineEmits<{
@@ -64,6 +68,24 @@ const { t, locale } = useAppI18n();
           <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
           <p>{{ t("costPage.export.sensitiveWarning") }}</p>
         </div>
+        <section class="rounded-lg border border-gray-200 p-3" aria-labelledby="cost-export-identity-title">
+          <h3 id="cost-export-identity-title" class="text-sm font-semibold text-gray-900">{{ t("costPage.export.identityTitle") }}</h3>
+          <p class="mt-1 text-xs leading-5 text-gray-500">{{ t("costPage.export.identityDescription") }}</p>
+          <dl class="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+            <div class="rounded-md bg-gray-50 p-2.5">
+              <dt class="text-gray-500">{{ t("costPage.export.requestedIdentity") }}</dt>
+              <dd class="mt-1 font-mono text-gray-900">{{ filters.requested_model_namespace ?? t("costPage.filter.all") }} · {{ filters.requested_model_variant ?? t("costPage.filter.all") }}</dd>
+            </div>
+            <div class="rounded-md bg-gray-50 p-2.5">
+              <dt class="text-gray-500">{{ t("costPage.export.logicalIdentity") }}</dt>
+              <dd class="mt-1 font-mono text-gray-900">{{ filters.logical_model_id ? `#${filters.logical_model_id}` : t("costPage.filter.all") }}</dd>
+            </div>
+            <div class="rounded-md bg-gray-50 p-2.5">
+              <dt class="text-gray-500">{{ t("costPage.export.physicalIdentity") }}</dt>
+              <dd class="mt-1 font-mono text-gray-900">P {{ filters.provider_id ? `#${filters.provider_id}` : t("costPage.filter.all") }} · M {{ filters.model_id ? `#${filters.model_id}` : t("costPage.filter.all") }} · S {{ filters.source_id ? `#${filters.source_id}` : t("costPage.filter.all") }}</dd>
+            </div>
+          </dl>
+        </section>
       </div>
       <p v-if="error" class="text-sm text-red-700" role="alert">{{ error }}</p>
 

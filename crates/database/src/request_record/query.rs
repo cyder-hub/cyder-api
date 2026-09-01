@@ -75,10 +75,8 @@ impl RequestRecordRepository {
             Vec::new(),
         )
         .map_err(|error| PersistenceError::InternalServerError(Some(error.to_string())))?;
-        let request_record_id = match Self::persist_envelope(database, &envelope).await {
-            Ok(PersistOutcome::Inserted {
-                request_record_id, ..
-            }) => request_record_id,
+        match Self::persist_envelope(database, &envelope).await {
+            Ok(PersistOutcome::Inserted { .. }) => {}
             Ok(PersistOutcome::AlreadyPersisted { .. } | PersistOutcome::Conflict { .. }) => {
                 return Err(PersistenceError::DatabaseDup(Some(
                     "request_id already has an immutable RequestRecord".to_string(),
@@ -90,8 +88,8 @@ impl RequestRecordRepository {
                     error.category().as_str()
                 ))));
             }
-        };
-        Self::get_by_record_id_for_metrics(database, request_record_id).await
+        }
+        Self::get_by_request_id(database, record.request_id.as_str()).await
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -99,7 +97,7 @@ impl RequestRecordRepository {
         database: &DatabaseRuntime,
         record: &DomainRequestRecord,
     ) -> DbResult<RequestRecordRow> {
-        let new_record = NewRequestRecordRow::try_from(record)?;
+        let new_record = NewRequestRecordAggregate::try_from(record)?;
         database
             .run_db(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
@@ -107,16 +105,43 @@ impl RequestRecordRepository {
                         use diesel_async::AsyncConnection;
                         conn.transaction(async move |conn| {
                             let query = diesel::insert_into(request_record::table)
-                                .values(NewRequestRecordRowDb::to_db(&new_record))
-                                .returning(RequestRecordRowDb::as_returning());
+                                .values(NewRequestRecordRowDb::to_db(&new_record.parent))
+                                .returning(RequestRecordParentRowDb::as_returning());
                             let inserted = diesel_async::RunQueryDsl::get_result::<
-                                RequestRecordRowDb,
+                                RequestRecordParentRowDb,
                             >(query, &mut *conn)
                             .await
                             .map_err(map_insert_error)?
                             .from_db();
+                            let urls = new_record.url_row(inserted.record_id);
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(request_record_url_snapshot::table)
+                                    .values(NewRequestRecordUrlSnapshotRowDb::to_db(&urls)),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(map_insert_error)?;
 
-                            Ok(inserted)
+                            Ok(RequestRecordRow::try_from_parts(
+                                inserted,
+                                RequestRecordUrlSnapshotRow {
+                                    request_record_id: urls.request_record_id,
+                                    downstream_request_url: urls.downstream_request_url,
+                                    downstream_request_url_truncated: urls
+                                        .downstream_request_url_truncated,
+                                    downstream_request_url_original_bytes: urls
+                                        .downstream_request_url_original_bytes,
+                                    source_base_url: urls.source_base_url,
+                                    source_base_url_truncated: urls.source_base_url_truncated,
+                                    source_base_url_original_bytes: urls
+                                        .source_base_url_original_bytes,
+                                    upstream_request_url: urls.upstream_request_url,
+                                    upstream_request_url_truncated: urls
+                                        .upstream_request_url_truncated,
+                                    upstream_request_url_original_bytes: urls
+                                        .upstream_request_url_original_bytes,
+                                },
+                            )?)
                         })
                         .await
                     })
@@ -134,20 +159,39 @@ impl RequestRecordRepository {
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
-                        let query = request_record::table
+                        let parent_query = request_record::table
                             .filter(request_record::dsl::request_id.eq(&request_id))
-                            .select(RequestRecordRowDb::as_select());
-                        diesel_async::RunQueryDsl::first::<RequestRecordRowDb>(query, &mut **conn)
+                            .select(RequestRecordParentRowDb::as_select());
+                        let parent = diesel_async::RunQueryDsl::first::<RequestRecordParentRowDb>(
+                            parent_query,
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|row| row.from_db())
+                        .map_err(|error| match error {
+                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
+                                format!("RequestRecord {request_id} was not found"),
+                            )),
+                            other => PersistenceError::DatabaseFatal(Some(format!(
+                                "Failed to read request record {request_id}: {other}"
+                            ))),
+                        })?;
+                        let urls =
+                            diesel_async::RunQueryDsl::first::<RequestRecordUrlSnapshotRowDb>(
+                                request_record_url_snapshot::table
+                                    .find(parent.record_id)
+                                    .select(RequestRecordUrlSnapshotRowDb::as_select()),
+                                &mut **conn,
+                            )
                             .await
                             .map(|row| row.from_db())
-                            .map_err(|error| match error {
-                                diesel::result::Error::NotFound => PersistenceError::NotFound(
-                                    Some(format!("RequestRecord {request_id} was not found")),
-                                ),
-                                other => PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to read request record {request_id}: {other}"
-                                ))),
-                            })
+                            .map_err(|error| {
+                                PersistenceError::DatabaseFatal(Some(format!(
+                                    "RequestRecord {} URL snapshot integrity failure: {error}",
+                                    parent.record_id
+                                )))
+                            })?;
+                        RequestRecordRow::try_from_parts(parent, urls)
                     })
                 })
             })
@@ -186,6 +230,39 @@ impl RequestRecordRepository {
             .await
     }
 
+    pub async fn load_existing_logical_model_ids(
+        database: &DatabaseRuntime,
+        logical_model_ids: &[i64],
+    ) -> DbResult<BTreeSet<i64>> {
+        if logical_model_ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+
+        let logical_model_ids = logical_model_ids.to_vec();
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::load::<i64>(
+                            logical_model::table
+                                .filter(logical_model::dsl::id.eq_any(logical_model_ids))
+                                .filter(logical_model::dsl::deleted_at.is_null())
+                                .select(logical_model::dsl::id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|ids| ids.into_iter().collect())
+                        .map_err(|error| {
+                            PersistenceError::DatabaseFatal(Some(format!(
+                                "Failed to batch-project live Logical Model IDs: {error}"
+                            )))
+                        })
+                    })
+                })
+            })
+            .await
+    }
+
     pub async fn get_with_usage_fact_by_request_id(
         database: &DatabaseRuntime,
         request_id: &str,
@@ -199,25 +276,28 @@ impl RequestRecordRepository {
     pub async fn get_by_record_id_for_metrics(
         database: &DatabaseRuntime,
         record_id: i64,
-    ) -> DbResult<RequestRecordRow> {
+    ) -> DbResult<RequestRecordParentRow> {
         database
             .run_db(DatabaseWorkload::Background, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         let query = request_record::table
                             .find(record_id)
-                            .select(RequestRecordRowDb::as_select());
-                        diesel_async::RunQueryDsl::first::<RequestRecordRowDb>(query, &mut **conn)
-                            .await
-                            .map(|row| row.from_db())
-                            .map_err(|error| match error {
-                                diesel::result::Error::NotFound => PersistenceError::NotFound(
-                                    Some(format!("RequestRecord {record_id} was not found")),
-                                ),
-                                other => PersistenceError::DatabaseFatal(Some(format!(
-                                    "Failed to read RequestRecord {record_id}: {other}"
-                                ))),
-                            })
+                            .select(RequestRecordParentRowDb::as_select());
+                        diesel_async::RunQueryDsl::first::<RequestRecordParentRowDb>(
+                            query,
+                            &mut **conn,
+                        )
+                        .await
+                        .map(|row| row.from_db())
+                        .map_err(|error| match error {
+                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
+                                format!("RequestRecord {record_id} was not found"),
+                            )),
+                            other => PersistenceError::DatabaseFatal(Some(format!(
+                                "Failed to read RequestRecord {record_id}: {other}"
+                            ))),
+                        })
                     })
                 })
             })
@@ -274,6 +354,85 @@ impl RequestRecordRepository {
                         if let Some(value) = filters.provider_key_id {
                             query =
                                 query.filter(request_record::dsl::provider_key_id.eq(Some(value)));
+                        }
+                        if let Some(value) = filters.logical_model_id {
+                            query =
+                                query.filter(request_record::dsl::logical_model_id.eq(Some(value)));
+                        }
+                        if let Some(value) = filters.requested_model_namespace {
+                            query = match value {
+                                RequestedModelNamespace::Direct => query.filter(
+                                    request_record::dsl::requested_model_name
+                                        .is_not_null()
+                                        .and(request_record::dsl::requested_model_name.ne(""))
+                                        .and(request_record::dsl::requested_model_name.like("%/%")),
+                                ),
+                                RequestedModelNamespace::Logical => query.filter(
+                                    request_record::dsl::requested_model_name
+                                        .is_not_null()
+                                        .and(request_record::dsl::requested_model_name.ne(""))
+                                        .and(
+                                            request_record::dsl::requested_model_name
+                                                .not_like("%/%"),
+                                        ),
+                                ),
+                                RequestedModelNamespace::Unknown => query.filter(
+                                    request_record::dsl::requested_model_name
+                                        .is_null()
+                                        .or(request_record::dsl::requested_model_name.eq("")),
+                                ),
+                            };
+                        }
+                        if let Some(value) = filters.requested_model_variant {
+                            query = match value {
+                                RequestedModelVariant::Base => query.filter(
+                                    request_record::dsl::requested_model_name
+                                        .is_not_null()
+                                        .and(request_record::dsl::requested_model_name.ne(""))
+                                        .and(
+                                            request_record::dsl::resolved_patch_suffix.is_null(),
+                                        ),
+                                ),
+                                RequestedModelVariant::Suffix => query.filter(
+                                    request_record::dsl::requested_model_name
+                                        .is_not_null()
+                                        .and(request_record::dsl::requested_model_name.ne(""))
+                                        .and(
+                                            request_record::dsl::resolved_patch_suffix
+                                                .is_not_null(),
+                                        )
+                                        .and(request_record::dsl::resolved_patch_suffix.ne(""))
+                                        .and(
+                                            request_record::dsl::base_requested_model_name
+                                                .is_not_null(),
+                                        )
+                                        .and(
+                                            request_record::dsl::base_requested_model_name.ne(""),
+                                        ),
+                                ),
+                                RequestedModelVariant::Unknown => query.filter(
+                                    request_record::dsl::requested_model_name
+                                        .is_null()
+                                        .or(request_record::dsl::requested_model_name.eq(""))
+                                        .or(request_record::dsl::resolved_patch_suffix.eq(""))
+                                        .or(
+                                            request_record::dsl::resolved_patch_suffix
+                                                .is_not_null()
+                                                .and(
+                                                    request_record::dsl::resolved_patch_suffix
+                                                        .ne(""),
+                                                )
+                                                .and(
+                                                    request_record::dsl::base_requested_model_name
+                                                        .is_null()
+                                                        .or(
+                                                            request_record::dsl::base_requested_model_name
+                                                                .eq(""),
+                                                        ),
+                                                ),
+                                        ),
+                                ),
+                            };
                         }
                         if let Some(value) = filters.operation {
                             query = query.filter(
@@ -414,6 +573,7 @@ impl RequestRecordRepository {
                         Ok(RequestRecordListPage {
                             items,
                             usage_facts: BTreeMap::new(),
+                            existing_logical_model_ids: BTreeSet::new(),
                             next_cursor,
                         })
                     })
@@ -427,11 +587,49 @@ impl RequestRecordRepository {
             .collect::<Vec<_>>();
         page.usage_facts =
             UsageFactRepository::load_for_request_records(database, &record_ids).await?;
+        let logical_model_ids = page
+            .items
+            .iter()
+            .filter_map(RequestRecordListRow::logical_model_id)
+            .collect::<Vec<_>>();
+        page.existing_logical_model_ids =
+            Self::load_existing_logical_model_ids(database, &logical_model_ids).await?;
         Ok(page)
     }
 }
 
 fn validate_filters(filters: &RequestRecordListFilters) -> DbResult<()> {
+    if filters.logical_model_id.is_some_and(|value| value <= 0) {
+        return Err(PersistenceError::ParamInvalid(Some(
+            "logical_model_id must be a positive integer".to_string(),
+        )));
+    }
+    if filters.logical_model_id.is_some() {
+        if let Some(
+            namespace @ (RequestedModelNamespace::Direct | RequestedModelNamespace::Unknown),
+        ) = filters.requested_model_namespace
+        {
+            return Err(PersistenceError::ParamInvalid(Some(format!(
+                "logical_model_id conflicts with requested_model_namespace {}",
+                namespace.as_str()
+            ))));
+        }
+        if filters.requested_model_variant == Some(RequestedModelVariant::Unknown) {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "logical_model_id conflicts with requested_model_variant UNKNOWN".to_string(),
+            )));
+        }
+    }
+    if filters.requested_model_namespace == Some(RequestedModelNamespace::Unknown)
+        && let Some(variant @ (RequestedModelVariant::Base | RequestedModelVariant::Suffix)) =
+            filters.requested_model_variant
+    {
+        return Err(PersistenceError::ParamInvalid(Some(format!(
+            "requested_model_namespace UNKNOWN conflicts with requested_model_variant {}",
+            variant.as_str()
+        ))));
+    }
+
     for (minimum, maximum, name) in [
         (
             filters.received_at_from,
@@ -487,9 +685,15 @@ pub(super) fn filters_fingerprint(filters: &RequestRecordListFilters) -> DbResul
     include_filter!("downstream_protocol", filters.downstream_protocol);
     include_filter!("error_code", filters.error_code);
     include_filter!("model_id", filters.model_id);
+    include_filter!("logical_model_id", filters.logical_model_id);
     include_filter!("operation", filters.operation);
     include_filter!("provider_id", filters.provider_id);
     include_filter!("provider_key_id", filters.provider_key_id);
+    include_filter!(
+        "requested_model_namespace",
+        filters.requested_model_namespace
+    );
+    include_filter!("requested_model_variant", filters.requested_model_variant);
     include_filter!("received_at_from", filters.received_at_from);
     include_filter!("received_at_to", filters.received_at_to);
     include_filter!("request_id", filters.request_id.as_ref());

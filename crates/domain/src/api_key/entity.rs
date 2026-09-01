@@ -33,20 +33,35 @@ pub enum ApiKeyAuthenticationState {
 }
 
 pub fn classify_api_key_authentication(api_key: &ApiKey, now_ms: i64) -> ApiKeyAuthenticationState {
-    if api_key.deleted_at.is_some() {
+    classify_api_key_authentication_snapshot(
+        &api_key.name,
+        api_key.is_enabled,
+        api_key.expires_at,
+        api_key.deleted_at.is_some(),
+        now_ms,
+    )
+}
+
+/// Classifies an immutable API-key snapshot without requiring persistence-only
+/// fields or secret material.
+pub fn classify_api_key_authentication_snapshot(
+    name: &str,
+    is_enabled: bool,
+    expires_at: Option<i64>,
+    is_deleted: bool,
+    now_ms: i64,
+) -> ApiKeyAuthenticationState {
+    if is_deleted {
         return ApiKeyAuthenticationState::InvalidOrDeleted;
     }
-    if !api_key.is_enabled {
+    if !is_enabled {
         return ApiKeyAuthenticationState::Disabled {
-            name: api_key.name.clone(),
+            name: name.to_string(),
         };
     }
-    if let Some(expires_at) = api_key
-        .expires_at
-        .filter(|expires_at| *expires_at <= now_ms)
-    {
+    if let Some(expires_at) = expires_at.filter(|expires_at| *expires_at <= now_ms) {
         return ApiKeyAuthenticationState::Expired {
-            name: api_key.name.clone(),
+            name: name.to_string(),
             expires_at,
         };
     }
@@ -88,6 +103,29 @@ mod tests {
         api_key.deleted_at = Some(1);
         assert_eq!(
             classify_api_key_authentication(&api_key, 100),
+            ApiKeyAuthenticationState::InvalidOrDeleted
+        );
+    }
+
+    #[test]
+    fn authentication_snapshot_classifier_matches_entity_semantics_without_secrets() {
+        assert_eq!(
+            classify_api_key_authentication_snapshot("operator", true, Some(100), false, 99),
+            ApiKeyAuthenticationState::Active
+        );
+        assert!(matches!(
+            classify_api_key_authentication_snapshot("operator", true, Some(100), false, 100),
+            ApiKeyAuthenticationState::Expired {
+                expires_at: 100,
+                ..
+            }
+        ));
+        assert!(matches!(
+            classify_api_key_authentication_snapshot("operator", false, Some(100), false, 100),
+            ApiKeyAuthenticationState::Disabled { .. }
+        ));
+        assert_eq!(
+            classify_api_key_authentication_snapshot("operator", false, Some(100), true, 100),
             ApiKeyAuthenticationState::InvalidOrDeleted
         );
     }

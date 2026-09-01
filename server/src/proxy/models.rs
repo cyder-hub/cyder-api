@@ -1,15 +1,13 @@
 use std::{collections::HashSet, sync::Arc};
 
 use axum::{body::Body, response::Response};
+use chrono::Utc;
 use serde::Serialize;
 
 use super::{
     ExecutionStage, ProxyError, ProxyErrorCode, ResponseVisibility,
-    auth::admit_api_key_request_with_evidence,
-    auth::evaluate_access_control,
-    auth::evaluate_logical_access_control,
+    auth::admit_api_key_request_with_evidence, auth::evaluate_access_control,
     request_context::ProxyRequestContext,
-    runtime::route_resolver::{ExecutionPlanBuildError, resolve_logical_physical_target},
 };
 use cyder_tools::log::{debug, error};
 use {
@@ -18,11 +16,17 @@ use {
         cache::types::{
             CacheApiKey, CacheLogicalModel, CacheModel, CacheModelsCatalog, CacheProvider,
         },
+        model_availability::{
+            ModelAvailabilityInput, evaluate_model_availability,
+            evaluate_selected_source_capability,
+        },
         request_patch::resolve_request_patch_plan,
-        source_selector::{select_source, upstream_wire_family},
-        upstream_profile::{UpstreamOperation, resolve_source_operation_url},
+        source_selector::select_source,
     },
-    cyder_domain::enums::{DownstreamProtocol, ModelKind, UpstreamProtocol},
+    cyder_domain::{
+        enums::{DownstreamProtocol, ModelKind, RequestOperation},
+        logical_model::AvailabilityCellKey,
+    },
 };
 
 #[derive(Debug)]
@@ -246,82 +250,48 @@ fn collect_accessible_models_from_snapshots(
         }
     }
 
-    for logical_model in logical_models
-        .iter()
-        .filter(|logical_model| logical_model.is_enabled)
-    {
-        if !is_logical_model_allowed(api_key, logical_model) {
-            continue;
-        }
-        let (provider, model) = match resolve_logical_physical_target(catalog, logical_model) {
-            Ok(target) => target,
-            Err(ExecutionPlanBuildError::TargetInvariant(message)) => {
-                error!(
-                    "Logical Model directory target invariant failed for ID {} revision {}: {}",
-                    logical_model.id, logical_model.revision, message
-                );
-                continue;
-            }
-            Err(_) => continue,
-        };
-        let Ok(selection) = select_source(provider, model, downstream_protocol) else {
-            continue;
-        };
-        if !is_selected_model_statically_executable(model, &selection.source, downstream_protocol) {
-            continue;
-        }
-        let mut base_entry_seen = false;
-        for public_name in catalog
-            .logical_public_names
+    let evaluated_at_ms = Utc::now().timestamp_millis();
+    for public_name in &catalog.logical_public_names {
+        let Some(logical_model) = logical_models
             .iter()
-            .filter(|entry| entry.logical_model_id == logical_model.id)
-        {
-            let expected_public_name = public_name.suffix.as_deref().map_or_else(
-                || public_name.base_name.clone(),
-                |suffix| format!("{}-{suffix}", public_name.base_name),
-            );
-            if public_name.base_name != logical_model.name
-                || public_name.public_name != expected_public_name
-            {
-                error!(
-                    "Logical Model directory Registry invariant failed for ID {} revision {}",
-                    logical_model.id, logical_model.revision
-                );
-                continue;
-            }
-
-            let Some(suffix) = public_name.suffix.as_deref() else {
-                base_entry_seen = true;
-                push_model(
-                    &mut result,
-                    &mut seen_ids,
-                    public_name.public_name.clone(),
-                    "cyder",
-                );
-                continue;
-            };
-            if model.model_kind != ModelKind::Chat {
-                continue;
-            }
-            let evaluation = resolve_request_patch_plan(
-                &catalog.request_patch_variants,
-                selection.source.id,
-                Some(model.id),
-                Some(suffix),
-            );
-            if evaluation.executable && evaluation.exposed_in_models {
-                push_model(
-                    &mut result,
-                    &mut seen_ids,
-                    public_name.public_name.clone(),
-                    "cyder",
-                );
-            }
-        }
-        if !base_entry_seen {
+            .find(|logical_model| logical_model.id == public_name.logical_model_id)
+        else {
             error!(
-                "Logical Model directory Registry base entry missing for ID {} revision {}",
-                logical_model.id, logical_model.revision
+                "Logical Model directory Registry references missing Logical Model ID {}",
+                public_name.logical_model_id
+            );
+            continue;
+        };
+        let operation = match logical_model.model_kind {
+            ModelKind::Chat => RequestOperation::Generation,
+            ModelKind::Embedding => RequestOperation::Embedding,
+            ModelKind::Rerank => RequestOperation::Rerank,
+        };
+        let Ok(cell) = AvailabilityCellKey::try_new(downstream_protocol, operation) else {
+            continue;
+        };
+        let evaluation = match evaluate_model_availability(ModelAvailabilityInput {
+            catalog,
+            public_name,
+            cell,
+            api_key: Some(api_key),
+            now_ms: evaluated_at_ms,
+        }) {
+            Ok(evaluation) => evaluation,
+            Err(invariant) => {
+                error!(
+                    "Logical Model directory availability invariant failed for ID {} revision {}: {}",
+                    logical_model.id, logical_model.revision, invariant
+                );
+                continue;
+            }
+        };
+        if evaluation.cell.request_directory_visible == Some(true) {
+            push_model(
+                &mut result,
+                &mut seen_ids,
+                public_name.public_name.clone(),
+                "cyder",
             );
         }
     }
@@ -341,23 +311,6 @@ fn push_model(
             id,
             owned_by: owned_by.to_string(),
         });
-    }
-}
-
-fn is_logical_model_allowed(api_key: &CacheApiKey, logical_model: &CacheLogicalModel) -> bool {
-    let decision = evaluate_logical_access_control(api_key, logical_model.id);
-    if decision.is_allowed() {
-        true
-    } else {
-        debug!(
-            "Logical Model {} denied for ApiKey ID {}. Reason: {}",
-            logical_model.id,
-            api_key.id,
-            decision
-                .denial_reason(&api_key.name)
-                .expect("denied ACL decision must have a reason")
-        );
-        false
     }
 }
 
@@ -384,31 +337,13 @@ fn is_selected_model_statically_executable(
     source: &crate::service::cache::types::CacheUpstreamSource,
     downstream_protocol: DownstreamProtocol,
 ) -> bool {
-    if downstream_protocol != DownstreamProtocol::Openai && model.model_kind != ModelKind::Chat {
-        return false;
-    }
-
     let operation = match model.model_kind {
-        ModelKind::Chat => {
-            if upstream_wire_family(source) != UpstreamProtocol::Openai {
-                return true;
-            }
-            UpstreamOperation::ChatCompletions
-        }
-        ModelKind::Embedding => {
-            if upstream_wire_family(source) != UpstreamProtocol::Openai {
-                return false;
-            }
-            UpstreamOperation::Embeddings
-        }
-        ModelKind::Rerank => {
-            if upstream_wire_family(source) != UpstreamProtocol::Openai {
-                return false;
-            }
-            UpstreamOperation::Rerank
-        }
+        ModelKind::Chat => RequestOperation::Generation,
+        ModelKind::Embedding => RequestOperation::Embedding,
+        ModelKind::Rerank => RequestOperation::Rerank,
     };
-    resolve_source_operation_url(source, operation).is_ok()
+    AvailabilityCellKey::try_new(downstream_protocol, operation)
+        .is_ok_and(|cell| evaluate_selected_source_capability(cell, source).executable())
 }
 
 #[cfg(test)]
@@ -592,6 +527,57 @@ mod tests {
         );
         assert!(reopened.iter().any(|model| model.id == "public-chat"));
         assert!(reopened.iter().any(|model| model.id == "public-chat-fast"));
+    }
+
+    #[test]
+    fn r54_models_directory_consumes_shared_availability_directory_flags() {
+        let mut catalog = catalog(true, true);
+        catalog.models[0].is_direct_access_enabled = false;
+        catalog.logical_models = vec![logical_model(11, "public-chat", 3, ModelKind::Chat, true)];
+        catalog.logical_public_names = vec![
+            logical_public_name(11, "public-chat", None),
+            logical_public_name(11, "public-chat", Some("fast")),
+        ];
+        let api_key = allow_all_api_key();
+
+        for protocol in DownstreamProtocol::ALL {
+            let directory = collect_accessible_models(&catalog, &api_key, protocol);
+            let cell = match protocol {
+                DownstreamProtocol::Openai => {
+                    cyder_domain::logical_model::AvailabilityCellKey::OPENAI_GENERATION
+                }
+                DownstreamProtocol::Responses => {
+                    cyder_domain::logical_model::AvailabilityCellKey::RESPONSES_GENERATION
+                }
+                DownstreamProtocol::Anthropic => {
+                    cyder_domain::logical_model::AvailabilityCellKey::ANTHROPIC_GENERATION
+                }
+                DownstreamProtocol::Gemini => {
+                    cyder_domain::logical_model::AvailabilityCellKey::GEMINI_GENERATION
+                }
+            };
+            for public_name in &catalog.logical_public_names {
+                let shared = crate::service::model_availability::evaluate_model_availability(
+                    crate::service::model_availability::ModelAvailabilityInput {
+                        catalog: &catalog,
+                        public_name,
+                        cell,
+                        api_key: Some(&api_key),
+                        now_ms: 1_000,
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    directory
+                        .iter()
+                        .any(|model| model.id == public_name.public_name),
+                    shared.cell.directory_visible
+                        && shared.cell.request_directory_visible == Some(true),
+                    "directory parity failed for {protocol:?}/{}",
+                    public_name.public_name
+                );
+            }
+        }
     }
 
     #[test]

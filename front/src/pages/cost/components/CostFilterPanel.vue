@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { Filter, FilterX } from "lucide-vue-next";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -50,6 +51,9 @@ interface FilterDraft {
   providerId: string;
   modelId: string;
   sourceId: string;
+  logicalModelId: string;
+  requestedNamespace: string;
+  requestedVariant: string;
   downstreamProtocol: string;
   upstreamProtocol: string;
   modelKind: string;
@@ -70,6 +74,9 @@ const draft = reactive<FilterDraft>({
   providerId: "ALL",
   modelId: "ALL",
   sourceId: "ALL",
+  logicalModelId: "ALL",
+  requestedNamespace: "ALL",
+  requestedVariant: "ALL",
   downstreamProtocol: "ALL",
   upstreamProtocol: "ALL",
   modelKind: "ALL",
@@ -91,6 +98,11 @@ function hydrate(state: CostRouteState): void {
   draft.providerId = state.filters.provider_id ? String(state.filters.provider_id) : "ALL";
   draft.modelId = state.filters.model_id ? String(state.filters.model_id) : "ALL";
   draft.sourceId = state.filters.source_id ? String(state.filters.source_id) : "ALL";
+  draft.logicalModelId = state.filters.logical_model_id
+    ? String(state.filters.logical_model_id)
+    : "ALL";
+  draft.requestedNamespace = state.filters.requested_model_namespace ?? "ALL";
+  draft.requestedVariant = state.filters.requested_model_variant ?? "ALL";
   draft.downstreamProtocol = state.filters.downstream_protocol ?? "ALL";
   draft.upstreamProtocol = state.filters.upstream_protocol ?? "ALL";
   draft.modelKind = state.filters.model_kind ?? "ALL";
@@ -135,6 +147,21 @@ const modelOptions = computed(() =>
 const sourceOptions = computed(() =>
   facetOptions(props.facets?.facets.sources ?? [], props.state.filters.source_id),
 );
+const logicalModelOptions = computed(() => {
+  const values = props.facets?.facets.logical_models ?? [];
+  const current = props.state.filters.logical_model_id;
+  const options = values.map((item) => ({
+    value: String(item.id),
+    label: `${item.snapshot_label} · #${item.id} · ${item.request_count}${item.exists ? "" : ` · ${t("costPage.filter.deletedSnapshot")}`}`,
+  }));
+  if (current && !values.some((item) => item.id === current)) {
+    options.unshift({
+      value: String(current),
+      label: `${t("costPage.filter.snapshotUnavailable")} · #${current}`,
+    });
+  }
+  return [allOption.value, ...options];
+});
 const currencyOptions = computed(() => [
   {
     value: "ALL",
@@ -164,6 +191,45 @@ const protocolOptions = computed(() => [
     label: value,
   })),
 ]);
+const requestedNamespaceOptions = computed(() => [
+  allOption.value,
+  ...["DIRECT", "LOGICAL", "UNKNOWN"].map((value) => ({ value, label: value })),
+]);
+const requestedVariantOptions = computed(() => [
+  allOption.value,
+  ...["BASE", "SUFFIX", "UNKNOWN"].map((value) => ({ value, label: value })),
+]);
+
+const logicalFilterChips = computed(() =>
+  [
+    {
+      key: "logical_model_id" as const,
+      label: t("costPage.filter.logicalModel"),
+      value: props.state.filters.logical_model_id
+        ? `#${props.state.filters.logical_model_id}`
+        : null,
+    },
+    {
+      key: "requested_model_namespace" as const,
+      label: t("costPage.filter.requestedNamespace"),
+      value: props.state.filters.requested_model_namespace ?? null,
+    },
+    {
+      key: "requested_model_variant" as const,
+      label: t("costPage.filter.requestedVariant"),
+      value: props.state.filters.requested_model_variant ?? null,
+    },
+  ].filter((item): item is typeof item & { value: string } => item.value !== null),
+);
+
+function clearLogicalFilter(
+  key:
+    | "logical_model_id"
+    | "requested_model_namespace"
+    | "requested_model_variant",
+): void {
+  emit("apply", { filters: { [key]: undefined } });
+}
 const modelKindOptions = computed(() => [
   allOption.value,
   { value: "CHAT", label: t("modelKinds.CHAT") },
@@ -228,6 +294,9 @@ function apply(): void {
     provider_id: optionalId(draft.providerId),
     model_id: optionalId(draft.modelId),
     source_id: optionalId(draft.sourceId),
+    logical_model_id: optionalId(draft.logicalModelId),
+    requested_model_namespace: optionalClosed(draft.requestedNamespace),
+    requested_model_variant: optionalClosed(draft.requestedVariant),
     downstream_protocol: optionalClosed(draft.downstreamProtocol),
     upstream_protocol: optionalClosed(draft.upstreamProtocol),
     model_kind: optionalClosed(draft.modelKind),
@@ -256,6 +325,9 @@ function reset(): void {
       provider_id: undefined,
       model_id: undefined,
       source_id: undefined,
+      logical_model_id: undefined,
+      requested_model_namespace: undefined,
+      requested_model_variant: undefined,
       downstream_protocol: undefined,
       upstream_protocol: undefined,
       model_kind: undefined,
@@ -296,6 +368,23 @@ function applyPreset(days: number): void {
       </div>
     </div>
 
+    <div v-if="logicalFilterChips.length" class="mt-3 flex flex-wrap gap-2" :aria-label="t('costPage.filter.appliedLogicalFilters')">
+      <button
+        v-for="chip in logicalFilterChips"
+        :key="chip.key"
+        type="button"
+        class="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-300"
+        :aria-label="t('costPage.filter.removeFilter', { label: chip.label })"
+        @click="clearLogicalFilter(chip.key)"
+      >
+        <Badge variant="outline" class="gap-1 bg-gray-50 font-normal">
+          <span class="text-gray-500">{{ chip.label }}:</span>
+          <span class="font-mono text-gray-800">{{ chip.value }}</span>
+          <span aria-hidden="true">×</span>
+        </Badge>
+      </button>
+    </div>
+
     <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <div class="space-y-1.5">
         <Label for="cost-start-time">{{ t("costPage.filter.start") }}</Label>
@@ -314,6 +403,13 @@ function applyPreset(days: number): void {
       <CostFilterSelect id="cost-provider" v-model="draft.providerId" :label="t('costPage.filter.provider')" :options="providerOptions" :disabled="disabled || loading" />
       <CostFilterSelect id="cost-model" v-model="draft.modelId" :label="t('costPage.filter.model')" :options="modelOptions" :disabled="disabled || loading" />
       <CostFilterSelect id="cost-source" v-model="draft.sourceId" :label="t('costPage.filter.source')" :options="sourceOptions" :disabled="disabled || loading" />
+      <CostFilterSelect id="cost-logical-model" v-model="draft.logicalModelId" :label="t('costPage.filter.logicalModel')" :options="logicalModelOptions" :disabled="disabled || loading" />
+    </div>
+
+    <div v-if="facets" class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label="Logical request namespace coverage">
+      <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs"><span class="text-gray-500">{{ t("costPage.filter.directRequests") }}</span><span class="ml-2 font-mono text-gray-900">{{ facets.facets.direct_request_count }}</span></div>
+      <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs"><span class="text-gray-500">{{ t("costPage.filter.unresolvedLogicalRequests") }}</span><span class="ml-2 font-mono text-gray-900">{{ facets.facets.unresolved_logical_request_count }}</span></div>
+      <div class="rounded-lg bg-gray-50 px-3 py-2 text-xs"><span class="text-gray-500">{{ t("costPage.filter.unknownNamespaceRequests") }}</span><span class="ml-2 font-mono text-gray-900">{{ facets.facets.unknown_namespace_request_count }}</span></div>
     </div>
 
     <details class="mt-4 rounded-lg border border-gray-100 bg-gray-50/60">
@@ -328,6 +424,8 @@ function applyPreset(days: number): void {
         <CostFilterSelect id="cost-usage-completeness" v-model="draft.usageCompleteness" :label="t('costPage.filter.usageCompleteness')" :options="completenessOptions" :disabled="disabled" />
         <CostFilterSelect id="cost-usage-finality" v-model="draft.usageFinality" :label="t('costPage.filter.usageFinality')" :options="finalityOptions" :disabled="disabled" />
         <CostFilterSelect id="cost-rating-status" v-model="draft.ratingStatus" :label="t('costPage.filter.ratingStatus')" :options="ratingOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-requested-namespace" v-model="draft.requestedNamespace" :label="t('costPage.filter.requestedNamespace')" :options="requestedNamespaceOptions" :disabled="disabled" />
+        <CostFilterSelect id="cost-requested-variant" v-model="draft.requestedVariant" :label="t('costPage.filter.requestedVariant')" :options="requestedVariantOptions" :disabled="disabled" />
         <CostFilterSelect id="cost-interval" v-model="draft.interval" :label="t('costPage.filter.interval')" :options="intervalOptions" :disabled="disabled" />
         <CostFilterSelect id="cost-top-n" v-model="draft.topN" :label="t('costPage.filter.topN')" :options="topNOptions" :disabled="disabled" />
       </div>

@@ -134,7 +134,7 @@ V11 canonical/hash contract remains fixed for historical verification and is
 not recomputed through V12.
 
 Logical Model is a public-name and authorization aggregate, not a second
-execution, pricing, or metering layer. R5.1—R5.3 support base CRUD, quick
+execution, pricing, or metering layer. R5.1—R5.4 support base CRUD, quick
 publish, revision/fingerprint-checked rename and target switch, Logical
 deletion, physical direct-access governance, four-protocol base/derived
 directory and execution, and independent `LOGICAL_MODEL` API Key ACL. A pure
@@ -162,14 +162,37 @@ fail-closed for every Catalog reader until repairs remove the final diagnostic.
 `r315:` best-effort without reading any as a fallback. API Key ACL uses its
 independent keyed fence.
 
+Availability Explain is a static projection over exactly one already-published
+trusted Catalog snapshot plus an optional already-published API-key snapshot.
+The shared kernel is consumed by Manager Explain, the real route resolver, and
+Models directory projection. It evaluates Logical state/ACL, target, operation,
+Source, Request Patch plan, upstream operation, and protocol bridge, but never
+selects Provider credentials, decrypts secrets, consumes governance capacity,
+performs a health probe or network request, or persists an execution plan. A
+mutating or stale Catalog/API-key snapshot fails closed; `r53:` deliberately
+remains the cache schema prefix for this release.
+
 At request time, an exact Registry lookup freezes the full requested Logical
 name, base identity, suffix, physical target, Selected Source, and evaluated
 Patch plan. Logical ACL applies once to the family; Provider/Model ACL is not
 stacked onto it. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
 retain the full public identity and existing Evidence V12 records both public
-and physical facts. Availability Explain and Logical analysis dimensions
-(R5.4), retry/fallback, and multi-target routing are not part of this boundary.
+and physical facts.
+
+R5.4 preserves requested Logical identity as immutable request-time evidence:
+the RequestRecord owns the Logical ID/name/revision, exact requested name,
+namespace, variant, and suffix alongside the physical Provider/Model/Source.
+Three potentially wide URL triplets live in the immutable, cascading
+`request_record_url_snapshot` one-to-one child, keeping the main RequestRecord
+at 57 columns. Cost Analysis copies only immutable request/usage evidence into
+rebuildable main/usage/gap projections (48/25/7 columns). It can filter by
+current Logical ID, exact historical name, or namespace and group into tagged
+Logical buckets, but it does not introduce Logical pricing, rerating, runtime
+health, Dashboard rollups, or an implicit rebuild. Schema upgrade clears the
+projections and marks an explicit rebuild-required state while UsageFact,
+CostFact, and other immutable facts remain unchanged. Retry/fallback and
+multi-target routing are not part of this boundary.
 
 `ArtifactObjectKeyV1` remains a Request Artifact business contract in
 `cyder-domain::request_evidence`. The application validates and maps it to the

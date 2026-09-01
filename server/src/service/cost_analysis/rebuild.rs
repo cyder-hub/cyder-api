@@ -198,7 +198,9 @@ impl CostAnalysisService {
             .await
             .map_err(|_| RebuildExecutionError::Storage)?;
             let consistent = validation.source_count == validation.projection_count
+                && validation.source_count == validation.usage_projection_count
                 && validation.inconsistent_count == 0
+                && validation.orphan_usage_count == 0
                 && validation.orphan_gap_count == 0
                 && repaired == 0;
             if consistent {
@@ -380,7 +382,7 @@ impl CostAnalysisService {
     }
 
     #[cfg(test)]
-    pub(super) async fn rebuild_to_completion_for_test(
+    pub(crate) async fn rebuild_to_completion_for_test(
         self: &Arc<Self>,
     ) -> Result<i64, CostAnalysisError> {
         self.acquire_rebuild()?;
@@ -492,7 +494,9 @@ mod tests {
                 .unwrap();
         assert_eq!(validation.source_count, 21);
         assert_eq!(validation.projection_count, 21);
+        assert_eq!(validation.usage_projection_count, 21);
         assert_eq!(validation.inconsistent_count, 0);
+        assert_eq!(validation.orphan_usage_count, 0);
         assert_eq!(validation.orphan_gap_count, 0);
         let projections = CostAnalysisRepository::load_projection_batch(
             database,

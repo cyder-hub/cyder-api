@@ -7,6 +7,8 @@ use {
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, TimeoutPhase,
         UpstreamProfileType, UpstreamProtocol,
     },
+    cyder_domain::logical_model::RequestedModelIdentity,
+    cyder_domain::request_evidence::LogicalModelSnapshot,
     cyder_domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFact,
         UsageFinality, UsageMeter, UsageValue,
@@ -36,6 +38,14 @@ struct ModelSnapshotResponse {
     name: String,
     real_model_name: String,
     model_kind: ModelKind,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct LogicalModelSnapshotResponse {
+    id: i64,
+    name_snapshot: String,
+    revision: i64,
+    exists: bool,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -113,9 +123,6 @@ struct RequestRecordListRequestResponse {
     operation: RequestOperation,
     downstream_protocol: DownstreamProtocol,
     stream_mode: RequestStreamMode,
-    requested_model_name: Option<String>,
-    base_requested_model_name: Option<String>,
-    resolved_patch_suffix: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -152,6 +159,8 @@ struct RequestRecordListUsageResponse {
 pub(super) struct RequestRecordListItemResponse {
     identity: RequestRecordListIdentityResponse,
     request: RequestRecordListRequestResponse,
+    requested_model: RequestedModelIdentity,
+    logical_model: Option<LogicalModelSnapshotResponse>,
     target: Option<TargetSnapshotSummaryResponse>,
     outcome: RequestRecordListOutcomeResponse,
     timing: RequestRecordListTimingResponse,
@@ -179,9 +188,6 @@ struct RequestRecordRequestResponse {
     stream_mode: RequestStreamMode,
     downstream_method: String,
     downstream_request_url: Option<UrlMetadataResponse>,
-    requested_model_name: Option<String>,
-    base_requested_model_name: Option<String>,
-    resolved_patch_suffix: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -279,6 +285,8 @@ struct UsageFactResponse {
 pub(crate) struct RequestRecordDetailView {
     identity: RequestRecordIdentityResponse,
     request: RequestRecordRequestResponse,
+    requested_model: RequestedModelIdentity,
+    logical_model: Option<LogicalModelSnapshotResponse>,
     target: Option<TargetSnapshotResponse>,
     upstream: Option<RequestRecordUpstreamResponse>,
     outcome: RequestRecordOutcomeResponse,
@@ -386,12 +394,23 @@ fn list_usage_response(
     })
 }
 
-impl TryFrom<(RequestRecordListRow, Option<UsageFact>)> for RequestRecordListItemResponse {
+impl TryFrom<(RequestRecordListRow, Option<UsageFact>, bool)> for RequestRecordListItemResponse {
     type Error = RequestRecordReadError;
 
     fn try_from(
-        (row, usage_fact): (RequestRecordListRow, Option<UsageFact>),
+        (row, usage_fact, logical_model_exists): (RequestRecordListRow, Option<UsageFact>, bool),
     ) -> Result<Self, Self::Error> {
+        let requested_model = RequestedModelIdentity::from_persisted(
+            row.requested_model_name,
+            row.base_requested_model_name,
+            row.resolved_patch_suffix,
+        );
+        let logical_model = logical_model_response(
+            row.logical_model_id,
+            row.logical_model_name_snapshot,
+            row.logical_model_revision,
+            logical_model_exists,
+        )?;
         Ok(Self {
             identity: RequestRecordListIdentityResponse {
                 request_id: row.request_id,
@@ -407,10 +426,9 @@ impl TryFrom<(RequestRecordListRow, Option<UsageFact>)> for RequestRecordListIte
                 operation: row.operation,
                 downstream_protocol: row.downstream_protocol,
                 stream_mode: row.stream_mode,
-                requested_model_name: row.requested_model_name,
-                base_requested_model_name: row.base_requested_model_name,
-                resolved_patch_suffix: row.resolved_patch_suffix,
             },
+            requested_model,
+            logical_model,
             target: target_response(
                 row.provider_id,
                 row.provider_key,
@@ -451,12 +469,23 @@ impl TryFrom<(RequestRecordListRow, Option<UsageFact>)> for RequestRecordListIte
     }
 }
 
-impl TryFrom<(RequestRecordRow, Option<UsageFact>)> for RequestRecordDetailView {
+impl TryFrom<(RequestRecordRow, Option<UsageFact>, bool)> for RequestRecordDetailView {
     type Error = RequestRecordReadError;
 
     fn try_from(
-        (row, usage_fact): (RequestRecordRow, Option<UsageFact>),
+        (row, usage_fact, logical_model_exists): (RequestRecordRow, Option<UsageFact>, bool),
     ) -> Result<Self, Self::Error> {
+        let requested_model = RequestedModelIdentity::from_persisted(
+            row.requested_model_name,
+            row.base_requested_model_name,
+            row.resolved_patch_suffix,
+        );
+        let logical_model = logical_model_response(
+            row.logical_model_id,
+            row.logical_model_name_snapshot,
+            row.logical_model_revision,
+            logical_model_exists,
+        )?;
         let target = target_response(
             row.provider_id,
             row.provider_key,
@@ -547,10 +576,9 @@ impl TryFrom<(RequestRecordRow, Option<UsageFact>)> for RequestRecordDetailView 
                 stream_mode: row.stream_mode,
                 downstream_method: row.downstream_method,
                 downstream_request_url: request_url,
-                requested_model_name: row.requested_model_name,
-                base_requested_model_name: row.base_requested_model_name,
-                resolved_patch_suffix: row.resolved_patch_suffix,
             },
+            requested_model,
+            logical_model,
             target,
             upstream,
             outcome: RequestRecordOutcomeResponse {
@@ -581,6 +609,32 @@ impl TryFrom<(RequestRecordRow, Option<UsageFact>)> for RequestRecordDetailView 
             },
             usage_fact: usage_fact.as_ref().map(usage_fact_response).transpose()?,
         })
+    }
+}
+
+fn logical_model_response(
+    id: Option<i64>,
+    name_snapshot: Option<String>,
+    revision: Option<i64>,
+    exists: bool,
+) -> Result<Option<LogicalModelSnapshotResponse>, RequestRecordReadError> {
+    match (id, name_snapshot, revision) {
+        (None, None, None) => Ok(None),
+        (Some(id), Some(name_snapshot), Some(revision)) => {
+            let snapshot =
+                LogicalModelSnapshot::try_new(id, name_snapshot, revision).map_err(|error| {
+                    RequestRecordReadError::InvalidPersistedData(Some(format!(
+                        "persisted logical model snapshot is invalid: {error}"
+                    )))
+                })?;
+            Ok(Some(LogicalModelSnapshotResponse {
+                id: snapshot.id,
+                name_snapshot: snapshot.name,
+                revision: snapshot.revision,
+                exists,
+            }))
+        }
+        _ => Err(inconsistent_record("logical model snapshot")),
     }
 }
 

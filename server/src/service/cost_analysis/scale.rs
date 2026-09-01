@@ -344,10 +344,10 @@ fn sqlite_fixture_sql() -> String {
              provider_id, provider_name, model_id, model_name, source_id, source_label,
              downstream_protocol, upstream_protocol, model_kind, request_status,
              upstream_dispatched, received_at, completed_at, cost_event_at,
-             usage_billability, usage_completeness, usage_finality,
-             token_uncached_input_quantity, token_uncached_input_source,
-             token_output_quantity, token_output_source,
-             request_count_quantity, request_count_source,
+             requested_model_namespace, requested_model_variant,
+             requested_model_name, base_requested_model_name,
+             resolved_patch_suffix, logical_model_id,
+             logical_model_name_snapshot, logical_model_revision,
              rating_status, context_state, rate_card_id, rate_card_version_id,
              rate_card_version_number, version_currency_code, calculated_currency_code,
              calculated_amount_picos, local_currency_code,
@@ -365,13 +365,25 @@ fn sqlite_fixture_sql() -> String {
              1 + ((n - 1) % 32), 'source-' || (1 + ((n - 1) % 32)),
              'OPENAI', 'OPENAI', 'CHAT', 'SUCCESS', TRUE,
              {BASE_TIME_MS} + n, {BASE_TIME_MS} + n + 1, {BASE_TIME_MS} + n,
-             1, 1, 1, 100 + (n % 100), 2, 20 + (n % 20), 2, 1, 2,
+             'UNKNOWN', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, NULL,
              'RATED', 'RESOLVED', 1, 1, 1, 'USD', 'USD',
              1000000 + (n % 100), 'USD',
              'OPENROUTER_USAGE_COST_USD', 'REPORTED', 'USD', 1000000 + (n % 100)
          FROM r75_scale_number;
+         INSERT INTO cost_analysis_usage_projection (
+             request_record_id, projection_epoch,
+             usage_billability, usage_completeness, usage_finality,
+             token_uncached_input_quantity, token_uncached_input_source,
+             token_output_quantity, token_output_source,
+             request_count_quantity, request_count_source
+         )
+         SELECT n, 1, 1, 1, 1, 100 + (n % 100), 2,
+             20 + (n % 20), 2, 1, 2
+         FROM r75_scale_number;
          UPDATE cost_analysis_projection_state
-         SET source_watermark_at = {BASE_TIME_MS} + {SCALE_ROWS} + 1,
+         SET mode = 'READY', health = 'HEALTHY', consecutive_failures = 0,
+             last_safe_error_code = NULL,
+             source_watermark_at = {BASE_TIME_MS} + {SCALE_ROWS} + 1,
              projected_watermark_at = {BASE_TIME_MS} + {SCALE_ROWS} + 2,
              last_success_at = {BASE_TIME_MS} + {SCALE_ROWS} + 2,
              updated_at = {BASE_TIME_MS} + {SCALE_ROWS} + 2
@@ -412,10 +424,10 @@ fn postgres_fixture_sql() -> String {
              provider_id, provider_name, model_id, model_name, source_id, source_label,
              downstream_protocol, upstream_protocol, model_kind, request_status,
              upstream_dispatched, received_at, completed_at, cost_event_at,
-             usage_billability, usage_completeness, usage_finality,
-             token_uncached_input_quantity, token_uncached_input_source,
-             token_output_quantity, token_output_source,
-             request_count_quantity, request_count_source,
+             requested_model_namespace, requested_model_variant,
+             requested_model_name, base_requested_model_name,
+             resolved_patch_suffix, logical_model_id,
+             logical_model_name_snapshot, logical_model_revision,
              rating_status, context_state, rate_card_id, rate_card_version_id,
              rate_card_version_number, version_currency_code, calculated_currency_code,
              calculated_amount_picos, local_currency_code,
@@ -433,13 +445,25 @@ fn postgres_fixture_sql() -> String {
              1 + ((n - 1) % 32), 'source-' || (1 + ((n - 1) % 32)),
              'OPENAI', 'OPENAI', 'CHAT', 'SUCCESS', TRUE,
              {BASE_TIME_MS} + n, {BASE_TIME_MS} + n + 1, {BASE_TIME_MS} + n,
-             1, 1, 1, 100 + (n % 100), 2, 20 + (n % 20), 2, 1, 2,
+             'UNKNOWN', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, NULL,
              'RATED', 'RESOLVED', 1, 1, 1, 'USD', 'USD',
              1000000 + (n % 100), 'USD',
              'OPENROUTER_USAGE_COST_USD', 'REPORTED', 'USD', 1000000 + (n % 100)
          FROM r75_scale_number;
+         INSERT INTO cost_analysis_usage_projection (
+             request_record_id, projection_epoch,
+             usage_billability, usage_completeness, usage_finality,
+             token_uncached_input_quantity, token_uncached_input_source,
+             token_output_quantity, token_output_source,
+             request_count_quantity, request_count_source
+         )
+         SELECT n, 1, 1, 1, 1, 100 + (n % 100), 2,
+             20 + (n % 20), 2, 1, 2
+         FROM r75_scale_number;
          UPDATE cost_analysis_projection_state
-         SET source_watermark_at = {BASE_TIME_MS} + {SCALE_ROWS} + 1,
+         SET mode = 'READY', health = 'HEALTHY', consecutive_failures = 0,
+             last_safe_error_code = NULL,
+             source_watermark_at = {BASE_TIME_MS} + {SCALE_ROWS} + 1,
              projected_watermark_at = {BASE_TIME_MS} + {SCALE_ROWS} + 2,
              last_success_at = {BASE_TIME_MS} + {SCALE_ROWS} + 2,
              updated_at = {BASE_TIME_MS} + {SCALE_ROWS} + 2
@@ -479,10 +503,10 @@ fn extra_row_sql(backend: ScaleBackend) -> String {
              provider_id, provider_name, model_id, model_name, source_id, source_label,
              downstream_protocol, upstream_protocol, model_kind, request_status,
              upstream_dispatched, received_at, completed_at, cost_event_at,
-             usage_billability, usage_completeness, usage_finality,
-             token_uncached_input_quantity, token_uncached_input_source,
-             token_output_quantity, token_output_source,
-             request_count_quantity, request_count_source,
+             requested_model_namespace, requested_model_variant,
+             requested_model_name, base_requested_model_name,
+             resolved_patch_suffix, logical_model_id,
+             logical_model_name_snapshot, logical_model_revision,
              rating_status, context_state, rate_card_id, rate_card_version_id,
              rate_card_version_number, version_currency_code, calculated_currency_code,
              calculated_amount_picos, local_currency_code,
@@ -493,10 +517,18 @@ fn extra_row_sql(backend: ScaleBackend) -> String {
              1, 'provider-1', 1, 'model-1', 1, 'source-1',
              'OPENAI', 'OPENAI', 'CHAT', 'SUCCESS', {boolean},
              {BASE_TIME_MS} + {n}, {BASE_TIME_MS} + {n} + 1, {BASE_TIME_MS} + {n},
-             1, 1, 1, 100, 2, 20, 2, 1, 2, 'RATED', 'RESOLVED',
+             'UNKNOWN', 'UNKNOWN', NULL, NULL, NULL, NULL, NULL, NULL,
+             'RATED', 'RESOLVED',
              1, 1, 1, 'USD', 'USD', 1000000, 'USD',
              'OPENROUTER_USAGE_COST_USD', 'REPORTED', 'USD', 1000000
          );
+         INSERT INTO cost_analysis_usage_projection (
+             request_record_id, projection_epoch,
+             usage_billability, usage_completeness, usage_finality,
+             token_uncached_input_quantity, token_uncached_input_source,
+             token_output_quantity, token_output_source,
+             request_count_quantity, request_count_source
+         ) VALUES ({n}, 1, 1, 1, 1, 100, 2, 20, 2, 1, 2);
          COMMIT;",
         fingerprint = "0".repeat(64),
     )

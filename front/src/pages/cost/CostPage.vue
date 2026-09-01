@@ -36,6 +36,7 @@ const explorer = useCostExplorerData({
 });
 
 const exportOpen = ref(false);
+const exportState = ref<CostRouteState | null>(null);
 const browserExportError = ref("");
 const recoveryOpen = ref(false);
 const selectedRequest = ref<CostAnalysisRequestDetail | null>(null);
@@ -117,14 +118,21 @@ function retryAnalysis(): void {
 }
 
 function openExport(): void {
+  const current = routeState.state.value;
+  exportState.value = {
+    ...current,
+    range: { ...current.range },
+    filters: { ...current.filters },
+  };
   exportOpen.value = true;
   browserExportError.value = "";
   explorer.clearExport();
-  void explorer.previewExport(routeState.state.value);
+  void explorer.previewExport(exportState.value);
 }
 
 async function confirmExport(): Promise<void> {
-  const download = await explorer.downloadExport(routeState.state.value);
+  if (!exportState.value) return;
+  const download = await explorer.downloadExport(exportState.value);
   if (!download) return;
   try {
     saveCostAnalysisCsv(download);
@@ -137,6 +145,7 @@ async function confirmExport(): Promise<void> {
 
 function closeExport(): void {
   exportOpen.value = false;
+  exportState.value = null;
   browserExportError.value = "";
   explorer.clearExport();
 }
@@ -244,6 +253,7 @@ async function startRebuild(): Promise<void> {
     />
     <CostExportDialog
       :open="exportOpen"
+      :filters="exportState?.filters ?? routeState.state.value.filters"
       :preview="explorer.exportPreview.value"
       :loading="explorer.exportLoading.value"
       :error="browserExportError || errorText(explorer.exportError.value)"

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { Boxes, Loader2, Plus, RefreshCcw, Search } from "lucide-vue-next";
 
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAppI18n } from "@/i18n";
+import { useApiKeyStore } from "@/store/apiKeyStore";
 import * as logicalModelService from "@/services/logicalModels";
 import type { LogicalModelDetail } from "@/services/types";
 import { toastController } from "@/services/uiFeedback";
@@ -16,6 +17,7 @@ import { useLifecycleDialog } from "@/composables/useLifecycleDialog";
 import { useLifecycleStoreRefresh } from "@/composables/useLifecycleStoreRefresh";
 import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
 import LogicalModelCards from "./components/LogicalModelCards.vue";
+import LogicalAvailabilityDrawer from "./components/LogicalAvailabilityDrawer.vue";
 import LogicalModelFormDrawer from "./components/LogicalModelFormDrawer.vue";
 import LogicalModelRenameDialog from "./components/LogicalModelRenameDialog.vue";
 import LogicalPublicNameRegistryPanel from "./components/LogicalPublicNameRegistryPanel.vue";
@@ -29,8 +31,10 @@ import {
   type LogicalModelFormMode,
 } from "./composables/logicalModelForm";
 import { useLogicalModelList } from "./composables/useLogicalModelList";
+import { useLogicalModelAvailability } from "./composables/useLogicalModelAvailability";
 
 const { t } = useAppI18n();
+const apiKeyStore = useApiKeyStore();
 const {
   logicalModelStore,
   query,
@@ -58,6 +62,17 @@ const switchOpen = ref(false);
 const switchDetail = ref<LogicalModelDetail | null>(null);
 const { refreshLifecycleStores } = useLifecycleStoreRefresh();
 const lifecycle = useLifecycleDialog(refreshLifecycleStores);
+const availability = useLogicalModelAvailability(() =>
+  t("logicalModelPage.availability.loadFailed"),
+);
+
+watch(
+  availability.open,
+  (open) => {
+    if (open) void apiKeyStore.fetchApiKeys().catch(() => undefined);
+  },
+  { immediate: true },
+);
 async function loadRegistry(): Promise<void> {
   registryLoading.value = true;
   registryError.value = null;
@@ -399,6 +414,7 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
         class="md:hidden"
         :items="pageState.items"
         :busy-id="busyId"
+        @availability="availability.openDrawer"
         @edit="openEdit"
         @rename="openRename"
         @switch="openTargetSwitch"
@@ -408,6 +424,7 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
         class="hidden md:block"
         :items="pageState.items"
         :busy-id="busyId"
+        @availability="availability.openDrawer"
         @edit="openEdit"
         @rename="openRename"
         @switch="openTargetSwitch"
@@ -416,6 +433,19 @@ async function deleteLogicalModel(item: LogicalModelDetail): Promise<void> {
     </template>
 
     <template #modals>
+      <LogicalAvailabilityDrawer
+        :open="availability.open.value"
+        :api-key-id="availability.apiKeyId.value"
+        :api-keys="apiKeyStore.apiKeys"
+        :api-keys-loading="apiKeyStore.loading"
+        :data="availability.data.value"
+        :loading="availability.loading.value"
+        :stale="availability.stale.value"
+        :error="availability.error.value"
+        @close="availability.closeDrawer"
+        @retry="availability.load"
+        @select-api-key="availability.selectApiKey"
+      />
       <LogicalModelFormDrawer
         v-model:draft="formDraft"
         :open="formOpen"

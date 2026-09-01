@@ -4,6 +4,8 @@ import type {
   RequestOperation,
   RequestRecordStatus,
   RequestStreamMode,
+  RequestedModelNamespace,
+  RequestedModelVariant,
   ResponseVisibility,
   UpstreamProtocol,
 } from "@/services/types";
@@ -18,6 +20,9 @@ export interface RecordFilters {
   model_id: string;
   source_id: string;
   provider_key_id: string;
+  logical_model_id: string;
+  requested_model_namespace: AllValue | RequestedModelNamespace;
+  requested_model_variant: AllValue | RequestedModelVariant;
   operation: AllValue | RequestOperation;
   status: AllValue | RequestRecordStatus;
   stream_mode: AllValue | RequestStreamMode;

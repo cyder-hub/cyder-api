@@ -393,6 +393,10 @@ pub(super) fn base_error_message(error: &ManagerApiError) -> String {
         ManagerApiError::PublicNamePreviewRequired { .. } => {
             "public-name mutation requires Preview/Apply".to_string()
         }
+        ManagerApiError::ModelsCatalogUnavailable => "Models Catalog is unavailable".to_string(),
+        ManagerApiError::ModelAvailabilityInvariant => {
+            "Model Availability snapshot is internally inconsistent".to_string()
+        }
         ManagerApiError::RuntimeSyncFailed(_) => {
             "database mutation committed, but runtime synchronization failed".to_string()
         }

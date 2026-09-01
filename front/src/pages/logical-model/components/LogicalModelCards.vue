@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { Pencil, Repeat2, Signature, Trash2 } from "lucide-vue-next";
+import { Activity, BadgeDollarSign, Pencil, Repeat2, ScrollText, Signature, Trash2 } from "lucide-vue-next";
 
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { LogicalModelDetail } from "@/services/types";
+import {
+  buildLogicalCostLocation,
+  buildLogicalRecordLocation,
+} from "../composables/logicalOperationsLinks";
 
 defineProps<{
   items: LogicalModelDetail[];
@@ -12,6 +16,7 @@ defineProps<{
 }>();
 
 defineEmits<{
+  availability: [id: number];
   edit: [id: number];
   rename: [item: LogicalModelDetail];
   switch: [item: LogicalModelDetail];
@@ -57,6 +62,28 @@ defineEmits<{
       </dl>
 
       <template #actions>
+        <Button
+          variant="outline"
+          size="sm"
+          class="w-full justify-center"
+          :disabled="busyId === item.logical_model.id"
+          @click="$emit('availability', item.logical_model.id)"
+        >
+          <Activity class="mr-1.5 h-3.5 w-3.5" />
+          {{ $t("logicalModelPage.availability.action") }}
+        </Button>
+        <Button as-child variant="outline" size="sm" class="w-full justify-center">
+          <RouterLink :to="buildLogicalRecordLocation(item.logical_model.id)">
+            <ScrollText class="mr-1.5 h-3.5 w-3.5" />
+            {{ $t("logicalModelPage.actions.viewRecords") }}
+          </RouterLink>
+        </Button>
+        <Button as-child variant="outline" size="sm" class="w-full justify-center">
+          <RouterLink :to="buildLogicalCostLocation(item.logical_model.id)">
+            <BadgeDollarSign class="mr-1.5 h-3.5 w-3.5" />
+            {{ $t("logicalModelPage.actions.viewCosts") }}
+          </RouterLink>
+        </Button>
         <Button
           variant="ghost"
           size="sm"

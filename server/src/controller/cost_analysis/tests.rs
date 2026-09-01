@@ -62,10 +62,150 @@ fn scope() -> Value {
     })
 }
 
+async fn ready_app_state(database: TestDatabase) -> Arc<AppState> {
+    let app_state = create_test_app_state(database).await;
+    app_state
+        .cost_analysis()
+        .rebuild_to_completion_for_test()
+        .await
+        .expect("controller fixture must explicitly rebuild the V2 projection");
+    app_state
+}
+
+#[tokio::test]
+async fn r54_cost_logical_filter_conflicts_are_stable_http_400_errors() {
+    let database = TestDatabase::new_sqlite_default("r54-cost-filter-conflicts.sqlite").await;
+    let app_state = create_test_app_state(database).await;
+    let conflicts = [
+        json!({
+            "logical_model_id": 7,
+            "requested_model_namespace": "DIRECT"
+        }),
+        json!({
+            "logical_model_id": 7,
+            "requested_model_variant": "UNKNOWN"
+        }),
+        json!({
+            "requested_model_namespace": "UNKNOWN",
+            "requested_model_variant": "SUFFIX"
+        }),
+    ];
+    for filters in conflicts {
+        let (status, body) = send(
+            &app_state,
+            Method::POST,
+            "/cost-analysis/facets",
+            Some(json!({
+                "scope": {
+                    "range": {"start_time": 1, "end_time": 2},
+                    "timezone": "UTC",
+                    "filters": filters
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], 1001);
+    }
+}
+
+#[tokio::test]
+async fn r54_cost_analysis_scope_endpoints_share_filters_and_export_fingerprint() {
+    let database = TestDatabase::new_sqlite_default("r54-cost-filter-fingerprint.sqlite").await;
+    let app_state = ready_app_state(database).await;
+    let filtered_scope = json!({
+        "range": {"start_time": 1, "end_time": 2},
+        "timezone": "UTC",
+        "filters": {
+            "provider_id": 99,
+            "logical_model_id": 7,
+            "requested_model_namespace": "LOGICAL",
+            "requested_model_variant": "SUFFIX"
+        }
+    });
+    for (path, body) in [
+        (
+            "/cost-analysis/facets",
+            json!({"scope": filtered_scope.clone()}),
+        ),
+        (
+            "/cost-analysis/query",
+            json!({"scope": filtered_scope.clone(), "interval": "DAY", "top_n": 5}),
+        ),
+        (
+            "/cost-analysis/requests",
+            json!({"scope": filtered_scope.clone(), "cursor": null, "limit": 50}),
+        ),
+    ] {
+        let (status, body) = send(&app_state, Method::POST, path, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    }
+    let (preview_status, preview) = send(
+        &app_state,
+        Method::POST,
+        "/cost-analysis/export/preview",
+        Some(json!({"scope": filtered_scope.clone()})),
+    )
+    .await;
+    assert_eq!(preview_status, StatusCode::OK, "{preview}");
+    let fingerprint = preview["data"]["filter_fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let response = send_response(
+        &app_state,
+        Method::POST,
+        "/cost-analysis/export",
+        Some(json!({
+            "scope": filtered_scope.clone(),
+            "filter_fingerprint": fingerprint,
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for filters in [
+        json!({
+            "provider_id": 99,
+            "logical_model_id": 8,
+            "requested_model_namespace": "LOGICAL",
+            "requested_model_variant": "SUFFIX"
+        }),
+        json!({
+            "provider_id": 99,
+            "logical_model_id": 7,
+            "requested_model_namespace": "LOGICAL",
+            "requested_model_variant": "BASE"
+        }),
+        json!({
+            "provider_id": 99,
+            "requested_model_namespace": "DIRECT",
+            "requested_model_variant": "SUFFIX"
+        }),
+    ] {
+        let (status, body) = send(
+            &app_state,
+            Method::POST,
+            "/cost-analysis/export",
+            Some(json!({
+                "scope": {
+                    "range": {"start_time": 1, "end_time": 2},
+                    "timezone": "UTC",
+                    "filters": filters
+                },
+                "filter_fingerprint": preview["data"]["filter_fingerprint"],
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], 1001);
+    }
+}
+
 #[tokio::test]
 async fn nine_routes_have_strict_methods_json_and_csv_contracts() {
     let database = TestDatabase::new_sqlite_default("r75-cost-analysis-controller.sqlite").await;
-    let app_state = create_test_app_state(database).await;
+    let app_state = ready_app_state(database).await;
     let (status_code, status_body) =
         send(&app_state, Method::GET, "/cost-analysis/status", None).await;
     assert_eq!(status_code, StatusCode::OK);
@@ -217,7 +357,7 @@ async fn export_releases_single_database_connection_before_body_and_cancel_clean
         crate::config::DatabaseIoConfig::default(),
     )
     .await;
-    let app_state = create_test_app_state(database).await;
+    let app_state = ready_app_state(database).await;
     let preview_request: CostAnalysisExportPreviewRequest =
         serde_json::from_value(json!({"scope": scope()})).unwrap();
     let preview = app_state
@@ -258,7 +398,7 @@ async fn export_releases_single_database_connection_before_body_and_cancel_clean
 #[tokio::test]
 async fn manager_route_requires_access_auth_and_always_sets_no_store() {
     let database = TestDatabase::new_sqlite_default("r75-cost-analysis-auth.sqlite").await;
-    let app_state = create_test_app_state(database).await;
+    let app_state = ready_app_state(database).await;
     let tokens = app_state
         .admin()
         .auth
@@ -426,13 +566,13 @@ async fn cost_analysis_error_status_code_and_safe_message_contract_is_stable() {
 }
 
 #[test]
-fn manager_cost_analysis_openapi_matches_all_routes_dtos_errors_and_no_store() {
+fn r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store() {
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../../../docs/openapi/manager-cost-analysis.openapi.yaml"
     ))
     .expect("manager Cost Analysis OpenAPI should parse");
     assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
-    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.1"));
+    assert_eq!(document["info"]["version"].as_str(), Some("1.0.0-pre.8"));
     assert_eq!(
         document["x-cyder-default-cache-control"].as_str(),
         Some("no-store")
@@ -536,6 +676,15 @@ fn manager_cost_analysis_openapi_matches_all_routes_dtos_errors_and_no_store() {
         "CostAnalysisStatus",
         "CostAnalysisQueryResponse",
         "CostRequestDetail",
+        "LogicalFacetOption",
+        "PhysicalTopRow",
+        "LogicalTopRow",
+        "LogicalModelBucket",
+        "DirectLogicalBucket",
+        "UnresolvedLogicalBucket",
+        "UnknownLogicalBucket",
+        "RequestedModelIdentity",
+        "RequestLogicalModelSnapshot",
     ] {
         assert_eq!(
             document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
@@ -573,6 +722,58 @@ fn manager_cost_analysis_openapi_matches_all_routes_dtos_errors_and_no_store() {
     assert_eq!(
         document["components"]["schemas"]["AmountMicros"]["maximum"].as_u64(),
         Some(9_007_199_254_740_991),
+    );
+    assert_eq!(
+        document["components"]["schemas"]["RequestedModelNamespace"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        ["DIRECT", "LOGICAL", "UNKNOWN"],
+    );
+    assert_eq!(
+        document["components"]["schemas"]["TopDimension"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        ["PROVIDER", "MODEL", "API_KEY", "SOURCE", "LOGICAL_MODEL"],
+    );
+    for field in [
+        "logical_model_id",
+        "requested_model_namespace",
+        "requested_model_variant",
+    ] {
+        assert!(
+            document["components"]["schemas"]["CostAnalysisFilter"]["properties"][field]
+                .is_mapping(),
+            "missing Cost filter field {field}",
+        );
+    }
+    assert_eq!(
+        document["components"]["schemas"]["TopRow"]["oneOf"]
+            .as_sequence()
+            .unwrap()
+            .len(),
+        2,
+    );
+    assert_eq!(
+        document["components"]["schemas"]["CostAnalysisLogicalBucket"]["oneOf"]
+            .as_sequence()
+            .unwrap()
+            .len(),
+        4,
+    );
+    assert_eq!(
+        document["components"]["responses"]["CsvExportSuccess"]["x-cyder-csv-columns"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        crate::service::cost_analysis::COST_ANALYSIS_CSV_HEADERS,
     );
 
     let json = serde_json::to_value(&document).unwrap();

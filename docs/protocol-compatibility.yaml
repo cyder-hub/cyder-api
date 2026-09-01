@@ -195,6 +195,46 @@ evidence:
     kind: test
     reference: "node front/tests/browser/r5-3-logical-suffix-smoke.mjs"
     summary: "Exercises the production frontend in English and Chinese at desktop and mobile widths, including Registry, rename, Patch, Source Config, Source deletion, stale/committed recovery, focus, overflow, and temporary-resource cleanup."
+  - id: r5-4-availability-kernel
+    kind: test
+    reference: "service::model_availability::tests::r54_model_availability_kernel_is_repeatable_static_and_ignores_direct_access"
+    summary: "Pins the side-effect-free Availability kernel to deterministic Logical state, optional API-key ACL, target, Source, Patch, operation, and bridge decisions without Provider credentials, governance, persistence, or network access."
+  - id: r5-4-availability-resolver-directory-parity
+    kind: test
+    reference: "proxy::runtime::route_resolver::tests::r54_logical_plan_is_built_from_one_shared_availability_evaluation"
+    summary: "Proves the real Logical resolver builds its frozen plan from the same Availability evaluation whose directory flags are consumed by all Models listings."
+  - id: r5-4-manager-availability-openapi
+    kind: test
+    reference: "controller::logical_model::tests::r54_availability_manager_logical_model_openapi_matches_routes_strict_dtos_and_typed_errors"
+    summary: "Pins the pre.8 Manager Availability endpoint, complete family/cell response, optional API-key overlay, strict DTOs, no-store response, and stale-Catalog fail-closed errors."
+  - id: r5-4-request-record-sqlite-migration
+    kind: test
+    reference: "database::r5_4_migration_tests::r54_sqlite_request_record_url_snapshot_clean_and_up_down_up_are_lossless"
+    summary: "Executes clean and populated SQLite Up/Down/Up for the 57-column RequestRecord plus immutable cascading URL child without losing requested Logical or physical execution evidence."
+  - id: r5-4-postgres-contract
+    kind: test
+    reference: "database::r5_4_migration_tests::r54_postgres_contract"
+    summary: "Executes the R5.4 RequestRecord and Cost projection clean/populated/Up-Down-Up contracts, immutable URL evidence, cascade, query plan, 57/48/25 column budgets, and fact preservation against isolated PostgreSQL 17."
+  - id: r5-4-request-record-manager
+    kind: test
+    reference: "controller::request_record::tests::record::r54_http_record_logical_filters_and_immutable_identity_are_exact"
+    summary: "Pins Manager RequestRecord current-ID, historical-name, namespace, and variant filters plus immutable Logical identity independently from the live Logical registry."
+  - id: r5-4-cost-analysis
+    kind: test
+    reference: "controller::cost_analysis_end_to_end::r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end"
+    summary: "Exercises Cost Analysis Logical filters, tagged grouping, request drill-down, export fingerprint, and explicit projection rebuild from immutable UsageFact/CostFact evidence without Logical pricing."
+  - id: r5-4-cost-manager-openapi
+    kind: test
+    reference: "controller::cost_analysis::tests::r54_cost_analysis_manager_openapi_matches_routes_dtos_errors_and_no_store"
+    summary: "Pins the pre.8 Cost Analysis routes and strict Logical filter/bucket DTOs while retaining physical dimensions, typed errors, and no-store responses."
+  - id: r5-4-catalog-redis-parity
+    kind: test
+    reference: "service::catalog::service::tests::r54_models_catalog_redis_contract"
+    summary: "Exercises isolated Redis 7 trusted/stale repair behavior and proves r53-namespaced Redis and in-memory Catalog snapshots yield identical shared-kernel Availability cells."
+  - id: r5-4-manager-ui-browser
+    kind: test
+    reference: "node front/tests/browser/r5-2-lifecycle-smoke.mjs"
+    summary: "Exercises R5.4 Availability, RequestRecord, Cost Analysis, API-key ACL, Provider quick-publish, cross-navigation, focus, and overflow at desktop and mobile widths with console/page-error assertions."
   - id: r5-2-manager-ui-lifecycle
     kind: test
     reference: "controller::lifecycle::tests::lifecycle_routes_cover_quick_switch_and_three_deletion_families"

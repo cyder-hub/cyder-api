@@ -100,6 +100,13 @@
               </Badge>
             </div>
           </div>
+          <ProviderModelLogicalLinks
+            v-if="model.id"
+            :model-id="model.id"
+            :logical-models="logicalModelStore.items"
+            :loading="logicalModelStore.loading"
+            :error="logicalModelStore.error"
+          />
         </div>
 
         <template #header>
@@ -251,6 +258,14 @@
           >
             {{ $t("providerEditPage.modelSourceConfig.warningCount", { count: model.source_config.warnings.length }) }}
           </Badge>
+          <ProviderModelLogicalLinks
+            v-if="model.id"
+            class="mt-1 w-full"
+            :model-id="model.id"
+            :logical-models="logicalModelStore.items"
+            :loading="logicalModelStore.loading"
+            :error="logicalModelStore.error"
+          />
         </div>
         <div class="flex items-center justify-start">
           <Checkbox v-model="model.is_enabled" />
@@ -357,7 +372,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import * as modelService from "@/services/models";
 import * as logicalModelService from "@/services/logicalModels";
@@ -373,6 +388,7 @@ import QuickPublishDialog from "@/components/lifecycle/QuickPublishDialog.vue";
 import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
 import ModelCreateSheet from "@/pages/model-edit/components/ModelCreateSheet.vue";
 import ModelBillingStatus from "@/pages/model/components/ModelBillingStatus.vue";
+import ProviderModelLogicalLinks from "./ProviderModelLogicalLinks.vue";
 import MobileCrudCard from "@/components/MobileCrudCard.vue";
 import SectionHeader from "@/components/SectionHeader.vue";
 import { Badge } from "@/components/ui/badge";
@@ -408,7 +424,7 @@ const quickPublishOpen = ref(false);
 const quickPublishIndex = ref<number | null>(null);
 const quickPublishPending = ref(false);
 const quickPublishError = ref<string | null>(null);
-const { refreshLifecycleStores } = useLifecycleStoreRefresh();
+const { logicalModelStore, refreshLifecycleStores } = useLifecycleStoreRefresh();
 const lifecycle = useLifecycleDialog(refreshLifecycleStores);
 const quickPublishModel = computed(() =>
   quickPublishIndex.value === null
@@ -418,6 +434,10 @@ const quickPublishModel = computed(() =>
 const lifecycleDanger = computed(() =>
   lifecycle.mutation.preview.value?.projection.operation.startsWith("DELETE") ?? false,
 );
+
+onMounted(() => {
+  void logicalModelStore.fetchList().catch(() => undefined);
+});
 
 const handleOpenModelEditSheet = (modelId: number) => {
   sheetModelId.value = modelId;

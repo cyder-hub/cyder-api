@@ -1216,7 +1216,7 @@ async fn assert_pre_dispatch_has_no_cost_evidence(
     .expect("pre-dispatch terminal request must still have a coverage projection");
     assert!(!projection.parent.upstream_dispatched, "{case_name}");
     assert_eq!(projection.parent.rating_status, None, "{case_name}");
-    assert_eq!(projection.parent.usage_billability, None, "{case_name}");
+    assert_eq!(projection.usage.usage_billability, None, "{case_name}");
     assert_eq!(projection.parent.reported_profile, "NONE", "{case_name}");
     assert_eq!(projection.parent.reported_state, "ABSENT", "{case_name}");
     assert!(projection.gaps.is_empty(), "{case_name}");

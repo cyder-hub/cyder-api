@@ -10,6 +10,9 @@ pub(super) struct RequestRecordQueryParams {
     model_id: Option<i64>,
     source_id: Option<i64>,
     provider_key_id: Option<i64>,
+    logical_model_id: Option<i64>,
+    requested_model_namespace: Option<RequestedModelNamespace>,
+    requested_model_variant: Option<RequestedModelVariant>,
     operation: Option<RequestOperation>,
     status: Option<RequestRecordStatus>,
     stream_mode: Option<RequestStreamMode>,
@@ -49,6 +52,9 @@ impl TryFrom<RequestRecordQueryParams> for RequestRecordListInput {
                 model_id: value.model_id,
                 source_id: value.source_id,
                 provider_key_id: value.provider_key_id,
+                logical_model_id: value.logical_model_id,
+                requested_model_namespace: value.requested_model_namespace,
+                requested_model_variant: value.requested_model_variant,
                 operation: value.operation,
                 status: value.status,
                 stream_mode: value.stream_mode,
@@ -72,8 +78,11 @@ impl TryFrom<RequestRecordQueryParams> for RequestRecordListInput {
 
 pub(super) async fn list_request_records(
     State(app_state): State<std::sync::Arc<AppState>>,
-    Query(params): Query<RequestRecordQueryParams>,
+    query: Result<Query<RequestRecordQueryParams>, QueryRejection>,
 ) -> Result<HttpResult<RequestRecordListView>, ManagerApiError> {
+    let Query(params) = query.map_err(|error| {
+        ManagerApiError::ParamInvalid(Some(format!("invalid query parameters: {error}")))
+    })?;
     let view = app_state
         .admin()
         .request_record

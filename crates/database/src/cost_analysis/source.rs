@@ -33,17 +33,19 @@ impl CostAnalysisRepository {
                         connection as conn,
                         models(source_postgres_models, source_sqlite_models),
                         {
-                            let requests = diesel_async::RunQueryDsl::load::<RequestRecordRowDb>(
+                            let requests = diesel_async::RunQueryDsl::load::<
+                                RequestRecordParentRowDb,
+                            >(
                                 request_record::table
                                     .filter(request_record::dsl::record_id.eq_any(&query_ids))
                                     .order(request_record::dsl::record_id.asc())
-                                    .select(RequestRecordRowDb::as_select()),
+                                    .select(RequestRecordParentRowDb::as_select()),
                                 &mut **conn,
                             )
                             .await
                             .map_err(|source| db_error("load projection RequestRecords", source))?
                             .into_iter()
-                            .map(RequestRecordRowDb::from_db)
+                            .map(RequestRecordParentRowDb::from_db)
                             .collect();
                             let usages = diesel_async::RunQueryDsl::load::<(
                                 UsageFactRowDb,

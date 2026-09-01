@@ -102,6 +102,12 @@ enum ApiKeyAclRuntimeState {
     },
 }
 
+#[derive(Clone, Debug)]
+enum AvailabilityApiKeyCatalogRuntimeState {
+    Trusted(Arc<HashMap<i64, Arc<CacheApiKey>>>),
+    Stale,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CatalogSyncStage {
@@ -218,6 +224,8 @@ pub struct CatalogService {
     lifecycle_acl_coordination_lock: Arc<tokio::sync::Mutex<()>>,
     api_key_acl_runtime_states: tokio::sync::RwLock<HashMap<String, ApiKeyAclRuntimeState>>,
     api_key_acl_refresh_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    availability_api_key_catalog_runtime_state:
+        tokio::sync::RwLock<AvailabilityApiKeyCatalogRuntimeState>,
     #[cfg(test)]
     api_key_acl_fence_order: std::sync::Mutex<Vec<i64>>,
 }
@@ -292,6 +300,9 @@ impl CatalogService {
             lifecycle_acl_coordination_lock: Arc::new(tokio::sync::Mutex::new(())),
             api_key_acl_runtime_states: tokio::sync::RwLock::new(HashMap::new()),
             api_key_acl_refresh_locks: tokio::sync::Mutex::new(HashMap::new()),
+            availability_api_key_catalog_runtime_state: tokio::sync::RwLock::new(
+                AvailabilityApiKeyCatalogRuntimeState::Stale,
+            ),
             #[cfg(test)]
             api_key_acl_fence_order: std::sync::Mutex::new(Vec::new()),
         }

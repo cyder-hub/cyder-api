@@ -533,6 +533,15 @@
       "provider": "Provider",
       "model": "模型",
       "source": "Source",
+      "logicalModel": "Logical Model",
+      "requestedNamespace": "请求命名空间",
+      "requestedVariant": "请求变体",
+      "deletedSnapshot": "已删除快照",
+      "directRequests": "直接请求",
+      "unresolvedLogicalRequests": "未解析 Logical 请求",
+      "unknownNamespaceRequests": "未知命名空间请求",
+      "appliedLogicalFilters": "已应用的 Logical 身份筛选",
+      "removeFilter": "移除{label}筛选",
       "snapshotUnavailable": "历史快照",
       "advanced": "协议与证据筛选",
       "downstreamProtocol": "下游协议",
@@ -629,6 +638,7 @@
       "epoch": "Epoch {epoch}",
       "rebuildingDescription": "投影正在重建；新 epoch 就绪前不会展示已被替代的分析。",
       "rebuildFailedDescription": "最近一次重建失败。再次重建前请检查恢复状态。",
+      "upgradeRebuildRequired": "投影 schema 已变化，分析数据按设计不可用。请检查恢复边界后，由管理员显式启动 V2 rebuild；任何事实都不会被改写。",
       "analysisHiddenRebuilding": "新投影 epoch 重建期间，分析数据已隐藏。",
       "analysisHiddenFailed": "投影重建失败，分析数据已隐藏。",
       "lag": "新鲜度延迟",
@@ -651,6 +661,7 @@
       "run": "执行修复",
       "rebuildTitle": "完整重建",
       "rebuildDescription": "重建会创建新投影 epoch，并在验证成功前隐藏已被替代的分析。",
+      "upgradeRebuildDescription": "本次 schema 升级只清除了可重建投影。启动 V2 rebuild 必须由管理员显式确认；RequestRecord、UsageFact、CostFact、Evidence 与 Artifact 历史均保持不变。",
       "rebuild": "开始完整重建",
       "counts": {
         "scanned": "已扫描",
@@ -673,7 +684,12 @@
       "range": "半开时间范围",
       "sensitiveWarning": "CSV 包含请求运维元数据、API Key 前缀与末四位、上下文快照和请求级成本证据。请谨慎存储和分享。",
       "confirm": "确认并下载",
-      "browserSaveFailed": "浏览器无法保存已生成的 CSV，请重试下载。"
+      "browserSaveFailed": "浏览器无法保存已生成的 CSV，请重试下载。",
+      "identityTitle": "身份列与当前范围",
+      "identityDescription": "每个导出行都包含请求时 requested identity、不可变 Logical 快照及当前存在性，以及实际物理 Provider/Model/Source 列。",
+      "requestedIdentity": "请求身份",
+      "logicalIdentity": "Logical 身份",
+      "physicalIdentity": "物理身份"
     },
     "analysis": {
       "loading": "正在加载成本分析…",
@@ -738,7 +754,14 @@
       "model": "模型排名",
       "apiKey": "API Key 排名",
       "source": "Source 排名",
+      "logicalModel": "请求 Logical 身份排名",
       "empty": "当前范围没有排名数据。"
+    },
+    "logicalBucket": {
+      "direct": "直接请求",
+      "unresolved": "未解析 Logical 请求",
+      "unknown": "未知请求身份",
+      "deleted": "已删除快照"
     },
     "gaps": {
       "title": "证据缺口",
@@ -777,7 +800,7 @@
       "title": "请求证据",
       "loading": "正在加载请求证据…",
       "empty": "没有请求记录匹配当前范围。",
-      "request": "请求",
+      "request": "请求身份",
       "context": "上下文快照",
       "status": "状态",
       "rating": "计价",
@@ -791,6 +814,17 @@
     "detail": {
       "title": "请求成本证据",
       "identity": "请求与上下文快照",
+      "requestIdentity": "请求与 Logical 身份",
+      "requestedFullName": "请求完整名称",
+      "requestedBaseName": "请求基础名称",
+      "requestedNamespaceVariant": "命名空间 / 变体",
+      "requestedSuffix": "请求后缀",
+      "logicalSnapshot": "不可变 Logical 快照",
+      "unresolvedLogical": "该请求使用 Logical 命名空间，但未形成有效的不可变 Logical 快照。",
+      "currentLogicalHint": "当前 Logical Model 仍存在；可打开查看现有 Availability，请求时快照不会改变。",
+      "deletedLogicalReadOnly": "当前 Logical Model 已删除；此历史快照保持只读且不提供变更入口。",
+      "unresolvedLogicalReadOnly": "没有形成有效 Logical 快照，因此没有可打开的当前对象。",
+      "openLogical": "打开当前 Logical Model",
       "costEvent": "成本事件时间",
       "protocol": "Wire 协议",
       "localCost": "本地成本证据",
@@ -942,6 +976,11 @@
       "modelIdLabel": "模型 ID",
       "sourceIdLabel": "Source ID",
       "providerKeyIdLabel": "Provider Key ID",
+      "logicalModelIdLabel": "Logical Model ID",
+      "requestedNamespaceLabel": "请求命名空间",
+      "requestedVariantLabel": "请求变体",
+      "appliedLogicalFilters": "已应用的请求身份筛选",
+      "removeFilter": "移除{label}筛选",
       "operationLabel": "操作类型",
       "statusLabel": "状态",
       "streamModeLabel": "流式模式",
@@ -966,7 +1005,7 @@
       "summaryAll": "当前显示全部请求记录，未应用筛选。"
     },
     "table": {
-      "model": "模型",
+      "model": "请求身份",
       "target": "执行目标",
       "provider": "渠道",
       "operation": "操作类型",
@@ -979,6 +1018,22 @@
       "noRecordsMatch": "未找到符合条件的记录。",
       "view": "查看",
       "viewDetails": "查看详情"
+    },
+    "identity": {
+      "states": {
+        "LOGICAL_CURRENT": "Logical",
+        "LOGICAL_DELETED": "已删除 Logical 快照",
+        "LOGICAL_UNRESOLVED": "未解析 Logical",
+        "DIRECT": "直接请求",
+        "UNKNOWN": "未知身份"
+      },
+      "current": "当前 Logical Model 仍存在",
+      "deletedSnapshot": "历史快照；当前 Logical Model 已不存在",
+      "currentLogicalTitle": "当前 Logical Model 上下文",
+      "currentLogicalHint": "打开当前对象可检查现有配置与可用性；上方的请求时快照仍保持不可变。",
+      "openLogical": "打开当前 Logical Model",
+      "deletedReadOnly": "此请求保留只读 Logical 快照；当前对象已删除，因此不提供可写跳转。",
+      "unresolvedReadOnly": "此 Logical 请求没有形成有效快照，因此没有可打开的当前对象。"
     },
     "cursor": {
       "loaded": "已加载 {count} 条记录",
@@ -1923,6 +1978,7 @@
       "sections": {
         "identity": "身份",
         "request": "请求",
+        "requestIdentity": "请求模型身份",
         "target": "执行目标",
         "upstream": "上游",
         "outcome": "结果",
@@ -1940,9 +1996,15 @@
         "streamMode": "流式模式",
         "method": "HTTP 方法",
         "requestUrl": "请求 URL",
+        "identityState": "身份状态",
+        "requestedNamespace": "请求命名空间",
+        "requestedVariant": "请求变体",
         "requestedModel": "请求模型",
         "baseModel": "基础请求模型",
         "patchSuffix": "已解析 Patch 后缀",
+        "logicalModel": "Logical Model 快照",
+        "logicalRevision": "请求时 Logical revision",
+        "logicalExists": "当前是否存在",
         "provider": "渠道",
         "providerKey": "渠道身份键",
         "model": "模型",
@@ -2302,7 +2364,112 @@
     "searchPlaceholder": "搜索逻辑名称、目标模型或渠道",
     "targetInactive": "目标未启用",
     "actions": {
-      "create": "创建逻辑模型"
+      "create": "创建逻辑模型",
+      "viewRecords": "查看请求记录",
+      "viewCosts": "查看成本"
+    },
+    "availability": {
+      "action": "可用性",
+      "title": "可用性解释",
+      "description": "查看一个公开名称 family 的静态计划、目录与请求可用性；不评估运行时健康和凭据。",
+      "loading": "正在评估可用性…",
+      "refreshing": "正在按所选 API Key 更新解释…",
+      "loadFailed": "无法加载可用性解释。",
+      "staleError": "刷新失败，当前显示上一次解释。",
+      "evaluatedAt": "评估于 {value}",
+      "apiKeySelector": "API Key 上下文",
+      "noApiKey": "不选 API Key — 仅配置视角",
+      "targetTitle": "物理目标",
+      "provider": "Provider",
+      "model": "Model",
+      "targetState": "Provider 与 Model",
+      "directAccess": "直接访问",
+      "apiKeyTitle": "API Key 与 Logical ACL",
+      "apiKeyNotEvaluated": "选择 API Key 后可评估其状态与 Logical Model ACL。仅配置结果与请求可用性始终分开显示。",
+      "apiKey": "API Key",
+      "keyState": "Key 状态",
+      "aclDecision": "Logical ACL",
+      "matchedRule": "命中规则",
+      "familyTitle": "协议与操作单元",
+      "familyDescription": "后端一次评估完整 family；请选择一个公开名称查看其单元和决策轨迹。",
+      "publicName": "公开名称",
+      "baseName": "base 名称",
+      "cellCount": "{count} 个单元",
+      "empty": "服务端未返回公开名称单元。",
+      "primaryBlocker": "主要阻断原因",
+      "noBlocker": "无阻断",
+      "selectedSource": "已选 Source",
+      "trace": "决策轨迹",
+      "unknownReason": "未知服务端原因",
+      "flags": {
+        "plan": "计划可执行",
+        "directory": "目录可见",
+        "request": "请求可用",
+        "requestDirectory": "请求目录"
+      },
+      "values": {
+        "available": "是",
+        "unavailable": "否",
+        "notEvaluated": "未评估"
+      },
+      "status": {
+        "PASSED": "通过",
+        "BLOCKED": "阻断",
+        "NOT_EVALUATED": "未评估",
+        "NOT_APPLICABLE": "不适用"
+      },
+      "conclusion": {
+        "EXECUTABLE": "可执行",
+        "BLOCKED": "已阻断",
+        "NOT_APPLICABLE": "不适用"
+      },
+      "stages": {
+        "LOGICAL_MODEL_STATE": "Logical Model 状态",
+        "API_KEY_STATE": "API Key 状态",
+        "LOGICAL_ACL": "Logical ACL",
+        "TARGET_RESOLUTION": "目标解析",
+        "OPERATION_CAPABILITY": "操作能力",
+        "SOURCE_SELECTION": "Source 选择",
+        "UPSTREAM_OPERATION": "上游操作",
+        "PROTOCOL_BRIDGE": "协议桥接",
+        "REQUEST_PATCH": "Request Patch"
+      },
+      "reasons": {
+        "LOGICAL_MODEL_ENABLED": "Logical Model 已启用",
+        "LOGICAL_MODEL_DISABLED": "Logical Model 已停用",
+        "API_KEY_NOT_SELECTED": "未选择 API Key",
+        "API_KEY_ACTIVE": "API Key 处于可用状态",
+        "API_KEY_DISABLED": "API Key 已停用",
+        "API_KEY_EXPIRED": "API Key 已过期",
+        "LOGICAL_ACL_NOT_EVALUATED": "未评估 Logical ACL",
+        "LOGICAL_ACL_ALLOWED_BY_RULE": "Logical ACL 规则允许",
+        "LOGICAL_ACL_DENIED_BY_RULE": "Logical ACL 规则拒绝",
+        "LOGICAL_ACL_ALLOWED_BY_DEFAULT": "默认 ACL 动作允许",
+        "LOGICAL_ACL_DENIED_BY_DEFAULT": "默认 ACL 动作拒绝",
+        "TARGET_RESOLVED": "物理目标已解析",
+        "TARGET_PROVIDER_MISSING": "目标 Provider 不存在",
+        "TARGET_PROVIDER_DISABLED": "目标 Provider 已停用",
+        "TARGET_MODEL_MISSING": "目标 Model 不存在",
+        "TARGET_MODEL_DISABLED": "目标 Model 已停用",
+        "TARGET_KIND_INVARIANT": "Logical 与物理 Model 类型不一致",
+        "OPERATION_SUPPORTED": "此 Model 类型支持该操作",
+        "OPERATION_MODEL_KIND_MISMATCH": "该操作不适用于此 Model 类型",
+        "SUFFIX_OPERATION_NOT_APPLICABLE": "此后缀不适用于该操作",
+        "SOURCE_SELECTED": "已选择 Source",
+        "SOURCE_SELECTION_UNAVAILABLE": "没有符合条件的 Source",
+        "SOURCE_SELECTION_INVARIANT": "Source 选择配置不一致",
+        "UPSTREAM_OPERATION_SUPPORTED": "所选 Source 支持上游操作",
+        "UPSTREAM_OPERATION_UNSUPPORTED": "所选 Source 不支持上游操作",
+        "UPSTREAM_PROFILE_INVARIANT": "所选 Source profile 不一致",
+        "PROTOCOL_BRIDGE_SUPPORTED": "支持协议桥接",
+        "PROTOCOL_BRIDGE_UNSUPPORTED": "不支持协议桥接",
+        "PATCH_PLAN_EXECUTABLE": "Request Patch 计划可执行",
+        "PATCH_SUFFIX_UNAVAILABLE": "Request Patch 后缀不可用",
+        "PATCH_CONFIGURATION_CONFLICT": "Request Patch 配置冲突",
+        "PATCH_CONFIGURATION_INVALID": "Request Patch 配置无效",
+        "REQUEST_INPUT_REQUIRED": "需要请求输入才能作最终判断",
+        "PREREQUISITE_BLOCKED": "前序阶段已阻断评估"
+      }
     },
     "registry": {
       "title": "公开名称 Registry 报告",
@@ -2720,7 +2887,8 @@
       "reveal": "显示密钥",
       "rotate": "轮换密钥",
       "copySecret": "复制密钥",
-      "viewCosts": "查看成本"
+      "viewCosts": "查看成本",
+      "explainLogicalAcl": "解释此 Logical ACL"
     },
     "status": {
       "active": "可用",
@@ -2763,6 +2931,7 @@
       "monthlyTokens": "已达到每月 Token 配额"
    },
     "rule": {
+      "logicalUnavailable": "此规则保留稳定 Logical ID，但当前对象不可用，因此不提供可写的 Availability 跳转。",
       "enabled": "已启用",
       "disabled": "已停用",
       "priority": "优先级 {value}",
@@ -3123,6 +3292,13 @@
     "modelSourceConfig": {
       "title": "Source 配置",
       "warningCount": "{count} 个告警"
+    },
+    "linkedLogical": {
+      "title": "关联 Logical Model",
+      "loading": "正在加载当前 Logical target…",
+      "loadFailed": "暂时无法加载关联 Logical Model；快捷发布入口仍可独立使用。",
+      "empty": "当前没有 Logical Model 指向此物理模型。",
+      "open": "打开 {name} 的 Availability"
     },
     "preview": {
       "title": "身份预览",

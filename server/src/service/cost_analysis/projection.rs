@@ -6,8 +6,8 @@ use {
     cyder_database::{
         cost_analysis::{
             CostAnalysisGapProjectionRow, CostAnalysisRequestProjectionRow,
-            CostAnalysisSourceSnapshot, LatestCostFactSource, ProjectedCostAnalysisRequest,
-            RequestProjectionSource,
+            CostAnalysisSourceSnapshot, CostAnalysisUsageProjectionRow, LatestCostFactSource,
+            ProjectedCostAnalysisRequest, RequestProjectionSource,
         },
         cost_fact::PersistedCostFact,
         reported_cost_evidence::PersistedReportedCostEvidence,
@@ -25,7 +25,7 @@ use {
 
 use super::CostAnalysisGapCode;
 
-const SOURCE_FINGERPRINT_VERSION: u8 = 1;
+const SOURCE_FINGERPRINT_VERSION: u8 = 2;
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub(crate) enum ProjectionBuildError {
@@ -208,29 +208,14 @@ pub(crate) fn build_projection(
         received_at: snapshot.request.received_at,
         completed_at: snapshot.request.completed_at,
         cost_event_at,
-        usage_billability: usage.map(|fact| encode_billability(fact.billability())),
-        usage_completeness: usage.map(|fact| encode_completeness(fact.completeness())),
-        usage_finality: usage.map(|fact| encode_finality(fact.finality())),
-        token_uncached_input_quantity: token_uncached_input.0,
-        token_uncached_input_source: token_uncached_input.1,
-        token_cache_write_quantity: token_cache_write.0,
-        token_cache_write_source: token_cache_write.1,
-        token_cache_read_quantity: token_cache_read.0,
-        token_cache_read_source: token_cache_read.1,
-        token_output_quantity: token_output.0,
-        token_output_source: token_output.1,
-        request_count_quantity: request_count.0,
-        request_count_source: request_count.1,
-        image_input_count_quantity: image_input_count.0,
-        image_input_count_source: image_input_count.1,
-        image_output_count_quantity: image_output_count.0,
-        image_output_count_source: image_output_count.1,
-        reasoning_output_tokens_quantity: reasoning_output_tokens.0,
-        reasoning_output_tokens_source: reasoning_output_tokens.1,
-        image_input_tokens_quantity: image_input_tokens.0,
-        image_input_tokens_source: image_input_tokens.1,
-        image_output_tokens_quantity: image_output_tokens.0,
-        image_output_tokens_source: image_output_tokens.1,
+        requested_model_namespace: snapshot.request.requested_model_namespace.as_str().into(),
+        requested_model_variant: snapshot.request.requested_model_variant.as_str().into(),
+        requested_model_name: snapshot.request.requested_model_name.clone(),
+        base_requested_model_name: snapshot.request.base_requested_model_name.clone(),
+        resolved_patch_suffix: snapshot.request.resolved_patch_suffix.clone(),
+        logical_model_id: snapshot.request.logical_model_id,
+        logical_model_name_snapshot: snapshot.request.logical_model_name_snapshot.clone(),
+        logical_model_revision: snapshot.request.logical_model_revision,
         rating_status: fact.map(|fact| rating_status_name(fact.status()).into()),
         context_state: context.map(|context| context_state_name(context.state()).into()),
         rate_card_id: context
@@ -255,6 +240,33 @@ pub(crate) fn build_projection(
             .amount()
             .map(|amount| amount.amount_picos()),
     };
+    let usage = CostAnalysisUsageProjectionRow {
+        request_record_id: snapshot.request.request_record_id,
+        projection_epoch,
+        usage_billability: usage.map(|fact| encode_billability(fact.billability())),
+        usage_completeness: usage.map(|fact| encode_completeness(fact.completeness())),
+        usage_finality: usage.map(|fact| encode_finality(fact.finality())),
+        token_uncached_input_quantity: token_uncached_input.0,
+        token_uncached_input_source: token_uncached_input.1,
+        token_cache_write_quantity: token_cache_write.0,
+        token_cache_write_source: token_cache_write.1,
+        token_cache_read_quantity: token_cache_read.0,
+        token_cache_read_source: token_cache_read.1,
+        token_output_quantity: token_output.0,
+        token_output_source: token_output.1,
+        request_count_quantity: request_count.0,
+        request_count_source: request_count.1,
+        image_input_count_quantity: image_input_count.0,
+        image_input_count_source: image_input_count.1,
+        image_output_count_quantity: image_output_count.0,
+        image_output_count_source: image_output_count.1,
+        reasoning_output_tokens_quantity: reasoning_output_tokens.0,
+        reasoning_output_tokens_source: reasoning_output_tokens.1,
+        image_input_tokens_quantity: image_input_tokens.0,
+        image_input_tokens_source: image_input_tokens.1,
+        image_output_tokens_quantity: image_output_tokens.0,
+        image_output_tokens_source: image_output_tokens.1,
+    };
     let gaps = build_gaps(
         snapshot,
         latest_cost_fact,
@@ -263,7 +275,11 @@ pub(crate) fn build_projection(
         reported.evidence.state(),
     )?;
 
-    Ok(ProjectedCostAnalysisRequest { parent, gaps })
+    Ok(ProjectedCostAnalysisRequest {
+        parent,
+        usage,
+        gaps,
+    })
 }
 
 fn validate_request_source(request: &RequestProjectionSource) -> Result<(), ProjectionBuildError> {
@@ -581,6 +597,7 @@ mod tests {
                 ReportedCostEvidence, ReportedUsdAmount,
             },
         },
+        cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
         cyder_domain::usage::{UsageObservation, UsageProducerProfile},
     };
 
@@ -617,6 +634,14 @@ mod tests {
             downstream_protocol: DownstreamProtocol::Openai,
             upstream_protocol: dispatched.then_some(UpstreamProtocol::Openai),
             model_kind: dispatched.then_some(ModelKind::Chat),
+            requested_model_namespace: RequestedModelNamespace::Unknown,
+            requested_model_variant: RequestedModelVariant::Unknown,
+            requested_model_name: None,
+            base_requested_model_name: None,
+            resolved_patch_suffix: None,
+            logical_model_id: None,
+            logical_model_name_snapshot: None,
+            logical_model_revision: None,
             request_status: RequestRecordStatus::Success,
             received_at: 100,
             completed_at: 110,
@@ -777,8 +802,8 @@ mod tests {
 
         assert_eq!(first.parent.cost_event_at, 105);
         assert!(first.parent.rating_status.is_none());
-        assert!(first.parent.usage_billability.is_none());
-        assert!(first.parent.request_count_quantity.is_none());
+        assert!(first.usage.usage_billability.is_none());
+        assert!(first.usage.request_count_quantity.is_none());
         assert_eq!(
             first.parent.source_fingerprint,
             replay.parent.source_fingerprint
@@ -796,6 +821,46 @@ mod tests {
             first.gaps.iter().map(gap_test_shape).collect::<Vec<_>>(),
             replay.gaps.iter().map(gap_test_shape).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn source_fingerprint_v2_covers_every_requested_and_logical_identity_field() {
+        let mut source = snapshot(false);
+        source.request.requested_model_namespace = RequestedModelNamespace::Logical;
+        source.request.requested_model_variant = RequestedModelVariant::Suffix;
+        source.request.requested_model_name = Some("public-chat-fast".into());
+        source.request.base_requested_model_name = Some("public-chat".into());
+        source.request.resolved_patch_suffix = Some("fast".into());
+        source.request.logical_model_id = Some(15);
+        source.request.logical_model_name_snapshot = Some("public-chat".into());
+        source.request.logical_model_revision = Some(7);
+        let baseline = build_projection(&source, 1, 130)
+            .expect("valid Logical V2 source should project")
+            .parent
+            .source_fingerprint;
+
+        let mutations: [fn(&mut RequestProjectionSource); 8] = [
+            |request| request.requested_model_namespace = RequestedModelNamespace::Direct,
+            |request| request.requested_model_variant = RequestedModelVariant::Base,
+            |request| request.requested_model_name = Some("public-chat-safe".into()),
+            |request| request.base_requested_model_name = Some("public-chat-v2".into()),
+            |request| request.resolved_patch_suffix = Some("safe".into()),
+            |request| request.logical_model_id = Some(16),
+            |request| request.logical_model_name_snapshot = Some("public-chat-v2".into()),
+            |request| request.logical_model_revision = Some(8),
+        ];
+        for mutate in mutations {
+            let mut changed = source.clone();
+            mutate(&mut changed.request);
+            let changed_fingerprint = build_projection(&changed, 1, 130)
+                .expect("single-field Logical V2 mutation should project")
+                .parent
+                .source_fingerprint;
+            assert_ne!(
+                changed_fingerprint, baseline,
+                "each requested/Logical identity field must participate in V2 fingerprinting"
+            );
+        }
     }
 
     #[test]
@@ -859,7 +924,7 @@ mod tests {
                 Some(rating_status_name(status))
             );
             assert_eq!(
-                projection.parent.usage_billability,
+                projection.usage.usage_billability,
                 Some(i16::from(status != RatingStatus::NotBillable))
             );
             match status {
@@ -894,16 +959,16 @@ mod tests {
         source.latest_cost_fact =
             LatestCostFactSource::Valid(persisted_fact(RatingStatus::Rated, "USD", 1, Vec::new()));
         let projection = build_projection(&source, 1, 130).unwrap();
-        assert_eq!(projection.parent.usage_billability, Some(1));
-        assert_eq!(projection.parent.usage_completeness, Some(1));
-        assert_eq!(projection.parent.usage_finality, Some(0));
-        assert_eq!(projection.parent.token_uncached_input_quantity, Some(7));
-        assert_eq!(projection.parent.request_count_quantity, Some(1));
-        assert_eq!(projection.parent.request_count_source, Some(2));
-        assert_eq!(projection.parent.image_output_count_quantity, Some(7));
-        assert_eq!(projection.parent.reasoning_output_tokens_quantity, Some(3));
-        assert_eq!(projection.parent.image_input_tokens_quantity, Some(3));
-        assert_eq!(projection.parent.image_output_tokens_quantity, Some(3));
+        assert_eq!(projection.usage.usage_billability, Some(1));
+        assert_eq!(projection.usage.usage_completeness, Some(1));
+        assert_eq!(projection.usage.usage_finality, Some(0));
+        assert_eq!(projection.usage.token_uncached_input_quantity, Some(7));
+        assert_eq!(projection.usage.request_count_quantity, Some(1));
+        assert_eq!(projection.usage.request_count_source, Some(2));
+        assert_eq!(projection.usage.image_output_count_quantity, Some(7));
+        assert_eq!(projection.usage.reasoning_output_tokens_quantity, Some(3));
+        assert_eq!(projection.usage.image_input_tokens_quantity, Some(3));
+        assert_eq!(projection.usage.image_output_tokens_quantity, Some(3));
 
         let not_billable = usage(
             UsageProducerProfile::GeminiCountTokens,
@@ -1062,7 +1127,7 @@ mod tests {
         ));
 
         let projection = build_projection(&source, 1, 130).unwrap();
-        assert_eq!(projection.parent.usage_billability, Some(1));
+        assert_eq!(projection.usage.usage_billability, Some(1));
         assert_eq!(
             projection.parent.rating_status.as_deref(),
             Some("NOT_BILLABLE")

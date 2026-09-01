@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { ExternalLink, History, Loader2, RotateCcw } from "lucide-vue-next";
 
@@ -40,6 +40,8 @@ import {
   buildRecordCostLocation,
 } from "../composables/costContextLinks";
 import { useCostSettlementContext } from "../composables/useCostSettlementContext";
+import { presentRequestIdentity } from "@/pages/record/composables/requestIdentityPresentation";
+import { buildLogicalAvailabilityLocation } from "@/pages/logical-model/composables/logicalOperationsLinks";
 
 const props = defineProps<{
   open: boolean;
@@ -54,6 +56,15 @@ const { t, locale } = useAppI18n();
 const isDesktop = useMediaQuery("(min-width: 768px)");
 const settlementContext = useCostSettlementContext({ getRequestCostFacts });
 const { failed: settlementFailed, loading: settlementLoading, settlement } = settlementContext;
+let focusFrame: number | null = null;
+const requestedIdentity = computed(() =>
+  props.request
+    ? presentRequestIdentity(
+        props.request.requested_model,
+        props.request.logical_model,
+      )
+    : null,
+);
 
 function display(value: string | number | null | undefined): string {
   return value === null || value === undefined || value === ""
@@ -77,7 +88,24 @@ watch(
   },
   { immediate: true },
 );
-onBeforeUnmount(settlementContext.reset);
+watch(
+  () => props.open,
+  async (open) => {
+    if (focusFrame !== null) cancelAnimationFrame(focusFrame);
+    focusFrame = null;
+    if (!open) return;
+    await nextTick();
+    focusFrame = requestAnimationFrame(() => {
+      document.getElementById("cost-request-close")?.focus();
+      focusFrame = null;
+    });
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => {
+  settlementContext.reset();
+  if (focusFrame !== null) cancelAnimationFrame(focusFrame);
+});
 </script>
 
 <template>
@@ -128,6 +156,52 @@ onBeforeUnmount(settlementContext.reset);
             <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.protocol") }}</dt><dd class="mt-1 font-mono text-xs text-gray-900">{{ request.downstream_protocol }} → {{ display(request.upstream_protocol) }}</dd></div>
             <div><dt class="text-xs text-gray-500">{{ t("costPage.filter.modelKind") }}</dt><dd class="mt-1 text-gray-900">{{ costModelKindLabel(request.model_kind, t) }}</dd></div>
           </dl>
+        </section>
+
+        <section v-if="requestedIdentity" class="rounded-lg border border-gray-200 p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-gray-900">{{ t("costPage.detail.requestIdentity") }}</h3>
+            <Badge variant="outline" :class="requestedIdentity.state === 'LOGICAL_DELETED' ? 'border-amber-200 bg-amber-50 text-amber-700' : requestedIdentity.state === 'LOGICAL_UNRESOLVED' ? 'border-red-200 bg-red-50 text-red-700' : ''">
+              {{ t(`recordPage.identity.states.${requestedIdentity.state}`) }}
+            </Badge>
+          </div>
+          <dl class="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.requestedFullName") }}</dt><dd class="mt-1 break-all font-mono text-gray-900">{{ display(requestedIdentity.fullName) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.requestedBaseName") }}</dt><dd class="mt-1 break-all font-mono text-gray-900">{{ display(requestedIdentity.baseName) }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.requestedNamespaceVariant") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ request.requested_model.namespace }} · {{ requestedIdentity.variant }}</dd></div>
+            <div><dt class="text-xs text-gray-500">{{ t("costPage.detail.requestedSuffix") }}</dt><dd class="mt-1 font-mono text-gray-900">{{ display(requestedIdentity.suffix) }}</dd></div>
+            <div v-if="requestedIdentity.logicalModel" class="sm:col-span-2">
+              <dt class="text-xs text-gray-500">{{ t("costPage.detail.logicalSnapshot") }}</dt>
+              <dd class="mt-1 font-mono text-gray-900">{{ requestedIdentity.logicalModel.name_snapshot }} · #{{ requestedIdentity.logicalModel.id }} · v{{ requestedIdentity.logicalModel.revision }}</dd>
+              <p class="mt-1 text-[11px]" :class="requestedIdentity.logicalModel.exists ? 'text-gray-500' : 'text-amber-700'">
+                {{ requestedIdentity.logicalModel.exists ? t("recordPage.identity.current") : t("recordPage.identity.deletedSnapshot") }}
+              </p>
+            </div>
+            <div v-else-if="request.requested_model.namespace === 'LOGICAL'" class="sm:col-span-2 rounded-md border border-red-100 bg-red-50 p-3 text-xs text-red-700">
+              {{ t("costPage.detail.unresolvedLogical") }}
+            </div>
+          </dl>
+          <div
+            v-if="request.requested_model.namespace === 'LOGICAL'"
+            class="mt-3 rounded-md border border-gray-100 bg-gray-50 p-3"
+            data-cost-logical-context
+          >
+            <p class="text-xs leading-5 text-gray-600">
+              {{
+                request.logical_model?.exists
+                  ? t("costPage.detail.currentLogicalHint")
+                  : request.logical_model
+                    ? t("costPage.detail.deletedLogicalReadOnly")
+                    : t("costPage.detail.unresolvedLogicalReadOnly")
+              }}
+            </p>
+            <Button v-if="request.logical_model?.exists" as-child variant="outline" size="sm" class="mt-2 w-full sm:w-auto">
+              <RouterLink :to="buildLogicalAvailabilityLocation(request.logical_model.id)">
+                <ExternalLink class="h-3.5 w-3.5" />
+                {{ t("costPage.detail.openLogical") }}
+              </RouterLink>
+            </Button>
+          </div>
         </section>
 
         <section class="rounded-lg border border-gray-200 p-4">
@@ -228,7 +302,7 @@ onBeforeUnmount(settlementContext.reset);
             {{ t("costPage.detail.openRecord") }}
           </RouterLink>
         </Button>
-        <Button variant="secondary" class="w-full sm:w-auto" @click="emit('close')">{{ t("common.close") }}</Button>
+        <Button id="cost-request-close" variant="secondary" class="w-full sm:w-auto" @click="emit('close')">{{ t("common.close") }}</Button>
       </DrawerFooter>
     </DrawerContent>
   </Drawer>

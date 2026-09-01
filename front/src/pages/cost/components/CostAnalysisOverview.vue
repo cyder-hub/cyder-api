@@ -10,6 +10,7 @@ import { useAppI18n } from "@/i18n";
 import type {
   CostAnalysisQueryResponse,
   CostAnalysisTopDimension,
+  CostAnalysisTopRow,
 } from "@/services/types";
 import { formatNumberValue } from "@/utils/number";
 import {
@@ -19,6 +20,7 @@ import {
   type CostExplorerViewModel,
 } from "../composables/costViewModel";
 import { costGapLabel, costUsageLabel } from "../composables/costLabels";
+import { costTopRowKey } from "../composables/costLogicalIdentity";
 
 const props = defineProps<{
   query: CostAnalysisQueryResponse | null;
@@ -110,6 +112,7 @@ const topDimensions: CostAnalysisTopDimension[] = [
   "MODEL",
   "API_KEY",
   "SOURCE",
+  "LOGICAL_MODEL",
 ];
 
 function topRows(dimension: CostAnalysisTopDimension) {
@@ -146,7 +149,33 @@ function topTitle(dimension: CostAnalysisTopDimension): string {
   if (dimension === "PROVIDER") return t("costPage.top.provider");
   if (dimension === "MODEL") return t("costPage.top.model");
   if (dimension === "API_KEY") return t("costPage.top.apiKey");
-  return t("costPage.top.source");
+  if (dimension === "SOURCE") return t("costPage.top.source");
+  return t("costPage.top.logicalModel");
+}
+
+function topLabel(row: CostAnalysisTopRow): string {
+  if (row.dimension !== "LOGICAL_MODEL") return row.snapshot_label;
+  if (row.bucket.kind === "LOGICAL_MODEL") return row.bucket.snapshot_label;
+  if (row.bucket.kind === "DIRECT") return t("costPage.logicalBucket.direct");
+  if (row.bucket.kind === "UNRESOLVED_LOGICAL") {
+    return t("costPage.logicalBucket.unresolved");
+  }
+  return t("costPage.logicalBucket.unknown");
+}
+
+function topMeta(row: CostAnalysisTopRow): string {
+  if (row.dimension !== "LOGICAL_MODEL") return `#${row.id}`;
+  return row.bucket.kind === "LOGICAL_MODEL"
+    ? `#${row.bucket.logical_model_id}`
+    : row.bucket.kind;
+}
+
+function topDeleted(row: CostAnalysisTopRow): boolean {
+  return (
+    row.dimension === "LOGICAL_MODEL" &&
+    row.bucket.kind === "LOGICAL_MODEL" &&
+    !row.bucket.exists
+  );
 }
 
 function contributionLabel(value: string): string {
@@ -250,10 +279,13 @@ function contributionClass(value: string): string {
         <div v-for="dimension in topDimensions" :key="dimension" class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
           <SectionHeader :title="topTitle(dimension)" />
           <div v-if="topRows(dimension).length" class="mt-3 space-y-2">
-            <div v-for="(row, index) in topRows(dimension)" :key="`${row.id}-${index}`" class="flex items-center justify-between gap-3 rounded-lg bg-gray-50 px-3 py-2.5">
+            <div v-for="row in topRows(dimension)" :key="costTopRowKey(row)" class="flex items-center justify-between gap-3 rounded-lg bg-gray-50 px-3 py-2.5">
               <div class="min-w-0">
-                <p class="truncate text-sm font-medium text-gray-900">{{ row.snapshot_label }}</p>
-                <p class="mt-0.5 font-mono text-[11px] text-gray-500">#{{ row.id }} · {{ formatNumberValue(row.request_count) }} {{ t("costPage.common.requests") }}</p>
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <p class="truncate text-sm font-medium text-gray-900">{{ topLabel(row) }}</p>
+                  <Badge v-if="topDeleted(row)" variant="outline" class="border-amber-200 bg-amber-50 text-amber-700">{{ t("costPage.logicalBucket.deleted") }}</Badge>
+                </div>
+                <p class="mt-0.5 font-mono text-[11px] text-gray-500">{{ topMeta(row) }} · {{ formatNumberValue(row.request_count) }} {{ t("costPage.common.requests") }}</p>
               </div>
               <p class="shrink-0 font-mono text-xs text-gray-900">{{ formatCostMicros(row.known_cost_micros, query.money.currency_code) }}</p>
             </div>

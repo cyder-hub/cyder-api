@@ -21,6 +21,8 @@ pub(super) enum DiagnosticDetailTable {
 pub(super) enum PersistEnvelopeFailpoint {
     None,
     BeforeTransactionTransient,
+    BeforeRequestRecordInsert,
+    BeforeRequestRecordUrlSnapshotInsert,
     AfterRequestRecordInsert,
     AfterUsageFactInsert,
     AfterInitialCostFactInsert,
@@ -86,7 +88,7 @@ impl RequestRecordRepository {
             });
         }
         let new_record =
-            NewRequestRecordRow::try_from(envelope.request_record()).map_err(|_| {
+            NewRequestRecordAggregate::try_from(envelope.request_record()).map_err(|_| {
                 EvidencePersistenceError::Permanent {
                     category: EvidenceErrorCategory::Validation,
                 }
@@ -361,7 +363,7 @@ impl RequestRecordRepository {
                                     .map(|row| row.from_db())
                                     .ok_or(EvidenceTransactionError::Injected)?;
                                     validate_credit_persistence_basis(
-                                        new_record.api_key_id,
+                                        new_record.parent.api_key_id,
                                         context,
                                         settlement,
                                         attempt_credit_transaction.as_ref(),
@@ -381,14 +383,33 @@ impl RequestRecordRepository {
                                     None
                                 };
 
+                                fail_if(
+                                    failpoint,
+                                    PersistEnvelopeFailpoint::BeforeRequestRecordInsert,
+                                )?;
                                 let query = diesel::insert_into(request_record::table)
-                                    .values(NewRequestRecordRowDb::to_db(&new_record))
-                                    .returning(RequestRecordRowDb::as_returning());
+                                    .values(NewRequestRecordRowDb::to_db(&new_record.parent))
+                                    .returning(RequestRecordParentRowDb::as_returning());
                                 let inserted = diesel_async::RunQueryDsl::get_result::<
-                                    RequestRecordRowDb,
+                                    RequestRecordParentRowDb,
                                 >(query, &mut *conn)
                                 .await?
                                 .from_db();
+                                fail_if(
+                                    failpoint,
+                                    PersistEnvelopeFailpoint::BeforeRequestRecordUrlSnapshotInsert,
+                                )?;
+                                let urls = new_record.url_row(inserted.record_id);
+                                let query = diesel::insert_into(request_record_url_snapshot::table)
+                                    .values(NewRequestRecordUrlSnapshotRowDb::to_db(&urls));
+                                let affected = diesel_async::RunQueryDsl::execute(
+                                    query,
+                                    &mut *conn,
+                                )
+                                .await?;
+                                if affected != 1 {
+                                    return Err(EvidenceTransactionError::Injected);
+                                }
                                 fail_if(
                                     failpoint,
                                     PersistEnvelopeFailpoint::AfterRequestRecordInsert,

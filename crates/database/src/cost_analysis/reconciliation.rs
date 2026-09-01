@@ -20,8 +20,10 @@ impl CostAnalysisRepository {
         {
             return Err(integrity("invalid cost analysis reconciliation scan"));
         }
-        let dirty_predicate =
-            format!("(p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch})");
+        let dirty_predicate = format!(
+            "(p.request_record_id IS NULL OR p.projection_epoch <> {active_epoch} \
+             OR u.request_record_id IS NULL OR u.projection_epoch <> {active_epoch})"
+        );
         let range_predicate = format!(
             "r.received_at >= {start_time} AND r.received_at < {end_time} \
              AND r.persisted_at <= {persisted_before_or_at}"
@@ -29,6 +31,7 @@ impl CostAnalysisRepository {
         let dirty_sql = format!(
             "SELECT r.record_id AS request_record_id FROM request_record r \
              LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
+             LEFT JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
              WHERE {range_predicate} AND {dirty_predicate} \
              ORDER BY r.record_id ASC LIMIT {limit}"
         );
@@ -44,12 +47,15 @@ impl CostAnalysisRepository {
                     MAX(CASE WHEN p.projection_epoch = {active_epoch} THEN p.source_changed_at ELSE NULL END) AS projected_watermark_at \
              FROM request_record r \
              LEFT JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
+             LEFT JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
              LEFT JOIN cost_fact cf ON cf.request_record_id = r.record_id \
              LEFT JOIN reported_cost_evidence e ON e.request_record_id = r.record_id \
              WHERE {range_predicate}"
         );
-        let audit_predicate =
-            format!("p.request_record_id IS NOT NULL AND p.projection_epoch = {active_epoch}");
+        let audit_predicate = format!(
+            "p.request_record_id IS NOT NULL AND p.projection_epoch = {active_epoch} \
+             AND u.request_record_id IS NOT NULL AND u.projection_epoch = {active_epoch}"
+        );
         let cursor = rolling_cursor_request_record_id.unwrap_or(0);
         database
             .run_domain_error(workload, move |connection| {
@@ -78,6 +84,7 @@ impl CostAnalysisRepository {
                             let after_cursor_sql = format!(
                                 "SELECT r.record_id AS request_record_id FROM request_record r \
                                  INNER JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
+                                 INNER JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
                                  WHERE {range_predicate} AND {audit_predicate} AND r.record_id > {cursor} \
                                  ORDER BY r.record_id ASC LIMIT {audit_capacity}"
                             );
@@ -96,6 +103,7 @@ impl CostAnalysisRepository {
                                 let wrap_sql = format!(
                                     "SELECT r.record_id AS request_record_id FROM request_record r \
                                      INNER JOIN cost_analysis_request_projection p ON p.request_record_id = r.record_id \
+                                     INNER JOIN cost_analysis_usage_projection u ON u.request_record_id = p.request_record_id \
                                      WHERE {range_predicate} AND {audit_predicate} AND r.record_id <= {cursor} \
                                      ORDER BY r.record_id ASC LIMIT {wrap_capacity}"
                                 );

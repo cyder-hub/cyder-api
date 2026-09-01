@@ -3,11 +3,16 @@ use thiserror::Error;
 
 use crate::{
     enums::{DownstreamProtocol, ModelKind, RequestRecordStatus, UpstreamProtocol},
+    logical_model::{RequestedModelNamespace, RequestedModelVariant},
     {
         cost::{rate_card::CurrencyCode, rating::RatingStatus},
         usage::{UsageCompleteness, UsageFinality},
     },
 };
+
+mod logical;
+
+pub use logical::*;
 
 pub const MAX_ANALYSIS_RANGE_DAYS: i64 = 1_827;
 pub const MAX_ANALYSIS_RANGE_MS: i64 = MAX_ANALYSIS_RANGE_DAYS * 86_400_000;
@@ -19,6 +24,9 @@ pub struct CostAnalysisFilter {
     pub provider_id: Option<i64>,
     pub model_id: Option<i64>,
     pub source_id: Option<i64>,
+    pub logical_model_id: Option<i64>,
+    pub requested_model_namespace: Option<RequestedModelNamespace>,
+    pub requested_model_variant: Option<RequestedModelVariant>,
     pub downstream_protocol: Option<DownstreamProtocol>,
     pub upstream_protocol: Option<UpstreamProtocol>,
     pub model_kind: Option<ModelKind>,

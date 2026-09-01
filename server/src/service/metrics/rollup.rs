@@ -1,7 +1,7 @@
 use {
     cyder_database::{
         metrics::{MetricHttpStatusRollupMinute, MetricRequestRollupMinute},
-        request_record::RequestRecordRow,
+        request_record::RequestRecordParentRow,
     },
     cyder_domain::enums::{
         RequestOperation, RequestRecordStatus, RequestStreamMode, UpstreamProfileType,
@@ -20,7 +20,7 @@ pub struct MetricsRollupDeltas {
 }
 
 pub fn build_rollup_deltas(
-    request_record: &RequestRecordRow,
+    request_record: &RequestRecordParentRow,
     usage_fact: Option<&UsageFact>,
     bucket_seconds: u64,
     now_ms: i64,
@@ -67,7 +67,7 @@ fn id_scope(scope_type: MetricsScopeType, id: i64, label: Option<String>) -> Met
     }
 }
 
-fn request_scopes(request_record: &RequestRecordRow) -> Vec<MetricsScope> {
+fn request_scopes(request_record: &RequestRecordParentRow) -> Vec<MetricsScope> {
     let mut scopes = gateway_scopes(request_record.api_key_id);
     if request_record.operation != RequestOperation::ModelsList
         && request_record.upstream_request_sent_after_ms.is_some()
@@ -210,7 +210,7 @@ mod tests {
 }
 
 fn request_rollup_delta(
-    request_record: &RequestRecordRow,
+    request_record: &RequestRecordParentRow,
     usage_fact: Option<&UsageFact>,
     scope: &MetricsScope,
     bucket_start_ms: i64,
@@ -329,7 +329,7 @@ fn is_gateway_scope(scope_type: MetricsScopeType) -> bool {
     )
 }
 
-fn gateway_http_status(request_record: &RequestRecordRow) -> Option<i32> {
+fn gateway_http_status(request_record: &RequestRecordParentRow) -> Option<i32> {
     match request_record.status {
         RequestRecordStatus::Success => request_record.upstream_http_status.or(Some(200)),
         RequestRecordStatus::Error | RequestRecordStatus::Cancelled => {

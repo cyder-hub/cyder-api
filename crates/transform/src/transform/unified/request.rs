@@ -93,10 +93,6 @@ impl UnifiedToolResult {
     pub fn legacy_content(&self) -> String {
         stringify_unified_tool_result_output(&self.output)
     }
-
-    pub fn output_value(&self) -> Value {
-        unified_tool_result_output_to_value(&self.output)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -172,68 +168,6 @@ pub enum UnifiedItem {
     FunctionCall(UnifiedFunctionCallItem),
     FunctionCallOutput(UnifiedFunctionCallOutputItem),
     FileReference(UnifiedFileReferenceItem),
-}
-
-impl UnifiedItem {
-    pub fn is_empty(&self) -> bool {
-        match self {
-            UnifiedItem::Message(item) => {
-                (item.content.is_empty() || item.content.iter().all(UnifiedContentPart::is_empty))
-                    && item.annotations.is_empty()
-            }
-            UnifiedItem::Reasoning(item) => {
-                (item.content.is_empty() || item.content.iter().all(UnifiedContentPart::is_empty))
-                    && item.annotations.is_empty()
-            }
-            UnifiedItem::FunctionCall(_) | UnifiedItem::FunctionCallOutput(_) => false,
-            UnifiedItem::FileReference(item) => {
-                item.filename.is_none()
-                    && item.mime_type.is_none()
-                    && item.file_url.is_none()
-                    && item.file_id.is_none()
-            }
-        }
-    }
-
-    pub fn legacy_content_parts(&self) -> Vec<UnifiedContentPart> {
-        match self {
-            UnifiedItem::Message(item) => item.content.clone(),
-            UnifiedItem::Reasoning(item) => item.content.clone(),
-            UnifiedItem::FunctionCall(item) => {
-                vec![UnifiedContentPart::ToolCall(UnifiedToolCall {
-                    id: item.id.clone(),
-                    name: item.name.clone(),
-                    arguments: item.arguments.clone(),
-                })]
-            }
-            UnifiedItem::FunctionCallOutput(item) => {
-                vec![UnifiedContentPart::ToolResult(UnifiedToolResult {
-                    tool_call_id: item.tool_call_id.clone(),
-                    name: item.name.clone(),
-                    output: item.output.clone(),
-                })]
-            }
-            UnifiedItem::FileReference(item) => item
-                .file_url
-                .clone()
-                .map(|url| {
-                    vec![UnifiedContentPart::FileUrl {
-                        url,
-                        mime_type: item.mime_type.clone(),
-                        filename: item.filename.clone(),
-                    }]
-                })
-                .or_else(|| {
-                    item.file_id.clone().map(|file_id| {
-                        vec![UnifiedContentPart::FileId {
-                            file_id,
-                            filename: item.filename.clone(),
-                        }]
-                    })
-                })
-                .unwrap_or_default(),
-        }
-    }
 }
 
 fn unified_tool_result_part_from_value(value: Value) -> UnifiedToolResultPart {
@@ -592,17 +526,6 @@ pub struct UnifiedMessage {
     pub content: Vec<UnifiedContentPart>,
 }
 
-impl UnifiedMessage {
-    pub fn filter_empty_content(mut self) -> Self {
-        self.content.retain(|part| !part.is_empty());
-        self
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.content.is_empty() || self.content.iter().all(|p| p.is_empty())
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnifiedFunctionDefinition {
     pub name: String,
@@ -796,6 +719,7 @@ pub struct UnifiedRequest {
     pub extensions: Option<UnifiedRequestExtensions>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnifiedRequestCore {
     pub model: Option<String>,
@@ -824,17 +748,6 @@ pub struct UnifiedRequestCore {
 }
 
 impl UnifiedRequest {
-    pub fn filter_empty(mut self) -> Self {
-        self.messages = self
-            .messages
-            .into_iter()
-            .map(|msg| msg.filter_empty_content())
-            .filter(|msg| !msg.is_empty())
-            .collect();
-        self.items.retain(|item| !item.is_empty());
-        self
-    }
-
     pub fn content_items(&self) -> Vec<UnifiedItem> {
         if !self.items.is_empty() {
             return self.items.clone();
@@ -868,6 +781,7 @@ impl UnifiedRequest {
         self.extensions.as_ref().and_then(|ext| ext.gemini.as_ref())
     }
 
+    #[cfg(test)]
     pub fn core(&self) -> UnifiedRequestCore {
         UnifiedRequestCore {
             model: self.model.clone(),
@@ -890,6 +804,7 @@ impl UnifiedRequest {
         }
     }
 
+    #[cfg(test)]
     pub fn into_core_and_extensions(
         self,
     ) -> (UnifiedRequestCore, Option<UnifiedRequestExtensions>) {
@@ -917,6 +832,7 @@ impl UnifiedRequest {
         )
     }
 
+    #[cfg(test)]
     pub fn from_core_and_extensions(
         core: UnifiedRequestCore,
         extensions: Option<UnifiedRequestExtensions>,

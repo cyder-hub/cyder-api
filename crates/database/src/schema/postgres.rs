@@ -682,9 +682,6 @@ diesel::table! {
         downstream_protocol -> DownstreamProtocolMapping,
         stream_mode -> RequestStreamModeMapping,
         downstream_method -> Text,
-        downstream_request_url -> Nullable<Text>,
-        downstream_request_url_truncated -> Nullable<Bool>,
-        downstream_request_url_original_bytes -> Nullable<Int8>,
         requested_model_name -> Nullable<Text>,
         base_requested_model_name -> Nullable<Text>,
         resolved_patch_suffix -> Nullable<Text>,
@@ -700,18 +697,12 @@ diesel::table! {
         model_kind -> Nullable<ModelKindMapping>,
         source_id -> Nullable<Int8>,
         source_profile_type -> Nullable<UpstreamProfileTypeMapping>,
-        source_base_url -> Nullable<Text>,
-        source_base_url_truncated -> Nullable<Bool>,
-        source_base_url_original_bytes -> Nullable<Int8>,
         upstream_protocol -> Nullable<UpstreamProtocolMapping>,
         source_selection_reason -> Nullable<Text>,
         provider_key_id -> Nullable<Int8>,
         provider_key_prefix -> Nullable<Text>,
         provider_key_last4 -> Nullable<Text>,
         upstream_method -> Nullable<Text>,
-        upstream_request_url -> Nullable<Text>,
-        upstream_request_url_truncated -> Nullable<Bool>,
-        upstream_request_url_original_bytes -> Nullable<Int8>,
         upstream_http_status -> Nullable<Int4>,
         upstream_outcome -> UpstreamOutcomeMapping,
         actual_response_mode -> ActualResponseModeMapping,
@@ -736,6 +727,23 @@ diesel::table! {
         first_response_body_after_ms -> Nullable<Int8>,
         first_token_after_ms -> Nullable<Int8>,
         max_upstream_response_idle_ms -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Bool, Nullable, Text};
+
+    request_record_url_snapshot (request_record_id) {
+        request_record_id -> Int8,
+        downstream_request_url -> Nullable<Text>,
+        downstream_request_url_truncated -> Nullable<Bool>,
+        downstream_request_url_original_bytes -> Nullable<Int8>,
+        source_base_url -> Nullable<Text>,
+        source_base_url_truncated -> Nullable<Bool>,
+        source_base_url_original_bytes -> Nullable<Int8>,
+        upstream_request_url -> Nullable<Text>,
+        upstream_request_url_truncated -> Nullable<Bool>,
+        upstream_request_url_original_bytes -> Nullable<Int8>,
     }
 }
 
@@ -767,6 +775,39 @@ diesel::table! {
         received_at -> Int8,
         completed_at -> Int8,
         cost_event_at -> Int8,
+        requested_model_namespace -> Text,
+        requested_model_variant -> Text,
+        requested_model_name -> Nullable<Text>,
+        base_requested_model_name -> Nullable<Text>,
+        resolved_patch_suffix -> Nullable<Text>,
+        logical_model_id -> Nullable<Int8>,
+        logical_model_name_snapshot -> Nullable<Text>,
+        logical_model_revision -> Nullable<Int8>,
+        rating_status -> Nullable<Text>,
+        context_state -> Nullable<Text>,
+        rate_card_id -> Nullable<Int8>,
+        rate_card_version_id -> Nullable<Int8>,
+        rate_card_version_number -> Nullable<Int8>,
+        promotion_id -> Nullable<Int8>,
+        version_currency_code -> Nullable<Text>,
+        calculated_currency_code -> Nullable<Text>,
+        calculated_amount_picos -> Nullable<Int8>,
+        known_subtotal_currency_code -> Nullable<Text>,
+        known_subtotal_amount_picos -> Nullable<Int8>,
+        local_currency_code -> Nullable<Text>,
+        reported_profile -> Text,
+        reported_state -> Text,
+        reported_currency_code -> Nullable<Text>,
+        reported_amount_picos -> Nullable<Int8>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::{Int8, Nullable, Int2};
+
+    cost_analysis_usage_projection (request_record_id) {
+        request_record_id -> Int8,
+        projection_epoch -> Int8,
         usage_billability -> Nullable<Int2>,
         usage_completeness -> Nullable<Int2>,
         usage_finality -> Nullable<Int2>,
@@ -790,22 +831,6 @@ diesel::table! {
         image_input_tokens_source -> Nullable<Int2>,
         image_output_tokens_quantity -> Nullable<Int8>,
         image_output_tokens_source -> Nullable<Int2>,
-        rating_status -> Nullable<Text>,
-        context_state -> Nullable<Text>,
-        rate_card_id -> Nullable<Int8>,
-        rate_card_version_id -> Nullable<Int8>,
-        rate_card_version_number -> Nullable<Int8>,
-        promotion_id -> Nullable<Int8>,
-        version_currency_code -> Nullable<Text>,
-        calculated_currency_code -> Nullable<Text>,
-        calculated_amount_picos -> Nullable<Int8>,
-        known_subtotal_currency_code -> Nullable<Text>,
-        known_subtotal_amount_picos -> Nullable<Int8>,
-        local_currency_code -> Nullable<Text>,
-        reported_profile -> Text,
-        reported_state -> Text,
-        reported_currency_code -> Nullable<Text>,
-        reported_amount_picos -> Nullable<Int8>,
     }
 }
 
@@ -1267,6 +1292,7 @@ diesel::joinable!(api_key_rollup_daily -> api_key (api_key_id));
 diesel::joinable!(api_key_rollup_monthly -> api_key (api_key_id));
 diesel::joinable!(cost_analysis_gap_projection -> cost_analysis_request_projection (request_record_id));
 diesel::joinable!(cost_analysis_request_projection -> request_record (request_record_id));
+diesel::joinable!(cost_analysis_usage_projection -> cost_analysis_request_projection (request_record_id));
 diesel::joinable!(credit_account -> api_key (api_key_id));
 diesel::joinable!(credit_balance_projection -> credit_account (credit_account_id));
 diesel::joinable!(credit_operation_receipt -> credit_account (credit_account_id));
@@ -1296,6 +1322,7 @@ diesel::joinable!(manager_totp_recovery_code -> manager_credential (manager_id))
 diesel::joinable!(metric_ingested_request_record -> request_record (request_record_id));
 diesel::joinable!(provider_api_key -> provider (provider_id));
 diesel::joinable!(request_artifact -> request_record (request_record_id));
+diesel::joinable!(request_record_url_snapshot -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic_acl -> request_diagnostic_event (event_id));
 diesel::joinable!(request_diagnostic_event -> request_record (request_record_id));
 diesel::joinable!(request_diagnostic_billing -> request_diagnostic_event (event_id));
@@ -1329,6 +1356,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     cost_analysis_gap_projection,
     cost_analysis_projection_state,
     cost_analysis_request_projection,
+    cost_analysis_usage_projection,
     cost_fact,
     cost_fact_issue,
     cost_fact_line,
@@ -1379,6 +1407,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     request_patch_variant,
     request_evidence_envelope_receipt,
     request_record,
+    request_record_url_snapshot,
     request_patch_rule,
     reported_cost_evidence,
     upstream_source,

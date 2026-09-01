@@ -513,9 +513,7 @@ async fn execute_generation_operation(
             .expect("authenticated request evidence should be attached"),
         &requested_model,
         operation.downstream_protocol,
-        cyder_domain::model::required_model_kind(RequestOperation::Generation)
-            .expect("generation is a model execution operation"),
-        true,
+        RequestOperation::Generation,
     )
     .await
     .map_err(|error| {
@@ -554,7 +552,6 @@ async fn execute_utility_operation(
         .evidence()
         .expect("authenticated request evidence should be attached")
         .record_requested_model(&requested_model, &requested_model, None);
-    let required_model_kind = operation.operation.required_model_kind();
     cancellation.set_stage(ExecutionStage::Capability);
     let execution_plan = build_execution_plan(
         &context.app_state,
@@ -565,8 +562,7 @@ async fn execute_utility_operation(
             .expect("authenticated request evidence should be attached"),
         &requested_model,
         operation.operation.downstream_protocol,
-        required_model_kind,
-        false,
+        operation.operation.request_operation,
     )
     .await
     .map_err(|error| {

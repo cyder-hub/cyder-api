@@ -6,6 +6,8 @@ import type {
   RequestRecordListParams,
   RequestRecordStatus,
   RequestStreamMode,
+  RequestedModelNamespace,
+  RequestedModelVariant,
   ResponseVisibility,
   UpstreamProtocol,
 } from "@/services/types";
@@ -52,6 +54,9 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   model_id: "",
   source_id: "",
   provider_key_id: "",
+  logical_model_id: "",
+  requested_model_namespace: "ALL",
+  requested_model_variant: "ALL",
   operation: "ALL",
   status: "ALL",
   stream_mode: "ALL",
@@ -69,6 +74,9 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
+  "logical_model_id",
+  "requested_model_namespace",
+  "requested_model_variant",
   "api_key_id",
   "model_id",
   "source_id",
@@ -104,6 +112,16 @@ const PROTOCOLS = new Set<DownstreamProtocol>([
   "RESPONSES",
   "ANTHROPIC",
   "GEMINI",
+]);
+const REQUESTED_MODEL_NAMESPACES = new Set<RequestedModelNamespace>([
+  "DIRECT",
+  "LOGICAL",
+  "UNKNOWN",
+]);
+const REQUESTED_MODEL_VARIANTS = new Set<RequestedModelVariant>([
+  "BASE",
+  "SUFFIX",
+  "UNKNOWN",
 ]);
 const STAGES = new Set<ExecutionStage>([
   "receive",
@@ -161,6 +179,9 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   model_id: "model_id",
   source_id: "source_id",
   provider_key_id: "provider_key_id",
+  logical_model_id: "logical_model_id",
+  requested_model_namespace: "requested_model_namespace",
+  requested_model_variant: "requested_model_variant",
   operation: "operation",
   status: "status",
   stream_mode: "stream_mode",
@@ -252,6 +273,15 @@ export const parseRecordRouteState = (query: LocationQuery): ParsedRecordRouteSt
       model_id: positiveIntegerString(text("model_id")),
       source_id: positiveIntegerString(text("source_id")),
       provider_key_id: positiveIntegerString(text("provider_key_id")),
+      logical_model_id: positiveIntegerString(text("logical_model_id")),
+      requested_model_namespace: enumValue(
+        text("requested_model_namespace"),
+        REQUESTED_MODEL_NAMESPACES,
+      ),
+      requested_model_variant: enumValue(
+        text("requested_model_variant"),
+        REQUESTED_MODEL_VARIANTS,
+      ),
       operation: enumValue(text("operation"), OPERATIONS),
       status: enumValue(text("status"), STATUSES),
       stream_mode: enumValue(text("stream_mode"), STREAM_MODES),
@@ -333,6 +363,9 @@ export const buildRecordListParams = (
   model_id: numericParam(filters.model_id),
   source_id: numericParam(filters.source_id),
   provider_key_id: numericParam(filters.provider_key_id),
+  logical_model_id: numericParam(filters.logical_model_id),
+  requested_model_namespace: selected(filters.requested_model_namespace),
+  requested_model_variant: selected(filters.requested_model_variant),
   operation: selected(filters.operation),
   status: selected(filters.status),
   stream_mode: selected(filters.stream_mode),

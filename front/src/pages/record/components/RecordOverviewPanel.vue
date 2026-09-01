@@ -31,6 +31,42 @@
       @copy="copyValue"
     />
     <OverviewSection
+      :title="t('recordPage.detail.sections.requestIdentity')"
+      :fields="requestedIdentityFields"
+      @copy="copyValue"
+    />
+    <section
+      v-if="record.requested_model.namespace === 'LOGICAL'"
+      class="px-4 py-4 sm:px-6"
+      data-record-logical-context
+    >
+      <div class="rounded-lg border border-gray-200 bg-gray-50/70 p-3">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="min-w-0">
+            <p class="text-xs font-medium text-gray-700">
+              {{ t("recordPage.identity.currentLogicalTitle") }}
+            </p>
+            <p class="mt-1 break-words text-xs leading-5 text-gray-500">
+              {{
+                record.logical_model?.exists
+                  ? t("recordPage.identity.currentLogicalHint")
+                  : record.logical_model
+                    ? t("recordPage.identity.deletedReadOnly")
+                    : t("recordPage.identity.unresolvedReadOnly")
+              }}
+            </p>
+          </div>
+          <Button v-if="record.logical_model?.exists" as-child variant="outline" size="sm" class="w-full sm:w-auto">
+            <RouterLink :to="buildLogicalAvailabilityLocation(record.logical_model.id)">
+              <Boxes class="h-4 w-4" />
+              {{ t("recordPage.identity.openLogical") }}
+              <ExternalLink class="h-3.5 w-3.5" />
+            </RouterLink>
+          </Button>
+        </div>
+      </div>
+    </section>
+    <OverviewSection
       :title="t('recordPage.detail.sections.target')"
       :fields="targetFields"
       :empty-reason="targetFields ? undefined : targetMissingReason"
@@ -67,7 +103,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, type PropType } from "vue";
 import { useI18n } from "vue-i18n";
-import { CircleAlert, Copy, Loader2, RotateCcw } from "lucide-vue-next";
+import { Boxes, CircleAlert, Copy, ExternalLink, Loader2, RotateCcw } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import type {
   ExecutionStage,
@@ -81,6 +117,8 @@ import {
   formatMilliseconds,
 } from "../composables/recordFormat";
 import RecordUsagePanel from "./RecordUsagePanel.vue";
+import { presentRequestIdentity } from "../composables/requestIdentityPresentation";
+import { buildLogicalAvailabilityLocation } from "@/pages/logical-model/composables/logicalOperationsLinks";
 
 interface DetailField {
   label: string;
@@ -210,20 +248,70 @@ const requestFields = computed<DetailField[]>(() => {
       copy: url?.value,
       mono: true,
     },
+  ];
+});
+
+const requestedIdentityFields = computed<DetailField[]>(() => {
+  const record = props.record;
+  if (!record) return [];
+  const identity = presentRequestIdentity(
+    record.requested_model,
+    record.logical_model,
+  );
+  const fields: DetailField[] = [
+    {
+      label: t("recordPage.detail.fields.identityState"),
+      value: t(`recordPage.identity.states.${identity.state}`),
+    },
+    {
+      label: t("recordPage.detail.fields.requestedNamespace"),
+      value: record.requested_model.namespace,
+      mono: true,
+    },
+    {
+      label: t("recordPage.detail.fields.requestedVariant"),
+      value: identity.variant,
+      mono: true,
+    },
     {
       label: t("recordPage.detail.fields.requestedModel"),
-      value: value(record.request.requested_model_name),
+      value: value(identity.fullName),
+      copy: identity.fullName || undefined,
+      mono: true,
     },
     {
       label: t("recordPage.detail.fields.baseModel"),
-      value: value(record.request.base_requested_model_name),
+      value: value(identity.baseName),
+      copy: identity.baseName || undefined,
+      mono: true,
     },
     {
       label: t("recordPage.detail.fields.patchSuffix"),
-      value: value(record.request.resolved_patch_suffix),
+      value: value(identity.suffix),
       mono: true,
     },
   ];
+  if (identity.logicalModel) {
+    fields.push(
+      {
+        label: t("recordPage.detail.fields.logicalModel"),
+        value: `${identity.logicalModel.name_snapshot} · #${identity.logicalModel.id}`,
+        mono: true,
+      },
+      {
+        label: t("recordPage.detail.fields.logicalRevision"),
+        value: `v${identity.logicalModel.revision}`,
+        mono: true,
+      },
+      {
+        label: t("recordPage.detail.fields.logicalExists"),
+        value: identity.logicalModel.exists
+          ? t("recordPage.identity.current")
+          : t("recordPage.identity.deletedSnapshot"),
+      },
+    );
+  }
+  return fields;
 });
 
 const targetFields = computed<DetailField[] | null>(() => {

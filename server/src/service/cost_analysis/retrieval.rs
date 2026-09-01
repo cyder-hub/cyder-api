@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -9,7 +9,7 @@ use {
         cost_analysis::{
             CostAnalysisGapProjectionRow, CostAnalysisLiveEntities, CostAnalysisProjectionCursor,
             CostAnalysisProjectionSnapshotEvent, CostAnalysisRepository,
-            CostAnalysisRepositoryError, CostAnalysisRequestProjectionRow,
+            CostAnalysisRepositoryError, CostAnalysisUsageProjectionRow,
             StoredCostAnalysisProjection,
         },
         runtime::DatabaseWorkload,
@@ -18,6 +18,8 @@ use {
         rate_card::CurrencyCode,
         rating::{RatingStatus, ReportedCostProfile, ReportedCostState},
     },
+    cyder_domain::logical_model::{RequestedModelIdentity, RequestedModelNamespace},
+    cyder_domain::request_evidence::LogicalModelSnapshot,
     cyder_domain::usage::{
         UsageBillability, UsageCompleteness, UsageDetail, UsageEvidenceSource, UsageFinality,
         UsageMeter,
@@ -29,11 +31,12 @@ use super::{
     CostAnalysisFacetsResponse, CostAnalysisGapCode, CostAnalysisQueryRequest,
     CostAnalysisQueryResponse, CostAnalysisRequestsRequest, CostAnalysisRequestsResponse,
     CostAnalysisScopeRequest, CostAnalysisTimezone, CostGapDetail, CostRequestDetail,
-    CurrencyFacetOption, DEFAULT_REQUEST_PAGE_SIZE, FacetOption, MAX_QUERY_SCAN_ROWS,
-    NormalizedCostAnalysisScope, ProjectionFreshness, ReportedComparisonReason,
-    ReportedComparisonState, RequestLocalCostDetail, RequestReportedComparisonDetail,
-    RequestReportedCostDetail, RequestUsageDetailValue, RequestUsageMeterValue,
-    resolve_effective_timezone, validate_request_page_size,
+    CurrencyFacetOption, DEFAULT_REQUEST_PAGE_SIZE, FacetOption, LogicalFacetOption,
+    MAX_QUERY_SCAN_ROWS, NormalizedCostAnalysisScope, ProjectionFreshness,
+    ReportedComparisonReason, ReportedComparisonState, RequestLocalCostDetail,
+    RequestLogicalModelSnapshot, RequestReportedComparisonDetail, RequestReportedCostDetail,
+    RequestUsageDetailValue, RequestUsageMeterValue, resolve_effective_timezone,
+    validate_request_page_size,
 };
 use super::{
     query::{
@@ -43,7 +46,7 @@ use super::{
     service::CostAnalysisService,
 };
 
-const DETAIL_CURSOR_VERSION: u8 = 1;
+const DETAIL_CURSOR_VERSION: u8 = 2;
 const DETAIL_CURSOR_SORT: &str = "cost_event_at_desc_request_record_id_desc";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,11 +71,18 @@ impl CostAnalysisService {
                 accumulator.fold(&row)
             })
             .await?;
+        let live_logical_model_ids = CostAnalysisRepository::load_live_logical_model_ids(
+            self.database.as_ref(),
+            &facets.logical_model_ids(),
+            DatabaseWorkload::Foreground,
+        )
+        .await
+        .map_err(|_| CostAnalysisError::Storage)?;
         Ok(CostAnalysisFacetsResponse {
             scope,
             scan_count,
             freshness,
-            facets: facets.finish(),
+            facets: facets.finish(&live_logical_model_ids),
         })
     }
 
@@ -90,7 +100,14 @@ impl CostAnalysisService {
                 accumulator.fold(&decode_kernel_row(&stored)?)
             })
             .await?;
-        accumulator.finish(freshness)
+        let live_logical_model_ids = CostAnalysisRepository::load_live_logical_model_ids(
+            self.database.as_ref(),
+            &accumulator.logical_model_ids(),
+            DatabaseWorkload::Foreground,
+        )
+        .await
+        .map_err(|_| CostAnalysisError::Storage)?;
+        accumulator.finish(freshness, &live_logical_model_ids)
     }
 
     pub(crate) async fn requests(
@@ -269,6 +286,10 @@ pub(super) fn normalize_scope(
             "identity filters must be positive".into(),
         ));
     }
+    scope
+        .filters
+        .validate()
+        .map_err(|error| CostAnalysisError::InvalidRequest(error.to_string()))?;
     let timezone = resolve_effective_timezone(scope.timezone.as_deref(), server_timezone)
         .map_err(|error| CostAnalysisError::InvalidRequest(error.to_string()))?;
     let currency_scope = if scope.filters.currency_code.is_some() {
@@ -298,7 +319,7 @@ pub(crate) fn cost_analysis_scope_fingerprint(
         scope: &'a NormalizedCostAnalysisScope,
     }
     let bytes = serde_json::to_vec(&Fingerprint {
-        version: 1,
+        version: 2,
         binding,
         scope,
     })
@@ -378,8 +399,19 @@ struct FacetAccumulator {
     providers: BTreeMap<(String, i64), u64>,
     models: BTreeMap<(String, i64), u64>,
     sources: BTreeMap<(String, i64), u64>,
+    logical_models: BTreeMap<i64, LogicalFacetAccumulator>,
+    direct: u64,
+    unresolved_logical: u64,
+    unknown_namespace: u64,
     currencies: BTreeMap<CurrencyCode, u64>,
     unassigned: u64,
+}
+
+#[derive(Clone, Debug)]
+struct LogicalFacetAccumulator {
+    request_count: u64,
+    latest_event_key: (i64, i64),
+    snapshot_label: String,
 }
 
 impl FacetAccumulator {
@@ -398,6 +430,39 @@ impl FacetAccumulator {
         if let (Some(id), Some(label)) = (parent.source_id, parent.source_label.as_ref()) {
             increment_map(&mut self.sources, (label.clone(), id))?;
         }
+        match decode_enum::<RequestedModelNamespace>(&parent.requested_model_namespace)? {
+            RequestedModelNamespace::Direct => {
+                require_no_logical_identity(parent)?;
+                increment_count(&mut self.direct)?;
+            }
+            RequestedModelNamespace::Unknown => {
+                require_no_logical_identity(parent)?;
+                increment_count(&mut self.unknown_namespace)?;
+            }
+            RequestedModelNamespace::Logical => match (
+                parent.logical_model_id,
+                parent.logical_model_name_snapshot.as_deref(),
+            ) {
+                (Some(id), Some(label)) if id > 0 && !label.is_empty() => {
+                    let event_key = (parent.cost_event_at, parent.request_record_id);
+                    let accumulator =
+                        self.logical_models
+                            .entry(id)
+                            .or_insert_with(|| LogicalFacetAccumulator {
+                                request_count: 0,
+                                latest_event_key: event_key,
+                                snapshot_label: label.to_string(),
+                            });
+                    increment_count(&mut accumulator.request_count)?;
+                    if event_key > accumulator.latest_event_key {
+                        accumulator.latest_event_key = event_key;
+                        accumulator.snapshot_label = label.to_string();
+                    }
+                }
+                (None, None) => increment_count(&mut self.unresolved_logical)?,
+                _ => return Err(CostAnalysisError::ProjectionIntegrity),
+            },
+        }
         if let Some(value) = parent.local_currency_code.as_deref() {
             increment_map(&mut self.currencies, decode_currency(value)?)?;
         } else {
@@ -409,12 +474,35 @@ impl FacetAccumulator {
         Ok(())
     }
 
-    fn finish(self) -> CostAnalysisFacets {
+    fn logical_model_ids(&self) -> Vec<i64> {
+        self.logical_models.keys().copied().collect()
+    }
+
+    fn finish(self, live_logical_model_ids: &BTreeSet<i64>) -> CostAnalysisFacets {
+        let mut logical_models = self
+            .logical_models
+            .into_iter()
+            .map(|(id, accumulator)| LogicalFacetOption {
+                id,
+                snapshot_label: accumulator.snapshot_label,
+                exists: live_logical_model_ids.contains(&id),
+                request_count: accumulator.request_count,
+            })
+            .collect::<Vec<_>>();
+        logical_models.sort_by(|left, right| {
+            left.snapshot_label
+                .cmp(&right.snapshot_label)
+                .then_with(|| left.id.cmp(&right.id))
+        });
         CostAnalysisFacets {
             api_keys: finish_identity_facets(self.api_keys),
             providers: finish_identity_facets(self.providers),
             models: finish_identity_facets(self.models),
             sources: finish_identity_facets(self.sources),
+            logical_models,
+            direct_request_count: self.direct,
+            unresolved_logical_request_count: self.unresolved_logical,
+            unknown_namespace_request_count: self.unknown_namespace,
             currencies: self
                 .currencies
                 .into_iter()
@@ -426,6 +514,26 @@ impl FacetAccumulator {
             unassigned_currency_request_count: self.unassigned,
         }
     }
+}
+
+fn require_no_logical_identity(
+    parent: &cyder_database::cost_analysis::CostAnalysisRequestProjectionRow,
+) -> Result<(), CostAnalysisError> {
+    if parent.logical_model_id.is_some()
+        || parent.logical_model_name_snapshot.is_some()
+        || parent.logical_model_revision.is_some()
+    {
+        Err(CostAnalysisError::ProjectionIntegrity)
+    } else {
+        Ok(())
+    }
+}
+
+fn increment_count(count: &mut u64) -> Result<(), CostAnalysisError> {
+    *count = count
+        .checked_add(1)
+        .ok_or(CostAnalysisError::AmountOutOfRange)?;
+    Ok(())
 }
 
 fn increment_map<K: Ord>(map: &mut BTreeMap<K, u64>, key: K) -> Result<(), CostAnalysisError> {
@@ -451,6 +559,7 @@ fn decode_kernel_row(
     stored: &StoredCostAnalysisProjection,
 ) -> Result<CostAnalysisKernelRow, CostAnalysisError> {
     let parent = &stored.parent;
+    let usage = &stored.usage;
     Ok(CostAnalysisKernelRow {
         request_record_id: parent.request_record_id,
         cost_event_at: parent.cost_event_at,
@@ -462,13 +571,16 @@ fn decode_kernel_row(
         provider: dimension(parent.provider_id, parent.provider_name.as_deref())?,
         model: dimension(parent.model_id, parent.model_name.as_deref())?,
         source: dimension(parent.source_id, parent.source_label.as_deref())?,
-        usage_billability: decode_optional_billability(parent.usage_billability)?,
+        requested_model_namespace: decode_enum(&parent.requested_model_namespace)?,
+        logical_model_id: parent.logical_model_id,
+        logical_model_name_snapshot: parent.logical_model_name_snapshot.clone(),
+        usage_billability: decode_optional_billability(usage.usage_billability)?,
         rating_status: decode_optional_enum(parent.rating_status.as_deref())?,
         local_currency_code: decode_optional_currency(parent.local_currency_code.as_deref())?,
         calculated_amount_picos: parent.calculated_amount_picos,
         known_subtotal_amount_picos: parent.known_subtotal_amount_picos,
-        usage_meters: kernel_usage_meters(parent)?,
-        usage_details: kernel_usage_details(parent)?,
+        usage_meters: kernel_usage_meters(usage)?,
+        usage_details: kernel_usage_details(usage)?,
         reported_profile: decode_enum(&parent.reported_profile)?,
         reported_state: decode_enum(&parent.reported_state)?,
         reported_currency_code: decode_optional_currency(parent.reported_currency_code.as_deref())?,
@@ -496,6 +608,7 @@ pub(super) fn decode_request_detail(
     live_entities: Option<&CostAnalysisLiveEntities>,
 ) -> Result<CostRequestDetail, CostAnalysisError> {
     let parent = &stored.parent;
+    let usage = &stored.usage;
     let rating_status = decode_optional_enum(parent.rating_status.as_deref())?;
     let local_currency = decode_optional_currency(parent.local_currency_code.as_deref())?;
     let reported_profile = decode_enum(&parent.reported_profile)?;
@@ -510,6 +623,23 @@ pub(super) fn decode_request_detail(
         reported_currency.as_ref(),
         parent.reported_amount_picos,
     )?;
+    let requested_model = RequestedModelIdentity::from_persisted(
+        parent.requested_model_name.clone(),
+        parent.base_requested_model_name.clone(),
+        parent.resolved_patch_suffix.clone(),
+    );
+    if requested_model.namespace != decode_enum(&parent.requested_model_namespace)?
+        || requested_model.variant != decode_enum(&parent.requested_model_variant)?
+    {
+        return Err(CostAnalysisError::ProjectionIntegrity);
+    }
+    let logical_model = decode_logical_model_snapshot(
+        parent.logical_model_id,
+        parent.logical_model_name_snapshot.clone(),
+        parent.logical_model_revision,
+        requested_model.namespace,
+        live_entities,
+    )?;
     Ok(CostRequestDetail {
         request_record_id: parent.request_record_id,
         request_id: parent.request_id.clone(),
@@ -520,6 +650,8 @@ pub(super) fn decode_request_detail(
         api_key_name: parent.api_key_name.clone(),
         api_key_prefix: parent.api_key_prefix.clone(),
         api_key_last4: parent.api_key_last4.clone(),
+        requested_model,
+        logical_model,
         provider_id: parent.provider_id,
         provider_name: parent.provider_name.clone(),
         provider_exists: live_entities
@@ -535,11 +667,11 @@ pub(super) fn decode_request_detail(
         upstream_protocol: decode_optional_enum(parent.upstream_protocol.as_deref())?,
         model_kind: decode_optional_enum(parent.model_kind.as_deref())?,
         request_status: decode_enum(&parent.request_status)?,
-        usage_billability: decode_optional_billability(parent.usage_billability)?,
-        usage_completeness: decode_optional_completeness(parent.usage_completeness)?,
-        usage_finality: decode_optional_finality(parent.usage_finality)?,
-        usage_meters: detail_usage_meters(parent)?,
-        usage_details: detail_usage_details(parent)?,
+        usage_billability: decode_optional_billability(usage.usage_billability)?,
+        usage_completeness: decode_optional_completeness(usage.usage_completeness)?,
+        usage_finality: decode_optional_finality(usage.usage_finality)?,
+        usage_meters: detail_usage_meters(usage)?,
+        usage_details: detail_usage_details(usage)?,
         local_cost: RequestLocalCostDetail {
             rating_status,
             context_state: decode_optional_enum(parent.context_state.as_deref())?,
@@ -568,6 +700,32 @@ pub(super) fn decode_request_detail(
     })
 }
 
+fn decode_logical_model_snapshot(
+    id: Option<i64>,
+    name_snapshot: Option<String>,
+    revision: Option<i64>,
+    namespace: RequestedModelNamespace,
+    live_entities: Option<&CostAnalysisLiveEntities>,
+) -> Result<Option<RequestLogicalModelSnapshot>, CostAnalysisError> {
+    match (id, name_snapshot, revision) {
+        (None, None, None) => Ok(None),
+        (Some(id), Some(name_snapshot), Some(revision))
+            if namespace == RequestedModelNamespace::Logical =>
+        {
+            let snapshot = LogicalModelSnapshot::try_new(id, name_snapshot, revision)
+                .map_err(|_| CostAnalysisError::ProjectionIntegrity)?;
+            Ok(Some(RequestLogicalModelSnapshot {
+                id: snapshot.id,
+                name_snapshot: snapshot.name,
+                revision: snapshot.revision,
+                exists: live_entities
+                    .is_some_and(|entities| entities.logical_model_exists(Some(snapshot.id))),
+            }))
+        }
+        _ => Err(CostAnalysisError::ProjectionIntegrity),
+    }
+}
+
 fn dimension(
     id: Option<i64>,
     label: Option<&str>,
@@ -585,9 +743,9 @@ fn dimension(
 }
 
 fn kernel_usage_meters(
-    parent: &CostAnalysisRequestProjectionRow,
+    usage: &CostAnalysisUsageProjectionRow,
 ) -> Result<Vec<CostAnalysisKernelUsageMeter>, CostAnalysisError> {
-    usage_meter_pairs(parent)
+    usage_meter_pairs(usage)
         .into_iter()
         .filter_map(|(meter, quantity, source)| {
             source.map(|source| {
@@ -599,9 +757,9 @@ fn kernel_usage_meters(
 }
 
 fn kernel_usage_details(
-    parent: &CostAnalysisRequestProjectionRow,
+    usage: &CostAnalysisUsageProjectionRow,
 ) -> Result<Vec<CostAnalysisKernelUsageDetail>, CostAnalysisError> {
-    usage_detail_pairs(parent)
+    usage_detail_pairs(usage)
         .into_iter()
         .filter_map(|(detail, quantity, source)| {
             source.map(|source| {
@@ -613,9 +771,9 @@ fn kernel_usage_details(
 }
 
 fn detail_usage_meters(
-    parent: &CostAnalysisRequestProjectionRow,
+    usage: &CostAnalysisUsageProjectionRow,
 ) -> Result<Vec<RequestUsageMeterValue>, CostAnalysisError> {
-    usage_meter_pairs(parent)
+    usage_meter_pairs(usage)
         .into_iter()
         .filter_map(|(meter, quantity, source)| {
             source.map(|source| {
@@ -632,9 +790,9 @@ fn detail_usage_meters(
 }
 
 fn detail_usage_details(
-    parent: &CostAnalysisRequestProjectionRow,
+    usage: &CostAnalysisUsageProjectionRow,
 ) -> Result<Vec<RequestUsageDetailValue>, CostAnalysisError> {
-    usage_detail_pairs(parent)
+    usage_detail_pairs(usage)
         .into_iter()
         .filter_map(|(detail, quantity, source)| {
             source.map(|source| {
@@ -651,65 +809,65 @@ fn detail_usage_details(
 }
 
 fn usage_meter_pairs(
-    parent: &CostAnalysisRequestProjectionRow,
+    usage: &CostAnalysisUsageProjectionRow,
 ) -> [(UsageMeter, Option<i64>, Option<i16>); 7] {
     [
         (
             UsageMeter::TokenUncachedInput,
-            parent.token_uncached_input_quantity,
-            parent.token_uncached_input_source,
+            usage.token_uncached_input_quantity,
+            usage.token_uncached_input_source,
         ),
         (
             UsageMeter::TokenCacheWrite,
-            parent.token_cache_write_quantity,
-            parent.token_cache_write_source,
+            usage.token_cache_write_quantity,
+            usage.token_cache_write_source,
         ),
         (
             UsageMeter::TokenCacheRead,
-            parent.token_cache_read_quantity,
-            parent.token_cache_read_source,
+            usage.token_cache_read_quantity,
+            usage.token_cache_read_source,
         ),
         (
             UsageMeter::TokenOutput,
-            parent.token_output_quantity,
-            parent.token_output_source,
+            usage.token_output_quantity,
+            usage.token_output_source,
         ),
         (
             UsageMeter::RequestCount,
-            parent.request_count_quantity,
-            parent.request_count_source,
+            usage.request_count_quantity,
+            usage.request_count_source,
         ),
         (
             UsageMeter::ImageInputCount,
-            parent.image_input_count_quantity,
-            parent.image_input_count_source,
+            usage.image_input_count_quantity,
+            usage.image_input_count_source,
         ),
         (
             UsageMeter::ImageOutputCount,
-            parent.image_output_count_quantity,
-            parent.image_output_count_source,
+            usage.image_output_count_quantity,
+            usage.image_output_count_source,
         ),
     ]
 }
 
 fn usage_detail_pairs(
-    parent: &CostAnalysisRequestProjectionRow,
+    usage: &CostAnalysisUsageProjectionRow,
 ) -> [(UsageDetail, Option<i64>, Option<i16>); 3] {
     [
         (
             UsageDetail::ReasoningOutputTokens,
-            parent.reasoning_output_tokens_quantity,
-            parent.reasoning_output_tokens_source,
+            usage.reasoning_output_tokens_quantity,
+            usage.reasoning_output_tokens_source,
         ),
         (
             UsageDetail::ImageInputTokens,
-            parent.image_input_tokens_quantity,
-            parent.image_input_tokens_source,
+            usage.image_input_tokens_quantity,
+            usage.image_input_tokens_source,
         ),
         (
             UsageDetail::ImageOutputTokens,
-            parent.image_output_tokens_quantity,
-            parent.image_output_tokens_source,
+            usage.image_output_tokens_quantity,
+            usage.image_output_tokens_source,
         ),
     ]
 }
@@ -859,6 +1017,8 @@ fn request_comparison(
 mod tests {
     use super::*;
     use cyder_domain::cost::analysis::CostAnalysisFilter;
+    use cyder_domain::logical_model::RequestedModelVariant;
+    use std::sync::Arc;
     use {
         crate::config::CostAnalysisConfig,
         cyder_database::{
@@ -908,6 +1068,20 @@ mod tests {
             cost_analysis_scope_fingerprint(&scope("Asia/Shanghai", Some(2)), DETAIL_CURSOR_SORT)
                 .unwrap();
         assert!(decode_detail_cursor(&encoded, &other_timezone).is_err());
+        let mut logical_id_scope = scope("UTC", Some(2));
+        logical_id_scope.filters.logical_model_id = Some(7);
+        let logical_id =
+            cost_analysis_scope_fingerprint(&logical_id_scope, DETAIL_CURSOR_SORT).unwrap();
+        assert!(decode_detail_cursor(&encoded, &logical_id).is_err());
+        let mut namespace_scope = scope("UTC", Some(2));
+        namespace_scope.filters.requested_model_namespace = Some(RequestedModelNamespace::Direct);
+        let namespace =
+            cost_analysis_scope_fingerprint(&namespace_scope, DETAIL_CURSOR_SORT).unwrap();
+        assert!(decode_detail_cursor(&encoded, &namespace).is_err());
+        let mut variant_scope = scope("UTC", Some(2));
+        variant_scope.filters.requested_model_variant = Some(RequestedModelVariant::Suffix);
+        let variant = cost_analysis_scope_fingerprint(&variant_scope, DETAIL_CURSOR_SORT).unwrap();
+        assert!(decode_detail_cursor(&encoded, &variant).is_err());
         assert!(decode_detail_cursor("not-base64", &fingerprint).is_err());
     }
 
@@ -918,6 +1092,39 @@ mod tests {
             enforce_scan_limit(1_000_001, MAX_QUERY_SCAN_ROWS),
             Err(CostAnalysisError::QueryScopeTooLarge)
         );
+    }
+
+    #[test]
+    fn r54_cost_logical_filter_conflicts_reach_service_as_invalid_requests() {
+        let cases = [
+            CostAnalysisFilter {
+                logical_model_id: Some(7),
+                requested_model_namespace: Some(RequestedModelNamespace::Direct),
+                ..Default::default()
+            },
+            CostAnalysisFilter {
+                logical_model_id: Some(7),
+                requested_model_variant: Some(RequestedModelVariant::Unknown),
+                ..Default::default()
+            },
+            CostAnalysisFilter {
+                requested_model_namespace: Some(RequestedModelNamespace::Unknown),
+                requested_model_variant: Some(RequestedModelVariant::Base),
+                ..Default::default()
+            },
+        ];
+        let utc = CostAnalysisTimezone::parse("UTC").unwrap();
+        for filters in cases {
+            let result = normalize_scope(
+                CostAnalysisScopeRequest {
+                    range: super::super::CostAnalysisTimeRange::try_new(1, 10).unwrap(),
+                    timezone: None,
+                    filters,
+                },
+                utc,
+            );
+            assert!(matches!(result, Err(CostAnalysisError::InvalidRequest(_))));
+        }
     }
 
     #[test]
@@ -974,7 +1181,14 @@ mod tests {
     }
 
     async fn retrieval_contract(database: TestDatabase) {
-        let service = CostAnalysisService::new(database.runtime(), CostAnalysisConfig::default());
+        let service = Arc::new(CostAnalysisService::new(
+            database.runtime(),
+            CostAnalysisConfig::default(),
+        ));
+        service
+            .rebuild_to_completion_for_test()
+            .await
+            .expect("empty post-upgrade projection must be explicitly made READY");
         let first = persist_and_project(
             &database,
             &service,
@@ -1002,6 +1216,47 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+        let mut facet_accumulator = FacetAccumulator::default();
+        let mut logical_old = first_projection.clone();
+        logical_old.parent.request_record_id = 1;
+        logical_old.parent.cost_event_at = 10;
+        logical_old.parent.requested_model_namespace = "LOGICAL".into();
+        logical_old.parent.logical_model_id = Some(777);
+        logical_old.parent.logical_model_name_snapshot = Some("Old snapshot".into());
+        let mut logical_tie_winner = first_projection.clone();
+        logical_tie_winner.parent.request_record_id = 2;
+        logical_tie_winner.parent.cost_event_at = 10;
+        logical_tie_winner.parent.requested_model_namespace = "LOGICAL".into();
+        logical_tie_winner.parent.logical_model_id = Some(777);
+        logical_tie_winner.parent.logical_model_name_snapshot = Some("Tie winner".into());
+        let mut direct = first_projection.clone();
+        direct.parent.requested_model_namespace = "DIRECT".into();
+        direct.parent.logical_model_id = None;
+        direct.parent.logical_model_name_snapshot = None;
+        let mut unknown = first_projection.clone();
+        unknown.parent.requested_model_namespace = "UNKNOWN".into();
+        unknown.parent.logical_model_id = None;
+        unknown.parent.logical_model_name_snapshot = None;
+        let mut unresolved = first_projection.clone();
+        unresolved.parent.requested_model_namespace = "LOGICAL".into();
+        unresolved.parent.logical_model_id = None;
+        unresolved.parent.logical_model_name_snapshot = None;
+        for row in [logical_tie_winner, direct, unknown, unresolved, logical_old] {
+            facet_accumulator.fold(&row).unwrap();
+        }
+        let logical_facets = facet_accumulator.finish(&BTreeSet::from([777]));
+        assert_eq!(
+            logical_facets.logical_models,
+            vec![LogicalFacetOption {
+                id: 777,
+                snapshot_label: "Tie winner".into(),
+                exists: true,
+                request_count: 2,
+            }]
+        );
+        assert_eq!(logical_facets.direct_request_count, 1);
+        assert_eq!(logical_facets.unresolved_logical_request_count, 1);
+        assert_eq!(logical_facets.unknown_namespace_request_count, 1);
         let range = super::super::CostAnalysisTimeRange::try_new(
             first_projection
                 .parent
@@ -1087,21 +1342,34 @@ mod tests {
         );
         assert!(second_page.next_cursor.is_none());
 
-        let mut mismatched_scope = request_scope();
-        mismatched_scope.filters.provider_id = Some(9_999);
-        assert!(matches!(
-            service
-                .requests(
-                    CostAnalysisRequestsRequest {
-                        scope: mismatched_scope,
-                        cursor: Some(cursor),
-                        limit: Some(1),
-                    },
-                    utc,
-                )
-                .await,
-            Err(CostAnalysisError::InvalidRequest(_))
-        ));
+        let mut mismatched_scopes = Vec::new();
+        let mut physical = request_scope();
+        physical.filters.provider_id = Some(9_999);
+        mismatched_scopes.push(physical);
+        let mut logical_id = request_scope();
+        logical_id.filters.logical_model_id = Some(9_999);
+        mismatched_scopes.push(logical_id);
+        let mut namespace = request_scope();
+        namespace.filters.requested_model_namespace = Some(RequestedModelNamespace::Direct);
+        mismatched_scopes.push(namespace);
+        let mut variant = request_scope();
+        variant.filters.requested_model_variant = Some(RequestedModelVariant::Suffix);
+        mismatched_scopes.push(variant);
+        for mismatched_scope in mismatched_scopes {
+            assert!(matches!(
+                service
+                    .requests(
+                        CostAnalysisRequestsRequest {
+                            scope: mismatched_scope,
+                            cursor: Some(cursor.clone()),
+                            limit: Some(1),
+                        },
+                        utc,
+                    )
+                    .await,
+                Err(CostAnalysisError::InvalidRequest(_))
+            ));
+        }
 
         let (normalized, _) = normalize_scope(request_scope(), utc).unwrap();
         let active_epoch = service.status().await.unwrap().active_epoch;

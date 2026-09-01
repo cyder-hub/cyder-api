@@ -79,7 +79,7 @@ const { t } = useAppI18n();
 
         <section class="rounded-lg border border-red-200 bg-red-50/50 p-4">
           <h3 class="text-sm font-semibold text-red-900">{{ t("costPage.recovery.rebuildTitle") }}</h3>
-          <p class="mt-1 text-xs leading-5 text-red-700">{{ t("costPage.recovery.rebuildDescription") }}</p>
+          <p class="mt-1 text-xs leading-5 text-red-700">{{ status?.last_safe_error_code === 'SCHEMA_UPGRADE_REBUILD_REQUIRED' ? t("costPage.recovery.upgradeRebuildDescription") : t("costPage.recovery.rebuildDescription") }}</p>
           <p v-if="rebuildError" class="mt-3 text-sm text-red-700" role="alert">{{ rebuildError }}</p>
           <Button variant="destructive" class="mt-3 w-full sm:w-auto" :disabled="rebuildLoading || reconciliationLoading || status?.mode === 'REBUILDING'" @click="emit('rebuild')">
             <Loader2 v-if="rebuildLoading" class="h-4 w-4 animate-spin" />

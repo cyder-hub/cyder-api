@@ -24,6 +24,8 @@ import {
   costRatingStatusLabel,
   costRequestStatusLabel,
 } from "../composables/costLabels";
+import { presentRequestIdentity } from "@/pages/record/composables/requestIdentityPresentation";
+import type { RequestIdentityState } from "@/pages/record/composables/requestIdentityPresentation";
 
 const props = defineProps<{
   response: CostAnalysisRequestsResponse | null;
@@ -40,6 +42,17 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale } = useAppI18n();
+
+function requestIdentity(item: CostAnalysisRequestDetail) {
+  return presentRequestIdentity(item.requested_model, item.logical_model);
+}
+
+function identityClass(state: RequestIdentityState): string {
+  if (state === "LOGICAL_CURRENT") return "border-emerald-200 bg-emerald-50 text-emerald-700";
+  if (state === "LOGICAL_DELETED") return "border-amber-200 bg-amber-50 text-amber-700";
+  if (state === "LOGICAL_UNRESOLVED") return "border-red-200 bg-red-50 text-red-700";
+  return "border-gray-200 bg-gray-50 text-gray-600";
+}
 
 function contextLabel(item: CostAnalysisRequestDetail): string {
   return [item.provider_name, item.model_name, item.source_name]
@@ -86,6 +99,10 @@ function ratingClass(status: CostAnalysisRequestDetail["local_cost"]["rating_sta
             </div>
             <Badge variant="outline">{{ costRequestStatusLabel(item.request_status, t) }}</Badge>
           </div>
+          <div class="mt-3 flex flex-wrap items-center gap-1.5">
+            <span class="break-all font-mono text-xs text-gray-800">{{ requestIdentity(item).fullName || t("common.notAvailable") }}</span>
+            <Badge variant="outline" :class="identityClass(requestIdentity(item).state)">{{ t(`recordPage.identity.states.${requestIdentity(item).state}`) }}</Badge>
+          </div>
           <p class="mt-3 break-words text-sm text-gray-700">{{ contextLabel(item) }}</p>
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <Badge :class="ratingClass(item.local_cost.rating_status)">{{ costRatingStatusLabel(item.local_cost.rating_status, t) }}</Badge>
@@ -117,7 +134,11 @@ function ratingClass(status: CostAnalysisRequestDetail["local_cost"]["rating_sta
           <TableBody>
             <TableRow v-for="item in response.items" :key="item.request_record_id">
               <TableCell class="max-w-56 align-top">
-                <p class="truncate font-mono text-xs text-gray-900" :title="item.request_id">{{ item.request_id }}</p>
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <p class="truncate font-mono text-xs text-gray-900">{{ requestIdentity(item).fullName || t("common.notAvailable") }}</p>
+                  <Badge variant="outline" :class="identityClass(requestIdentity(item).state)">{{ t(`recordPage.identity.states.${requestIdentity(item).state}`) }}</Badge>
+                </div>
+                <p class="mt-1 truncate font-mono text-[11px] text-gray-500" :title="item.request_id">{{ item.request_id }}</p>
                 <p class="mt-1 text-xs text-gray-500">{{ formatTimestamp(item.cost_event_at, locale) }}</p>
                 <p class="mt-1 text-[11px] text-gray-400">{{ item.downstream_protocol }} → {{ item.upstream_protocol ?? "—" }}</p>
               </TableCell>

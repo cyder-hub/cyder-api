@@ -11,7 +11,7 @@ pub use secret::{
 };
 
 #[cfg(test)]
-use diesel::{Connection, connection::SimpleConnection};
+use diesel::{Connection, backend::Backend, connection::SimpleConnection, migration::Migration};
 use diesel::{PgConnection, QueryableByName, RunQueryDsl, SqliteConnection, sql_types::Text};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use serde::Serialize;
@@ -80,6 +80,8 @@ mod r4_8_migration_tests;
 mod r5_1_migration_tests;
 #[cfg(test)]
 mod r5_2_migration_tests;
+#[cfg(test)]
+mod r5_4_migration_tests;
 #[cfg(test)]
 mod r7_1_migration_tests;
 
@@ -230,11 +232,15 @@ macro_rules! db_object {
             )+ }
 
             impl [<$name Db>] {
+                // The macro deliberately provides symmetric conversions, while individual
+                // Diesel row shapes may be query-only or write-only.
+                #[allow(dead_code)]
                 #[inline(always)]
                 pub fn from_db(self) -> super::$name {
                     super::$name { $( $field: self.$field, )+ }
                 }
 
+                #[allow(dead_code)]
                 #[inline(always)]
                 pub fn to_db(x: &super::$name) -> Self {
                     Self {
@@ -325,6 +331,15 @@ const POSTGRES_ARCHIVED_UPGRADE_VERSIONS: &[&str] = &[
 ];
 
 type MigrationBootstrapResult = Result<(), Box<dyn StdError + Send + Sync>>;
+
+#[cfg(test)]
+fn retain_pending_migrations_through<DB: Backend>(
+    migrations: &mut Vec<Box<dyn Migration<DB>>>,
+    inclusive_version: &str,
+) {
+    migrations
+        .retain(|migration| migration.name().version().to_string().as_str() <= inclusive_version);
+}
 
 #[derive(QueryableByName)]
 struct DbCountRow {

@@ -20,6 +20,10 @@ use super::{
     mutation::{AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner},
 };
 
+mod availability;
+
+pub(crate) use availability::{LogicalModelAvailabilityError, LogicalModelAvailabilityView};
+
 #[derive(Debug, thiserror::Error)]
 pub enum LogicalModelAdminError {
     #[error(transparent)]

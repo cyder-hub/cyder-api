@@ -69,23 +69,65 @@ impl CostAnalysisRepository {
                         connection as conn,
                         models(source_postgres_models, source_sqlite_models),
                         {
-                            let parent = diesel_async::RunQueryDsl::first::<
+                            let projection = diesel_async::RunQueryDsl::first::<(
                                 CostAnalysisRequestProjectionRowDb,
-                            >(
+                                CostAnalysisUsageProjectionRowDb,
+                            )>(
                                 cost_analysis_request_projection::table
+                                    .inner_join(
+                                        cost_analysis_usage_projection::table.on(
+                                            cost_analysis_usage_projection::dsl::request_record_id
+                                                .eq(cost_analysis_request_projection::dsl::request_record_id)
+                                                .and(
+                                                    cost_analysis_usage_projection::dsl::projection_epoch
+                                                        .eq(cost_analysis_request_projection::dsl::projection_epoch),
+                                                ),
+                                        ),
+                                    )
                                     .filter(
                                         cost_analysis_request_projection::dsl::request_record_id
                                             .eq(request_record_id),
                                     )
-                                    .select(CostAnalysisRequestProjectionRowDb::as_select()),
+                                    .select((
+                                        CostAnalysisRequestProjectionRowDb::as_select(),
+                                        CostAnalysisUsageProjectionRowDb::as_select(),
+                                    )),
                                 &mut **conn,
                             )
                             .await
                             .optional()
                             .map_err(|source| db_error("load cost analysis projection", source))?
-                            .map(CostAnalysisRequestProjectionRowDb::from_db);
-                            let Some(parent) = parent else {
-                                return Ok(None);
+                            .map(|(parent, usage)| {
+                                (
+                                    CostAnalysisRequestProjectionRowDb::from_db(parent),
+                                    CostAnalysisUsageProjectionRowDb::from_db(usage),
+                                )
+                            });
+                            let Some((parent, usage)) = projection else {
+                                let parent_exists = diesel_async::RunQueryDsl::first::<i64>(
+                                    cost_analysis_request_projection::table
+                                        .filter(
+                                            cost_analysis_request_projection::dsl::request_record_id
+                                                .eq(request_record_id),
+                                        )
+                                        .select(
+                                            cost_analysis_request_projection::dsl::request_record_id,
+                                        ),
+                                    &mut **conn,
+                                )
+                                .await
+                                .optional()
+                                .map_err(|source| {
+                                    db_error("classify missing cost analysis usage child", source)
+                                })?
+                                .is_some();
+                                return if parent_exists {
+                                    Err(integrity(format!(
+                                        "cost analysis projection {request_record_id} is missing its epoch-matched usage child"
+                                    )))
+                                } else {
+                                    Ok(None)
+                                };
                             };
                             let gaps =
                                 diesel_async::RunQueryDsl::load::<CostAnalysisGapProjectionRowDb>(
@@ -105,7 +147,11 @@ impl CostAnalysisRepository {
                                 .into_iter()
                                 .map(CostAnalysisGapProjectionRowDb::from_db)
                                 .collect();
-                            Ok(Some(StoredCostAnalysisProjection { parent, gaps }))
+                            Ok(Some(StoredCostAnalysisProjection {
+                                parent,
+                                usage,
+                                gaps,
+                            }))
                         }
                     )
                 })

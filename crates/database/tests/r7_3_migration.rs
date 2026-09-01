@@ -112,6 +112,7 @@ fn sqlite_to_r72(connection: &mut SqliteConnection) -> Box<dyn Migration<Sqlite>
     connection.run_pending_migrations(SQLITE_BASELINE).unwrap();
     record_sqlite_versions(connection);
     let mut pending = connection.pending_migrations(SQLITE_MIGRATIONS).unwrap();
+    pending.retain(|migration| migration.name().version().to_string().as_str() <= "20260830120000");
     let r52 = pending.pop().expect("R5.2 SQLite migration should exist");
     assert_eq!(r52.name().version().to_string(), "20260830120000");
     let r51 = pending.pop().expect("R5.1 SQLite migration should exist");
@@ -134,6 +135,7 @@ fn postgres_to_r72(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
         .unwrap();
     record_postgres_versions(connection);
     let mut pending = connection.pending_migrations(POSTGRES_MIGRATIONS).unwrap();
+    pending.retain(|migration| migration.name().version().to_string().as_str() <= "20260830120000");
     let r52 = pending
         .pop()
         .expect("R5.2 PostgreSQL migration should exist");
@@ -164,6 +166,7 @@ fn postgres_to_r72(connection: &mut PgConnection) -> Box<dyn Migration<Pg>> {
 
 fn run_sqlite_through_r73(connection: &mut SqliteConnection) {
     let mut pending = connection.pending_migrations(SQLITE_MIGRATIONS).unwrap();
+    pending.retain(|migration| migration.name().version().to_string().as_str() <= "20260830120000");
     let r52 = pending.pop().expect("R5.2 SQLite migration should exist");
     assert_eq!(r52.name().version().to_string(), "20260830120000");
     let r51 = pending.pop().expect("R5.1 SQLite migration should exist");
@@ -179,6 +182,7 @@ fn run_sqlite_through_r73(connection: &mut SqliteConnection) {
 
 fn run_postgres_through_r73(connection: &mut PgConnection) {
     let mut pending = connection.pending_migrations(POSTGRES_MIGRATIONS).unwrap();
+    pending.retain(|migration| migration.name().version().to_string().as_str() <= "20260830120000");
     let r52 = pending
         .pop()
         .expect("R5.2 PostgreSQL migration should exist");

@@ -82,15 +82,44 @@ impl CatalogService {
     }
 
     pub async fn invalidate_api_key_id(&self, id: i64) -> Result<(), AppStoreError> {
-        match cyder_database::api_key::ApiKeyRepository::get_by_id(&self.database, id).await {
-            Ok(row) => self.invalidate_api_key_hash(&row.api_key_hash).await?,
-            Err(PersistenceError::NotFound(_)) => {}
-            Err(error) => {
-                return Err(AppStoreError::DatabaseError(format!(
-                    "failed to load api key {id} for cache invalidation: {error:?}"
-                )));
-            }
-        }
+        let snapshot =
+            match cyder_database::api_key::ApiKeyRepository::get_by_id(&self.database, id).await {
+                Ok(row) => {
+                    let api_key_hash = row.api_key_hash.clone();
+                    let snapshot = match self.load_cache_api_key(row).await {
+                        Ok(snapshot) => snapshot,
+                        Err(error) => {
+                            *self
+                                .availability_api_key_catalog_runtime_state
+                                .write()
+                                .await = AvailabilityApiKeyCatalogRuntimeState::Stale;
+                            return Err(AppStoreError::DatabaseError(format!(
+                                "failed to refresh API key {id} explain snapshot: {error:?}"
+                            )));
+                        }
+                    };
+                    if let Err(error) = self.invalidate_api_key_hash(&api_key_hash).await {
+                        *self
+                            .availability_api_key_catalog_runtime_state
+                            .write()
+                            .await = AvailabilityApiKeyCatalogRuntimeState::Stale;
+                        return Err(error);
+                    }
+                    Some(snapshot)
+                }
+                Err(PersistenceError::NotFound(_)) => None,
+                Err(error) => {
+                    *self
+                        .availability_api_key_catalog_runtime_state
+                        .write()
+                        .await = AvailabilityApiKeyCatalogRuntimeState::Stale;
+                    return Err(AppStoreError::DatabaseError(format!(
+                        "failed to load api key {id} for cache invalidation: {error:?}"
+                    )));
+                }
+            };
+        self.publish_availability_api_key_snapshot(id, snapshot)
+            .await;
 
         Ok(())
     }

@@ -18,32 +18,47 @@ impl CatalogService {
         let mut provider_api_key_group_count = 0usize;
         let mut request_patch_variant_count = 0usize;
         let mut models_catalog_load_succeeded = true;
+        let mut availability_api_key_catalog_load_succeeded = true;
+        let mut availability_api_keys = HashMap::new();
 
-        match cyder_database::api_key::ApiKeyRepository::list_all_active(&self.database).await {
+        match cyder_database::api_key::ApiKeyRepository::list_all_undeleted(&self.database).await {
             Ok(keys) => {
-                api_key_count = keys.len();
                 let now = chrono::Utc::now().timestamp_millis();
                 for key in keys {
                     match self.load_cache_api_key(key).await {
-                        Ok(cache_item) if cache_item.is_active_at(now) => {
-                            let api_key_cache_key =
-                                CacheKey::ApiKeyHash(&cache_item.api_key_hash).to_compact_string();
-                            let _ = self
-                                .api_key_cache
-                                .set_positive(&api_key_cache_key, &cache_item)
-                                .await;
+                        Ok(cache_item) => {
+                            if cache_item.is_active_at(now) {
+                                api_key_count += 1;
+                                let api_key_cache_key =
+                                    CacheKey::ApiKeyHash(&cache_item.api_key_hash)
+                                        .to_compact_string();
+                                let _ = self
+                                    .api_key_cache
+                                    .set_positive(&api_key_cache_key, &cache_item)
+                                    .await;
+                            }
+                            availability_api_keys.insert(cache_item.id, Arc::new(cache_item));
                         }
-                        Ok(_) => {}
                         Err(_) => {
                             increment_failure_counter(&mut failure_counts, "api_key_snapshot");
+                            availability_api_key_catalog_load_succeeded = false;
                         }
                     }
                 }
             }
             Err(_) => {
                 increment_failure_counter(&mut failure_counts, "api_key_list");
+                availability_api_key_catalog_load_succeeded = false;
             }
         }
+        *self
+            .availability_api_key_catalog_runtime_state
+            .write()
+            .await = if availability_api_key_catalog_load_succeeded {
+            AvailabilityApiKeyCatalogRuntimeState::Trusted(Arc::new(availability_api_keys))
+        } else {
+            AvailabilityApiKeyCatalogRuntimeState::Stale
+        };
 
         let mut provider_id_to_key: HashMap<i64, String> = HashMap::new();
         match cyder_database::provider::ProviderRepository::list_all(&self.database).await {
@@ -282,6 +297,10 @@ impl CatalogService {
         *self.models_catalog_runtime_state.write().await = ModelsCatalogRuntimeState::Stale {
             committed_resource: None,
         };
+        *self
+            .availability_api_key_catalog_runtime_state
+            .write()
+            .await = AvailabilityApiKeyCatalogRuntimeState::Stale;
 
         self.provider_api_key_runtime_snapshots
             .write()

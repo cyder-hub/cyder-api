@@ -432,6 +432,7 @@ pub(super) fn status_from_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use {
         cyder_database::cost_analysis::LatestCostFactSource,
         cyder_database::{
@@ -461,6 +462,14 @@ mod tests {
     #[tokio::test]
     async fn scoped_reconciliation_repairs_items_without_replacing_global_health() {
         let database = TestDatabase::new_sqlite_default("r75-reconciliation.sqlite").await;
+        let service = Arc::new(CostAnalysisService::new(
+            database.runtime(),
+            CostAnalysisConfig::default(),
+        ));
+        service
+            .rebuild_to_completion_for_test()
+            .await
+            .expect("empty post-upgrade projection must be explicitly made READY");
         let now = Utc::now().timestamp_millis();
         let ids = vec![
             insert_request(&database, 1, now - 4_000).await,
@@ -468,7 +477,6 @@ mod tests {
             insert_request(&database, 3, now - 2_000).await,
             insert_request(&database, 4, now - 1_000).await,
         ];
-        let service = CostAnalysisService::new(database.runtime(), CostAnalysisConfig::default());
         let request = CostAnalysisReconciliationRequest {
             range: super::super::CostAnalysisTimeRange::try_new(now - 10_000, now + 10_000)
                 .unwrap(),
@@ -628,15 +636,19 @@ mod tests {
     #[tokio::test]
     async fn rolling_cursor_survives_service_restart_and_worker_uses_own_config() {
         let database = TestDatabase::new_sqlite_default("r75-reconciliation-cursor.sqlite").await;
-        let now = Utc::now().timestamp_millis();
-        let first = insert_request(&database, 11, now - 2_000).await;
-        let second = insert_request(&database, 12, now - 1_000).await;
         let config = CostAnalysisConfig {
             reconciliation_batch_size: 1,
             reconciliation_worker_interval_seconds: 1,
             reconciliation_safety_lag_seconds: 0,
         };
-        let service = CostAnalysisService::new(database.runtime(), config.clone());
+        let service = Arc::new(CostAnalysisService::new(database.runtime(), config.clone()));
+        service
+            .rebuild_to_completion_for_test()
+            .await
+            .expect("empty post-upgrade projection must be explicitly made READY");
+        let now = Utc::now().timestamp_millis();
+        let first = insert_request(&database, 11, now - 2_000).await;
+        let second = insert_request(&database, 12, now - 1_000).await;
         service
             .run_reconciliation(CostAnalysisReconciliationRequest {
                 range: super::super::CostAnalysisTimeRange::try_new(now - 10_000, now + 10_000)

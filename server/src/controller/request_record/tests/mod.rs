@@ -56,7 +56,10 @@ use {
         ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
-    cyder_domain::request_evidence::EvidenceEnvelopeV11,
+    cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
+    cyder_domain::request_evidence::{
+        EvidenceEnvelopeV11, EvidenceEnvelopeV12, LogicalModelSnapshot,
+    },
     cyder_domain::usage::{
         UsageDetail, UsageEvidenceSource, UsageFact, UsageFinality, UsageMeter, UsageObservation,
         UsageProducerProfile,

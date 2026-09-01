@@ -83,6 +83,24 @@ fn cost_analysis_background_reconciliation_and_rebuild_preserve_concurrent_proxy
             );
             router.wait_for_record(RequestRecordStatus::Success).await;
 
+            assert_eq!(
+                router
+                    .app_state
+                    .cost_analysis()
+                    .status()
+                    .await
+                    .unwrap()
+                    .mode,
+                CostAnalysisProjectionMode::RebuildFailed,
+                "a clean R5.4 schema must require one explicit initial projection rebuild"
+            );
+            router
+                .app_state
+                .cost_analysis()
+                .rebuild_to_completion_for_test()
+                .await
+                .expect("initial explicit Cost projection rebuild should complete");
+
             let now = chrono::Utc::now().timestamp_millis();
             let reconciliation = router.app_state.cost_analysis().run_reconciliation(
                 CostAnalysisReconciliationRequest {

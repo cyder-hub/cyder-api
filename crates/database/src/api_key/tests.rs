@@ -437,3 +437,45 @@ async fn missing_hash_error_does_not_echo_authentication_material() {
     assert!(!debug.contains(&hash));
     assert!(!debug.contains("api_key_hash="));
 }
+
+#[tokio::test]
+async fn r54_availability_catalog_list_retains_disabled_and_expired_but_excludes_deleted_keys() {
+    let database =
+        crate::TestDatabase::new_sqlite_default("r54-api-key-availability-catalog.sqlite").await;
+    database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO api_key (
+                id, api_key_hash, key_prefix, key_last4, name, default_action,
+                is_enabled, expires_at, created_at, updated_at, deleted_at
+             ) VALUES
+                (95401, 'r54-active-hash', 'active', '5401', 'r54-active', 'ALLOW',
+                 TRUE, NULL, 1, 1, NULL),
+                (95402, 'r54-disabled-hash', 'disable', '5402', 'r54-disabled', 'DENY',
+                 FALSE, NULL, 1, 1, NULL),
+                (95403, 'r54-expired-hash', 'expired', '5403', 'r54-expired', 'ALLOW',
+                 TRUE, 1, 1, 1, NULL),
+                (95404, 'r54-deleted-hash', 'deleted', '5404', 'r54-deleted', 'ALLOW',
+                 TRUE, NULL, 1, 2, 2);",
+        )
+        .await;
+
+    let undeleted = ApiKeyRepository::list_all_undeleted(database.runtime().as_ref())
+        .await
+        .unwrap();
+    assert_eq!(
+        undeleted
+            .iter()
+            .map(|api_key| api_key.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["r54-expired", "r54-disabled", "r54-active"]
+    );
+    assert_eq!(
+        ApiKeyRepository::list_all_active(database.runtime().as_ref())
+            .await
+            .unwrap()
+            .iter()
+            .map(|api_key| api_key.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["r54-active"]
+    );
+}

@@ -1,6 +1,88 @@
 use super::*;
 
 impl CatalogService {
+    /// Returns only the already-published trusted Models Catalog snapshot.
+    ///
+    /// Static Manager explain paths use this boundary so a read never falls
+    /// back to persistence or performs a cache self-heal mid-response.
+    pub(crate) async fn trusted_models_catalog_snapshot(
+        &self,
+    ) -> Result<Arc<CacheModelsCatalog>, AppStoreError> {
+        match self.models_catalog_runtime_state.read().await.clone() {
+            ModelsCatalogRuntimeState::Trusted(snapshot) => Ok(snapshot),
+            ModelsCatalogRuntimeState::Mutating => Err(Self::models_catalog_fail_closed_error(
+                "mutation_in_progress",
+            )),
+            ModelsCatalogRuntimeState::Stale { .. } => {
+                Err(Self::models_catalog_fail_closed_error("stale"))
+            }
+        }
+    }
+
+    /// Looks up an API key only in the already-published read-only explain
+    /// catalog. This never self-heals or falls back to persistence.
+    pub(crate) async fn trusted_availability_api_key_snapshot(
+        &self,
+        api_key_id: i64,
+    ) -> Result<Option<Arc<CacheApiKey>>, AppStoreError> {
+        let snapshot = match self
+            .availability_api_key_catalog_runtime_state
+            .read()
+            .await
+            .clone()
+        {
+            AvailabilityApiKeyCatalogRuntimeState::Trusted(snapshot) => snapshot,
+            AvailabilityApiKeyCatalogRuntimeState::Stale => {
+                return Err(AppStoreError::CacheError(
+                    "Availability API Key Catalog is fail-closed (stale)".to_string(),
+                ));
+            }
+        };
+        let Some(api_key) = snapshot.get(&api_key_id).cloned() else {
+            return Ok(None);
+        };
+        match self
+            .api_key_acl_runtime_states
+            .read()
+            .await
+            .get(&api_key.api_key_hash)
+            .cloned()
+        {
+            None => Ok(Some(api_key)),
+            Some(ApiKeyAclRuntimeState::Mutating { .. }) => Err(Self::api_key_fail_closed_error(
+                api_key_id,
+                "mutation_in_progress",
+            )),
+            Some(ApiKeyAclRuntimeState::Stale { .. }) => {
+                Err(Self::api_key_fail_closed_error(api_key_id, "stale"))
+            }
+        }
+    }
+
+    pub(super) async fn publish_availability_api_key_snapshot(
+        &self,
+        api_key_id: i64,
+        api_key: Option<CacheApiKey>,
+    ) {
+        let mut state = self
+            .availability_api_key_catalog_runtime_state
+            .write()
+            .await;
+        let AvailabilityApiKeyCatalogRuntimeState::Trusted(current) = &*state else {
+            return;
+        };
+        let mut next = (**current).clone();
+        match api_key {
+            Some(api_key) => {
+                next.insert(api_key_id, Arc::new(api_key));
+            }
+            None => {
+                next.remove(&api_key_id);
+            }
+        }
+        *state = AvailabilityApiKeyCatalogRuntimeState::Trusted(Arc::new(next));
+    }
+
     pub(crate) async fn begin_lifecycle_acl_coordination(
         &self,
     ) -> tokio::sync::OwnedMutexGuard<()> {
@@ -568,7 +650,7 @@ impl CatalogService {
                 committed,
                 source: source.into(),
             })?;
-        let cache_item = match cyder_database::api_key::ApiKeyRepository::get_active_by_hash(
+        let cache_item = match cyder_database::api_key::ApiKeyRepository::get_by_hash(
             &self.database,
             api_key_hash,
         )
@@ -602,26 +684,25 @@ impl CatalogService {
                 });
             }
         };
-        match cache_item {
-            Some(item) => self
-                .api_key_cache
-                .set_positive(&cache_key, &item)
-                .await
-                .map_err(|source| CatalogSyncError {
-                    stage: CatalogSyncStage::Publish,
-                    committed,
-                    source: source.into(),
-                }),
-            None => self
-                .api_key_cache
-                .set_negative(&cache_key, self.negative_cache_ttl)
-                .await
-                .map_err(|source| CatalogSyncError {
-                    stage: CatalogSyncStage::Publish,
-                    committed,
-                    source: source.into(),
-                }),
-        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let publish_result = match cache_item.as_ref() {
+            Some(item) if item.is_active_at(now_ms) => {
+                self.api_key_cache.set_positive(&cache_key, item).await
+            }
+            Some(_) | None => {
+                self.api_key_cache
+                    .set_negative(&cache_key, self.negative_cache_ttl)
+                    .await
+            }
+        };
+        publish_result.map_err(|source| CatalogSyncError {
+            stage: CatalogSyncStage::Publish,
+            committed,
+            source: source.into(),
+        })?;
+        self.publish_availability_api_key_snapshot(api_key_id, cache_item)
+            .await;
+        Ok(())
     }
 
     fn api_key_fail_closed_error(api_key_id: i64, reason: &'static str) -> AppStoreError {
@@ -637,6 +718,15 @@ impl CatalogService {
             ModelsCatalogRuntimeState::Mutating => "mutating",
             ModelsCatalogRuntimeState::Stale { .. } => "stale",
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn install_models_catalog_snapshot_for_test(
+        &self,
+        snapshot: CacheModelsCatalog,
+    ) {
+        *self.models_catalog_runtime_state.write().await =
+            ModelsCatalogRuntimeState::Trusted(Arc::new(snapshot));
     }
 
     #[cfg(test)]

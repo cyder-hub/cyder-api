@@ -17,6 +17,8 @@ export type RequestOperation =
   | "MODELS_LIST";
 export type RequestRecordStatus = "SUCCESS" | "ERROR" | "CANCELLED";
 export type RequestStreamMode = "STREAMING" | "NON_STREAMING" | "UNKNOWN";
+export type RequestedModelNamespace = "DIRECT" | "LOGICAL" | "UNKNOWN";
+export type RequestedModelVariant = "BASE" | "SUFFIX" | "UNKNOWN";
 export type ActualResponseMode =
   | "NOT_FORMED"
   | "NON_STREAMING"
@@ -100,6 +102,21 @@ export interface TargetSnapshot {
   source: SourceSnapshot | null;
 }
 
+export interface RequestedModelIdentity {
+  namespace: RequestedModelNamespace;
+  variant: RequestedModelVariant;
+  full_name: string | null;
+  base_name: string | null;
+  suffix: string | null;
+}
+
+export interface RequestLogicalModelSnapshot {
+  id: number;
+  name_snapshot: string;
+  revision: number;
+  exists: boolean;
+}
+
 export interface RequestRecordListItem {
   identity: {
     request_id: string;
@@ -110,10 +127,9 @@ export interface RequestRecordListItem {
     operation: RequestOperation;
     downstream_protocol: DownstreamProtocol;
     stream_mode: RequestStreamMode;
-    requested_model_name: string | null;
-    base_requested_model_name: string | null;
-    resolved_patch_suffix: string | null;
   };
+  requested_model: RequestedModelIdentity;
+  logical_model: RequestLogicalModelSnapshot | null;
   target: TargetSnapshotSummary | null;
   outcome: {
     status: RequestRecordStatus;
@@ -154,6 +170,8 @@ export interface RequestRecordDetail {
     downstream_method: string;
     downstream_request_url: UrlMetadata | null;
   };
+  requested_model: RequestedModelIdentity;
+  logical_model: RequestLogicalModelSnapshot | null;
   target: TargetSnapshot | null;
   upstream: {
     upstream_method: string | null;
@@ -208,7 +226,7 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 11;
+  evidence_schema_version: 12;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;
@@ -842,6 +860,9 @@ export interface RequestRecordListParams {
   model_id?: number;
   source_id?: number;
   provider_key_id?: number;
+  logical_model_id?: number;
+  requested_model_namespace?: RequestedModelNamespace;
+  requested_model_variant?: RequestedModelVariant;
   operation?: RequestOperation;
   status?: RequestRecordStatus;
   stream_mode?: RequestStreamMode;

@@ -40,9 +40,10 @@
           >
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
-                <p class="truncate text-sm font-semibold text-gray-900">
-                  {{ displayModel(record) }}
-                </p>
+                <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <p class="truncate text-sm font-semibold text-gray-900">{{ requestIdentity(record).fullName || t('recordPage.value.unavailable') }}</p>
+                  <Badge variant="outline" :class="identityBadgeClass(requestIdentity(record).state)">{{ t(`recordPage.identity.states.${requestIdentity(record).state}`) }}</Badge>
+                </div>
                 <p class="mt-1 break-all font-mono text-[11px] leading-4 text-gray-500">
                   {{ record.identity.request_id }}
                 </p>
@@ -52,7 +53,7 @@
               </Badge>
             </div>
             <dl class="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
-              <MobileField :label="t('recordPage.table.provider')" :value="provider(record)" />
+              <MobileField :label="t('recordPage.table.target')" :value="target(record)" />
               <MobileField :label="t('recordPage.table.operation')" :value="record.request.operation" mono />
               <MobileField :label="t('recordPage.table.tokens')" :value="tokens(record)" mono />
               <MobileField :label="t('recordPage.table.duration')" :value="duration(record)" mono />
@@ -93,19 +94,20 @@
             >
               <TableCell>
                 <div class="max-w-[18rem]">
-                  <p class="truncate text-sm font-medium text-gray-900">
-                    {{ displayModel(record) }}
-                  </p>
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <p class="truncate text-sm font-medium text-gray-900">{{ requestIdentity(record).fullName || t('recordPage.value.unavailable') }}</p>
+                    <Badge variant="outline" :class="identityBadgeClass(requestIdentity(record).state)">{{ t(`recordPage.identity.states.${requestIdentity(record).state}`) }}</Badge>
+                  </div>
                   <p class="mt-1 truncate font-mono text-[11px] text-gray-500">
-                    {{ record.identity.request_id }}
+                    {{ identityDetail(record) }}
                   </p>
                   <p class="mt-1 text-[11px] text-gray-500">
-                    {{ record.request.operation }} · {{ record.request.downstream_protocol }}
+                    {{ record.identity.request_id }} · {{ record.request.operation }} · {{ record.request.downstream_protocol }}
                   </p>
                 </div>
               </TableCell>
               <TableCell>
-                <p class="text-sm text-gray-900">{{ provider(record) }}</p>
+                <p class="text-sm text-gray-900">{{ target(record) }}</p>
                 <p class="mt-1 font-mono text-[11px] text-gray-500">
                   {{ source(record) }}
                 </p>
@@ -201,7 +203,6 @@ import {
 } from "@/components/ui/table";
 import type { RequestRecordListItem } from "@/services/types";
 import {
-  emptyValue,
   formatDate,
   formatMilliseconds,
   getStatusBadgeVariant,
@@ -209,6 +210,8 @@ import {
 import {
   requestListUsageDisplayState,
 } from "../composables/usagePresentation";
+import { presentRequestIdentity } from "../composables/requestIdentityPresentation";
+import type { RequestIdentityState } from "../composables/requestIdentityPresentation";
 
 defineProps<{
   records: RequestRecordListItem[];
@@ -225,13 +228,26 @@ defineEmits<{
 }>();
 
 const { t } = useI18n();
-const displayModel = (record: RequestRecordListItem) =>
-  record.target?.model.name ||
-  record.request.requested_model_name ||
-  record.request.base_requested_model_name ||
-  emptyValue;
-const provider = (record: RequestRecordListItem) =>
-  record.target?.provider.name || t("recordPage.value.notFormed");
+const requestIdentity = (record: RequestRecordListItem) =>
+  presentRequestIdentity(record.requested_model, record.logical_model);
+const identityDetail = (record: RequestRecordListItem) => {
+  const identity = requestIdentity(record);
+  const suffix = identity.suffix ? ` · +${identity.suffix}` : "";
+  const logical = identity.logicalModel
+    ? ` · #${identity.logicalModel.id} · v${identity.logicalModel.revision}`
+    : "";
+  return `${identity.variant}${suffix}${logical}`;
+};
+const identityBadgeClass = (state: RequestIdentityState) => {
+  if (state === "LOGICAL_CURRENT") return "border-emerald-200 bg-emerald-50 text-emerald-700";
+  if (state === "LOGICAL_DELETED") return "border-amber-200 bg-amber-50 text-amber-700";
+  if (state === "LOGICAL_UNRESOLVED") return "border-red-200 bg-red-50 text-red-700";
+  return "border-gray-200 bg-gray-50 text-gray-600";
+};
+const target = (record: RequestRecordListItem) =>
+  record.target
+    ? `${record.target.model.name} · ${record.target.provider.name}`
+    : t("recordPage.value.notFormed");
 const source = (record: RequestRecordListItem) =>
   record.target?.source
     ? `#${record.target.source.id} · ${record.target.source.profile_type}`

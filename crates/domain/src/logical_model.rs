@@ -3,10 +3,14 @@ use thiserror::Error;
 
 use crate::{enums::ModelKind, model::Model};
 
+pub mod availability;
 pub mod lifecycle;
 pub mod public_name;
+pub mod requested_identity;
 
+pub use availability::*;
 pub use public_name::*;
+pub use requested_identity::*;
 
 pub const MAX_LOGICAL_MODEL_NAME_BYTES: usize = 128;
 pub const MAX_LOGICAL_MODEL_DESCRIPTION_CHARS: usize = 500;

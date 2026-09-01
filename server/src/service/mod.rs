@@ -13,6 +13,7 @@ pub mod id_generator;
 pub mod infra;
 pub(crate) mod lifecycle;
 pub mod metrics;
+pub mod model_availability;
 pub mod provider_credential;
 pub(crate) mod provider_http;
 pub(crate) mod rating_context;

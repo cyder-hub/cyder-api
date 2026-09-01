@@ -161,6 +161,63 @@ fn logical_public_name(
     }
 }
 
+fn api_key(default_action: Action, is_enabled: bool) -> CacheApiKey {
+    CacheApiKey {
+        id: 90,
+        api_key_hash: "not-read".to_string(),
+        key_prefix: "prefix".to_string(),
+        key_last4: "last4".to_string(),
+        name: "operator-key".to_string(),
+        description: None,
+        default_action,
+        is_enabled,
+        expires_at: None,
+        rate_limit_rpm: Some(1),
+        max_concurrent_requests: Some(1),
+        quota_daily_requests: Some(1),
+        quota_daily_tokens: Some(1),
+        quota_monthly_tokens: Some(1),
+        acl_rules: Vec::new(),
+    }
+}
+
+fn shared_logical_evaluation(
+    catalog: &CacheModelsCatalog,
+    public_name: &LogicalPublicNameEntry,
+) -> crate::service::model_availability::ModelAvailabilityEvaluation {
+    crate::service::model_availability::evaluate_model_availability(
+        crate::service::model_availability::ModelAvailabilityInput {
+            catalog,
+            public_name,
+            cell: cyder_domain::logical_model::AvailabilityCellKey::OPENAI_GENERATION,
+            api_key: None,
+            now_ms: 1_000,
+        },
+    )
+    .unwrap()
+}
+
+fn shared_logical_plan(
+    catalog: &CacheModelsCatalog,
+    public_name: &LogicalPublicNameEntry,
+) -> ExecutionPlan {
+    let evaluation = shared_logical_evaluation(catalog, public_name);
+    let resolved = resolved_logical_catalog_model(&evaluation).unwrap();
+    let selection = evaluation
+        .target
+        .as_ref()
+        .and_then(|target| target.source_selection.clone())
+        .unwrap();
+    execution_plan_from_selection(
+        catalog,
+        resolved,
+        DownstreamProtocol::Openai,
+        true,
+        selection,
+        evaluation.request_patch,
+    )
+}
+
 #[test]
 fn namespace_classifier_is_slash_strict_and_logical_names_are_canonical() {
     assert_eq!(
@@ -250,9 +307,7 @@ fn r53_logical_suffix_execution_plan_freezes_full_and_base_identity_selected_sou
     ];
     catalog.request_patch_variants = vec![suffix_variant(9, None, "fast", true)];
 
-    let resolved = resolve_logical_catalog_model(&catalog, &public_name, &logical).unwrap();
-    let plan =
-        finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap();
+    let plan = shared_logical_plan(&catalog, &public_name);
     assert_eq!(plan.requested_name, "public-chat-fast");
     assert_eq!(plan.base_requested_name, "public-chat");
     assert_eq!(plan.resolved_patch_suffix.as_deref(), Some("fast"));
@@ -294,6 +349,140 @@ fn r53_logical_suffix_execution_plan_freezes_full_and_base_identity_selected_sou
 }
 
 #[test]
+fn r54_logical_plan_is_built_from_one_shared_availability_evaluation() {
+    let mut catalog = catalog();
+    let logical = logical_model(41, "public-chat", 3, ModelKind::Chat, true, 7);
+    let public_name = logical_public_name(41, "public-chat", Some("fast"));
+    catalog.logical_models.push(logical.clone());
+    catalog.logical_public_names = vec![
+        logical_public_name(41, "public-chat", None),
+        public_name.clone(),
+    ];
+    catalog.request_patch_variants = vec![suffix_variant(9, None, "fast", true)];
+
+    let plan = shared_logical_plan(&catalog, &public_name);
+    let shared = crate::service::model_availability::evaluate_model_availability(
+        crate::service::model_availability::ModelAvailabilityInput {
+            catalog: &catalog,
+            public_name: &public_name,
+            cell: cyder_domain::logical_model::AvailabilityCellKey::OPENAI_GENERATION,
+            api_key: None,
+            now_ms: 1_000,
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        shared.logical_model.id,
+        plan.logical_model.as_ref().unwrap().id
+    );
+    assert_eq!(shared.public_name.public_name, plan.requested_name);
+    assert_eq!(
+        shared.target.as_ref().map(|target| target.provider.id),
+        Some(plan.target.provider.id)
+    );
+    assert_eq!(
+        shared.target.as_ref().map(|target| target.model.id),
+        Some(plan.target.model.id)
+    );
+    assert_eq!(
+        shared
+            .target
+            .as_ref()
+            .and_then(|target| target.source_selection.as_ref())
+            .map(|selection| selection.source.id),
+        Some(plan.target.upstream_source.id)
+    );
+    assert_eq!(
+        shared.cell.plan_executable,
+        plan.request_patch_trace.as_ref().unwrap().executable
+    );
+    assert_eq!(
+        shared
+            .request_patch
+            .as_ref()
+            .map(|plan| plan.effective_rules.len()),
+        plan.request_patch_trace
+            .as_ref()
+            .map(|trace| trace.applied_rules.len())
+    );
+}
+
+#[test]
+fn suffix_utility_rejection_preserves_logical_state_and_authorization_precedence() {
+    let mut catalog = catalog();
+    catalog.logical_models.push(logical_model(
+        41,
+        "public-chat",
+        3,
+        ModelKind::Chat,
+        false,
+        7,
+    ));
+    let public_name = logical_public_name(41, "public-chat", Some("fast"));
+    catalog.logical_public_names.push(public_name.clone());
+
+    let evaluate = |catalog: &CacheModelsCatalog, api_key: &CacheApiKey| {
+        crate::service::model_availability::evaluate_model_availability(
+            crate::service::model_availability::ModelAvailabilityInput {
+                catalog,
+                public_name: &public_name,
+                cell: cyder_domain::logical_model::AvailabilityCellKey::GEMINI_COUNT_TOKENS,
+                api_key: Some(api_key),
+                now_ms: 1_000,
+            },
+        )
+        .unwrap()
+    };
+
+    let allowed_key = api_key(Action::Allow, true);
+    assert!(matches!(
+        ensure_logical_operation_available(
+            &evaluate(&catalog, &allowed_key),
+            "public-chat-fast",
+            ModelKind::Chat,
+        ),
+        Err(ExecutionPlanBuildError::TargetNotFound(_))
+    ));
+
+    catalog.logical_models[0].is_enabled = true;
+    let disabled_key = api_key(Action::Allow, false);
+    let disabled_error = ensure_logical_operation_available(
+        &evaluate(&catalog, &disabled_key),
+        "public-chat-fast",
+        ModelKind::Chat,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        disabled_error,
+        ExecutionPlanBuildError::AccessDenied(_)
+    ));
+    assert!(disabled_error.to_string().contains("not active"));
+
+    let denied_key = api_key(Action::Deny, true);
+    let denied_error = ensure_logical_operation_available(
+        &evaluate(&catalog, &denied_key),
+        "public-chat-fast",
+        ModelKind::Chat,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        denied_error,
+        ExecutionPlanBuildError::AccessDenied(_)
+    ));
+    assert!(denied_error.to_string().contains("access control"));
+
+    assert!(matches!(
+        ensure_logical_operation_available(
+            &evaluate(&catalog, &allowed_key),
+            "public-chat-fast",
+            ModelKind::Chat,
+        ),
+        Err(ExecutionPlanBuildError::ModelKindMismatch(_))
+    ));
+}
+
+#[test]
 fn r53_logical_suffix_selected_source_evaluator_failures_are_frozen_without_fallback() {
     let build = |variants: Vec<CatalogRequestPatchVariant>| {
         let mut catalog = catalog();
@@ -302,8 +491,7 @@ fn r53_logical_suffix_selected_source_evaluator_failures_are_frozen_without_fall
         catalog.logical_models.push(logical.clone());
         catalog.logical_public_names = vec![public_name.clone()];
         catalog.request_patch_variants = variants;
-        let resolved = resolve_logical_catalog_model(&catalog, &public_name, &logical).unwrap();
-        finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap()
+        shared_logical_plan(&catalog, &public_name)
     };
 
     let mut other_source = suffix_variant(30, None, "fast", true);
@@ -360,10 +548,7 @@ fn logical_resolution_freezes_public_identity_and_one_physical_target() {
     let public_name = logical_public_name(41, "public-chat", None);
     catalog.logical_public_names.push(public_name.clone());
 
-    ensure_logical_model_kind(&logical, ModelKind::Chat).unwrap();
-    let resolved = resolve_logical_catalog_model(&catalog, &public_name, &logical).unwrap();
-    let plan =
-        finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap();
+    let plan = shared_logical_plan(&catalog, &public_name);
 
     assert_eq!(plan.resolution_namespace, RequestedModelNamespace::Logical);
     assert_eq!(plan.requested_name, "public-chat");
@@ -388,10 +573,7 @@ fn logical_resolution_freezes_public_identity_and_one_physical_target() {
     assert_eq!(plan.requested_name, "public-chat");
     assert_eq!(plan.public_model_identity.as_deref(), Some("public-chat"));
     assert_eq!(plan.target.model.id, 3);
-    assert!(matches!(
-        ensure_logical_model_enabled(&newly_published),
-        Err(ExecutionPlanBuildError::TargetNotFound(_))
-    ));
+    assert!(!newly_published.is_enabled);
 }
 
 #[test]
@@ -411,10 +593,7 @@ fn direct_access_flag_blocks_base_and_suffix_but_not_logical_target_resolution()
         ));
     }
 
-    let resolved = resolve_logical_catalog_model(&catalog, &public_name, &logical)
-        .expect("Logical target resolution must ignore the physical direct-access flag");
-    let plan =
-        finalize_execution_plan(&catalog, resolved, DownstreamProtocol::Openai, true).unwrap();
+    let plan = shared_logical_plan(&catalog, &public_name);
     assert_eq!(plan.resolution_namespace, RequestedModelNamespace::Logical);
     assert_eq!(plan.requested_name, "public-chat");
     assert_eq!(plan.target.model.id, 3);
@@ -423,42 +602,51 @@ fn direct_access_flag_blocks_base_and_suffix_but_not_logical_target_resolution()
 
 #[test]
 fn logical_kind_availability_and_target_invariants_fail_in_distinct_steps() {
-    let base = catalog();
-    let wrong_operation = logical_model(41, "embed", 3, ModelKind::Embedding, true, 0);
-    assert!(matches!(
-        ensure_logical_model_kind(&wrong_operation, ModelKind::Chat),
-        Err(ExecutionPlanBuildError::ModelKindMismatch(_))
-    ));
+    use cyder_domain::logical_model::AvailabilityReasonCode;
 
+    let mut wrong_kind = catalog();
+    wrong_kind.models[0].model_kind = ModelKind::Embedding;
+    wrong_kind.logical_models = vec![logical_model(41, "embed", 3, ModelKind::Embedding, true, 0)];
+    wrong_kind.logical_public_names = vec![logical_public_name(41, "embed", None)];
+    let evaluation = shared_logical_evaluation(&wrong_kind, &wrong_kind.logical_public_names[0]);
+    assert_eq!(
+        evaluation.cell.primary_blocker.unwrap().reason_code,
+        AvailabilityReasonCode::OperationModelKindMismatch
+    );
+
+    let mut missing_target = catalog();
     let missing = logical_model(42, "missing", 999, ModelKind::Chat, true, 0);
-    assert!(matches!(
-        resolve_logical_catalog_model(&base, &logical_public_name(42, "missing", None), &missing),
-        Err(ExecutionPlanBuildError::TargetInvariant(_))
-    ));
+    missing_target.logical_models = vec![missing];
+    missing_target.logical_public_names = vec![logical_public_name(42, "missing", None)];
+    let evaluation =
+        shared_logical_evaluation(&missing_target, &missing_target.logical_public_names[0]);
+    assert_eq!(
+        evaluation.cell.primary_blocker.unwrap().reason_code,
+        AvailabilityReasonCode::TargetModelMissing
+    );
 
-    let mut kind_corrupt = base.clone();
+    let mut kind_corrupt = catalog();
     kind_corrupt.models[0].model_kind = ModelKind::Embedding;
     let logical = logical_model(43, "corrupt", 3, ModelKind::Chat, true, 0);
-    assert!(matches!(
-        resolve_logical_catalog_model(
-            &kind_corrupt,
-            &logical_public_name(43, "corrupt", None),
-            &logical
-        ),
-        Err(ExecutionPlanBuildError::TargetInvariant(_))
-    ));
+    kind_corrupt.logical_models = vec![logical];
+    kind_corrupt.logical_public_names = vec![logical_public_name(43, "corrupt", None)];
+    let evaluation =
+        shared_logical_evaluation(&kind_corrupt, &kind_corrupt.logical_public_names[0]);
+    assert_eq!(
+        evaluation.cell.primary_blocker.unwrap().reason_code,
+        AvailabilityReasonCode::TargetKindInvariant
+    );
 
-    let mut disabled = base;
+    let mut disabled = catalog();
     disabled.models[0].is_enabled = false;
     let logical = logical_model(44, "disabled-target", 3, ModelKind::Chat, true, 0);
-    let error = resolve_logical_catalog_model(
-        &disabled,
-        &logical_public_name(44, "disabled-target", None),
-        &logical,
-    )
-    .unwrap_err();
-    assert!(matches!(error, ExecutionPlanBuildError::TargetNotFound(_)));
-    assert!(!error.to_string().contains("gpt-4o"));
+    disabled.logical_models = vec![logical];
+    disabled.logical_public_names = vec![logical_public_name(44, "disabled-target", None)];
+    let evaluation = shared_logical_evaluation(&disabled, &disabled.logical_public_names[0]);
+    assert_eq!(
+        evaluation.cell.primary_blocker.unwrap().reason_code,
+        AvailabilityReasonCode::TargetModelDisabled
+    );
 }
 
 fn suffix_variant(

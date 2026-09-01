@@ -10,6 +10,9 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
         "model_id": 3,
         "source_id": 4,
         "provider_key_id": 5,
+        "logical_model_id": 6,
+        "requested_model_namespace": "LOGICAL",
+        "requested_model_variant": "SUFFIX",
         "operation": "GENERATION",
         "status": "ERROR",
         "stream_mode": "STREAMING",
@@ -40,6 +43,15 @@ fn query_params_map_every_typed_filter_and_reject_retired_shapes() {
     assert_eq!(filters.model_id, Some(3));
     assert_eq!(filters.source_id, Some(4));
     assert_eq!(filters.provider_key_id, Some(5));
+    assert_eq!(filters.logical_model_id, Some(6));
+    assert_eq!(
+        filters.requested_model_namespace,
+        Some(RequestedModelNamespace::Logical)
+    );
+    assert_eq!(
+        filters.requested_model_variant,
+        Some(RequestedModelVariant::Suffix)
+    );
     assert_eq!(filters.operation, Some(RequestOperation::Generation));
     assert_eq!(filters.status, Some(RequestRecordStatus::Error));
     assert_eq!(filters.stream_mode, Some(RequestStreamMode::Streaming));
@@ -133,6 +145,17 @@ async fn http_list_uses_stable_keyset_and_excludes_detail_only_fields() {
             .is_none()
     );
     assert!(item["outcome"].get("error_summary").is_none());
+    assert_eq!(
+        item["requested_model"],
+        json!({
+            "namespace": "LOGICAL",
+            "variant": "BASE",
+            "full_name": "gateway-model",
+            "base_name": "gateway-model",
+            "suffix": null,
+        })
+    );
+    assert!(item["logical_model"].is_null());
     assert_eq!(item["outcome"]["actual_response_mode"], "NON_STREAMING");
     assert_eq!(item["outcome"]["downstream_http_status"], 200);
     assert_eq!(
@@ -378,6 +401,137 @@ async fn http_usage_fact_contract_and_known_lower_bound_filter_are_exact() {
         );
     }
 }
+
+#[tokio::test]
+async fn r54_http_record_logical_filters_and_immutable_identity_are_exact() {
+    let database =
+        TestDatabase::new_sqlite_default("r54-request-record-controller-logical.sqlite").await;
+    database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO provider (
+                id, provider_key, name, provider_api_key_mode,
+                is_enabled, deleted_at, created_at, updated_at
+             ) VALUES (54010, 'r54-current-provider', 'R5.4 Current Provider',
+                'QUEUE', TRUE, NULL, 1, 1);
+             INSERT INTO model (
+                id, provider_id, model_name, real_model_name, model_kind,
+                source_selection_mode, billing_mode, is_enabled, deleted_at,
+                created_at, updated_at
+             ) VALUES (54011, 54010, 'r54-current-target', 'r54-upstream', 'CHAT',
+                'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+             INSERT INTO logical_model (
+                id, name, description, model_kind, target_model_id,
+                is_enabled, revision, deleted_at, created_at, updated_at
+             ) VALUES
+                (54012, 'renamed-current-logical', NULL, 'CHAT', 54011,
+                 TRUE, 9, NULL, 1, 1),
+                (54013, 'deleted-current-logical', NULL, 'CHAT', 54011,
+                 TRUE, 7, 2, 1, 2);",
+        )
+        .await;
+    let app_state = create_test_app_state(database.clone()).await;
+
+    let mut live =
+        success_record_fixture("54000000-0000-4000-8000-000000000201", 1_700_540_000_201);
+    live.requested_model_name = Some("historical-logical-fast".to_string());
+    live.base_requested_model_name = Some("historical-logical".to_string());
+    live.resolved_patch_suffix = Some("fast".to_string());
+    live.logical_model =
+        Some(LogicalModelSnapshot::try_new(54012, "historical-logical".to_string(), 4).unwrap());
+    let live = EvidenceEnvelopeV12::try_new(live.request_id.clone(), live, Vec::new(), Vec::new())
+        .unwrap();
+    RequestRecordRepository::persist_envelope(&app_state.database(), &live)
+        .await
+        .expect("live Logical RequestRecord should persist");
+
+    let mut deleted =
+        success_record_fixture("54000000-0000-4000-8000-000000000202", 1_700_540_000_202);
+    deleted.requested_model_name = Some("deleted-snapshot".to_string());
+    deleted.base_requested_model_name = Some("deleted-snapshot".to_string());
+    deleted.logical_model =
+        Some(LogicalModelSnapshot::try_new(54013, "deleted-snapshot".to_string(), 2).unwrap());
+    let deleted =
+        EvidenceEnvelopeV12::try_new(deleted.request_id.clone(), deleted, Vec::new(), Vec::new())
+            .unwrap();
+    RequestRecordRepository::persist_envelope(&app_state.database(), &deleted)
+        .await
+        .expect("deleted Logical RequestRecord should persist");
+
+    let unresolved_id = "54000000-0000-4000-8000-000000000203";
+    let mut unresolved = parse_error_record_fixture(unresolved_id, 1_700_540_000_203);
+    unresolved.requested_model_name = Some("missing-logical".to_string());
+    unresolved.base_requested_model_name = Some("missing-logical".to_string());
+    RequestRecordRepository::insert(&app_state.database(), &unresolved)
+        .await
+        .expect("unresolved Logical RequestRecord should persist");
+
+    let live_list = json_body(
+        send(
+            &app_state,
+            "/request-records?logical_model_id=54012&requested_model_namespace=LOGICAL&requested_model_variant=SUFFIX",
+        )
+        .await,
+    )
+    .await;
+    let live_item = &live_list["data"]["items"][0];
+    assert_eq!(
+        live_item["requested_model"]["full_name"],
+        "historical-logical-fast"
+    );
+    assert_eq!(live_item["requested_model"]["variant"], "SUFFIX");
+    assert_eq!(
+        live_item["logical_model"]["name_snapshot"],
+        "historical-logical"
+    );
+    assert_eq!(live_item["logical_model"]["revision"], 4);
+    assert_eq!(live_item["logical_model"]["exists"], true);
+    assert!(!live_list.to_string().contains("renamed-current-logical"));
+
+    let deleted_detail = json_body(
+        send(
+            &app_state,
+            "/request-records/54000000-0000-4000-8000-000000000202",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        deleted_detail["data"]["logical_model"],
+        json!({
+            "id": 54013,
+            "name_snapshot": "deleted-snapshot",
+            "revision": 2,
+            "exists": false,
+        })
+    );
+
+    let unresolved_list = json_body(
+        send(
+            &app_state,
+            "/request-records?requested_model_namespace=LOGICAL&request_id=54000000-0000-4000-8000-000000000203",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        unresolved_list["data"]["items"][0]["requested_model"]["namespace"],
+        "LOGICAL"
+    );
+    assert!(unresolved_list["data"]["items"][0]["logical_model"].is_null());
+
+    for uri in [
+        "/request-records?logical_model_id=0",
+        "/request-records?logical_model_id=54012&requested_model_namespace=DIRECT",
+        "/request-records?logical_model_id=54012&requested_model_variant=UNKNOWN",
+        "/request-records?requested_model_namespace=UNKNOWN&requested_model_variant=BASE",
+        "/request-records?requested_model_namespace=INVALID",
+    ] {
+        let response = send(&app_state, uri).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(json_body(response).await["code"], 1001, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
     let database =
@@ -409,9 +563,14 @@ async fn http_detail_is_nested_uses_public_id_and_legacy_routes_are_absent() {
             "timing".to_string(),
             "upstream".to_string(),
             "usage_fact".to_string(),
+            "requested_model".to_string(),
+            "logical_model".to_string(),
         ])
     );
     assert_eq!(data["identity"]["request_id"], request_id);
+    assert_eq!(data["requested_model"]["namespace"], "LOGICAL");
+    assert_eq!(data["requested_model"]["variant"], "BASE");
+    assert!(data["logical_model"].is_null());
     assert!(data["identity"].get("record_id").is_none());
     assert!(data["identity"].get("id").is_none());
     assert_eq!(
@@ -843,7 +1002,13 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
         .iter()
         .filter_map(|parameter| parameter["name"].as_str())
         .collect::<std::collections::BTreeSet<_>>();
-    for required in ["known_token_lower_bound_min", "known_token_lower_bound_max"] {
+    for required in [
+        "known_token_lower_bound_min",
+        "known_token_lower_bound_max",
+        "logical_model_id",
+        "requested_model_namespace",
+        "requested_model_variant",
+    ] {
         assert!(list_parameters.contains(required));
     }
     for retired in [
@@ -863,6 +1028,44 @@ fn manager_request_record_openapi_covers_overview_diagnostics_and_artifact_contr
     }
     assert!(schemas.get("CostSummary").is_none());
     assert!(schemas.get("UsageSummary").is_none());
+    assert_eq!(
+        schemas["RequestedModelNamespace"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        ["DIRECT", "LOGICAL", "UNKNOWN"]
+    );
+    assert_eq!(
+        schemas["RequestedModelVariant"]["enum"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml::Value::as_str)
+            .collect::<Vec<_>>(),
+        ["BASE", "SUFFIX", "UNKNOWN"]
+    );
+    for schema_name in ["RequestRecordListItem", "RequestRecordDetail"] {
+        for field in ["requested_model", "logical_model", "target"] {
+            assert!(schemas[schema_name]["properties"][field].is_mapping());
+        }
+        for retired in [
+            "requested_model_name",
+            "base_requested_model_name",
+            "resolved_patch_suffix",
+        ] {
+            assert!(
+                schemas[schema_name]["properties"]["request"]["properties"]
+                    .get(retired)
+                    .is_none()
+            );
+        }
+    }
+    assert_eq!(
+        schemas["LogicalModelSnapshot"]["properties"]["exists"]["type"].as_str(),
+        Some("boolean")
+    );
     assert_eq!(
         schemas["RequestRecordListItem"]["properties"]["usage"]["$ref"].as_str(),
         Some("#/components/schemas/RequestRecordListUsage")

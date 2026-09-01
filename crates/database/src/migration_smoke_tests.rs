@@ -48,6 +48,7 @@ const R51_LOGICAL_MODEL_CORE_VERSION: &str = "20260830090000";
 const R52_LOGICAL_MODEL_LIFECYCLE_VERSION: &str = "20260830120000";
 
 fn discard_r72_sqlite(migrations: &mut Vec<Box<dyn Migration<Sqlite>>>) {
+    super::retain_pending_migrations_through(migrations, R52_LOGICAL_MODEL_LIFECYCLE_VERSION);
     let r52 = migrations
         .pop()
         .expect("R5.2 sqlite migration should exist");
@@ -85,6 +86,7 @@ fn discard_r72_sqlite(migrations: &mut Vec<Box<dyn Migration<Sqlite>>>) {
 }
 
 fn discard_r72_postgres(migrations: &mut Vec<Box<dyn Migration<Pg>>>) {
+    super::retain_pending_migrations_through(migrations, R52_LOGICAL_MODEL_LIFECYCLE_VERSION);
     let r52 = migrations
         .pop()
         .expect("R5.2 postgres migration should exist");
@@ -855,7 +857,10 @@ fn sqlite_table_column_count(
     .count
 }
 
-fn assert_sqlite_request_record_schema(connection: &mut diesel::SqliteConnection) {
+fn assert_sqlite_request_record_schema(
+    connection: &mut diesel::SqliteConnection,
+    expected_index_count: i64,
+) {
     assert_eq!(
         sqlite_table_column_count(connection, "request_log", "id"),
         0,
@@ -944,12 +949,12 @@ fn assert_sqlite_request_record_schema(connection: &mut diesel::SqliteConnection
     .expect("SQLite RequestRecord index inventory should query")
     .count;
     assert_eq!(
-        request_record_indexes, 11,
+        request_record_indexes, expected_index_count,
         "SQLite must not add a compound index for every filter combination"
     );
 }
 
-fn assert_postgres_request_record_schema(connection: &mut PgConnection) {
+fn assert_postgres_request_record_schema(connection: &mut PgConnection, expected_index_count: i64) {
     let old_tables = diesel::sql_query(
         "SELECT COUNT(*) AS count FROM information_schema.tables
          WHERE table_schema = current_schema()
@@ -1022,7 +1027,7 @@ fn assert_postgres_request_record_schema(connection: &mut PgConnection) {
     .expect("PostgreSQL RequestRecord index inventory should query")
     .count;
     assert_eq!(
-        request_record_indexes, 11,
+        request_record_indexes, expected_index_count,
         "PostgreSQL must not add a compound index for every filter combination"
     );
 }
@@ -2861,7 +2866,7 @@ fn sqlite_clean_upgrade_chain_from_empty() {
 
     run_sqlite_migrations(&mut connection).expect("sqlite clean + upgrade migrations should run");
     assert_sqlite_r312_request_patch_schema(&mut connection, false);
-    assert_sqlite_request_record_schema(&mut connection);
+    assert_sqlite_request_record_schema(&mut connection, 12);
 
     let applied_versions = connection
         .applied_migrations()
@@ -3016,7 +3021,7 @@ fn sqlite_r41_destructive_upgrade_preserves_configuration_governance_and_restore
     connection
         .run_migration(r41.as_ref())
         .expect("SQLite R4.1 migration should run");
-    assert_sqlite_request_record_schema(&mut connection);
+    assert_sqlite_request_record_schema(&mut connection, 11);
 
     for table in [
         "metric_request_rollup_minute",
@@ -3078,7 +3083,7 @@ fn sqlite_r41_destructive_upgrade_preserves_configuration_governance_and_restore
             "../migrations/sqlite/2026-08-18-090000_request_record_core/up.sql"
         ))
         .expect("SQLite R4.1 up migration should run again after down");
-    assert_sqlite_request_record_schema(&mut connection);
+    assert_sqlite_request_record_schema(&mut connection, 11);
 }
 
 #[test]
@@ -3184,7 +3189,7 @@ fn postgres_r41_destructive_upgrade_preserves_configuration_governance_and_resto
         connection
             .run_migration(r41.as_ref())
             .expect("PostgreSQL R4.1 migration should run");
-        assert_postgres_request_record_schema(&mut connection);
+        assert_postgres_request_record_schema(&mut connection, 11);
 
         for table in [
             "metric_request_rollup_minute",
@@ -3238,7 +3243,7 @@ fn postgres_r41_destructive_upgrade_preserves_configuration_governance_and_resto
                 "../migrations/postgres/2026-08-18-090000_request_record_core/up.sql"
             ))
             .expect("PostgreSQL R4.1 up migration should run again after down");
-        assert_postgres_request_record_schema(&mut connection);
+        assert_postgres_request_record_schema(&mut connection, 11);
     }));
     rebuild_postgres_public_schema(&mut connection);
     if let Err(payload) = test_result {
@@ -5240,7 +5245,7 @@ fn postgres_clean_upgrade_chain_from_empty() {
         run_postgres_migrations(&mut connection)
             .expect("postgres clean + upgrade migrations should run");
         assert_postgres_r312_request_patch_schema(&mut connection, false);
-        assert_postgres_request_record_schema(&mut connection);
+        assert_postgres_request_record_schema(&mut connection, 12);
 
         let applied_versions = connection
             .applied_migrations()

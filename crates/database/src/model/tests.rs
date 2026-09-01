@@ -385,24 +385,28 @@ async fn model_direct_access_defaults_updates_and_soft_delete_closes_it() {
         ModelRepository::delete_with_dependents(&database, created.id)
             .await
             .expect("model should soft delete");
-        let database_url = database.database_url().to_string();
-        let row = tokio::task::spawn_blocking(move || {
-            use diesel::Connection;
-            let mut connection = diesel::SqliteConnection::establish(&database_url)
-                .expect("SQLite verification connection should open");
-            model::table
-                .find(created.id)
-                .select((
-                    model::dsl::model_kind,
-                    model::dsl::is_enabled,
-                    model::dsl::is_direct_access_enabled,
-                    model::dsl::deleted_at,
-                ))
-                .first::<(DbModelKind, bool, bool, Option<i64>)>(&mut connection)
-                .expect("soft-deleted Model row should remain")
-        })
-        .await
-        .expect("SQLite verification task should join");
+        let model_id = created.id;
+        let row = database
+            .runtime()
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, {
+                        diesel_async::RunQueryDsl::first::<(DbModelKind, bool, bool, Option<i64>)>(
+                            model::table.find(model_id).select((
+                                model::dsl::model_kind,
+                                model::dsl::is_enabled,
+                                model::dsl::is_direct_access_enabled,
+                                model::dsl::deleted_at,
+                            )),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)
+                    })
+                })
+            })
+            .await
+            .expect("soft-deleted Model row should remain");
         assert_eq!(ModelKind::from(row.0.into()), ModelKind::Chat);
         assert!(!row.1);
         assert!(!row.2);

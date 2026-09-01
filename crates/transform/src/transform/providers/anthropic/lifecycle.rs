@@ -1,8 +1,10 @@
+#[cfg(test)]
 use chrono::Utc;
 use serde_json::{Value, json};
 
 use super::payload::*;
 
+#[cfg(test)]
 use crate::TransformContext;
 use crate::transform::{
     AnthropicActiveBlockKind, AnthropicActiveBlockState, AnthropicSessionState, unified::*,
@@ -117,6 +119,7 @@ fn anthropic_block_stop_events(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn anthropic_event_to_unified_chunk(
     event: AnthropicEvent,
     context: &TransformContext,

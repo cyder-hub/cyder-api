@@ -12,6 +12,7 @@ use {
         cost_analysis::{CostAnalysisRepository, CostAnalysisRepositoryError},
         runtime::DatabaseWorkload,
     },
+    cyder_domain::logical_model::RequestedModelNamespace,
     cyder_domain::usage::{UsageDetail, UsageMeter},
 };
 
@@ -22,9 +23,9 @@ use super::{
     service::CostAnalysisService,
 };
 
-pub(crate) const COST_ANALYSIS_EXPORT_FINGERPRINT_BINDING: &str = "cost_analysis_export_v1";
+pub(crate) const COST_ANALYSIS_EXPORT_FINGERPRINT_BINDING: &str = "cost_analysis_export_v2";
 
-pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 61] = [
+pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 71] = [
     "request_id",
     "cost_event_at_ms",
     "cost_event_at_utc",
@@ -42,6 +43,16 @@ pub(crate) const COST_ANALYSIS_CSV_HEADERS: [&str; 61] = [
     "source_name",
     "model_id",
     "model_name",
+    "requested_model_namespace",
+    "requested_model_variant",
+    "requested_model_full_name",
+    "requested_model_base_name",
+    "requested_model_suffix",
+    "logical_model_bucket_kind",
+    "logical_model_id",
+    "logical_model_name_snapshot",
+    "logical_model_revision",
+    "logical_model_exists",
     "downstream_protocol",
     "upstream_protocol",
     "model_kind",
@@ -157,10 +168,17 @@ impl CostAnalysisService {
         )
         .await
         .map_err(map_export_repository_error)?;
+        let live_entities = CostAnalysisRepository::load_live_entities(
+            self.database.as_ref(),
+            &snapshot.rows,
+            DatabaseWorkload::Foreground,
+        )
+        .await
+        .map_err(|_| CostAnalysisError::Storage)?;
         let details = snapshot
             .rows
             .iter()
-            .map(|row| decode_request_detail(row, None))
+            .map(|row| decode_request_detail(row, Some(&live_entities)))
             .collect::<Result<Vec<_>, _>>()?;
         let generated_at = Utc::now();
         tokio::task::spawn_blocking(move || write_export_file(details, generated_at))
@@ -250,6 +268,31 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
     record.push(optional_text(detail.source_name.as_deref()));
     record.push(optional_number(detail.model_id));
     record.push(optional_text(detail.model_name.as_deref()));
+    record.push(wire(&detail.requested_model.namespace)?);
+    record.push(wire(&detail.requested_model.variant)?);
+    record.push(optional_text(detail.requested_model.full_name.as_deref()));
+    record.push(optional_text(detail.requested_model.base_name.as_deref()));
+    record.push(optional_text(detail.requested_model.suffix.as_deref()));
+    record.push(logical_bucket_kind(detail)?.to_string());
+    record.push(optional_number(
+        detail.logical_model.as_ref().map(|value| value.id),
+    ));
+    record.push(optional_text(
+        detail
+            .logical_model
+            .as_ref()
+            .map(|value| value.name_snapshot.as_str()),
+    ));
+    record.push(optional_number(
+        detail.logical_model.as_ref().map(|value| value.revision),
+    ));
+    record.push(
+        detail
+            .logical_model
+            .as_ref()
+            .map(|value| value.exists.to_string())
+            .unwrap_or_default(),
+    );
     record.push(wire(&detail.downstream_protocol)?);
     record.push(optional_wire(detail.upstream_protocol.as_ref())?);
     record.push(optional_wire(detail.model_kind.as_ref())?);
@@ -328,6 +371,21 @@ fn csv_record(detail: &CostRequestDetail) -> Result<Vec<String>, CostAnalysisErr
     Ok(record)
 }
 
+fn logical_bucket_kind(detail: &CostRequestDetail) -> Result<&'static str, CostAnalysisError> {
+    match (
+        detail.requested_model.namespace,
+        detail.logical_model.as_ref(),
+    ) {
+        (RequestedModelNamespace::Direct, None) => Ok("DIRECT"),
+        (RequestedModelNamespace::Unknown, None) => Ok("UNKNOWN"),
+        (RequestedModelNamespace::Logical, None) => Ok("UNRESOLVED_LOGICAL"),
+        (RequestedModelNamespace::Logical, Some(_)) => Ok("LOGICAL_MODEL"),
+        (RequestedModelNamespace::Direct | RequestedModelNamespace::Unknown, Some(_)) => {
+            Err(CostAnalysisError::ProjectionIntegrity)
+        }
+    }
+}
+
 fn push_time(record: &mut Vec<String>, timestamp_ms: i64) -> Result<(), CostAnalysisError> {
     let timestamp = DateTime::from_timestamp_millis(timestamp_ms)
         .ok_or(CostAnalysisError::ProjectionIntegrity)?;
@@ -386,6 +444,19 @@ mod tests {
             "api_key_name": "  =SUM(A1:A2)",
             "api_key_prefix": "ck-test",
             "api_key_last4": "last",
+            "requested_model": {
+                "namespace": "LOGICAL",
+                "variant": "SUFFIX",
+                "full_name": "historical-logical-fast",
+                "base_name": "historical-logical",
+                "suffix": "fast"
+            },
+            "logical_model": {
+                "id": 17,
+                "name_snapshot": "historical-logical",
+                "revision": 4,
+                "exists": false
+            },
             "provider_id": 12,
             "provider_name": "供应商, \"quoted\"\nnext",
             "provider_exists": true,
@@ -482,8 +553,59 @@ mod tests {
             record.get(column("calculated_amount_picos")),
             Some("123456789")
         );
+        assert_eq!(
+            record.get(column("logical_model_bucket_kind")),
+            Some("LOGICAL_MODEL")
+        );
+        assert_eq!(record.get(column("logical_model_id")), Some("17"));
+        assert_eq!(
+            record.get(column("logical_model_name_snapshot")),
+            Some("historical-logical")
+        );
+        assert_eq!(record.get(column("logical_model_exists")), Some("false"));
         assert_eq!(record.get(column("difference_amount_picos")), Some("-89"));
         assert!(reader.records().next().is_none());
+    }
+
+    #[test]
+    fn r54_cost_analysis_csv_uses_tagged_text_without_sentinels() {
+        let mut direct = export_detail();
+        direct.requested_model =
+            cyder_domain::logical_model::RequestedModelIdentity::from_persisted(
+                Some("provider/model".into()),
+                Some("provider/model".into()),
+                None,
+            );
+        direct.logical_model = None;
+        assert_eq!(logical_bucket_kind(&direct).unwrap(), "DIRECT");
+
+        let mut unknown = export_detail();
+        unknown.requested_model =
+            cyder_domain::logical_model::RequestedModelIdentity::from_persisted(None, None, None);
+        unknown.logical_model = None;
+        assert_eq!(logical_bucket_kind(&unknown).unwrap(), "UNKNOWN");
+
+        let mut unresolved = export_detail();
+        unresolved.requested_model =
+            cyder_domain::logical_model::RequestedModelIdentity::from_persisted(
+                Some("unresolved-logical".into()),
+                Some("unresolved-logical".into()),
+                None,
+            );
+        unresolved.logical_model = None;
+        let record = csv_record(&unresolved).unwrap();
+        let column = COST_ANALYSIS_CSV_HEADERS
+            .iter()
+            .position(|header| *header == "logical_model_bucket_kind")
+            .unwrap();
+        assert_eq!(record[column], "UNRESOLVED_LOGICAL");
+        for header in ["logical_model_id", "logical_model_revision"] {
+            let column = COST_ANALYSIS_CSV_HEADERS
+                .iter()
+                .position(|candidate| *candidate == header)
+                .unwrap();
+            assert_eq!(record[column], "");
+        }
     }
 
     #[test]

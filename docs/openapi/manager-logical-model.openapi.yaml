@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Logical Model Living Contract
-  version: 1.0.0-pre.7
-  description: Single-target Logical Model management, public-name Registry governance, explicit rename Preview/Apply, target switching, and lifecycle deletion contract for the single-manager gateway control plane.
+  version: 1.0.0-pre.8
+  description: Single-target Logical Model management, zero-side-effect Availability explain, public-name Registry governance, explicit rename Preview/Apply, target switching, and lifecycle deletion contract for the single-manager gateway control plane.
 servers:
   - url: /
 security:
@@ -150,6 +150,34 @@ paths:
           $ref: "#/components/responses/ManagerError"
         "503":
           $ref: "#/components/responses/RuntimeSyncFailed"
+  /ai/manager/api/logical_model/{id}/availability:
+    parameters:
+      - $ref: "#/components/parameters/LogicalModelId"
+    get:
+      operationId: getLogicalModelAvailability
+      description: Evaluates every fixed static cell for the complete base/suffix public-name family from one trusted Models Catalog snapshot. An optional API Key comes only from the read-only explain catalog. This operation performs no provider-key lookup, health check, governance, billing, transport, evidence write, or persistence fallback. Configured blockers remain an HTTP 200 diagnostic.
+      x-cyder-error-codes: [1001, 1002, 1220, 1221, 1431, 1432, 1433, 1434, 1435, 1436]
+      parameters:
+        - name: api_key_id
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "200":
+          $ref: "#/components/responses/LogicalModelAvailability"
+        "400":
+          $ref: "#/components/responses/ManagerError"
+        "401":
+          $ref: "#/components/responses/ManagerError"
+        "404":
+          $ref: "#/components/responses/ManagerError"
+        "500":
+          $ref: "#/components/responses/ModelAvailabilityInvariant"
+        "503":
+          $ref: "#/components/responses/ModelsCatalogUnavailable"
   /ai/manager/api/logical_model/{id}/rename/preview:
     parameters:
       - $ref: "#/components/parameters/LogicalModelId"
@@ -314,6 +342,224 @@ components:
     ModelKind:
       type: string
       enum: [CHAT, EMBEDDING, RERANK]
+    AvailabilityDownstreamProtocol:
+      type: string
+      enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
+    AvailabilityOperation:
+      type: string
+      enum: [GENERATION, EMBEDDING, RERANK, COUNT_TOKENS]
+    AvailabilityCellKey:
+      type: object
+      additionalProperties: false
+      required: [downstream_protocol, operation]
+      properties:
+        downstream_protocol: { $ref: "#/components/schemas/AvailabilityDownstreamProtocol" }
+        operation: { $ref: "#/components/schemas/AvailabilityOperation" }
+    AvailabilityStage:
+      type: string
+      enum: [LOGICAL_MODEL_STATE, API_KEY_STATE, LOGICAL_ACL, TARGET_RESOLUTION, OPERATION_CAPABILITY, SOURCE_SELECTION, UPSTREAM_OPERATION, PROTOCOL_BRIDGE, REQUEST_PATCH]
+    AvailabilityStageStatus:
+      type: string
+      enum: [PASSED, BLOCKED, NOT_EVALUATED, NOT_APPLICABLE]
+    AvailabilityReasonCode:
+      type: string
+      enum:
+        - LOGICAL_MODEL_ENABLED
+        - LOGICAL_MODEL_DISABLED
+        - API_KEY_NOT_SELECTED
+        - API_KEY_ACTIVE
+        - API_KEY_DISABLED
+        - API_KEY_EXPIRED
+        - LOGICAL_ACL_NOT_EVALUATED
+        - LOGICAL_ACL_ALLOWED_BY_RULE
+        - LOGICAL_ACL_DENIED_BY_RULE
+        - LOGICAL_ACL_ALLOWED_BY_DEFAULT
+        - LOGICAL_ACL_DENIED_BY_DEFAULT
+        - TARGET_RESOLVED
+        - TARGET_PROVIDER_MISSING
+        - TARGET_PROVIDER_DISABLED
+        - TARGET_MODEL_MISSING
+        - TARGET_MODEL_DISABLED
+        - TARGET_KIND_INVARIANT
+        - OPERATION_SUPPORTED
+        - OPERATION_MODEL_KIND_MISMATCH
+        - SUFFIX_OPERATION_NOT_APPLICABLE
+        - SOURCE_SELECTED
+        - SOURCE_SELECTION_UNAVAILABLE
+        - SOURCE_SELECTION_INVARIANT
+        - UPSTREAM_OPERATION_SUPPORTED
+        - UPSTREAM_OPERATION_UNSUPPORTED
+        - UPSTREAM_PROFILE_INVARIANT
+        - PROTOCOL_BRIDGE_SUPPORTED
+        - PROTOCOL_BRIDGE_UNSUPPORTED
+        - PATCH_PLAN_EXECUTABLE
+        - PATCH_SUFFIX_UNAVAILABLE
+        - PATCH_CONFIGURATION_CONFLICT
+        - PATCH_CONFIGURATION_INVALID
+        - REQUEST_INPUT_REQUIRED
+        - PREREQUISITE_BLOCKED
+    AvailabilityStageDecision:
+      type: object
+      additionalProperties: false
+      required: [stage, status, reason_code]
+      properties:
+        stage: { $ref: "#/components/schemas/AvailabilityStage" }
+        status: { $ref: "#/components/schemas/AvailabilityStageStatus" }
+        reason_code: { $ref: "#/components/schemas/AvailabilityReasonCode" }
+    AvailabilityCellConclusion:
+      type: string
+      enum: [EXECUTABLE, BLOCKED, NOT_APPLICABLE]
+    AvailabilitySourceSelectionReason:
+      type: string
+      enum: [PROTOCOL_MATCH, PROVIDER_DEFAULT_TRANSFORM, MODEL_DEFAULT_TRANSFORM]
+    AvailabilitySelectedSource:
+      type: object
+      additionalProperties: false
+      description: Safe static source identity; credentials, URLs, health, and Patch values are excluded.
+      required: [id, profile_type, upstream_protocol, selection_reason]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        profile_type: { type: string, enum: [OPENAI, OPENAI_COMPATIBLE, GEMINI, VERTEX, ANTHROPIC, RESPONSES, GEMINI_OPENAI] }
+        upstream_protocol: { type: string, enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI] }
+        selection_reason: { $ref: "#/components/schemas/AvailabilitySourceSelectionReason" }
+    AvailabilityCell:
+      type: object
+      additionalProperties: false
+      required: [key, conclusion, trace, primary_blocker, plan_executable, directory_visible, request_usable, request_directory_visible, selected_source]
+      properties:
+        key: { $ref: "#/components/schemas/AvailabilityCellKey" }
+        conclusion: { $ref: "#/components/schemas/AvailabilityCellConclusion" }
+        trace:
+          type: array
+          minItems: 9
+          maxItems: 9
+          description: Always follows AvailabilityStage enum order; message text is not part of decision logic.
+          items: { $ref: "#/components/schemas/AvailabilityStageDecision" }
+        primary_blocker:
+          oneOf:
+            - { $ref: "#/components/schemas/AvailabilityStageDecision" }
+            - { type: "null" }
+        plan_executable: { type: boolean }
+        directory_visible: { type: boolean }
+        request_usable: { type: [boolean, "null"] }
+        request_directory_visible: { type: [boolean, "null"] }
+        selected_source:
+          oneOf:
+            - { $ref: "#/components/schemas/AvailabilitySelectedSource" }
+            - { type: "null" }
+    AvailabilityLogicalModelSnapshot:
+      type: object
+      additionalProperties: false
+      required: [id, name, model_kind, target_model_id, is_enabled, revision]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name: { $ref: "#/components/schemas/LogicalModelName" }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        target_model_id: { type: integer, format: int64, minimum: 1 }
+        is_enabled: { type: boolean }
+        revision: { type: integer, format: int64, minimum: 0 }
+    AvailabilityTargetProvider:
+      type: object
+      additionalProperties: false
+      required: [id, provider_key, name, is_enabled]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        provider_key: { type: string }
+        name: { type: string }
+        is_enabled: { type: boolean }
+    AvailabilityTargetModel:
+      type: object
+      additionalProperties: false
+      required: [id, provider_id, name, real_model_name, model_kind, is_enabled, direct_access_enabled]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        provider_id: { type: integer, format: int64, minimum: 1 }
+        name: { type: string }
+        real_model_name: { type: [string, "null"] }
+        model_kind: { $ref: "#/components/schemas/ModelKind" }
+        is_enabled: { type: boolean }
+        direct_access_enabled: { type: boolean }
+    AvailabilityTargetSnapshot:
+      type: object
+      additionalProperties: false
+      required: [target_model_id, provider, model]
+      properties:
+        target_model_id: { type: integer, format: int64, minimum: 1 }
+        provider:
+          oneOf:
+            - { $ref: "#/components/schemas/AvailabilityTargetProvider" }
+            - { type: "null" }
+        model:
+          oneOf:
+            - { $ref: "#/components/schemas/AvailabilityTargetModel" }
+            - { type: "null" }
+    AvailabilityAclMatchedRule:
+      type: object
+      additionalProperties: false
+      required: [id, scope]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        scope: { type: string, enum: [PROVIDER, MODEL, LOGICAL_MODEL] }
+    AvailabilityAclSnapshot:
+      type: object
+      additionalProperties: false
+      required: [effect, origin, matched_rule]
+      properties:
+        effect: { type: string, enum: [ALLOW, DENY] }
+        origin: { type: string, enum: [RULE, DEFAULT] }
+        matched_rule:
+          oneOf:
+            - { $ref: "#/components/schemas/AvailabilityAclMatchedRule" }
+            - { type: "null" }
+    AvailabilityApiKeySnapshot:
+      type: object
+      additionalProperties: false
+      description: Safe read-only API Key state. Hash, prefix, last-four, credential, governance, credit, and billing fields are excluded.
+      required: [id, name, state, is_enabled, expires_at, acl]
+      properties:
+        id: { type: integer, format: int64, minimum: 1 }
+        name: { type: string }
+        state: { type: string, enum: [ACTIVE, DISABLED, EXPIRED] }
+        is_enabled: { type: boolean }
+        expires_at: { type: [integer, "null"], format: int64 }
+        acl: { $ref: "#/components/schemas/AvailabilityAclSnapshot" }
+    AvailabilityPublicName:
+      type: object
+      additionalProperties: false
+      required: [public_name, base_name, suffix, cells]
+      properties:
+        public_name: { type: string }
+        base_name: { type: string }
+        suffix: { type: [string, "null"] }
+        cells:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items: { $ref: "#/components/schemas/AvailabilityCell" }
+    LogicalModelAvailabilityData:
+      type: object
+      additionalProperties: false
+      required: [evaluated_at, logical_model, target, api_key, public_names]
+      properties:
+        evaluated_at: { type: integer, format: int64, minimum: 0 }
+        logical_model: { $ref: "#/components/schemas/AvailabilityLogicalModelSnapshot" }
+        target: { $ref: "#/components/schemas/AvailabilityTargetSnapshot" }
+        api_key:
+          oneOf:
+            - { $ref: "#/components/schemas/AvailabilityApiKeySnapshot" }
+            - { type: "null" }
+        public_names:
+          type: array
+          minItems: 1
+          description: Base public name first, followed by suffix names in bytewise public-name order.
+          items: { $ref: "#/components/schemas/AvailabilityPublicName" }
+    LogicalModelAvailabilityEnvelope:
+      type: object
+      additionalProperties: false
+      required: [code, data]
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/LogicalModelAvailabilityData" }
     LogicalModelName:
       type: string
       minLength: 1
@@ -779,6 +1025,22 @@ components:
       properties:
         code: { type: integer }
         msg: { type: string }
+    ModelsCatalogUnavailableError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg]
+      properties:
+        code: { type: integer, const: 1220 }
+        symbol: { type: string, const: MODELS_CATALOG_UNAVAILABLE }
+        msg: { type: string, const: Models Catalog is not in a trusted readable state }
+    ModelAvailabilityInvariantError:
+      type: object
+      additionalProperties: false
+      required: [code, symbol, msg]
+      properties:
+        code: { type: integer, const: 1221 }
+        symbol: { type: string, const: MODEL_AVAILABILITY_INVARIANT }
+        msg: { type: string, const: Model Availability snapshot is internally inconsistent }
     LogicalPublicNameConflictOwner:
       type: object
       additionalProperties: false
@@ -978,6 +1240,30 @@ components:
             - { $ref: "#/components/schemas/RequestPatchRuntimeSyncResource" }
             - { $ref: "#/components/schemas/LifecycleRuntimeSyncResource" }
   responses:
+    LogicalModelAvailability:
+      description: Complete static Availability explain for one Logical Model family. Configured blockers are represented in cells and do not change the 200 status.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/LogicalModelAvailabilityEnvelope" }
+    ModelsCatalogUnavailable:
+      description: No trusted immutable Models Catalog or read-only API Key explain snapshot was available. The operation did not fall back to persistence.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ModelsCatalogUnavailableError" }
+    ModelAvailabilityInvariant:
+      description: A trusted snapshot violated a Model Availability invariant. The response and server error log contain only stable IDs and a closed invariant kind.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ModelAvailabilityInvariantError" }
     ManagerError:
       description: Stable Manager API error.
       headers:

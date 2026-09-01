@@ -13,7 +13,7 @@ use super::{
     reported_cost_evidence::{
         ReportedCostEvidenceRow, decode_row as decode_reported_cost_evidence,
     },
-    request_record::RequestRecordRow,
+    request_record::{RequestRecordParentRow, RequestRecordRow},
     runtime::{
         DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
     },
@@ -30,6 +30,7 @@ use {
         DownstreamProtocol, ModelKind, RequestOperation, RequestRecordStatus, UpstreamProfileType,
         UpstreamProtocol,
     },
+    cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
     cyder_domain::usage::{UsageCompleteness, UsageFact, UsageFinality},
 };
 
@@ -54,6 +55,14 @@ pub struct RequestProjectionSource {
     pub downstream_protocol: DownstreamProtocol,
     pub upstream_protocol: Option<UpstreamProtocol>,
     pub model_kind: Option<ModelKind>,
+    pub requested_model_namespace: RequestedModelNamespace,
+    pub requested_model_variant: RequestedModelVariant,
+    pub requested_model_name: Option<String>,
+    pub base_requested_model_name: Option<String>,
+    pub resolved_patch_suffix: Option<String>,
+    pub logical_model_id: Option<i64>,
+    pub logical_model_name_snapshot: Option<String>,
+    pub logical_model_revision: Option<i64>,
     pub request_status: RequestRecordStatus,
     pub received_at: i64,
     pub completed_at: i64,
@@ -79,6 +88,61 @@ impl From<&RequestRecordRow> for RequestProjectionSource {
             downstream_protocol: row.downstream_protocol,
             upstream_protocol: row.upstream_protocol,
             model_kind: row.model_kind,
+            requested_model_namespace: RequestedModelNamespace::from_persisted_name(
+                row.requested_model_name.as_deref(),
+            ),
+            requested_model_variant: RequestedModelVariant::from_persisted_identity(
+                row.requested_model_name.as_deref(),
+                row.base_requested_model_name.as_deref(),
+                row.resolved_patch_suffix.as_deref(),
+            ),
+            requested_model_name: row.requested_model_name.clone(),
+            base_requested_model_name: row.base_requested_model_name.clone(),
+            resolved_patch_suffix: row.resolved_patch_suffix.clone(),
+            logical_model_id: row.logical_model_id,
+            logical_model_name_snapshot: row.logical_model_name_snapshot.clone(),
+            logical_model_revision: row.logical_model_revision,
+            request_status: row.status(),
+            received_at: row.received_at,
+            completed_at: row.completed_at,
+            persisted_at: row.persisted_at,
+            upstream_request_sent_after_ms: row.upstream_request_sent_after_ms,
+        }
+    }
+}
+
+impl From<&RequestRecordParentRow> for RequestProjectionSource {
+    fn from(row: &RequestRecordParentRow) -> Self {
+        Self {
+            request_record_id: row.record_id(),
+            request_id: row.request_id.clone(),
+            api_key_id: row.api_key_id,
+            api_key_name: row.api_key_name.clone(),
+            api_key_prefix: row.api_key_prefix.clone(),
+            api_key_last4: row.api_key_last4.clone(),
+            provider_id: row.provider_id,
+            provider_name: row.provider_name.clone(),
+            model_id: row.model_id,
+            model_name: row.model_name.clone(),
+            source_id: row.source_id,
+            source_label: source_snapshot_label(row.source_profile_type, row.source_id),
+            downstream_protocol: row.downstream_protocol,
+            upstream_protocol: row.upstream_protocol,
+            model_kind: row.model_kind,
+            requested_model_namespace: RequestedModelNamespace::from_persisted_name(
+                row.requested_model_name.as_deref(),
+            ),
+            requested_model_variant: RequestedModelVariant::from_persisted_identity(
+                row.requested_model_name.as_deref(),
+                row.base_requested_model_name.as_deref(),
+                row.resolved_patch_suffix.as_deref(),
+            ),
+            requested_model_name: row.requested_model_name.clone(),
+            base_requested_model_name: row.base_requested_model_name.clone(),
+            resolved_patch_suffix: row.resolved_patch_suffix.clone(),
+            logical_model_id: row.logical_model_id,
+            logical_model_name_snapshot: row.logical_model_name_snapshot.clone(),
+            logical_model_revision: row.logical_model_revision,
             request_status: row.status(),
             received_at: row.received_at,
             completed_at: row.completed_at,
@@ -123,6 +187,7 @@ pub struct CostAnalysisSourceSnapshot {
 #[derive(Clone, Debug)]
 pub struct ProjectedCostAnalysisRequest {
     pub parent: CostAnalysisRequestProjectionRow,
+    pub usage: CostAnalysisUsageProjectionRow,
     pub gaps: Vec<CostAnalysisGapProjectionRow>,
 }
 
@@ -171,6 +236,38 @@ db_object_no_default! {
         pub received_at: i64,
         pub completed_at: i64,
         pub cost_event_at: i64,
+        pub requested_model_namespace: String,
+        pub requested_model_variant: String,
+        pub requested_model_name: Option<String>,
+        pub base_requested_model_name: Option<String>,
+        pub resolved_patch_suffix: Option<String>,
+        pub logical_model_id: Option<i64>,
+        pub logical_model_name_snapshot: Option<String>,
+        pub logical_model_revision: Option<i64>,
+        pub rating_status: Option<String>,
+        pub context_state: Option<String>,
+        pub rate_card_id: Option<i64>,
+        pub rate_card_version_id: Option<i64>,
+        pub rate_card_version_number: Option<i64>,
+        pub promotion_id: Option<i64>,
+        pub version_currency_code: Option<String>,
+        pub calculated_currency_code: Option<String>,
+        pub calculated_amount_picos: Option<i64>,
+        pub known_subtotal_currency_code: Option<String>,
+        pub known_subtotal_amount_picos: Option<i64>,
+        pub local_currency_code: Option<String>,
+        pub reported_profile: String,
+        pub reported_state: String,
+        pub reported_currency_code: Option<String>,
+        pub reported_amount_picos: Option<i64>,
+    }
+
+    #[derive(Queryable, Selectable, Insertable, Identifiable, Debug, Clone, PartialEq, Eq)]
+    #[diesel(table_name = cost_analysis_usage_projection)]
+    #[diesel(primary_key(request_record_id))]
+    pub struct CostAnalysisUsageProjectionRow {
+        pub request_record_id: i64,
+        pub projection_epoch: i64,
         pub usage_billability: Option<i16>,
         pub usage_completeness: Option<i16>,
         pub usage_finality: Option<i16>,
@@ -194,22 +291,6 @@ db_object_no_default! {
         pub image_input_tokens_source: Option<i16>,
         pub image_output_tokens_quantity: Option<i64>,
         pub image_output_tokens_source: Option<i16>,
-        pub rating_status: Option<String>,
-        pub context_state: Option<String>,
-        pub rate_card_id: Option<i64>,
-        pub rate_card_version_id: Option<i64>,
-        pub rate_card_version_number: Option<i64>,
-        pub promotion_id: Option<i64>,
-        pub version_currency_code: Option<String>,
-        pub calculated_currency_code: Option<String>,
-        pub calculated_amount_picos: Option<i64>,
-        pub known_subtotal_currency_code: Option<String>,
-        pub known_subtotal_amount_picos: Option<i64>,
-        pub local_currency_code: Option<String>,
-        pub reported_profile: String,
-        pub reported_state: String,
-        pub reported_currency_code: Option<String>,
-        pub reported_amount_picos: Option<i64>,
     }
 
     #[derive(Queryable, Selectable, Insertable, Identifiable, Debug, Clone, PartialEq, Eq)]
@@ -321,6 +402,7 @@ impl ProjectionWriteOutcome {
 #[derive(Clone, Debug)]
 pub struct StoredCostAnalysisProjection {
     pub parent: CostAnalysisRequestProjectionRow,
+    pub usage: CostAnalysisUsageProjectionRow,
     pub gaps: Vec<CostAnalysisGapProjectionRow>,
 }
 
@@ -340,6 +422,7 @@ pub struct CostAnalysisProjectionPage {
 pub struct CostAnalysisLiveEntities {
     provider_ids: BTreeSet<i64>,
     model_ids: BTreeSet<i64>,
+    logical_model_ids: BTreeSet<i64>,
     source_provider_ids: BTreeMap<i64, i64>,
     rate_card_ids: BTreeSet<i64>,
 }
@@ -351,6 +434,10 @@ impl CostAnalysisLiveEntities {
 
     pub fn model_exists(&self, id: Option<i64>) -> bool {
         id.is_some_and(|id| self.model_ids.contains(&id))
+    }
+
+    pub fn logical_model_exists(&self, id: Option<i64>) -> bool {
+        id.is_some_and(|id| self.logical_model_ids.contains(&id))
     }
 
     pub fn source_exists(&self, id: Option<i64>, provider_id: Option<i64>) -> bool {
@@ -408,7 +495,9 @@ struct ReconciliationSummaryRow {
 pub struct CostAnalysisRebuildValidation {
     pub source_count: i64,
     pub projection_count: i64,
+    pub usage_projection_count: i64,
     pub inconsistent_count: i64,
+    pub orphan_usage_count: i64,
     pub orphan_gap_count: i64,
     pub source_watermark_at: Option<i64>,
     pub projected_watermark_at: Option<i64>,
@@ -421,7 +510,11 @@ struct RebuildValidationRow {
     #[diesel(sql_type = BigInt)]
     projection_count: i64,
     #[diesel(sql_type = BigInt)]
+    usage_projection_count: i64,
+    #[diesel(sql_type = BigInt)]
     inconsistent_count: i64,
+    #[diesel(sql_type = BigInt)]
+    orphan_usage_count: i64,
     #[diesel(sql_type = BigInt)]
     orphan_gap_count: i64,
     #[diesel(sql_type = Nullable<BigInt>)]
@@ -431,7 +524,7 @@ struct RebuildValidationRow {
 }
 
 struct RawSourceBatch {
-    requests: Vec<RequestRecordRow>,
+    requests: Vec<RequestRecordParentRow>,
     usages: Vec<(UsageFactRow, RequestOperation, Option<UpstreamProtocol>)>,
     cost_facts: Vec<CostFactRow>,
     cost_fact_lines: Vec<CostFactLineRow>,
@@ -452,6 +545,20 @@ macro_rules! apply_cost_analysis_filters {
         }
         if let Some(value) = $filters.source_id {
             $query = $query.filter(cost_analysis_request_projection::dsl::source_id.eq(value));
+        }
+        if let Some(value) = $filters.logical_model_id {
+            $query =
+                $query.filter(cost_analysis_request_projection::dsl::logical_model_id.eq(value));
+        }
+        if let Some(value) = $filters.requested_model_namespace {
+            $query = $query.filter(
+                cost_analysis_request_projection::dsl::requested_model_namespace.eq(value.as_str()),
+            );
+        }
+        if let Some(value) = $filters.requested_model_variant {
+            $query = $query.filter(
+                cost_analysis_request_projection::dsl::requested_model_variant.eq(value.as_str()),
+            );
         }
         if let Some(value) = $filters.downstream_protocol {
             $query = $query.filter(
@@ -476,13 +583,13 @@ macro_rules! apply_cost_analysis_filters {
         }
         if let Some(value) = $filters.usage_completeness {
             $query = $query.filter(
-                cost_analysis_request_projection::dsl::usage_completeness
+                cost_analysis_usage_projection::dsl::usage_completeness
                     .eq(encode_completeness(value)),
             );
         }
         if let Some(value) = $filters.usage_finality {
             $query = $query.filter(
-                cost_analysis_request_projection::dsl::usage_finality.eq(encode_finality(value)),
+                cost_analysis_usage_projection::dsl::usage_finality.eq(encode_finality(value)),
             );
         }
         if let Some(value) = $filters.rating_status {
@@ -561,6 +668,7 @@ fn validate_projection(
     projection: &ProjectedCostAnalysisRequest,
 ) -> Result<(), CostAnalysisRepositoryError> {
     let parent = &projection.parent;
+    let usage = &projection.usage;
     if parent.request_record_id <= 0
         || parent.projection_epoch <= 0
         || parent.source_fingerprint.len() != 64
@@ -568,8 +676,35 @@ fn validate_projection(
             .source_fingerprint
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !matches!(
+            parent.requested_model_namespace.as_str(),
+            "DIRECT" | "LOGICAL" | "UNKNOWN"
+        )
+        || !matches!(
+            parent.requested_model_variant.as_str(),
+            "BASE" | "SUFFIX" | "UNKNOWN"
+        )
+        || usage.request_record_id != parent.request_record_id
+        || usage.projection_epoch != parent.projection_epoch
     {
         return Err(integrity("invalid cost analysis projection metadata"));
+    }
+    match parent.requested_model_namespace.as_str() {
+        "LOGICAL" => match (
+            parent.logical_model_id,
+            parent.logical_model_name_snapshot.as_deref(),
+            parent.logical_model_revision,
+        ) {
+            (Some(id), Some(label), Some(revision))
+                if id > 0 && !label.is_empty() && revision >= 0 => {}
+            (None, None, None) => {}
+            _ => return Err(integrity("invalid projected logical model identity")),
+        },
+        "DIRECT" | "UNKNOWN"
+            if parent.logical_model_id.is_none()
+                && parent.logical_model_name_snapshot.is_none()
+                && parent.logical_model_revision.is_none() => {}
+        _ => return Err(integrity("invalid projected logical model namespace")),
     }
     for (ordinal, gap) in projection.gaps.iter().enumerate() {
         if gap.request_record_id != parent.request_record_id
@@ -598,6 +733,7 @@ fn validate_analysis_query(
         .into_iter()
         .flatten()
         .any(|value| value <= 0)
+        || filters.validate().is_err()
     {
         return Err(integrity("invalid cost analysis query scope"));
     }

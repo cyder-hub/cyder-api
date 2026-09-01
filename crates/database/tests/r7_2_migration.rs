@@ -125,6 +125,7 @@ fn migrate_sqlite_to_before_r72(
     let mut pending = connection
         .pending_migrations(SQLITE_MIGRATIONS)
         .expect("SQLite migrations should load");
+    pending.retain(|migration| migration.name().version().to_string().as_str() <= "20260830120000");
     let r52 = pending.pop().expect("R5.2 SQLite migration should exist");
     assert_eq!(r52.name().version().to_string(), "20260830120000");
     let r51 = pending.pop().expect("R5.1 SQLite migration should exist");
@@ -162,6 +163,7 @@ fn migrate_postgres_to_before_r72(
     let mut pending = connection
         .pending_migrations(POSTGRES_MIGRATIONS)
         .expect("PostgreSQL migrations should load");
+    pending.retain(|migration| migration.name().version().to_string().as_str() <= "20260830120000");
     let r52 = pending
         .pop()
         .expect("R5.2 PostgreSQL migration should exist");
@@ -411,6 +413,9 @@ fn sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_row
     upgrade.run_migration(r75.as_ref()).unwrap();
     upgrade.run_migration(r76.as_ref()).unwrap();
     upgrade.run_migration(r51.as_ref()).unwrap();
+    upgrade
+        .run_pending_migrations(SQLITE_MIGRATIONS)
+        .expect("remaining current SQLite migrations should run");
     assert_sqlite_final_schema(&mut upgrade);
     assert_all_sqlite_business_rows_empty(&mut upgrade);
     assert_eq!(sqlite_business_tables(&mut upgrade), clean_tables);
@@ -419,7 +424,7 @@ fn sqlite_r7_2_clean_and_populated_upgrade_are_equivalent_and_purge_business_row
             &mut upgrade,
             "SELECT COUNT(*) AS count FROM __diesel_schema_migrations",
         ),
-        migration_count_before + 6
+        migration_count_before + 9
     );
 
     upgrade

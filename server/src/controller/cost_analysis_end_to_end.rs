@@ -32,14 +32,15 @@ use {
         RequestStreamMode, ResponseVisibility, UpstreamOutcome, UpstreamProfileType,
         UpstreamProtocol,
     },
-    cyder_domain::request_evidence::EvidenceEnvelopeV11,
+    cyder_domain::request_evidence::EvidenceEnvelopeV12,
+    cyder_domain::request_evidence::LogicalModelSnapshot,
 };
 
 use crate::service::cost_analysis::{
     CostAnalysisError, CostAnalysisExportPreviewRequest, CostAnalysisExportRequest,
-    CostAnalysisGapCode, CostAnalysisInterval, CostAnalysisQueryRequest, CostAnalysisQueryResponse,
-    CostAnalysisReconciliationRequest, CostAnalysisScopeRequest, CostAnalysisService,
-    CostAnalysisTimezone,
+    CostAnalysisFacetsRequest, CostAnalysisGapCode, CostAnalysisInterval, CostAnalysisQueryRequest,
+    CostAnalysisQueryResponse, CostAnalysisReconciliationRequest, CostAnalysisRequestsRequest,
+    CostAnalysisScopeRequest, CostAnalysisService, CostAnalysisTimezone,
 };
 use cyder_domain::cost::analysis::{CostAnalysisFilter, CostAnalysisTimeRange};
 
@@ -48,9 +49,9 @@ use super::create_manager_router;
 const START: i64 = 1_700_500_000_000;
 const END: i64 = START + 60_000;
 
-fn envelope(record: cyder_domain::request_evidence::RequestRecord) -> EvidenceEnvelopeV11 {
-    EvidenceEnvelopeV11::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
-        .expect("end-to-end request facts should form a valid V11 envelope")
+fn envelope(record: cyder_domain::request_evidence::RequestRecord) -> EvidenceEnvelopeV12 {
+    EvidenceEnvelopeV12::try_new(record.request_id.clone(), record, Vec::new(), Vec::new())
+        .expect("end-to-end request facts should form a valid V12 envelope")
 }
 
 fn protocol_envelope(
@@ -59,7 +60,7 @@ fn protocol_envelope(
     upstream: UpstreamProtocol,
     profile: UpstreamProfileType,
     streaming: bool,
-) -> EvidenceEnvelopeV11 {
+) -> EvidenceEnvelopeV12 {
     let request_id = format!("75c50000-0000-4000-8000-{ordinal:012x}");
     let mut record = success_record_fixture(&request_id, START + i64::from(ordinal) * 1_000);
     record.downstream_protocol = downstream;
@@ -74,10 +75,17 @@ fn protocol_envelope(
         record.stream_mode = RequestStreamMode::Streaming;
         record.actual_response_mode = ActualResponseMode::Streaming;
     }
+    if ordinal == 1 {
+        record.requested_model_name = Some("historical-logical-fast".into());
+        record.base_requested_model_name = Some("historical-logical".into());
+        record.resolved_patch_suffix = Some("fast".into());
+        record.logical_model =
+            Some(LogicalModelSnapshot::try_new(54_077, "historical-logical".into(), 4).unwrap());
+    }
     envelope(record)
 }
 
-fn error_envelope() -> EvidenceEnvelopeV11 {
+fn error_envelope() -> EvidenceEnvelopeV12 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000005", START + 5_000);
     record.upstream_outcome = UpstreamOutcome::Failed;
     record.downstream_http_status = Some(502);
@@ -97,7 +105,7 @@ fn error_envelope() -> EvidenceEnvelopeV11 {
     envelope(record)
 }
 
-fn cancelled_envelope() -> EvidenceEnvelopeV11 {
+fn cancelled_envelope() -> EvidenceEnvelopeV12 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000006", START + 6_000);
     record.stream_mode = RequestStreamMode::Streaming;
     record.actual_response_mode = ActualResponseMode::Streaming;
@@ -119,7 +127,7 @@ fn cancelled_envelope() -> EvidenceEnvelopeV11 {
     envelope(record)
 }
 
-fn not_billable_envelope() -> EvidenceEnvelopeV11 {
+fn not_billable_envelope() -> EvidenceEnvelopeV12 {
     let mut record = success_record_fixture("75c50000-0000-4000-8000-000000000008", START + 8_000);
     record.operation = RequestOperation::CountTokens;
     record.downstream_protocol = DownstreamProtocol::Gemini;
@@ -182,9 +190,14 @@ async fn manager_post(
 }
 
 #[tokio::test]
-async fn sqlite_evidence_query_repair_export_and_unavailable_contract_is_end_to_end() {
+async fn r54_cost_analysis_sqlite_evidence_query_export_is_end_to_end() {
     let database = TestDatabase::new_sqlite_default("r75-cost-analysis-end-to-end.sqlite").await;
     let app_state = create_test_app_state(database.clone()).await;
+    app_state
+        .cost_analysis()
+        .rebuild_to_completion_for_test()
+        .await
+        .expect("end-to-end fixture must explicitly rebuild the V2 projection");
     let protocol_envelopes = [
         protocol_envelope(
             1,
@@ -262,6 +275,76 @@ async fn sqlite_evidence_query_repair_export_and_unavailable_contract_is_end_to_
             .rating_evidence_missing_request_count,
         0
     );
+    let facets = app_state
+        .cost_analysis()
+        .facets(
+            CostAnalysisFacetsRequest { scope: scope() },
+            CostAnalysisTimezone::parse("UTC").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!facets.facets.providers.is_empty());
+    assert_eq!(facets.facets.logical_models.len(), 1);
+    assert_eq!(facets.facets.logical_models[0].id, 54_077);
+    assert_eq!(
+        facets.facets.logical_models[0].snapshot_label,
+        "historical-logical"
+    );
+    assert!(!facets.facets.logical_models[0].exists);
+    assert_eq!(facets.facets.logical_models[0].request_count, 1);
+
+    let mut logical_scope = scope();
+    logical_scope.filters.logical_model_id = Some(54_077);
+    let logical_requests = app_state
+        .cost_analysis()
+        .requests(
+            CostAnalysisRequestsRequest {
+                scope: logical_scope.clone(),
+                cursor: None,
+                limit: Some(10),
+            },
+            CostAnalysisTimezone::parse("UTC").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logical_requests.items.len(), 1);
+    let logical_request = &logical_requests.items[0];
+    assert_eq!(
+        logical_request.requested_model.full_name.as_deref(),
+        Some("historical-logical-fast")
+    );
+    assert_eq!(
+        logical_request.requested_model.suffix.as_deref(),
+        Some("fast")
+    );
+    assert_eq!(logical_request.logical_model.as_ref().unwrap().id, 54_077);
+    assert!(!logical_request.logical_model.as_ref().unwrap().exists);
+    logical_scope.filters.provider_id = logical_request.provider_id;
+    assert!(
+        UsageFactRepository::load_for_request_record(&database, logical_request.request_record_id,)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        CostFactRepository::load(&database, logical_request.request_record_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let logical_query = app_state
+        .cost_analysis()
+        .query(
+            CostAnalysisQueryRequest {
+                scope: logical_scope,
+                interval: CostAnalysisInterval::Minute,
+                top_n: 5,
+            },
+            CostAnalysisTimezone::parse("UTC").unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(logical_query.request_coverage.total_request_count, 1);
 
     let delayed_facts_record =
         success_record_fixture("75c50000-0000-4000-8000-000000000009", START + 9_000);
@@ -435,13 +518,32 @@ async fn sqlite_evidence_query_repair_export_and_unavailable_contract_is_end_to_
         .await
         .unwrap();
     let mut reader = csv::Reader::from_reader(csv.as_ref());
+    let headers = reader.headers().unwrap().clone();
+    let records = reader.records().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(records.len(), 10);
+    let column = |name: &str| headers.iter().position(|header| header == name).unwrap();
+    let logical_csv = records
+        .iter()
+        .find(|record| {
+            record.get(column("request_id")) == Some("75c50000-0000-4000-8000-000000000001")
+        })
+        .unwrap();
     assert_eq!(
-        reader
-            .records()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap()
-            .len(),
-        10
+        logical_csv.get(column("requested_model_namespace")),
+        Some("LOGICAL")
+    );
+    assert_eq!(
+        logical_csv.get(column("logical_model_bucket_kind")),
+        Some("LOGICAL_MODEL")
+    );
+    assert_eq!(logical_csv.get(column("logical_model_id")), Some("54077"));
+    assert_eq!(
+        logical_csv.get(column("logical_model_name_snapshot")),
+        Some("historical-logical")
+    );
+    assert_eq!(
+        logical_csv.get(column("logical_model_exists")),
+        Some("false")
     );
 
     let current = CostAnalysisRepository::load_state(&database, DatabaseWorkload::Foreground)

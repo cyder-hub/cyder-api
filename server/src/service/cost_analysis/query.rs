@@ -3,10 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use {
     cyder_domain::cost::{
         MoneyOutputError,
+        analysis::CostAnalysisLogicalBucket,
         rate_card::CurrencyCode,
         rating::{RatingStatus, ReportedCostState},
     },
     cyder_domain::enums::ReportedCostProfile,
+    cyder_domain::logical_model::RequestedModelNamespace,
     cyder_domain::usage::{UsageBillability, UsageDetail, UsageMeter},
 };
 
@@ -56,6 +58,9 @@ pub(crate) struct CostAnalysisKernelRow {
     pub(crate) provider: Option<CostAnalysisDimensionValue>,
     pub(crate) model: Option<CostAnalysisDimensionValue>,
     pub(crate) source: Option<CostAnalysisDimensionValue>,
+    pub(crate) requested_model_namespace: RequestedModelNamespace,
+    pub(crate) logical_model_id: Option<i64>,
+    pub(crate) logical_model_name_snapshot: Option<String>,
     pub(crate) usage_billability: Option<UsageBillability>,
     pub(crate) rating_status: Option<RatingStatus>,
     pub(crate) local_currency_code: Option<CurrencyCode>,
@@ -130,7 +135,22 @@ struct CurrencyAccumulator {
 struct TopAccumulator {
     request_count: u64,
     rated_request_count: u64,
+    known_value_count: u64,
     known: CheckedPicoAccumulator,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum LogicalTopKey {
+    LogicalModel(i64),
+    Direct,
+    UnresolvedLogical,
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+struct LatestLogicalLabel {
+    event_key: (i64, i64),
+    snapshot_label: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -170,6 +190,8 @@ pub(crate) struct CostAnalysisAccumulator {
     model_top: BTreeMap<(String, i64), TopAccumulator>,
     api_key_top: BTreeMap<(String, i64), TopAccumulator>,
     source_top: BTreeMap<(String, i64), TopAccumulator>,
+    logical_top: BTreeMap<LogicalTopKey, TopAccumulator>,
+    logical_labels: BTreeMap<i64, LatestLogicalLabel>,
     gaps: BTreeMap<(CostAnalysisGapCode, Option<UsageMeter>), u64>,
     comparison: ComparisonAccumulator,
 }
@@ -221,6 +243,8 @@ impl CostAnalysisAccumulator {
             model_top: BTreeMap::new(),
             api_key_top: BTreeMap::new(),
             source_top: BTreeMap::new(),
+            logical_top: BTreeMap::new(),
+            logical_labels: BTreeMap::new(),
             gaps: BTreeMap::new(),
             comparison: ComparisonAccumulator::default(),
         })
@@ -332,6 +356,7 @@ impl CostAnalysisAccumulator {
             fold_top(&mut self.model_top, row.model.as_ref(), row, known)?;
             fold_top(&mut self.api_key_top, Some(&row.api_key), row, known)?;
             fold_top(&mut self.source_top, row.source.as_ref(), row, known)?;
+            fold_logical_top(&mut self.logical_top, &mut self.logical_labels, row, known)?;
             fold_comparison(row, &mut self.comparison)?;
         }
 
@@ -345,9 +370,14 @@ impl CostAnalysisAccumulator {
         Ok(())
     }
 
+    pub(crate) fn logical_model_ids(&self) -> Vec<i64> {
+        self.logical_labels.keys().copied().collect()
+    }
+
     pub(crate) fn finish(
         self,
         freshness: ProjectionFreshness,
+        live_logical_model_ids: &BTreeSet<i64>,
     ) -> Result<CostAnalysisQueryResponse, CostAnalysisError> {
         let by_currency = self
             .currencies
@@ -397,6 +427,13 @@ impl CostAnalysisAccumulator {
                 &mut rows,
                 CostAnalysisTopDimension::Source,
                 self.source_top,
+                self.top_n,
+            )?;
+            finish_logical_top(
+                &mut rows,
+                self.logical_top,
+                self.logical_labels,
+                live_logical_model_ids,
                 self.top_n,
             )?;
             rows
@@ -453,7 +490,11 @@ fn aggregate_cost_analysis(
     for row in rows {
         accumulator.fold(row)?;
     }
-    accumulator.finish(freshness)
+    let live_logical_model_ids = rows
+        .iter()
+        .filter_map(|row| row.logical_model_id)
+        .collect::<BTreeSet<_>>();
+    accumulator.finish(freshness, &live_logical_model_ids)
 }
 
 fn validate_kernel_row(
@@ -465,6 +506,7 @@ fn validate_kernel_row(
         || row.provider.as_ref().is_some_and(|value| value.id <= 0)
         || row.model.as_ref().is_some_and(|value| value.id <= 0)
         || row.source.as_ref().is_some_and(|value| value.id <= 0)
+        || row.logical_model_id.is_some_and(|value| value <= 0)
         || row.cost_event_at < range.start_time
         || row.cost_event_at >= range.end_time
         || row.calculated_amount_picos.is_some_and(|value| value < 0)
@@ -474,6 +516,21 @@ fn validate_kernel_row(
         || row.reported_amount_picos.is_some_and(|value| value < 0)
     {
         return Err(CostAnalysisError::ProjectionIntegrity);
+    }
+    match row.requested_model_namespace {
+        RequestedModelNamespace::Logical => match (
+            row.logical_model_id,
+            row.logical_model_name_snapshot.as_deref(),
+        ) {
+            (Some(_), Some(label)) if !label.is_empty() => {}
+            (None, None) => {}
+            _ => return Err(CostAnalysisError::ProjectionIntegrity),
+        },
+        RequestedModelNamespace::Direct | RequestedModelNamespace::Unknown => {
+            if row.logical_model_id.is_some() || row.logical_model_name_snapshot.is_some() {
+                return Err(CostAnalysisError::ProjectionIntegrity);
+            }
+        }
     }
     Ok(())
 }
@@ -632,6 +689,7 @@ fn fold_top(
     }
     if let Some((_, amount)) = known {
         accumulator.known.add(amount).map_err(money_error)?;
+        increment(&mut accumulator.known_value_count)?;
     }
     Ok(())
 }
@@ -645,25 +703,159 @@ fn finish_top(
     let mut rows = values
         .into_iter()
         .map(|((snapshot_label, id), accumulator)| {
-            Ok(CostAnalysisTopRow {
-                dimension,
-                id,
-                snapshot_label,
-                request_count: accumulator.request_count,
-                rated_request_count: accumulator.rated_request_count,
-                known_cost_micros: accumulator.known.finalize_micros().map_err(money_error)?,
+            let known_cost_micros = accumulator.known.finalize_micros().map_err(money_error)?;
+            Ok(match dimension {
+                CostAnalysisTopDimension::Provider => CostAnalysisTopRow::Provider {
+                    id,
+                    snapshot_label,
+                    request_count: accumulator.request_count,
+                    rated_request_count: accumulator.rated_request_count,
+                    known_cost_micros,
+                },
+                CostAnalysisTopDimension::Model => CostAnalysisTopRow::Model {
+                    id,
+                    snapshot_label,
+                    request_count: accumulator.request_count,
+                    rated_request_count: accumulator.rated_request_count,
+                    known_cost_micros,
+                },
+                CostAnalysisTopDimension::ApiKey => CostAnalysisTopRow::ApiKey {
+                    id,
+                    snapshot_label,
+                    request_count: accumulator.request_count,
+                    rated_request_count: accumulator.rated_request_count,
+                    known_cost_micros,
+                },
+                CostAnalysisTopDimension::Source => CostAnalysisTopRow::Source {
+                    id,
+                    snapshot_label,
+                    request_count: accumulator.request_count,
+                    rated_request_count: accumulator.rated_request_count,
+                    known_cost_micros,
+                },
+                CostAnalysisTopDimension::LogicalModel => {
+                    return Err(CostAnalysisError::ProjectionIntegrity);
+                }
             })
         })
         .collect::<Result<Vec<_>, CostAnalysisError>>()?;
     rows.sort_by(|left, right| {
         right
-            .known_cost_micros
-            .cmp(&left.known_cost_micros)
-            .then_with(|| left.snapshot_label.cmp(&right.snapshot_label))
-            .then_with(|| left.id.cmp(&right.id))
+            .known_cost_micros()
+            .cmp(&left.known_cost_micros())
+            .then_with(|| physical_top_identity(left).cmp(&physical_top_identity(right)))
     });
     rows.truncate(usize::from(top_n));
     output.extend(rows);
+    Ok(())
+}
+
+fn physical_top_identity(row: &CostAnalysisTopRow) -> (&str, i64) {
+    match row {
+        CostAnalysisTopRow::Provider {
+            id, snapshot_label, ..
+        }
+        | CostAnalysisTopRow::Model {
+            id, snapshot_label, ..
+        }
+        | CostAnalysisTopRow::ApiKey {
+            id, snapshot_label, ..
+        }
+        | CostAnalysisTopRow::Source {
+            id, snapshot_label, ..
+        } => (snapshot_label, *id),
+        CostAnalysisTopRow::LogicalModel { .. } => ("", 0),
+    }
+}
+
+fn fold_logical_top(
+    target: &mut BTreeMap<LogicalTopKey, TopAccumulator>,
+    labels: &mut BTreeMap<i64, LatestLogicalLabel>,
+    row: &CostAnalysisKernelRow,
+    known: Option<(KnownCostContributionKind, i64)>,
+) -> Result<(), CostAnalysisError> {
+    let key = match row.requested_model_namespace {
+        RequestedModelNamespace::Direct => LogicalTopKey::Direct,
+        RequestedModelNamespace::Unknown => LogicalTopKey::Unknown,
+        RequestedModelNamespace::Logical => match row.logical_model_id {
+            Some(id) => {
+                let snapshot_label = row
+                    .logical_model_name_snapshot
+                    .as_ref()
+                    .filter(|label| !label.is_empty())
+                    .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+                let event_key = (row.cost_event_at, row.request_record_id);
+                let latest = labels.entry(id).or_insert_with(|| LatestLogicalLabel {
+                    event_key,
+                    snapshot_label: snapshot_label.clone(),
+                });
+                if event_key > latest.event_key {
+                    latest.event_key = event_key;
+                    latest.snapshot_label = snapshot_label.clone();
+                }
+                LogicalTopKey::LogicalModel(id)
+            }
+            None => LogicalTopKey::UnresolvedLogical,
+        },
+    };
+    let accumulator = target.entry(key).or_default();
+    increment(&mut accumulator.request_count)?;
+    if row.rating_status == Some(RatingStatus::Rated) {
+        increment(&mut accumulator.rated_request_count)?;
+    }
+    if let Some((_, amount)) = known {
+        accumulator.known.add(amount).map_err(money_error)?;
+        increment(&mut accumulator.known_value_count)?;
+    }
+    Ok(())
+}
+
+fn finish_logical_top(
+    output: &mut Vec<CostAnalysisTopRow>,
+    values: BTreeMap<LogicalTopKey, TopAccumulator>,
+    labels: BTreeMap<i64, LatestLogicalLabel>,
+    live_logical_model_ids: &BTreeSet<i64>,
+    top_n: u16,
+) -> Result<(), CostAnalysisError> {
+    let mut rows = values
+        .into_iter()
+        .filter(|(_, accumulator)| accumulator.known_value_count > 0)
+        .map(|(key, accumulator)| {
+            let bucket = match key {
+                LogicalTopKey::LogicalModel(id) => {
+                    let label = labels
+                        .get(&id)
+                        .ok_or(CostAnalysisError::ProjectionIntegrity)?;
+                    CostAnalysisLogicalBucket::logical_model(
+                        id,
+                        label.snapshot_label.clone(),
+                        live_logical_model_ids.contains(&id),
+                    )
+                    .map_err(|_| CostAnalysisError::ProjectionIntegrity)?
+                }
+                LogicalTopKey::Direct => CostAnalysisLogicalBucket::Direct,
+                LogicalTopKey::UnresolvedLogical => CostAnalysisLogicalBucket::UnresolvedLogical,
+                LogicalTopKey::Unknown => CostAnalysisLogicalBucket::Unknown,
+            };
+            Ok((
+                key,
+                CostAnalysisTopRow::LogicalModel {
+                    bucket,
+                    request_count: accumulator.request_count,
+                    rated_request_count: accumulator.rated_request_count,
+                    known_cost_micros: accumulator.known.finalize_micros().map_err(money_error)?,
+                },
+            ))
+        })
+        .collect::<Result<Vec<_>, CostAnalysisError>>()?;
+    rows.sort_by(|(left_key, left), (right_key, right)| {
+        right
+            .known_cost_micros()
+            .cmp(&left.known_cost_micros())
+            .then_with(|| left_key.cmp(right_key))
+    });
+    rows.truncate(usize::from(top_n));
+    output.extend(rows.into_iter().map(|(_, row)| row));
     Ok(())
 }
 
@@ -776,6 +968,9 @@ mod tests {
             provider: Some(dimension(1, "Primary")),
             model: Some(dimension(10, "Model")),
             source: Some(dimension(20, "Source")),
+            requested_model_namespace: RequestedModelNamespace::Direct,
+            logical_model_id: None,
+            logical_model_name_snapshot: None,
             usage_billability: Some(UsageBillability::Billable),
             rating_status: Some(RatingStatus::Rated),
             local_currency_code: Some(currency("USD")),
@@ -994,14 +1189,17 @@ mod tests {
                 relative_difference_ppm: Some(500_000),
             })
         );
-        let provider_rows = selected
+        let provider_labels = selected
             .top
             .iter()
-            .filter(|row| row.dimension == CostAnalysisTopDimension::Provider)
+            .filter_map(|row| match row {
+                CostAnalysisTopRow::Provider { snapshot_label, .. } => {
+                    Some(snapshot_label.as_str())
+                }
+                _ => None,
+            })
             .collect::<Vec<_>>();
-        assert_eq!(provider_rows[0].snapshot_label, "Primary");
-        assert_eq!(provider_rows[1].snapshot_label, "Alpha");
-        assert_eq!(provider_rows[2].snapshot_label, "Beta");
+        assert_eq!(provider_labels, ["Primary", "Alpha", "Beta"]);
         assert_eq!(selected.usage_meters[0].value.known_sum, Some(40));
         assert_eq!(selected.usage_meters[0].value.known_value_count, 4);
         assert_eq!(selected.usage_meters[0].value.applicable_value_count, 4);
@@ -1020,7 +1218,10 @@ mod tests {
                 batched.fold(row).unwrap();
             }
         }
-        assert_eq!(batched.finish(freshness(start)).unwrap(), selected);
+        assert_eq!(
+            batched.finish(freshness(start), &BTreeSet::new()).unwrap(),
+            selected
+        );
 
         let mut reversed = usd_rows.clone();
         reversed.reverse();
@@ -1035,6 +1236,202 @@ mod tests {
             )
             .unwrap(),
             selected
+        );
+    }
+
+    #[test]
+    fn r54_cost_logical_top_is_stable_typed_and_money_neutral_across_identity_changes() {
+        let start = 1_700_050_000_000;
+        let mut logical_old = row(1, start + 1_000);
+        logical_old.requested_model_namespace = RequestedModelNamespace::Logical;
+        logical_old.logical_model_id = Some(7);
+        logical_old.logical_model_name_snapshot = Some("Logical Old".into());
+
+        let mut logical_renamed = row(2, start + 2_000);
+        logical_renamed.requested_model_namespace = RequestedModelNamespace::Logical;
+        logical_renamed.logical_model_id = Some(7);
+        logical_renamed.logical_model_name_snapshot = Some("Logical Renamed".into());
+        logical_renamed.calculated_amount_picos = Some(4_000_000);
+        logical_renamed.provider = Some(dimension(2, "Switched Provider"));
+        logical_renamed.model = Some(dimension(11, "Switched Model"));
+
+        let mut logical_same_time_winner = row(3, start + 2_000);
+        logical_same_time_winner.requested_model_namespace = RequestedModelNamespace::Logical;
+        logical_same_time_winner.logical_model_id = Some(7);
+        logical_same_time_winner.logical_model_name_snapshot = Some("Logical Tie Winner".into());
+        logical_same_time_winner.rating_status = Some(RatingStatus::Unrated);
+        logical_same_time_winner.calculated_amount_picos = None;
+
+        let direct = row(4, start + 3_000);
+        let mut unknown = row(5, start + 4_000);
+        unknown.requested_model_namespace = RequestedModelNamespace::Unknown;
+
+        let mut unresolved_pre_send = row(6, start + 5_000);
+        unresolved_pre_send.requested_model_namespace = RequestedModelNamespace::Logical;
+        unresolved_pre_send.upstream_dispatched = false;
+        unresolved_pre_send.usage_billability = None;
+        unresolved_pre_send.rating_status = None;
+        unresolved_pre_send.calculated_amount_picos = None;
+
+        let mut unresolved_with_cost = row(7, start + 6_000);
+        unresolved_with_cost.requested_model_namespace = RequestedModelNamespace::Logical;
+
+        let mut deleted = row(8, start + 7_000);
+        deleted.requested_model_namespace = RequestedModelNamespace::Logical;
+        deleted.logical_model_id = Some(8);
+        deleted.logical_model_name_snapshot = Some("Deleted Logical".into());
+
+        let rows = vec![
+            logical_old,
+            logical_renamed,
+            logical_same_time_winner,
+            direct,
+            unknown,
+            unresolved_pre_send.clone(),
+            unresolved_with_cost,
+            deleted,
+        ];
+        let selected_scope = scope(start, start + 60_000, Some("USD"));
+        let mut accumulator = CostAnalysisAccumulator::new(
+            selected_scope.clone(),
+            CostAnalysisTimezone::parse("UTC").unwrap(),
+            CostAnalysisInterval::Minute,
+            10,
+        )
+        .unwrap();
+        for value in &rows {
+            accumulator.fold(value).unwrap();
+        }
+        let response = accumulator
+            .finish(freshness(start), &BTreeSet::from([7]))
+            .unwrap();
+        let logical_rows = response
+            .top
+            .iter()
+            .filter_map(|value| match value {
+                CostAnalysisTopRow::LogicalModel {
+                    bucket,
+                    request_count,
+                    known_cost_micros,
+                    ..
+                } => Some((bucket, *request_count, *known_cost_micros)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(logical_rows.len(), 5);
+        assert!(logical_rows.iter().any(|(bucket, count, amount)| {
+            matches!(
+                bucket,
+                CostAnalysisLogicalBucket::LogicalModel {
+                    logical_model_id: 7,
+                    snapshot_label,
+                    exists: true,
+                } if snapshot_label == "Logical Tie Winner"
+            ) && *count == 3
+                && *amount == 6
+        }));
+        assert!(logical_rows.iter().any(|(bucket, count, amount)| {
+            matches!(
+                bucket,
+                CostAnalysisLogicalBucket::LogicalModel {
+                    logical_model_id: 8,
+                    snapshot_label,
+                    exists: false,
+                } if snapshot_label == "Deleted Logical"
+            ) && *count == 1
+                && *amount == 2
+        }));
+        assert!(logical_rows.iter().any(|(bucket, count, _)| {
+            **bucket == CostAnalysisLogicalBucket::UnresolvedLogical && *count == 2
+        }));
+        assert!(
+            logical_rows
+                .iter()
+                .any(|(bucket, _, _)| **bucket == CostAnalysisLogicalBucket::Direct)
+        );
+        assert!(
+            logical_rows
+                .iter()
+                .any(|(bucket, _, _)| **bucket == CostAnalysisLogicalBucket::Unknown)
+        );
+        assert!(
+            serde_json::to_string(&logical_rows)
+                .unwrap()
+                .contains("LOGICAL_MODEL")
+        );
+        assert!(
+            !serde_json::to_string(&logical_rows)
+                .unwrap()
+                .contains("\"id\":0")
+        );
+
+        let no_money = aggregate_cost_analysis(
+            &[unresolved_pre_send],
+            selected_scope.clone(),
+            freshness(start),
+            CostAnalysisTimezone::parse("UTC").unwrap(),
+            CostAnalysisInterval::Minute,
+            10,
+        )
+        .unwrap();
+        assert!(
+            !no_money
+                .top
+                .iter()
+                .any(|value| value.dimension() == CostAnalysisTopDimension::LogicalModel)
+        );
+
+        let mut baseline = rows.clone();
+        for value in &mut baseline {
+            value.requested_model_namespace = RequestedModelNamespace::Direct;
+            value.logical_model_id = None;
+            value.logical_model_name_snapshot = None;
+        }
+        let baseline = aggregate_cost_analysis(
+            &baseline,
+            selected_scope.clone(),
+            freshness(start),
+            CostAnalysisTimezone::parse("UTC").unwrap(),
+            CostAnalysisInterval::Minute,
+            10,
+        )
+        .unwrap();
+        assert_eq!(response.request_coverage, baseline.request_coverage);
+        assert_eq!(response.rating_coverage, baseline.rating_coverage);
+        assert_eq!(response.by_currency, baseline.by_currency);
+        assert_eq!(response.money, baseline.money);
+        assert_eq!(response.usage_meters, baseline.usage_meters);
+        assert_eq!(response.usage_details, baseline.usage_details);
+        assert_eq!(response.trend, baseline.trend);
+        assert_eq!(response.gaps, baseline.gaps);
+        assert_eq!(response.reported_comparison, baseline.reported_comparison);
+        let physical = |response: &CostAnalysisQueryResponse| {
+            response
+                .top
+                .iter()
+                .filter(|value| value.dimension() != CostAnalysisTopDimension::LogicalModel)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(physical(&response), physical(&baseline));
+
+        let mut reversed = rows;
+        reversed.reverse();
+        let mut reversed_accumulator = CostAnalysisAccumulator::new(
+            selected_scope,
+            CostAnalysisTimezone::parse("UTC").unwrap(),
+            CostAnalysisInterval::Minute,
+            10,
+        )
+        .unwrap();
+        for value in &reversed {
+            reversed_accumulator.fold(value).unwrap();
+        }
+        assert_eq!(
+            reversed_accumulator
+                .finish(freshness(start), &BTreeSet::from([7]))
+                .unwrap(),
+            response
         );
     }
 

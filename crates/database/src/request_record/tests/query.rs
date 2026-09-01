@@ -40,19 +40,25 @@ fn cursor_rejects_filter_mismatch_unknown_version_range_and_malformed_payloads()
 
     for payload in [
         serde_json::json!({
-            "version": 2,
+            "version": 1,
             "received_at": 1,
             "record_id": 1,
             "filters_fingerprint": fingerprint,
         }),
         serde_json::json!({
-            "version": 1,
+            "version": 3,
+            "received_at": 1,
+            "record_id": 1,
+            "filters_fingerprint": fingerprint,
+        }),
+        serde_json::json!({
+            "version": 2,
             "received_at": -1,
             "record_id": 1,
             "filters_fingerprint": fingerprint,
         }),
         serde_json::json!({
-            "version": 1,
+            "version": 2,
             "received_at": 1,
             "record_id": 1,
             "filters_fingerprint": fingerprint,
@@ -80,6 +86,25 @@ fn filter_fingerprint_is_stable_and_excludes_paging() {
         filters_fingerprint(&filters).expect("first fingerprint should build"),
         filters_fingerprint(&filters).expect("second fingerprint should build")
     );
+    for scoped in [
+        RequestRecordListFilters {
+            logical_model_id: Some(54),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            requested_model_namespace: Some(RequestedModelNamespace::Logical),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            requested_model_variant: Some(RequestedModelVariant::Suffix),
+            ..Default::default()
+        },
+    ] {
+        assert_ne!(
+            filters_fingerprint(&filters).unwrap(),
+            filters_fingerprint(&scoped).unwrap()
+        );
+    }
 }
 
 #[tokio::test]
@@ -141,6 +166,113 @@ async fn sqlite_repository_inserts_once_reads_by_request_id_and_rejects_update()
 }
 
 #[tokio::test]
+async fn r54_request_record_url_aggregate_preserves_empty_and_truncated_triplets() {
+    let database = crate::TestDatabase::new_sqlite_default("r54-request-url-shapes.sqlite").await;
+    let runtime = database.runtime();
+
+    let mut empty =
+        models_list_record_fixture("54000000-0000-4000-8000-000000000101", 1_700_540_000_000);
+    empty.downstream_request_url = None;
+    let empty = RequestRecordRepository::insert(runtime.as_ref(), &empty)
+        .await
+        .expect("all-empty URL aggregate should persist");
+    assert_eq!(empty.downstream_request_url, None);
+    assert_eq!(empty.downstream_request_url_truncated, None);
+    assert_eq!(empty.downstream_request_url_original_bytes, None);
+    assert_eq!(empty.source_base_url, None);
+    assert_eq!(empty.source_base_url_truncated, None);
+    assert_eq!(empty.source_base_url_original_bytes, None);
+    assert_eq!(empty.upstream_request_url, None);
+    assert_eq!(empty.upstream_request_url_truncated, None);
+    assert_eq!(empty.upstream_request_url_original_bytes, None);
+
+    let long_url = format!("https://upstream.example/v1/{}", "a".repeat(5_000));
+    let truncated_url = cyder_domain::request_evidence::normalize_url(&long_url)
+        .expect("long URL should normalize");
+    assert!(truncated_url.truncated());
+    let mut truncated = success_record("54000000-0000-4000-8000-000000000102", 1_700_540_000_100);
+    truncated.downstream_request_url = Some(truncated_url.clone());
+    truncated
+        .target
+        .as_mut()
+        .and_then(|target| target.source.as_mut())
+        .expect("success fixture should have source")
+        .base_url = Some(truncated_url.clone());
+    truncated
+        .upstream
+        .as_mut()
+        .expect("success fixture should have upstream")
+        .request_url = Some(truncated_url);
+
+    let truncated = RequestRecordRepository::insert(runtime.as_ref(), &truncated)
+        .await
+        .expect("truncated URL aggregate should persist");
+    for (value, truncated_flag, original_bytes) in [
+        (
+            truncated.downstream_request_url.as_deref(),
+            truncated.downstream_request_url_truncated,
+            truncated.downstream_request_url_original_bytes,
+        ),
+        (
+            truncated.source_base_url.as_deref(),
+            truncated.source_base_url_truncated,
+            truncated.source_base_url_original_bytes,
+        ),
+        (
+            truncated.upstream_request_url.as_deref(),
+            truncated.upstream_request_url_truncated,
+            truncated.upstream_request_url_original_bytes,
+        ),
+    ] {
+        let value = value.expect("truncated URL value should be present");
+        assert_eq!(truncated_flag, Some(true));
+        assert!(value.len() <= 4_096);
+        assert!(original_bytes.is_some_and(|bytes| bytes > value.len() as i64));
+    }
+}
+
+#[tokio::test]
+async fn r54_request_record_hot_paths_skip_url_child_but_detail_fails_closed_when_missing() {
+    let database =
+        crate::TestDatabase::new_sqlite_default("r54-request-url-integrity.sqlite").await;
+    let runtime = database.runtime();
+    let received_at = 1_700_540_001_000;
+    let request_id = "54000000-0000-4000-8000-000000000103";
+    let inserted =
+        RequestRecordRepository::insert(runtime.as_ref(), &success_record(request_id, received_at))
+            .await
+            .expect("RequestRecord aggregate should persist");
+
+    database
+        .execute_sqlite_batch(format!(
+            "DELETE FROM request_record_url_snapshot WHERE request_record_id = {};",
+            inserted.record_id()
+        ))
+        .await
+        .expect("test should inject a missing URL child");
+
+    let page = RequestRecordRepository::list(runtime.as_ref(), RequestRecordListQuery::default())
+        .await
+        .expect("list hot path must not join URL child");
+    assert_eq!(page.items.len(), 1);
+    let runtime_rows = crate::provider_runtime::get_provider_runtime_aggregates_in_range(
+        runtime.as_ref(),
+        received_at,
+        received_at + 100,
+        None,
+    )
+    .await
+    .expect("Provider Runtime hot path must not join URL child");
+    assert_eq!(runtime_rows.len(), 1);
+
+    assert!(matches!(
+        RequestRecordRepository::get_by_request_id(runtime.as_ref(), request_id).await,
+        Err(PersistenceError::DatabaseFatal(Some(message)))
+            if message.contains("URL snapshot integrity failure")
+    ));
+}
+
+#[tokio::test]
 async fn sqlite_keyset_list_has_no_duplicates_or_gaps_for_equal_timestamps() {
     let database = crate::TestDatabase::new_sqlite_default("request-record-keyset.sqlite").await;
     let runtime = database.runtime();
@@ -187,6 +319,185 @@ async fn sqlite_keyset_list_has_no_duplicates_or_gaps_for_equal_timestamps() {
         .map(|item| item.request_id.as_str())
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(request_ids.len(), 3);
+}
+
+#[tokio::test]
+async fn r54_sqlite_record_logical_filters_and_live_id_projection_are_exact() {
+    let database =
+        crate::TestDatabase::new_sqlite_default("r54-request-record-logical-query.sqlite").await;
+    database
+        .execute_unbounded_fixture_batch(
+            "INSERT INTO provider (
+                id, provider_key, name, provider_api_key_mode,
+                is_enabled, deleted_at, created_at, updated_at
+             ) VALUES (54100, 'r54-query-provider', 'R5.4 Query Provider',
+                'QUEUE', TRUE, NULL, 1, 1);
+             INSERT INTO model (
+                id, provider_id, model_name, real_model_name, model_kind,
+                source_selection_mode, billing_mode, is_enabled, deleted_at,
+                created_at, updated_at
+             ) VALUES (54101, 54100, 'r54-query-target', 'r54-upstream', 'CHAT',
+                'INHERIT_ALL', 'METERED', TRUE, NULL, 1, 1);
+             INSERT INTO logical_model (
+                id, name, description, model_kind, target_model_id,
+                is_enabled, revision, deleted_at, created_at, updated_at
+             ) VALUES
+                (54102, 'r54-current-live', NULL, 'CHAT', 54101,
+                 TRUE, 8, NULL, 1, 1),
+                (54103, 'r54-current-deleted', NULL, 'CHAT', 54101,
+                 TRUE, 6, 2, 1, 2);",
+        )
+        .await;
+    let runtime = database.runtime();
+
+    let mut live = success_record("54000000-0000-4000-8000-000000000301", 1_700_540_000_301);
+    live.requested_model_name = Some("snapshot-live-fast".to_string());
+    live.base_requested_model_name = Some("snapshot-live".to_string());
+    live.resolved_patch_suffix = Some("fast".to_string());
+    live.logical_model =
+        Some(LogicalModelSnapshot::try_new(54102, "snapshot-live".to_string(), 3).unwrap());
+    RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope_v12(live))
+        .await
+        .unwrap();
+
+    let mut deleted = success_record("54000000-0000-4000-8000-000000000302", 1_700_540_000_302);
+    deleted.requested_model_name = Some("snapshot-deleted".to_string());
+    deleted.base_requested_model_name = Some("snapshot-deleted".to_string());
+    deleted.logical_model =
+        Some(LogicalModelSnapshot::try_new(54103, "snapshot-deleted".to_string(), 1).unwrap());
+    RequestRecordRepository::persist_envelope(runtime.as_ref(), &envelope_v12(deleted))
+        .await
+        .unwrap();
+
+    let mut direct = success_record("54000000-0000-4000-8000-000000000303", 1_700_540_000_303);
+    direct.requested_model_name = Some("provider/model".to_string());
+    direct.base_requested_model_name = Some("provider/model".to_string());
+    RequestRecordRepository::insert(runtime.as_ref(), &direct)
+        .await
+        .unwrap();
+
+    let mut inconsistent =
+        success_record("54000000-0000-4000-8000-000000000304", 1_700_540_000_304);
+    inconsistent.requested_model_name = Some("inconsistent-logical".to_string());
+    inconsistent.base_requested_model_name = None;
+    inconsistent.resolved_patch_suffix = Some("fast".to_string());
+    RequestRecordRepository::insert(runtime.as_ref(), &inconsistent)
+        .await
+        .unwrap();
+
+    let unknown_id = "54000000-0000-4000-8000-000000000305";
+    RequestRecordRepository::insert(
+        runtime.as_ref(),
+        &models_list_record_fixture(unknown_id, 1_700_540_000_305),
+    )
+    .await
+    .unwrap();
+
+    for (filters, expected_request_ids) in [
+        (
+            RequestRecordListFilters {
+                logical_model_id: Some(54102),
+                ..Default::default()
+            },
+            vec!["54000000-0000-4000-8000-000000000301"],
+        ),
+        (
+            RequestRecordListFilters {
+                requested_model_namespace: Some(RequestedModelNamespace::Direct),
+                ..Default::default()
+            },
+            vec!["54000000-0000-4000-8000-000000000303"],
+        ),
+        (
+            RequestRecordListFilters {
+                requested_model_namespace: Some(RequestedModelNamespace::Unknown),
+                requested_model_variant: Some(RequestedModelVariant::Unknown),
+                ..Default::default()
+            },
+            vec![unknown_id],
+        ),
+        (
+            RequestRecordListFilters {
+                requested_model_variant: Some(RequestedModelVariant::Suffix),
+                ..Default::default()
+            },
+            vec!["54000000-0000-4000-8000-000000000301"],
+        ),
+        (
+            RequestRecordListFilters {
+                requested_model_variant: Some(RequestedModelVariant::Unknown),
+                ..Default::default()
+            },
+            vec!["54000000-0000-4000-8000-000000000304", unknown_id],
+        ),
+    ] {
+        let page = RequestRecordRepository::list(
+            runtime.as_ref(),
+            RequestRecordListQuery {
+                filters,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("R5.4 exact Logical filter should query");
+        let actual = page
+            .items
+            .iter()
+            .map(|item| item.request_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            actual,
+            expected_request_ids.into_iter().collect(),
+            "R5.4 exact filter returned an unexpected scope"
+        );
+    }
+
+    let all = RequestRecordRepository::list(runtime.as_ref(), RequestRecordListQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        all.existing_logical_model_ids,
+        std::collections::BTreeSet::from([54102])
+    );
+    let live_row = all
+        .items
+        .iter()
+        .find(|item| item.logical_model_id == Some(54102))
+        .unwrap();
+    assert_eq!(
+        live_row.logical_model_name_snapshot.as_deref(),
+        Some("snapshot-live")
+    );
+    assert_eq!(live_row.logical_model_revision, Some(3));
+
+    for filters in [
+        RequestRecordListFilters {
+            logical_model_id: Some(0),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            logical_model_id: Some(54102),
+            requested_model_namespace: Some(RequestedModelNamespace::Direct),
+            ..Default::default()
+        },
+        RequestRecordListFilters {
+            requested_model_namespace: Some(RequestedModelNamespace::Unknown),
+            requested_model_variant: Some(RequestedModelVariant::Base),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            RequestRecordRepository::list(
+                runtime.as_ref(),
+                RequestRecordListQuery {
+                    filters,
+                    ..Default::default()
+                }
+            )
+            .await,
+            Err(PersistenceError::ParamInvalid(_))
+        ));
+    }
 }
 
 #[tokio::test]
@@ -400,6 +711,8 @@ async fn postgres_v11_persist_envelope_matches_atomic_idempotent_race_contract()
     assert!(runtime.background_capacity() >= 1);
 
     for (index, failpoint) in [
+        PersistEnvelopeFailpoint::BeforeRequestRecordInsert,
+        PersistEnvelopeFailpoint::BeforeRequestRecordUrlSnapshotInsert,
         PersistEnvelopeFailpoint::AfterRequestRecordInsert,
         PersistEnvelopeFailpoint::AfterUsageFactInsert,
         PersistEnvelopeFailpoint::AfterInitialCostFactInsert,

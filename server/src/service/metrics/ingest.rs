@@ -5,7 +5,7 @@ use crate::service::request_evidence::{
 };
 use cyder_database::{
     metrics::{count_ingested_request_record_markers, ingest_metric_rollups},
-    request_record::{RequestRecordRepository, RequestRecordRow},
+    request_record::{RequestRecordParentRow, RequestRecordRepository},
     usage_fact::UsageFactRepository,
 };
 
@@ -28,11 +28,11 @@ impl MetricsService {
 
     pub async fn record_request_record(
         &self,
-        request_record: &RequestRecordRow,
+        request_record: &RequestRecordParentRow,
     ) -> Result<MetricsIngestOutcome, MetricsError> {
         if !self.config.enabled {
             return Ok(MetricsIngestOutcome {
-                request_record_id: request_record.internal_record_id(),
+                request_record_id: request_record.record_id(),
                 ingested: false,
                 skipped_existing: false,
                 ..Default::default()
@@ -41,14 +41,14 @@ impl MetricsService {
 
         let now_ms = Utc::now().timestamp_millis();
         let marker = cyder_database::metrics::MetricIngestedRequestRecord {
-            request_record_id: request_record.internal_record_id(),
+            request_record_id: request_record.record_id(),
             received_at: request_record.received_at,
             completed_at: request_record.completed_at,
             ingested_at: now_ms,
         };
         let usage_fact = UsageFactRepository::load_for_request_record(
             &self.database,
-            request_record.internal_record_id(),
+            request_record.record_id(),
         )
         .await?;
         let deltas = build_rollup_deltas(
@@ -66,7 +66,7 @@ impl MetricsService {
         .await?
         {
             return Ok(MetricsIngestOutcome {
-                request_record_id: request_record.internal_record_id(),
+                request_record_id: request_record.record_id(),
                 ingested: false,
                 skipped_existing: true,
                 ..Default::default()
@@ -74,7 +74,7 @@ impl MetricsService {
         }
 
         Ok(MetricsIngestOutcome {
-            request_record_id: request_record.internal_record_id(),
+            request_record_id: request_record.record_id(),
             ingested: true,
             skipped_existing: false,
             request_rollup_deltas: deltas.request_rollups.len(),

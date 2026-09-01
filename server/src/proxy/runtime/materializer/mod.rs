@@ -17,6 +17,7 @@ use {
         protocol_transform_error,
         request_context::{ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID},
         runtime::{
+            header_policy::remove_unsupported_observability_headers,
             request_patch::apply_request_patches, route_resolver::ExecutionTarget,
             transport::ProxyResponseMode,
         },
@@ -37,7 +38,9 @@ use {
         upstream_response::apply_upstream_accept_encoding,
     },
     cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
-    cyder_domain::request_patch::RuntimeResolvedRequestPatch,
+    cyder_domain::request_patch::{
+        RuntimeResolvedRequestPatch, is_unsupported_observability_header,
+    },
     cyder_domain::usage::UsageProducerProfile,
     cyder_transform::{
         TransformFailure, TransformSuccess, finalize_request_data, merge_transform_summaries,
@@ -128,6 +131,7 @@ fn build_new_headers(
             && name != "x-api-key"
             && name != "x-goog-api-key"
             && name != ANTHROPIC_VERSION_HEADER
+            && !is_unsupported_observability_header(name.as_str())
             && (name != ANTHROPIC_BETA_HEADER
                 || (downstream_protocol == DownstreamProtocol::Anthropic
                     && upstream_protocol == UpstreamProtocol::Anthropic))
@@ -315,6 +319,7 @@ async fn prepare_simple_gemini_request(
     let real_model_name = resolve_real_model_name(model);
     let mut url = build_gemini_operation_url(source, real_model_name, operation)?;
     let mut headers = sanitize_gemini_request_headers(original_headers);
+    remove_unsupported_observability_headers(&mut headers);
     apply_request_patches(&mut data, &mut url, &mut headers, request_patches)?;
     validate_gemini_pre_auth_target(&url, &headers, operation).map_err(|error| {
         ProxyError::gateway(
@@ -350,6 +355,7 @@ async fn prepare_gemini_generation_request(
     ));
     let mut url = build_gemini_operation_url(source, real_model_name, operation)?;
     let mut headers = sanitize_gemini_request_headers(original_headers);
+    remove_unsupported_observability_headers(&mut headers);
 
     apply_request_patches(&mut data, &mut url, &mut headers, request_patches)?;
     validate_gemini_pre_auth_target(&url, &headers, operation).map_err(|error| {

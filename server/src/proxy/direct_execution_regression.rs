@@ -1020,6 +1020,8 @@ mod governance;
 mod logical_model;
 #[path = "direct_execution_regression/observability.rs"]
 mod observability;
+#[path = "direct_execution_regression/observability_boundary.rs"]
+mod observability_boundary;
 #[path = "direct_execution_regression/prometheus.rs"]
 mod prometheus;
 #[path = "direct_execution_regression/streaming/mod.rs"]

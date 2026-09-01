@@ -44,6 +44,9 @@ Current code already provides:
 - immutable UsageFact evidence for supported billable operations
 - versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and credit-account monetary governance
 - provider runtime aggregation and operational status views
+- optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`
+- minimal `/ai/health` liveness and Database/Evidence-aware `/ai/ready` readiness
+- an explicit unsupported tracing boundary that strips `traceparent`, `tracestate`, and `baggage` before upstream dispatch
 - request patch rules with inheritance, conflict detection, and runtime trace
 - request-level log persistence with status, timing, and token summaries
 - dashboard, provider runtime, record, and API key management pages
@@ -256,7 +259,19 @@ Every request under the four public proxy prefixes—`/ai/openai/*`, `/ai/respon
 
 The canonical ID is returned on success, authentication and client-identity errors, proxy-prefix 404/405 responses, and CORS preflight responses. It is sent to the selected upstream as `X-Request-ID`, included in structured events, and becomes the public key of a RequestRecord only after downstream API-key authentication succeeds for a registered operation. Authentication, route/extractor, and client-identity failures do not create RequestRecords. `X-Client-Request-ID` is never sent upstream. Manager, System, the base `/ai` fallback, and unknown `/ai/ollama/*` routes are outside this identity layer.
 
-Request Patch Create and Update reject both `x-request-id` and `x-client-request-id`; upstream response headers with those names also cannot override the gateway response. The Record page displays and copies the gateway ID, shows the optional caller ID separately, and filters both values by exact match. Request IDs are evidence keys, not metric labels or W3C Trace IDs. Protocol error bodies include the same canonical ID only where the downstream contract requires it: Anthropic at `request_id`, and Gemini in `google.rpc.ErrorInfo.metadata.request_id`.
+Request Patch Create and Update reject `x-request-id`, `x-client-request-id`,
+`traceparent`, `tracestate`, and `baggage`; runtime validation also prevents a
+persisted legacy rule from bypassing that boundary. Client-supplied values for
+the three tracing Headers are accepted at ingress but silently removed during
+upstream materialization and again immediately before dispatch. They are not
+parsed, logged, recorded, returned, or exported. Cyder 1.0 does not implement
+W3C Trace Context or OTLP. Upstream response headers named `x-request-id` or
+`x-client-request-id` also cannot override the gateway response. The Record
+page displays and copies the gateway ID, shows the optional caller ID
+separately, and filters both values by exact match. Request IDs are evidence
+keys, not metric labels or W3C Trace IDs. Protocol error bodies include the same
+canonical ID only where the downstream contract requires it: Anthropic at
+`request_id`, and Gemini in `google.rpc.ErrorInfo.metadata.request_id`.
 
 Structured request events enrich that identity monotonically with stable API
 Key, Logical Model, Provider, physical Model, Upstream Source, and Provider API
@@ -561,8 +576,18 @@ generation cells, utility boundaries, and evidence.
 
 ### System Endpoints
 
-- health: `/ai/health`
-- readiness: `/ai/ready`
+- `GET /ai/health` is dependency-free liveness and always returns HTTP 200 with
+  `{"status":"ok"}` while the process can serve the handler.
+- `GET /ai/ready` returns HTTP 200 with `{"status":"ok"}` only when the
+  Database immediate readiness probe succeeds and the Evidence Writer lifecycle
+  is `OPEN`; otherwise it returns HTTP 503 with `{"status":"error"}`.
+
+Both responses intentionally expose only `status`, never component topology or
+errors. Redis is not a hard readiness dependency when its configured
+Memory/Database fallback keeps the gateway safe; Artifact, Prometheus, Metrics
+reconciliation, Provider checks, and Manager queries are also excluded. Use
+structured events and the optional [current-process Prometheus endpoint](docs/prometheus-metrics.md)
+for component detail.
 
 ## Web Security and Reverse Proxies
 

@@ -1,9 +1,9 @@
 # Observability Contract
 
-This document describes Cyder's current R8.1 structured-log contract. It is an
-operator troubleshooting surface for a single-administrator gateway. It is not
-a persistent fact store, reliable event stream, security audit trail, metrics
-API, trace protocol, or substitute for Request Evidence.
+This document describes Cyder's current structured-log and unsupported tracing
+boundary. It is an operator troubleshooting surface for a single-administrator
+gateway. It is not a persistent fact store, reliable event stream, security
+audit trail, metrics API, trace protocol, or substitute for Request Evidence.
 
 ## Request identity
 
@@ -39,6 +39,27 @@ string, `unknown`, `none`, or another placeholder. In particular:
 Tokio workers used by streaming transport, response Body cleanup, lease
 cleanup, and evidence finalization explicitly re-enter the same observation
 context. They do not generate another Request ID.
+
+## Unsupported tracing headers
+
+Cyder 1.0 does not implement W3C Trace Context, distributed spans, or an OTLP
+exporter. The exact request Header names `traceparent`, `tracestate`, and
+`baggage` are therefore unsupported and untrusted:
+
+- downstream requests carrying them continue normally, but every value is
+  silently removed during upstream materialization and again immediately before
+  the one real upstream dispatch;
+- Request Patch `SET` and `REMOVE` rules reject those targets after
+  case-insensitive normalization, including persisted legacy input revalidated
+  at runtime;
+- similarly named Headers such as `x-traceparent` and `baggage-item` are not
+  part of this rule;
+- the names, counts, and values are not copied to responses, structured logs,
+  Metrics, RequestRecords, or Diagnostic Events.
+
+This boundary is independent of the gateway-owned `X-Request-ID`. Cyder still
+creates and forwards that canonical troubleshooting identity; it does not
+interpret it as a Trace ID or derive it from a tracing Header.
 
 ## Structured event format and ownership
 
@@ -111,6 +132,8 @@ Structured logs must not contain:
   Manager token/TOTP/recovery material;
 - complete URLs, query parameter values, header maps, raw HTTP client errors,
   raw upstream error bodies, or full SDK errors;
+- client-supplied `traceparent`, `tracestate`, or `baggage` names, counts, or
+  values;
 - caller `X-Client-Request-ID`, requested/public model text, Provider/Model/API
   Key names, Provider key text, descriptions, or source base URLs;
 - ambiguous identity fields such as `source_id`, `provider_key_id`, or
@@ -162,6 +185,7 @@ The main regression entry points are:
 ```bash
 cargo test --locked -p cyder-api logging:: --lib
 cargo test --locked -p cyder-api direct_execution_regression::observability --lib
+cargo test --locked -p cyder-api observability_boundary --lib
 cargo test --locked -p cyder-api direct_execution_regression::streaming::cancellation --lib
 cargo test --locked -p cyder-api direct_execution_regression::logical_model --lib
 cargo run --locked -p cyder-api --bin log_lint
@@ -173,7 +197,8 @@ identity absence, Provider credential failure, Direct/Logical identity,
 response Body Drop, concurrent isolation, and a representative Manager
 mutation.
 
-R8.2/R8.3 may add metrics, health, tracing, or export capabilities later. They
-must reuse this canonical Request ID, identity formation order, and exactly-once
-terminal edge; they must not turn R8.1 logs into a persistent event bus or
-restore retired execution identities.
+R8.2 supplies the optional current-process Prometheus endpoint, and R8.3 owns
+the unsupported tracing-Header boundary plus System liveness/readiness. R8.4
+owns the remaining Transform diagnostics operations work. None turns these logs
+into a persistent event bus, a Trace/OTLP implementation, or a route back to
+retired execution identities.

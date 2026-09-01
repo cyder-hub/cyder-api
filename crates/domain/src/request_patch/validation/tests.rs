@@ -55,6 +55,70 @@ fn header_targets_are_normalized_and_reserved_targets_are_rejected() {
 }
 
 #[test]
+fn unsupported_observability_headers_are_reserved_for_every_operation_and_case() {
+    for header in UNSUPPORTED_OBSERVABILITY_HEADERS {
+        assert!(is_unsupported_observability_header(header));
+        assert!(is_unsupported_observability_header(
+            &header.to_ascii_uppercase()
+        ));
+
+        for operation in [RequestPatchOperation::Set, RequestPatchOperation::Remove] {
+            for target in [header.to_string(), header.to_ascii_uppercase()] {
+                let value = (operation == RequestPatchOperation::Set).then(|| json!("blocked"));
+                let error = normalize_rules(&[rule(
+                    RequestPatchPlacement::Header,
+                    &target,
+                    operation,
+                    value,
+                )])
+                .expect_err("unsupported observability header must be reserved");
+                assert!(
+                    matches!(error, RequestPatchValidationError::ParamInvalid(Some(ref message))
+                    if message == &format!(
+                        "HEADER target '{header}' is reserved and cannot be modified"
+                    )),
+                    "{operation:?} {target}: {error}"
+                );
+            }
+        }
+    }
+
+    for allowed in ["x-traceparent", "tracestate-extra", "baggage-item"] {
+        assert!(!is_unsupported_observability_header(allowed));
+        assert!(
+            normalize_rules(&[rule(
+                RequestPatchPlacement::Header,
+                allowed,
+                RequestPatchOperation::Set,
+                Some(json!("allowed")),
+            )])
+            .is_ok(),
+            "similar header {allowed} must remain allowed"
+        );
+    }
+}
+
+#[test]
+fn unsupported_observability_header_makes_a_rule_batch_fail_closed() {
+    let rules = vec![
+        rule(
+            RequestPatchPlacement::Header,
+            "x-feature",
+            RequestPatchOperation::Set,
+            Some(json!("allowed")),
+        ),
+        rule(
+            RequestPatchPlacement::Header,
+            "TrAcEpArEnT",
+            RequestPatchOperation::Remove,
+            None,
+        ),
+    ];
+
+    assert!(normalize_rules(&rules).is_err());
+}
+
+#[test]
 fn rule_input_rejects_duplicate_and_body_ancestor_targets() {
     let duplicate = vec![
         rule(

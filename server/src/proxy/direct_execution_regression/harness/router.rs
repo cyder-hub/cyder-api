@@ -655,6 +655,51 @@ impl RouterFixture {
         .await
     }
 
+    pub(super) async fn send_with_headers(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        headers: &HeaderMap,
+    ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer_and_headers(
+            fixture,
+            stream,
+            body,
+            &self.requested_model(),
+            SocketAddr::from(([127, 0, 0, 1], 3025)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            None,
+            None,
+            Some(headers),
+        )
+        .await
+    }
+
+    pub(super) async fn send_observed_with_headers(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        observer: crate::logging::TestEventObserver,
+        headers: &HeaderMap,
+    ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer_and_headers(
+            fixture,
+            stream,
+            body,
+            &self.requested_model(),
+            SocketAddr::from(([127, 0, 0, 1], 3026)),
+            None,
+            Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+            None,
+            Some(observer),
+            Some(headers),
+        )
+        .await
+    }
+
     pub(super) async fn send_observed(
         &self,
         fixture: &DirectExecutionFixture,
@@ -842,6 +887,35 @@ impl RouterFixture {
         cancellation: Option<ProxyCancellationContext>,
         observer: Option<crate::logging::TestEventObserver>,
     ) -> Response<Body> {
+        self.send_with_client_identity_for_model_and_observer_and_headers(
+            fixture,
+            stream,
+            body,
+            requested_model,
+            peer_addr,
+            forwarded,
+            resolver,
+            cancellation,
+            observer,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_with_client_identity_for_model_and_observer_and_headers(
+        &self,
+        fixture: &DirectExecutionFixture,
+        stream: bool,
+        body: &Value,
+        requested_model: &str,
+        peer_addr: SocketAddr,
+        forwarded: Option<&str>,
+        resolver: Arc<ClientIdentityResolver>,
+        cancellation: Option<ProxyCancellationContext>,
+        observer: Option<crate::logging::TestEventObserver>,
+        extra_headers: Option<&HeaderMap>,
+    ) -> Response<Body> {
         let path_template = if stream {
             &fixture.downstream_stream_path
         } else {
@@ -871,6 +945,13 @@ impl RouterFixture {
                 serde_json::to_vec(&render_value(body, requested_model)).unwrap(),
             ))
             .expect("downstream request should build");
+        if let Some(extra_headers) = extra_headers {
+            for name in extra_headers.keys() {
+                for value in extra_headers.get_all(name) {
+                    request.headers_mut().append(name.clone(), value.clone());
+                }
+            }
+        }
         if let Some(forwarded) = forwarded {
             request.headers_mut().insert(
                 "forwarded",
@@ -906,12 +987,41 @@ impl RouterFixture {
             .await
     }
 
+    async fn send_raw_post_with_headers(
+        &self,
+        uri: String,
+        body: Value,
+        auth: DownstreamAuth,
+        headers: &HeaderMap,
+    ) -> Response<Body> {
+        self.send_raw_method_with_headers(
+            Method::POST,
+            uri,
+            Some(body),
+            Some(auth),
+            Some(headers),
+        )
+        .await
+    }
+
     async fn send_raw_method(
         &self,
         method: Method,
         uri: String,
         body: Option<Value>,
         auth: Option<DownstreamAuth>,
+    ) -> Response<Body> {
+        self.send_raw_method_with_headers(method, uri, body, auth, None)
+            .await
+    }
+
+    async fn send_raw_method_with_headers(
+        &self,
+        method: Method,
+        uri: String,
+        body: Option<Value>,
+        auth: Option<DownstreamAuth>,
+        extra_headers: Option<&HeaderMap>,
     ) -> Response<Body> {
         let mut builder = Request::builder()
             .method(method)
@@ -935,6 +1045,13 @@ impl RouterFixture {
                 None => Body::empty(),
             })
             .expect("downstream utility request should build");
+        if let Some(extra_headers) = extra_headers {
+            for name in extra_headers.keys() {
+                for value in extra_headers.get_all(name) {
+                    request.headers_mut().append(name.clone(), value.clone());
+                }
+            }
+        }
         request
             .extensions_mut()
             .insert(axum::extract::ConnectInfo(SocketAddr::from((

@@ -72,6 +72,7 @@ const HARD_FORBIDDEN_HEADERS: &[&str] = &[
     "x-request-id",
     "x-client-request-id",
 ];
+pub const UNSUPPORTED_OBSERVABILITY_HEADERS: [&str; 3] = ["traceparent", "tracestate", "baggage"];
 const HARD_FORBIDDEN_BODY_TARGETS: &[&str] = &[
     "/model",
     "/stream",
@@ -309,13 +310,22 @@ fn is_request_id_header(target: &str) -> bool {
         || matches!(target, "x-amzn-requestid" | "x-amz-request-id")
 }
 
+pub fn is_unsupported_observability_header(target: &str) -> bool {
+    UNSUPPORTED_OBSERVABILITY_HEADERS
+        .iter()
+        .any(|reserved| target.eq_ignore_ascii_case(reserved))
+}
+
 pub fn validate_reserved_target(
     placement: RequestPatchPlacement,
     target: &str,
 ) -> RequestPatchValidationResult<()> {
     match placement {
         RequestPatchPlacement::Header => {
-            if HARD_FORBIDDEN_HEADERS.contains(&target) || is_request_id_header(target) {
+            if HARD_FORBIDDEN_HEADERS.contains(&target)
+                || is_request_id_header(target)
+                || is_unsupported_observability_header(target)
+            {
                 return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
                     "HEADER target '{target}' is reserved and cannot be modified"
                 ))));

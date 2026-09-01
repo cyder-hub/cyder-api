@@ -88,11 +88,11 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
 | `server/src/proxy/pipeline` | Authenticated admission and request execution coordination |
 | `server/src/proxy/runtime/route_resolver` | Strict direct (`provider/model`) or exact Logical Registry (no `/`, base or derived suffix) resolution into one frozen public/base identity, physical target, Selected Source, and Patch trace; no miss fallback or retry/fallback candidate graph |
-| `server/src/proxy/runtime/materializer` | Upstream request materialization by operation and wire family |
+| `server/src/proxy/runtime/materializer` | Upstream request materialization by operation and wire family, including the first exact unsupported-observability-Header filter |
 | `server/src/proxy/runtime/executor` | Exactly-once upstream dispatch for the frozen plan |
-| `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, and terminal visibility |
+| `server/src/proxy/runtime/transport` | Finite and streaming response transport, limits, cancellation, terminal visibility, and the final Header sanitizer immediately before real dispatch |
 | `server/src/proxy/runtime/log_writer` | Terminal RequestRecord/evidence projection into the evidence service |
-| `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, the fixed root Prometheus machine endpoint, and the real-wire Provider Source Check adapter |
+| `server/src/controller` | Manager/System HTTP DTOs, extraction, authorization, response mapping, minimal liveness/readiness, the fixed root Prometheus machine endpoint, and the real-wire Provider Source Check adapter |
 
 ## Runtime entry points
 
@@ -107,7 +107,9 @@ receives narrow configuration, secret-transform and ID-generation contracts.
    `/openai`, `/responses`, `/anthropic`, and `/gemini` below the base path.
    When explicitly enabled, `controller::prometheus` mounts `GET /metrics` at
    the listener root, independently of `base_path`, Manager authentication, and
-   Proxy middleware.
+   Proxy middleware. `controller::system` mounts base-path-relative `/health`
+   and `/ready`; liveness is dependency-free, while readiness consumes only the
+   Database Runtime probe and Evidence Writer lifecycle.
 4. The proxy resolves either a direct name or one enabled Logical Model to one
    physical Model and one Source, freezes that request identity and operation
    plan, materializes one upstream request, dispatches at most once, then
@@ -161,11 +163,42 @@ and panic isolation keep exporter failures outside Proxy and Evidence results.
 The complete endpoint, reset, labels, cardinality, and metric catalog is in
 [`docs/prometheus-metrics.md`](prometheus-metrics.md).
 
-This boundary deliberately does not define liveness, readiness, dependency
-criticality, or a unified health value; R8.4 owns those decisions. It also does
-not turn current-process samples into historical analytics or rebuild them from
-stored facts; R8.5 remains the sole owner of persistent Cost, governance, and
-Transform operations projections.
+This metrics boundary deliberately does not define liveness, readiness,
+dependency criticality, or a unified health value. R8.3 owns those decisions
+through the narrow System controller contract below; current-process samples
+remain raw observations and are not replayed from stored facts. R8.4 owns the
+remaining Transform diagnostics operations projection and navigation work.
+
+## System liveness and readiness boundary
+
+`server/src/controller/system.rs` owns two anonymous, base-path-relative
+machine endpoints with fixed minimal bodies:
+
+- `GET /health` does not receive `AppState`, probe a dependency, or perform
+  async work. It always returns `200 {"status":"ok"}` while the process can
+  serve the handler.
+- `GET /ready` returns `200 {"status":"ok"}` only when
+  `DatabaseRuntime::readiness_probe()` succeeds immediately and the current
+  `EvidenceWriterSnapshot.lifecycle` is `OPEN`. It otherwise returns
+  `503 {"status":"error"}`.
+
+The readiness handler reads the existing authorities through the narrow
+`AppState::database()` and `AppState::evidence_writer()` accessors; it does not
+copy state or infer readiness from queue depth, historical gaps, cumulative
+errors, or a configurable threshold. Redis and its Memory/Database runtime
+fallbacks, Artifact Writer, Metrics reconciliation, Prometheus, Provider
+checks, and Manager queries are degradable and do not participate. Component
+detail stays in structured events and raw current-process Metrics rather than
+the anonymous JSON response.
+
+The exact unsupported Header policy is owned once by
+`cyder-domain::request_patch`. Materializers filter downstream
+`traceparent`/`tracestate`/`baggage`, and
+`proxy/runtime/header_policy.rs` removes every value again beside the sole
+`reqwest` builder in `send_materialized_request`. Request Patch validation and
+runtime revalidation prevent rules from reintroducing them; canonical
+`X-Request-ID`, Provider authentication, protocol-specific Headers, responses,
+and Evidence remain separate contracts.
 
 The canonical public route and protocol evidence is
 `docs/protocol-compatibility.yaml`; `docs/protocol-compatibility.md` is generated
@@ -310,5 +343,6 @@ filters, and `log_lint` listed in the
 [Observability Contract](observability.md). The per-request observer used by
 those log-capture tests is test-only; production current-process metrics use the
 typed R8.2 recorders described in the
-[Prometheus Metrics Contract](prometheus-metrics.md). No production log
-subscription, trace, OTLP, or reliable event-delivery interface exists yet.
+[Prometheus Metrics Contract](prometheus-metrics.md). Cyder 1.0 intentionally
+has no production log subscription, W3C Trace/Span support, OTLP exporter, or
+reliable event-delivery interface.

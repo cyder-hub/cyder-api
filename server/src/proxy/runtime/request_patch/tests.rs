@@ -139,6 +139,26 @@ fn runtime_rejects_persisted_forbidden_targets_before_mutation() {
     assert!(!headers.contains_key("authorization"));
     assert_eq!(url.query(), Some("existing=safe"));
 
+    for target in cyder_domain::request_patch::UNSUPPORTED_OBSERVABILITY_HEADERS {
+        for operation in [RequestPatchOperation::Set, RequestPatchOperation::Remove] {
+            let mut forbidden_observability_header = runtime_rule(
+                operation,
+                &target.to_ascii_uppercase(),
+                (operation == RequestPatchOperation::Set).then_some("\"blocked\""),
+            );
+            forbidden_observability_header.placement = RequestPatchPlacement::Header;
+            let error = apply_request_patches(
+                &mut body,
+                &mut url,
+                &mut headers,
+                std::slice::from_ref(&forbidden_observability_header),
+            )
+            .expect_err("runtime must reject persisted observability Header Patch rules");
+            assert!(error.operator_message().contains("reserved"), "{target}");
+            assert!(!headers.contains_key(target), "{target}");
+        }
+    }
+
     for target in ["key", "Key", "alt", "ALT"] {
         let mut forbidden_query = runtime_rule(
             RequestPatchOperation::Set,

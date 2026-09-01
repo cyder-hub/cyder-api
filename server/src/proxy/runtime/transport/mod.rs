@@ -40,7 +40,10 @@ use {
         ResponseVisibility, ResponseVisibilityTracker, TimeoutPhase,
         cancellation::{CancellationDropGuard, ProxyCancellationContext},
         logging::{RequestEvidenceContext, RequestEvidenceStatus},
-        runtime::api_key_lease::ApiKeyRequestLeaseFinalizer,
+        runtime::{
+            api_key_lease::ApiKeyRequestLeaseFinalizer,
+            header_policy::remove_unsupported_observability_headers,
+        },
     },
     crate::service::{
         app_state::AppState,
@@ -285,7 +288,7 @@ pub(in crate::proxy) async fn send_materialized_request(
     evidence_context: RequestEvidenceContext,
     url: String,
     data: Bytes,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     public_model_identity: Option<String>,
     use_proxy: bool,
     api_key_request_lease: ApiKeyRequestLeaseFinalizer,
@@ -393,6 +396,7 @@ pub(in crate::proxy) async fn send_materialized_request(
     }
     let mut billing_boundary_reloads = 0_u8;
     let response = loop {
+        remove_unsupported_observability_headers(&mut headers);
         let send_result = send_with_prepared_deadline_observed(
             &cancellation,
             client

@@ -1,5 +1,82 @@
 use super::*;
-use cyder_domain::enums::UpstreamProfileType;
+use std::sync::Arc;
+
+use cyder_domain::{
+    enums::{BillingMode, ModelKind, ProviderApiKeyMode, RequestOperation, UpstreamProfileType},
+    request_evidence::SourceSelectionReason,
+    request_patch::UNSUPPORTED_OBSERVABILITY_HEADERS,
+};
+
+fn materializer_target(
+    downstream_protocol: DownstreamProtocol,
+    upstream_protocol: UpstreamProtocol,
+    profile_type: UpstreamProfileType,
+    model_kind: ModelKind,
+) -> ExecutionTarget {
+    let base_url = match profile_type {
+        UpstreamProfileType::Gemini => "https://upstream.example/v1beta/models",
+        _ => "https://upstream.example/v1",
+    };
+    let source = Arc::new(CacheUpstreamSource {
+        id: 11,
+        profile_type,
+        reported_cost_profile: cyder_domain::enums::ReportedCostProfile::None,
+        base_url: base_url.to_string(),
+        use_proxy: false,
+        chat_completions_enabled: Some(true),
+        chat_completions_path_override: None,
+        embeddings_enabled: Some(true),
+        embeddings_path_override: None,
+        rerank_enabled: Some(true),
+        rerank_path_override: None,
+        is_enabled: true,
+        is_default: true,
+    });
+    ExecutionTarget {
+        provider: Arc::new(CacheProvider {
+            id: 7,
+            provider_key: "provider".to_string(),
+            name: "Provider".to_string(),
+            provider_api_key_mode: ProviderApiKeyMode::Queue,
+            is_enabled: true,
+            upstream_sources: vec![source.as_ref().clone()],
+        }),
+        model: Arc::new(CacheModel {
+            id: 9,
+            provider_id: 7,
+            model_name: "public-model".to_string(),
+            real_model_name: Some("upstream-model".to_string()),
+            model_kind,
+            billing_mode: BillingMode::Free,
+            source_selection_mode: "ordered".to_string(),
+            source_bindings: Vec::new(),
+            rate_card_binding: None,
+            is_enabled: true,
+            is_direct_access_enabled: true,
+        }),
+        upstream_source: source,
+        downstream_protocol,
+        upstream_protocol,
+        selection_reason: SourceSelectionReason::ProtocolMatch,
+        requested_patch_suffix: None,
+    }
+}
+
+fn headers_with_unsupported_observability_values() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for header in UNSUPPORTED_OBSERVABILITY_HEADERS {
+        headers.append(header, HeaderValue::from_static("first"));
+        headers.append(header, HeaderValue::from_static("second"));
+    }
+    headers.insert("x-traceparent-extra", HeaderValue::from_static("preserved"));
+    headers.insert("x-client-feature", HeaderValue::from_static("enabled"));
+    headers.insert(X_REQUEST_ID, HeaderValue::from_static("client-forged"));
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer downstream-secret"),
+    );
+    headers
+}
 
 fn gemini_source(base_url: &str, profile_type: UpstreamProfileType) -> CacheUpstreamSource {
     CacheUpstreamSource {
@@ -140,6 +217,153 @@ fn anthropic_header_policy_fixes_version_and_scopes_client_beta_to_same_wire() {
     .expect("non-Anthropic target headers");
     assert!(!non_anthropic.contains_key(ANTHROPIC_VERSION_HEADER));
     assert!(!non_anthropic.contains_key(ANTHROPIC_BETA_HEADER));
+}
+
+#[test]
+fn generation_header_materialization_removes_observability_headers_for_all_wire_pairs() {
+    let downstream_protocols = [
+        DownstreamProtocol::Openai,
+        DownstreamProtocol::Responses,
+        DownstreamProtocol::Anthropic,
+        DownstreamProtocol::Gemini,
+    ];
+    let upstream_protocols = [
+        UpstreamProtocol::Openai,
+        UpstreamProtocol::Responses,
+        UpstreamProtocol::Anthropic,
+        UpstreamProtocol::Gemini,
+    ];
+
+    for downstream in downstream_protocols {
+        for upstream in upstream_protocols {
+            let materialized = build_new_headers(
+                &headers_with_unsupported_observability_values(),
+                downstream,
+                upstream,
+            )
+            .expect("headers should materialize");
+            for header in UNSUPPORTED_OBSERVABILITY_HEADERS {
+                assert!(
+                    !materialized.contains_key(header),
+                    "{downstream:?} -> {upstream:?}: {header}"
+                );
+            }
+            assert_eq!(
+                materialized.get("x-traceparent-extra").unwrap(),
+                "preserved",
+                "{downstream:?} -> {upstream:?}"
+            );
+            assert_eq!(
+                materialized.get("x-client-feature").unwrap(),
+                "enabled",
+                "{downstream:?} -> {upstream:?}"
+            );
+            assert!(!materialized.contains_key(X_REQUEST_ID));
+            assert!(!materialized.contains_key(AUTHORIZATION));
+            if upstream == UpstreamProtocol::Anthropic {
+                assert_eq!(
+                    materialized.get(ANTHROPIC_VERSION_HEADER).unwrap(),
+                    ANTHROPIC_VERSION
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gateway_identity_is_injected_independently_after_observability_header_filtering() {
+    let mut headers = build_new_headers(
+        &headers_with_unsupported_observability_values(),
+        DownstreamProtocol::Openai,
+        UpstreamProtocol::Openai,
+    )
+    .expect("headers should materialize");
+    let request_context = ProxyRequestContext::from_headers(&HeaderMap::new());
+
+    apply_gateway_request_identity(&mut headers, &request_context);
+
+    assert_eq!(
+        headers.get(X_REQUEST_ID).unwrap(),
+        request_context.request_id.as_str()
+    );
+    for header in UNSUPPORTED_OBSERVABILITY_HEADERS {
+        assert!(!headers.contains_key(header));
+    }
+}
+
+#[tokio::test]
+async fn utility_materialization_removes_observability_headers_without_affecting_safe_headers() {
+    let original_headers = headers_with_unsupported_observability_values();
+    let cases = [
+        (
+            materializer_target(
+                DownstreamProtocol::Openai,
+                UpstreamProtocol::Openai,
+                UpstreamProfileType::OpenaiCompatible,
+                ModelKind::Embedding,
+            ),
+            UtilityOperation {
+                name: "embeddings".to_string(),
+                request_operation: RequestOperation::Embedding,
+                downstream_protocol: DownstreamProtocol::Openai,
+                protocol: UtilityProtocol::OpenaiCompatible,
+                downstream_path: "embeddings".to_string(),
+            },
+            json!({"model":"public-model","input":"embed me"}),
+        ),
+        (
+            materializer_target(
+                DownstreamProtocol::Openai,
+                UpstreamProtocol::Openai,
+                UpstreamProfileType::OpenaiCompatible,
+                ModelKind::Rerank,
+            ),
+            UtilityOperation {
+                name: "rerank".to_string(),
+                request_operation: RequestOperation::Rerank,
+                downstream_protocol: DownstreamProtocol::Openai,
+                protocol: UtilityProtocol::OpenaiCompatible,
+                downstream_path: "rerank".to_string(),
+            },
+            json!({"model":"public-model","query":"rank","documents":["one"]}),
+        ),
+        (
+            materializer_target(
+                DownstreamProtocol::Gemini,
+                UpstreamProtocol::Gemini,
+                UpstreamProfileType::Gemini,
+                ModelKind::Chat,
+            ),
+            UtilityOperation {
+                name: "countTokens".to_string(),
+                request_operation: RequestOperation::CountTokens,
+                downstream_protocol: DownstreamProtocol::Gemini,
+                protocol: UtilityProtocol::GeminiCompatible,
+                downstream_path: "countTokens".to_string(),
+            },
+            json!({"contents":[{"parts":[{"text":"count me"}]}]}),
+        ),
+    ];
+
+    for (target, operation, body) in cases {
+        let materialized =
+            materialize_utility_request(&target, &operation, body, &original_headers, None)
+                .await
+                .unwrap_or_else(|error| panic!("{} failed: {error}", operation.name));
+        for header in UNSUPPORTED_OBSERVABILITY_HEADERS {
+            assert!(
+                !materialized.final_headers.contains_key(header),
+                "{}: {header}",
+                operation.name
+            );
+        }
+        assert_eq!(
+            materialized.final_headers.get("x-client-feature").unwrap(),
+            "enabled",
+            "{}",
+            operation.name
+        );
+    }
 }
 
 #[test]

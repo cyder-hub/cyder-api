@@ -231,8 +231,11 @@ rollup buckets, or arbitrary diagnostic context as labels or values. It adds no
 Manager Metrics UI/API, alert rules, notification delivery, reset endpoint,
 dynamic configuration, database table, trace, or OTLP exporter.
 
-R8.4 owns liveness, readiness, dependency criticality, and any combined health
-decision. The Runtime values here are raw component observations and must not be
-treated as a universal `healthy` or `ready` result. R8.5 owns persistent
-historical Cost, governance, and Transform operations projections and must not
-replay those facts into the current-process Counters documented here.
+R8.3 owns liveness/readiness and dependency criticality through `/health` and
+`/ready`. A scrape never invokes either endpoint or its Database probe. The
+Runtime values here remain raw component observations and must not be treated
+as a universal `healthy` or `ready` result: readiness uses only an immediate
+Database probe and Evidence Writer `OPEN`, not queue depth, counters, Artifact
+state, Metrics reconciliation, or Redis status. R8.4 owns the remaining
+Transform diagnostics operations projection and navigation work; it must not
+replay persistent facts into the current-process Counters documented here.

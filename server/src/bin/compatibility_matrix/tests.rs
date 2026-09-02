@@ -800,7 +800,7 @@ mod tests {
         serde_yaml::from_str::<serde_yaml::Value>(CI_WORKFLOW)
             .expect("CI workflow should be valid YAML");
         for required in [
-            "Cargo.toml|Cargo.lock|server/*)",
+            "Cargo.toml|Cargo.lock|server/*|config.example.yaml)",
             "docs/protocol-compatibility.yaml|docs/protocol-compatibility.md)",
             ".github/workflows/ci.yml)",
             "cargo run --locked -p cyder-api --bin compatibility_matrix -- --check",

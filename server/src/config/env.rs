@@ -1,8 +1,7 @@
 use std::{ffi::OsString, fmt, str::FromStr};
 
 use chrono_tz::Tz;
-use config::{Map, Source, Value, ValueKind};
-use cyder_tools::log::warn;
+use serde_yaml::Value;
 
 use crate::logging::THIRD_PARTY_DEBUG_ENV;
 
@@ -24,11 +23,30 @@ pub const ALLOWED_CONFIG_ENV_VARS: &[&str] = &[
     CYDER_MANAGER_AUTH_BROWSER_ORIGIN_ENV,
 ];
 
-pub const ENVIRONMENT_SOURCE_NAME: &str = "allowlisted environment variables: CYDER_HOST, CYDER_PORT, CYDER_BASE_PATH, CYDER_LOG_LEVEL, CYDER_TIMEZONE, CYDER_MANAGER_AUTH_BROWSER_ORIGIN";
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnvironmentOverride {
+    pub name: &'static str,
+    pub path: &'static str,
+    pub value: Value,
+}
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoredEnvironmentKind {
+    Unknown,
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredEnvironmentVariable {
+    pub name: String,
+    pub kind: IgnoredEnvironmentKind,
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EnvironmentConfigSource {
-    values: Map<String, Value>,
+    pub overrides: Vec<EnvironmentOverride>,
+    pub ignored: Vec<IgnoredEnvironmentVariable>,
 }
 
 impl EnvironmentConfigSource {
@@ -37,38 +55,28 @@ impl EnvironmentConfigSource {
     }
 
     fn from_environment(environment: SystemEnvironment) -> Result<Self, EnvironmentConfigError> {
-        let mut values = Map::new();
+        let mut source = Self {
+            overrides: Vec::new(),
+            ignored: ignored_environment_variables(&environment),
+        };
 
-        for ignored in ignored_environment_variables(&environment) {
-            warn!(
-                "ignoring environment variable {}; {}",
-                ignored.name, ignored.reason
-            );
-        }
-
-        insert_string_env(&mut values, &environment, CYDER_HOST_ENV, "host")?;
-        insert_port_env(&mut values, &environment)?;
-        insert_base_path_env(&mut values, &environment)?;
-        insert_log_level_env(&mut values, &environment)?;
-        insert_timezone_env(&mut values, &environment)?;
+        insert_string_env(&mut source, &environment, CYDER_HOST_ENV, "host")?;
+        insert_port_env(&mut source, &environment)?;
+        insert_base_path_env(&mut source, &environment)?;
+        insert_log_level_env(&mut source, &environment)?;
+        insert_timezone_env(&mut source, &environment)?;
         insert_string_env(
-            &mut values,
+            &mut source,
             &environment,
             CYDER_MANAGER_AUTH_BROWSER_ORIGIN_ENV,
             "manager_auth.browser_origin",
         )?;
 
-        Ok(Self { values })
-    }
-}
-
-impl Source for EnvironmentConfigSource {
-    fn clone_into_box(&self) -> Box<dyn Source + Send + Sync> {
-        Box::new(self.clone())
-    }
-
-    fn collect(&self) -> Result<Map<String, Value>, config::ConfigError> {
-        Ok(self.values.clone())
+        source.overrides.sort_by_key(|item| item.path);
+        source
+            .ignored
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(source)
     }
 }
 
@@ -84,17 +92,18 @@ pub enum EnvironmentConfigError {
 }
 
 impl fmt::Display for EnvironmentConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NonUnicode { name } => {
-                write!(f, "environment variable {name} contains non-Unicode data")
-            }
-            Self::InvalidValue { name, expected } => {
                 write!(
-                    f,
-                    "environment variable {name} is invalid; expected {expected}"
+                    formatter,
+                    "environment variable {name} contains non-Unicode data"
                 )
             }
+            Self::InvalidValue { name, expected } => write!(
+                formatter,
+                "environment variable {name} is invalid; expected {expected}"
+            ),
         }
     }
 }
@@ -108,10 +117,11 @@ struct SystemEnvironment {
 
 impl SystemEnvironment {
     fn current() -> Self {
-        let values = std::env::vars_os()
-            .filter_map(|(name, value)| name.into_string().ok().map(|name| (name, value)))
-            .collect();
-        Self { values }
+        Self {
+            values: std::env::vars_os()
+                .filter_map(|(name, value)| name.into_string().ok().map(|name| (name, value)))
+                .collect(),
+        }
     }
 
     #[cfg(test)]
@@ -135,12 +145,6 @@ impl SystemEnvironment {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct IgnoredEnvironmentVariable {
-    name: String,
-    reason: &'static str,
-}
-
 fn ignored_environment_variables(
     environment: &SystemEnvironment,
 ) -> Vec<IgnoredEnvironmentVariable> {
@@ -161,47 +165,55 @@ fn ignored_environment_variable(name: &str) -> Option<IgnoredEnvironmentVariable
         return None;
     }
 
-    if name.starts_with("CYDER_") {
-        return Some(IgnoredEnvironmentVariable {
-            name: name.to_string(),
-            reason: "not in the configuration environment allowlist; configure this value in YAML",
-        });
-    }
-
-    match name {
-        "HOST" | "PORT" | "BASE_PATH" | "LOG_LEVEL" | "TIMEZONE" => {
-            Some(IgnoredEnvironmentVariable {
-                name: name.to_string(),
-                reason: "unprefixed configuration variables are ignored; use the CYDER_* allowlist",
-            })
-        }
-        "DB_URL" | "SECRET_KEY" | "PASSWORD_SALT" | "JWT_SECRET" | "API_KEY_JWT_SECRET"
-        | "REDIS_URL" => Some(IgnoredEnvironmentVariable {
-            name: name.to_string(),
-            reason: "this configuration field must come from YAML and cannot be overridden by environment",
-        }),
-        _ => None,
-    }
+    let reason = if name.starts_with("CYDER_") {
+        "not in the configuration environment allowlist; configure this value in YAML"
+    } else if matches!(
+        name,
+        "HOST" | "PORT" | "BASE_PATH" | "LOG_LEVEL" | "TIMEZONE"
+    ) {
+        "unprefixed configuration variables are ignored; use the CYDER_* allowlist"
+    } else if matches!(
+        name,
+        "DB_URL"
+            | "SECRET_KEY"
+            | "PASSWORD_SALT"
+            | "JWT_SECRET"
+            | "API_KEY_JWT_SECRET"
+            | "REDIS_URL"
+    ) {
+        "this configuration field must come from YAML and cannot be overridden by environment"
+    } else {
+        return None;
+    };
+    Some(IgnoredEnvironmentVariable {
+        name: name.to_string(),
+        kind: IgnoredEnvironmentKind::Unknown,
+        reason,
+    })
 }
 
 fn insert_string_env(
-    values: &mut Map<String, Value>,
+    source: &mut EnvironmentConfigSource,
     environment: &SystemEnvironment,
     name: &'static str,
     path: &'static str,
 ) -> Result<(), EnvironmentConfigError> {
-    let Some(raw) = read_non_empty_string(environment, name)? else {
+    let Some(raw) = read_non_empty_string(source, environment, name)? else {
         return Ok(());
     };
-    values.insert(path.to_string(), env_value(raw));
+    source.overrides.push(EnvironmentOverride {
+        name,
+        path,
+        value: Value::String(raw),
+    });
     Ok(())
 }
 
 fn insert_port_env(
-    values: &mut Map<String, Value>,
+    source: &mut EnvironmentConfigSource,
     environment: &SystemEnvironment,
 ) -> Result<(), EnvironmentConfigError> {
-    let Some(raw) = read_non_empty_string(environment, CYDER_PORT_ENV)? else {
+    let Some(raw) = read_non_empty_string(source, environment, CYDER_PORT_ENV)? else {
         return Ok(());
     };
     let port = raw.parse::<u16>().ok().filter(|value| *value > 0).ok_or(
@@ -210,15 +222,19 @@ fn insert_port_env(
             expected: "an integer in 1..=65535",
         },
     )?;
-    values.insert("port".to_string(), env_value(port));
+    source.overrides.push(EnvironmentOverride {
+        name: CYDER_PORT_ENV,
+        path: "port",
+        value: serde_yaml::to_value(port).expect("u16 must serialize"),
+    });
     Ok(())
 }
 
 fn insert_base_path_env(
-    values: &mut Map<String, Value>,
+    source: &mut EnvironmentConfigSource,
     environment: &SystemEnvironment,
 ) -> Result<(), EnvironmentConfigError> {
-    let Some(raw) = read_non_empty_string(environment, CYDER_BASE_PATH_ENV)? else {
+    let Some(raw) = read_non_empty_string(source, environment, CYDER_BASE_PATH_ENV)? else {
         return Ok(());
     };
     if !raw.starts_with('/') {
@@ -227,15 +243,19 @@ fn insert_base_path_env(
             expected: "a path starting with /",
         });
     }
-    values.insert("base_path".to_string(), env_value(raw));
+    source.overrides.push(EnvironmentOverride {
+        name: CYDER_BASE_PATH_ENV,
+        path: "base_path",
+        value: Value::String(raw),
+    });
     Ok(())
 }
 
 fn insert_log_level_env(
-    values: &mut Map<String, Value>,
+    source: &mut EnvironmentConfigSource,
     environment: &SystemEnvironment,
 ) -> Result<(), EnvironmentConfigError> {
-    let Some(raw) = read_non_empty_string(environment, CYDER_LOG_LEVEL_ENV)? else {
+    let Some(raw) = read_non_empty_string(source, environment, CYDER_LOG_LEVEL_ENV)? else {
         return Ok(());
     };
     let level = raw.to_ascii_lowercase();
@@ -248,26 +268,35 @@ fn insert_log_level_env(
             expected: "trace, debug, info, warn, or error",
         });
     }
-    values.insert("log_level".to_string(), env_value(level));
+    source.overrides.push(EnvironmentOverride {
+        name: CYDER_LOG_LEVEL_ENV,
+        path: "log_level",
+        value: Value::String(level),
+    });
     Ok(())
 }
 
 fn insert_timezone_env(
-    values: &mut Map<String, Value>,
+    source: &mut EnvironmentConfigSource,
     environment: &SystemEnvironment,
 ) -> Result<(), EnvironmentConfigError> {
-    let Some(raw) = read_non_empty_string(environment, CYDER_TIMEZONE_ENV)? else {
+    let Some(raw) = read_non_empty_string(source, environment, CYDER_TIMEZONE_ENV)? else {
         return Ok(());
     };
     Tz::from_str(&raw).map_err(|_| EnvironmentConfigError::InvalidValue {
         name: CYDER_TIMEZONE_ENV,
         expected: "a valid IANA timezone name",
     })?;
-    values.insert("timezone".to_string(), env_value(raw));
+    source.overrides.push(EnvironmentOverride {
+        name: CYDER_TIMEZONE_ENV,
+        path: "timezone",
+        value: Value::String(raw),
+    });
     Ok(())
 }
 
 fn read_non_empty_string(
+    source: &mut EnvironmentConfigSource,
     environment: &SystemEnvironment,
     name: &'static str,
 ) -> Result<Option<String>, EnvironmentConfigError> {
@@ -275,7 +304,7 @@ fn read_non_empty_string(
         return Ok(None);
     };
     if value.is_empty() {
-        warn!("ignoring empty environment variable {name}; treating it as unset");
+        source.ignored.push(empty_environment(name));
         return Ok(None);
     }
 
@@ -284,16 +313,18 @@ fn read_non_empty_string(
         .into_string()
         .map_err(|_| EnvironmentConfigError::NonUnicode { name })?;
     if value.trim().is_empty() {
-        warn!("ignoring empty environment variable {name}; treating it as unset");
+        source.ignored.push(empty_environment(name));
         return Ok(None);
     }
-
     Ok(Some(value))
 }
 
-fn env_value(value: impl Into<ValueKind>) -> Value {
-    let origin = ENVIRONMENT_SOURCE_NAME.to_string();
-    Value::new(Some(&origin), value.into())
+fn empty_environment(name: &'static str) -> IgnoredEnvironmentVariable {
+    IgnoredEnvironmentVariable {
+        name: name.to_string(),
+        kind: IgnoredEnvironmentKind::Empty,
+        reason: "empty allowlisted environment variable is treated as unset",
+    }
 }
 
 #[cfg(test)]
@@ -308,7 +339,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn allowlisted_environment_source_maps_only_cyder_config_fields() {
+    fn allowlisted_environment_source_maps_only_the_six_canonical_fields() {
         let source = source_from_pairs(&[
             (CYDER_HOST_ENV, "127.0.0.1"),
             (CYDER_PORT_ENV, "9000"),
@@ -319,128 +350,69 @@ mod tests {
                 CYDER_MANAGER_AUTH_BROWSER_ORIGIN_ENV,
                 "https://admin.example.com",
             ),
-            ("LOG_LEVEL", "error"),
             ("CYDER_DB_URL", "postgres://ignored"),
-            (
-                "CYDER_PROXY_REQUEST_UPSTREAM_ERROR_BODY_LIMIT_BYTES",
-                "1024",
-            ),
-            (
-                "CYDER_PROXY_REQUEST_NON_STREAM_RESPONSE_RAW_BODY_LIMIT_BYTES",
-                "1048576",
-            ),
-            ("CYDER_PROXY_REQUEST_SSE_RESPONSE_FRAME_COUNT_LIMIT", "1000"),
-            (
-                "CYDER_PROXY_REQUEST_SSE_RESPONSE_UPSTREAM_BODY_LIMIT_BYTES",
-                "1048576",
-            ),
-            (
-                "CYDER_PROXY_REQUEST_SSE_RESPONSE_DOWNSTREAM_BODY_LIMIT_BYTES",
-                "1048576",
-            ),
-            ("CYDER_EVIDENCE_WRITER_MAX_BUFFERED_BYTES", "536870912"),
-            ("CYDER_REQUEST_ARTIFACT_LOCAL_ROOT", "/tmp/ignored"),
-            ("CYDER_REQUEST_ARTIFACT_QUEUE_CAPACITY", "1024"),
-            ("CYDER_REQUEST_ARTIFACT_BACKEND_TYPE", "S3"),
-            (
-                "CYDER_REQUEST_ARTIFACT_BACKEND_SECRET_ACCESS_KEY",
-                "ignored-secret",
-            ),
         ])
         .expect("environment should parse");
-
-        let values = source.collect().expect("source should collect");
-        assert!(values.contains_key("host"));
-        assert!(values.contains_key("port"));
-        assert!(values.contains_key("base_path"));
-        assert!(values.contains_key("log_level"));
-        assert!(values.contains_key("timezone"));
-        assert!(values.contains_key("manager_auth.browser_origin"));
-        assert!(!values.contains_key("db_url"));
-        assert!(!values.contains_key("cyder_db_url"));
-        assert!(!values.contains_key("proxy_request.upstream_error_body_limit_bytes"));
-        assert!(!values.contains_key("proxy_request.non_stream_response.raw_body_limit_bytes"));
-        assert!(!values.contains_key("proxy_request.sse_response.frame_count_limit"));
-        assert!(!values.contains_key("proxy_request.sse_response.upstream_body_limit_bytes"));
-        assert!(!values.contains_key("proxy_request.sse_response.downstream_body_limit_bytes"));
-        assert!(!values.contains_key("evidence_writer.max_buffered_bytes"));
-        assert!(!values.contains_key("request_artifact.local_root"));
-        assert!(!values.contains_key("request_artifact.backend.type"));
-        assert!(!values.contains_key("request_artifact.backend.endpoint_url"));
-        assert!(!values.contains_key("request_artifact.backend.access_key_id"));
-        assert!(!values.contains_key("request_artifact.backend.secret_access_key"));
-        assert!(!values.contains_key("request_artifact.queue_capacity"));
-    }
-
-    #[test]
-    fn invalid_port_reports_variable_name_without_value() {
-        let error = source_from_pairs(&[(CYDER_PORT_ENV, "not-a-port")])
-            .expect_err("invalid port should fail");
-        let message = error.to_string();
-
-        assert!(
-            message.contains(CYDER_PORT_ENV),
-            "unexpected error: {message}"
-        );
-        assert!(
-            !message.contains("not-a-port"),
-            "unexpected error: {message}"
-        );
-    }
-
-    #[test]
-    fn invalid_timezone_reports_variable_name_without_value() {
-        let error = source_from_pairs(&[(CYDER_TIMEZONE_ENV, "Not/AZone")])
-            .expect_err("invalid timezone should fail");
-        let message = error.to_string();
-
-        assert!(
-            message.contains(CYDER_TIMEZONE_ENV),
-            "unexpected error: {message}"
-        );
-        assert!(
-            !message.contains("Not/AZone"),
-            "unexpected error: {message}"
-        );
-    }
-
-    #[test]
-    fn ignored_environment_variable_detection_covers_legacy_and_unknown_cyder_names() {
-        let environment = SystemEnvironment::from_pairs(&[
-            ("LOG_LEVEL", "debug"),
-            ("DB_URL", "postgres://ignored"),
-            ("CYDER_DB_URL", "postgres://ignored"),
-            (
-                "CYDER_PROXY_REQUEST_UPSTREAM_ERROR_BODY_LIMIT_BYTES",
-                "1024",
-            ),
-            ("CYDER_EVIDENCE_WRITER_QUEUE_CAPACITY", "512"),
-            ("CYDER_REQUEST_ARTIFACT_LOCAL_ROOT", "/tmp/ignored"),
-            ("CYDER_REQUEST_ARTIFACT_QUEUE_CAPACITY", "1024"),
-            ("CYDER_REQUEST_ARTIFACT_BACKEND_TYPE", "S3"),
-            (
-                "CYDER_REQUEST_ARTIFACT_BACKEND_SECRET_ACCESS_KEY",
-                "ignored-secret",
-            ),
-            (CYDER_LOG_LEVEL_ENV, "info"),
-            (CYDER_DATA_DIR_ENV, "/data/cyder"),
-        ]);
-        let ignored = ignored_environment_variables(&environment);
-        let names: Vec<_> = ignored.iter().map(|item| item.name.as_str()).collect();
-
         assert_eq!(
-            names,
+            source
+                .overrides
+                .iter()
+                .map(|item| (item.name, item.path))
+                .collect::<Vec<_>>(),
             vec![
-                "LOG_LEVEL",
-                "DB_URL",
-                "CYDER_DB_URL",
-                "CYDER_PROXY_REQUEST_UPSTREAM_ERROR_BODY_LIMIT_BYTES",
-                "CYDER_EVIDENCE_WRITER_QUEUE_CAPACITY",
-                "CYDER_REQUEST_ARTIFACT_LOCAL_ROOT",
-                "CYDER_REQUEST_ARTIFACT_QUEUE_CAPACITY",
-                "CYDER_REQUEST_ARTIFACT_BACKEND_TYPE",
-                "CYDER_REQUEST_ARTIFACT_BACKEND_SECRET_ACCESS_KEY"
+                (CYDER_BASE_PATH_ENV, "base_path"),
+                (CYDER_HOST_ENV, "host"),
+                (CYDER_LOG_LEVEL_ENV, "log_level"),
+                (
+                    CYDER_MANAGER_AUTH_BROWSER_ORIGIN_ENV,
+                    "manager_auth.browser_origin"
+                ),
+                (CYDER_PORT_ENV, "port"),
+                (CYDER_TIMEZONE_ENV, "timezone"),
             ]
         );
+        assert_eq!(source.ignored.len(), 1);
+        assert_eq!(source.ignored[0].name, "CYDER_DB_URL");
+    }
+
+    #[test]
+    fn invalid_values_report_only_the_variable_name() {
+        for (name, value) in [
+            (CYDER_PORT_ENV, "not-a-port"),
+            (CYDER_TIMEZONE_ENV, "Not/AZone"),
+        ] {
+            let error = source_from_pairs(&[(name, value)]).expect_err("invalid value should fail");
+            let message = error.to_string();
+            assert!(message.contains(name));
+            assert!(!message.contains(value));
+        }
+    }
+
+    #[test]
+    fn unknown_legacy_and_empty_variables_are_value_free_facts() {
+        let source = source_from_pairs(&[
+            ("LOG_LEVEL", "secret-debug-value"),
+            ("DB_URL", "postgres://secret@ignored"),
+            ("CYDER_DB_URL", "postgres://secret@ignored"),
+            (CYDER_HOST_ENV, "  "),
+        ])
+        .expect("ignored variables should not fail parsing");
+        assert!(source.overrides.is_empty());
+        assert_eq!(
+            source
+                .ignored
+                .iter()
+                .map(|item| (item.name.as_str(), item.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                ("CYDER_DB_URL", IgnoredEnvironmentKind::Unknown),
+                (CYDER_HOST_ENV, IgnoredEnvironmentKind::Empty),
+                ("DB_URL", IgnoredEnvironmentKind::Unknown),
+                ("LOG_LEVEL", IgnoredEnvironmentKind::Unknown),
+            ]
+        );
+        let debug = format!("{source:?}");
+        assert!(!debug.contains("secret-debug-value"));
+        assert!(!debug.contains("postgres://secret@ignored"));
     }
 }

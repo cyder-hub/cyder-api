@@ -75,7 +75,7 @@ impl ManagerJwtKeys {
 }
 
 static KEYS: LazyLock<ManagerJwtKeys> =
-    LazyLock::new(|| ManagerJwtKeys::from_root_secret(CONFIG.jwt_secret.as_bytes()));
+    LazyLock::new(|| ManagerJwtKeys::from_root_secret(CONFIG.jwt_secret.expose().as_bytes()));
 
 fn derive_domain_key(root_secret: &[u8], label: &[u8]) -> [u8; 32] {
     let mut mac =

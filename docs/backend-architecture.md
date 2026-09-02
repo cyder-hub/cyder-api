@@ -53,7 +53,9 @@ main composes DatabaseRuntime, AppState, routers, and graceful shutdown
 - `proxy` adapts the four public downstream protocols to direct execution and
   may use domain, service, transform, ingress, and persistence-facing evidence
   APIs. Lower layers must not depend back on it.
-- `main.rs` is the process composition root. New construction and shutdown
+- `main.rs` is the process composition root. Its synchronous CLI dispatch runs
+  help, `config example`, and `check config` before logging, Tokio, or global
+  runtime configuration initialization. New service construction and shutdown
   ordering belong in `service/bootstrap` and `service/lifecycle`, not in leaf
   handlers.
 
@@ -74,7 +76,8 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, reported-cost wire observation, and transform quality contracts |
 | `crates/transform/src/bin`, `crates/transform/benches` | Transform quality gate and development-only benchmark; neither depends back on `cyder-api` |
 | `crates/object-store/src` | `cyder-object-store`: generic byte-transparent Local/S3 transport facade, safe Local implementation, S3 conditional/multipart/scan/probe behavior, and redacted errors |
-| `server/src/config` | Startup-only configuration loading, defaults, environment allowlist, and validation |
+| `server/src/config` | One `ConfigSpec`, typed defaults, deterministic YAML/environment merge and provenance, pure validation, redacted reports, reference rendering, path resolution, and serve-only path preparation; it never persists a default config snapshot |
+| `server/src/cli.rs`, `server/src/main.rs` | Fixed single-binary command grammar and synchronous offline dispatch before logging/Tokio/global config; `main.rs` alone continues into serve composition |
 | `server/src/logging.rs`, `server/src/logging/contract.rs` | Line-oriented structured event formatting, request observation scope, monotonic typed identities, strict Proxy event schemas, level dispatch, and the exactly-once request completion latch; not a persistence or production subscription layer |
 | `server/src/service/admin` | Manager use cases, including Logical Model CRUD/rename/report, quick publish, target switch, public-name/lifecycle Preview/Apply, and Provider/Model/Source/Patch/ACL mutation orchestration; controllers should call these services instead of assembling repository workflows |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
@@ -96,9 +99,13 @@ receives narrow configuration, secret-transform and ID-generation contracts.
 
 ## Runtime entry points
 
-1. `server/src/main.rs` initializes logging, performs startup database and
-   secret preparation, connects `DatabaseRuntime`, builds `AppState`, mounts
-   routers under the configured base path, and drains persistence on shutdown.
+1. `server/src/main.rs` first parses the fixed command grammar. Help,
+   `config example`, and read-only/no-network `check config` return without
+   logging, Tokio services, global config, path preparation, or external
+   clients. No arguments and explicit `serve` then initialize logging, validate
+   config, prepare local paths, perform database and Secret preparation,
+   connect `DatabaseRuntime`, build `AppState`, mount routers, and drain
+   persistence on shutdown.
 2. `service::app_state::create_app_state` delegates construction to
    `service::bootstrap::AppStateBuilder`; `AppState` is the shared dependency
    container for HTTP handlers and supervised workers.

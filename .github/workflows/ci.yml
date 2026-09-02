@@ -59,7 +59,7 @@ jobs:
               [[ -z "$file" ]] && continue
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/*)
+                Cargo.toml|Cargo.lock|server/*|config.example.yaml)
                   run_backend=true
                   ;;
               esac
@@ -97,7 +97,7 @@ jobs:
               esac
 
               case "$file" in
-                Dockerfile|.dockerignore|docker-entrypoint|Cargo.toml|Cargo.lock|server/Cargo.toml|front/package.json|front/package-lock.json)
+                Dockerfile|.dockerignore|docker-entrypoint|Cargo.toml|Cargo.lock|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
                   run_docker_smoke=true
                   ;;
               esac
@@ -109,7 +109,7 @@ jobs:
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/Cargo.toml|config.sample.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
+                Cargo.toml|Cargo.lock|server/Cargo.toml|config.example.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
                   run_s3_conformance=true
                   ;;
               esac
@@ -220,12 +220,14 @@ jobs:
 
           ci_data_dir="$RUNNER_TEMP/cyder-backend-data"
           ci_config_dir="$ci_data_dir/config"
+          ci_jwt_secret="$(openssl rand -base64 48)"
           ci_encryption_key="$(openssl rand -hex 32)"
 
           umask 077
           mkdir -p "$ci_config_dir"
-          printf 'secret_encryption:\n  encryption_key: "%s"\n' \
-            "$ci_encryption_key" > "$ci_config_dir/config.yaml"
+          printf 'jwt_secret: "%s"\nsecret_encryption:\n  encryption_key: "%s"\n' \
+            "$ci_jwt_secret" "$ci_encryption_key" > "$ci_config_dir/config.yaml"
+          chmod 0600 "$ci_config_dir/config.yaml"
           echo "CYDER_DATA_DIR=$ci_data_dir" >> "$GITHUB_ENV"
 
       - name: Check formatting
@@ -430,8 +432,77 @@ jobs:
           context: .
           file: ./Dockerfile
           push: false
+          load: true
           tags: cyder-api:ci-smoke
           cache-from: |
             type=gha,scope=docker-smoke-${{ github.event.pull_request.number || github.ref_name }},version=2
             type=gha,scope=master-image,version=2
           cache-to: type=gha,scope=docker-smoke-${{ github.event.pull_request.number || github.ref_name }},mode=max,version=2
+
+      - name: Verify single-binary offline configuration commands
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$smoke_dir"' EXIT
+          smoke_jwt_secret="$(openssl rand -base64 48)"
+          smoke_encryption_key="$(openssl rand -hex 32)"
+          umask 077
+          printf 'jwt_secret: "%s"\nsecret_encryption:\n  encryption_key: "%s"\n' \
+            "$smoke_jwt_secret" "$smoke_encryption_key" > "$smoke_dir/config.yaml"
+          chmod 0444 "$smoke_dir/config.yaml"
+          config_hash_before="$(sha256sum "$smoke_dir/config.yaml")"
+          config_mode_before="$(stat -c '%a' "$smoke_dir/config.yaml")"
+
+          docker run --rm --network none cyder-api:ci-smoke config example \
+            > "$smoke_dir/generated-example.yaml"
+          cmp config.example.yaml "$smoke_dir/generated-example.yaml"
+          docker run --rm --network none --entrypoint cat cyder-api:ci-smoke \
+            /opt/cyder/config.example.yaml > "$smoke_dir/image-example.yaml"
+          cmp config.example.yaml "$smoke_dir/image-example.yaml"
+          docker run --rm --network none --user 1000:1000 --entrypoint /bin/sh \
+            cyder-api:ci-smoke -eu -c \
+            'test -r /opt/cyder/config.example.yaml; test "$(stat -c "%a" /opt/cyder/config.example.yaml)" = 444; test -x /opt/cyder/bin/cyder-api; test "$(find /opt/cyder/bin -maxdepth 1 -type f | wc -l)" -eq 1'
+
+          docker run --rm --network none --read-only \
+            --mount "type=bind,src=$smoke_dir/config.yaml,dst=/input/config.yaml,readonly" \
+            --env CYDER_CONFIG_PATH=/input/config.yaml \
+            --env CYDER_DATA_DIR=/offline-data-must-not-exist \
+            cyder-api:ci-smoke check config --format=json \
+            > "$smoke_dir/valid-report.json"
+          grep -F '"schema_version": 1' "$smoke_dir/valid-report.json" >/dev/null
+          grep -F '"status": "valid"' "$smoke_dir/valid-report.json" >/dev/null
+
+          set +e
+          docker run --rm --network none --read-only \
+            --mount "type=bind,src=$PWD/config.example.yaml,dst=/input/config.yaml,readonly" \
+            --env CYDER_CONFIG_PATH=/input/config.yaml \
+            --env CYDER_DATA_DIR=/offline-data-must-not-exist \
+            cyder-api:ci-smoke check config --format=json \
+            > "$smoke_dir/invalid-report.json"
+          invalid_status=$?
+          set -e
+          test "$invalid_status" -eq 1
+          grep -F '"status": "invalid"' "$smoke_dir/invalid-report.json" >/dev/null
+
+          test "$(sha256sum "$smoke_dir/config.yaml")" = "$config_hash_before"
+          test "$(stat -c '%a' "$smoke_dir/config.yaml")" = "$config_mode_before"
+          test "$(docker image inspect --format '{{json .Config.Cmd}}' cyder-api:ci-smoke)" = \
+            '["/opt/cyder/bin/cyder-api"]'
+
+          mkdir "$smoke_dir/default-data" "$smoke_dir/serve-data"
+          set +e
+          docker run --rm --network none \
+            --mount "type=bind,src=$smoke_dir/default-data,dst=/data/cyder" \
+            cyder-api:ci-smoke > "$smoke_dir/default.stdout" 2> "$smoke_dir/default.stderr"
+          default_status=$?
+          docker run --rm --network none \
+            --mount "type=bind,src=$smoke_dir/serve-data,dst=/data/cyder" \
+            cyder-api:ci-smoke serve > "$smoke_dir/serve.stdout" 2> "$smoke_dir/serve.stderr"
+          serve_status=$?
+          set -e
+          test "$default_status" -eq 1
+          test "$serve_status" -eq 1
+          grep -F 'configuration is invalid' "$smoke_dir/default.stderr" >/dev/null
+          grep -F 'configuration is invalid' "$smoke_dir/serve.stderr" >/dev/null

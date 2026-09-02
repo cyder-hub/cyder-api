@@ -167,18 +167,54 @@ The frontend is a Vue admin console, not a Solid app.
 
 ## Configuration Notes
 
-The app loads configuration from:
+The app has exactly three configuration layers, in ascending priority:
 
-- program defaults
-- `config.default.yaml` under the resolved data directory config path
-- base `config.yaml` under the resolved data directory config path, or `CYDER_CONFIG_PATH` when explicitly set
-- environment variables
+- strongly typed program defaults
+- one base `config.yaml` under the resolved data directory, or the file selected by `CYDER_CONFIG_PATH`
+- exactly six allowlisted field overrides: `CYDER_HOST`, `CYDER_PORT`, `CYDER_BASE_PATH`, `CYDER_LOG_LEVEL`, `CYDER_TIMEZONE`, and `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`
 
-Repository/application-root `config.default.yaml`, `config.local.yaml`, and `config.yaml` are not implicit persistence paths. Debug defaults derive from `.cyder/dev`; release defaults derive from `/data/cyder` unless `CYDER_DATA_DIR` is explicitly set.
+`CYDER_DATA_DIR` and `CYDER_CONFIG_PATH` control paths;
+`CYDER_LOG_THIRD_PARTY_DEBUG` controls process logging. They are not config
+field overrides. Do not add database, Redis, proxy, S3, or Secret environment
+variables.
 
-Configuration is startup-only. Change the base config or an allowlisted environment variable and restart the server. Retired `config.override.yaml` and `config.override.history.jsonl` files are ignored.
+The one `cyder-api` product binary owns all supported commands:
 
-Unknown top-level and nested fields in the base YAML and generated `config.default.yaml` are ignored during 1.0 development. Recognized fields still fail startup when their type, enum value, or validated value is invalid.
+```text
+cyder-api
+cyder-api serve
+cyder-api check config [--format human|json]
+cyder-api config example
+cyder-api --help
+```
+
+`check config` returns 0 for valid config, including warnings; 1 for config
+that cannot start; and 2 for usage or checker-internal failure. It is
+strictly read-only and must not initialize logging or Tokio services, write
+files, open listeners, connect to PostgreSQL/Redis/S3/Providers/proxies, or
+claim external reachability or credential validity.
+
+`config.example.yaml` is generated from `ConfigSpec`, is copied into release
+images at `/opt/cyder/config.example.yaml`, and is never a runtime source. The
+retired `config.default.yaml` and root `config.local.yaml`/`config.yaml` are
+silently ignored: do not restore probing, migration, warnings, deletion, or
+compatibility branches for them. Retired override files also never load, but
+serve startup retains its operator warning when they remain in the data config
+directory.
+
+Debug data paths derive from `.cyder/dev`; release paths derive from
+`/data/cyder` unless `CYDER_DATA_DIR` is set. The normal selected file is
+`<data-dir>/config/config.yaml`; `CYDER_CONFIG_PATH` changes only that YAML
+path. Keep data/config directories mode 0700 and Secret-bearing YAML mode 0600
+under the service account. `jwt_secret` and
+`secret_encryption.encryption_key` are required explicit YAML inputs. A JWT
+change is a hard Manager-session cutover; encryption rotation uses the new
+current key plus the old `previous_encryption_key` until one successful
+startup, then removes the previous key.
+
+Configuration is startup-only. Change the selected YAML or an allowlisted
+field override and restart. Unknown YAML fields remain warnings; recognized
+invalid values and retired fields fail validation.
 
 Default `base_path` is `/ai`.
 

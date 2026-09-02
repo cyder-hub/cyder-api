@@ -61,6 +61,7 @@ RUN apk add --no-cache ca-certificates su-exec && \
 
 COPY --from=rust-builder --chmod=0755 /opt/cyder/bin/cyder-api /opt/cyder/bin/cyder-api
 COPY --from=frontend-builder /work/front/dist /opt/cyder/public/
+COPY --chmod=0444 config.example.yaml /opt/cyder/config.example.yaml
 COPY --chmod=0755 docker-entrypoint /usr/local/bin/cyder-entrypoint
 
 ENV CYDER_DATA_DIR=/data/cyder

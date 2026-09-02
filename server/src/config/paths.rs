@@ -8,7 +8,6 @@ use super::persistence::{self, PersistencePaths, ResolvedPathSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigPaths {
-    pub default_config_path: PathBuf,
     pub user_config_path: PathBuf,
     pub user_config_path_required: bool,
     pub persistence: PersistencePaths,
@@ -16,12 +15,8 @@ pub struct ConfigPaths {
 }
 
 impl ConfigPaths {
-    pub fn new(
-        default_config_path: impl Into<PathBuf>,
-        user_config_path: impl Into<PathBuf>,
-    ) -> Self {
+    pub fn new(user_config_path: impl Into<PathBuf>) -> Self {
         Self {
-            default_config_path: default_config_path.into(),
             user_config_path: user_config_path.into(),
             user_config_path_required: false,
             persistence: default_release_persistence_paths(),
@@ -30,16 +25,19 @@ impl ConfigPaths {
     }
 
     pub fn for_current_build() -> Self {
-        let paths = Self::from_resolved_path_set(persistence::resolve_current_path_set());
+        let paths = Self::for_current_build_quiet();
         for name in &paths.ignored_empty_environment_variables {
             warn!("ignoring empty environment variable {name}; treating it as unset");
         }
         paths
     }
 
+    pub fn for_current_build_quiet() -> Self {
+        Self::from_resolved_path_set(persistence::resolve_current_path_set())
+    }
+
     fn from_resolved_path_set(resolved: ResolvedPathSet) -> Self {
         Self {
-            default_config_path: resolved.default_config_path,
             user_config_path: resolved.user_config_path,
             user_config_path_required: resolved.user_config_path_required,
             persistence: resolved.persistence,

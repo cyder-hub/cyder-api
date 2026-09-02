@@ -1,6 +1,12 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    io::{self, Write},
+    net::SocketAddr,
+    process::ExitCode,
+    sync::Arc,
+};
 
-use cyder_api::config::CONFIG;
+use cyder_api::cli::{self, Command};
+use cyder_api::config::{CONFIG, load_and_prepare_config};
 use cyder_api::controller::{create_application_router, log_anonymous_access_warning};
 use cyder_api::ingress::client_identity::ClientIdentityResolver;
 use cyder_api::logging::{self, THIRD_PARTY_DEBUG_ENV};
@@ -40,9 +46,64 @@ async fn shutdown_signal() {
     );
 }
 
-#[tokio::main]
-async fn main() {
-    crate::logging::init(&CONFIG.log_level);
+fn main() -> ExitCode {
+    let command = match cli::parse_args(std::env::args_os().skip(1)) {
+        Ok(command) => command,
+        Err(error) => return emit(cli::usage_error(&error)),
+    };
+    if let Some(result) = cli::run_offline(command) {
+        return emit(result);
+    }
+    debug_assert_eq!(command, Command::Serve);
+    run_serve()
+}
+
+fn emit(result: cli::OfflineResult) -> ExitCode {
+    if !result.stdout.is_empty() {
+        let mut stdout = io::stdout().lock();
+        if stdout
+            .write_all(result.stdout.as_bytes())
+            .and_then(|()| stdout.flush())
+            .is_err()
+        {
+            let _ = writeln!(io::stderr().lock(), "failed to write command output");
+            return ExitCode::from(2);
+        }
+    }
+    if !result.stderr.is_empty() {
+        let mut stderr = io::stderr().lock();
+        if stderr
+            .write_all(result.stderr.as_bytes())
+            .and_then(|()| stderr.flush())
+            .is_err()
+        {
+            return ExitCode::from(2);
+        }
+    }
+    result.process_exit_code()
+}
+
+fn run_serve() -> ExitCode {
+    if let Err(error) = load_and_prepare_config() {
+        eprintln!("configuration is invalid: {error}");
+        return ExitCode::from(1);
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            eprintln!("failed to initialize the service runtime");
+            return ExitCode::from(2);
+        }
+    };
+    runtime.block_on(run_server());
+    ExitCode::SUCCESS
+}
+
+async fn run_server() {
+    logging::init(&CONFIG.log_level);
     let addr = format!("{}:{}", &CONFIG.host, CONFIG.port);
     if matches!(
         CONFIG.log_level.to_ascii_lowercase().as_str(),

@@ -384,7 +384,7 @@ impl ProxyConfigUrl {
         &self.0
     }
 
-    fn redacted(&self) -> String {
+    pub(crate) fn redacted(&self) -> String {
         let Ok(mut url) = reqwest::Url::parse(&self.0) else {
             return "<invalid proxy URL>".to_string();
         };
@@ -400,6 +400,31 @@ impl ProxyConfigUrl {
         }
         url.to_string()
     }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        validate_proxy_url(&self.0)
+    }
+}
+
+pub(crate) fn validate_proxy_url(value: &str) -> Result<(), String> {
+    let url = url::Url::parse(value)
+        .map_err(|_| "proxy must be a valid HTTP or HTTPS URL".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("proxy scheme must be http or https".to_string());
+    }
+    if url.host_str().is_none() {
+        return Err("proxy must include a host".to_string());
+    }
+    if !matches!(url.path(), "" | "/") {
+        return Err("proxy URL must not include a path".to_string());
+    }
+    if url.query().is_some() {
+        return Err("proxy URL must not include a query".to_string());
+    }
+    if url.fragment().is_some() {
+        return Err("proxy URL must not include a fragment".to_string());
+    }
+    Ok(())
 }
 
 impl fmt::Debug for ProxyConfigUrl {

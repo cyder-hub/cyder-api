@@ -330,7 +330,7 @@ evidence:
   - id: r4-5-artifact-config
     kind: test
     reference: "config::loader::tests::request_artifact_defaults_yaml_and_resolved_root_match_the_contract"
-    summary: "Pins the YAML-only Local request Artifact defaults, the data-directory-derived root, generated default config, tracked sample, and the bounded max-body cross-field contract."
+    summary: "Pins the YAML-only Local request Artifact defaults, the data-directory-derived root, ConfigSpec-rendered defaults, tracked config example, and the bounded max-body cross-field contract."
   - id: r4-5-sqlite-migration
     kind: test
     reference: "database::r4_5_migration_tests::sqlite_r45_clean_populated_constraints_cascade_rollback_and_up_down_up_are_exact"

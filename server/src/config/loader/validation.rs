@@ -1,97 +1,117 @@
-use std::fs;
-
-use crate::config::{FinalConfig, finalize_loaded_config, paths::ConfigPaths};
-
-use super::ConfigLoadError;
+use crate::config::{
+    FinalConfig, finalize_loaded_config,
+    paths::ConfigPaths,
+    report::{ConfigDiagnostic, DiagnosticCode, DiagnosticSeverity},
+    spec::ConfigSpec,
+};
 
 pub(super) fn validate_final_config(
     final_config: FinalConfig,
     paths: &ConfigPaths,
-) -> Result<FinalConfig, ConfigLoadError> {
-    final_config
-        .secret_encryption
-        .validate_for_runtime()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    final_config
-        .validate_manager_auth()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    final_config
-        .validate_database()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    final_config
-        .validate_cost_analysis()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    final_config
-        .prometheus
-        .validate()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    final_config
-        .evidence_writer
-        .validate()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    final_config
-        .validate_request_artifact()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    final_config
-        .outbound_http
-        .validate()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    final_config
-        .proxy_request
-        .validate()
-        .map_err(ConfigLoadError::DeserializeEffective)?;
-    finalize_loaded_config(final_config, paths).map_err(ConfigLoadError::DeserializeEffective)
+) -> Result<FinalConfig, Vec<ConfigDiagnostic>> {
+    let mut diagnostics = Vec::new();
+    let final_config = match finalize_loaded_config(final_config, paths) {
+        Ok(config) => config,
+        Err(message) => {
+            diagnostics.push(invalid_value(None, message));
+            return Err(diagnostics);
+        }
+    };
+
+    check(
+        &mut diagnostics,
+        Some("secret_encryption.encryption_key"),
+        final_config.secret_encryption.validate_for_runtime(),
+    );
+    check(
+        &mut diagnostics,
+        Some("manager_auth"),
+        final_config.validate_manager_auth(),
+    );
+    check(
+        &mut diagnostics,
+        Some("db_url"),
+        final_config.validate_database(),
+    );
+    check(
+        &mut diagnostics,
+        Some("timezone"),
+        final_config.validate_cost_analysis(),
+    );
+    check(
+        &mut diagnostics,
+        Some("prometheus"),
+        final_config.prometheus.validate(),
+    );
+    check(
+        &mut diagnostics,
+        Some("evidence_writer"),
+        final_config.evidence_writer.validate(),
+    );
+    check(
+        &mut diagnostics,
+        Some("request_artifact"),
+        final_config.validate_request_artifact(),
+    );
+    check(
+        &mut diagnostics,
+        Some("outbound_http"),
+        final_config.outbound_http.validate(),
+    );
+    check(
+        &mut diagnostics,
+        Some("proxy_request"),
+        final_config.proxy_request.validate(),
+    );
+    check(
+        &mut diagnostics,
+        Some("runtime_state"),
+        final_config.validate_runtime_state(),
+    );
+    if let Some(proxy) = &final_config.proxy {
+        check(&mut diagnostics, Some("proxy"), proxy.validate());
+    }
+    if let Some(redis) = &final_config.redis {
+        check(&mut diagnostics, Some("redis.url"), redis.validate());
+    }
+
+    if diagnostics.is_empty() {
+        Ok(final_config)
+    } else {
+        diagnostics.sort_by(|left, right| {
+            (left.code, left.field.as_deref(), left.message.as_str()).cmp(&(
+                right.code,
+                right.field.as_deref(),
+                right.message.as_str(),
+            ))
+        });
+        diagnostics.dedup();
+        Err(diagnostics)
+    }
 }
 
-pub(super) fn validate_retired_fields(paths: &ConfigPaths) -> Result<(), ConfigLoadError> {
-    let raw = fs::read_to_string(&paths.user_config_path).map_err(|source| {
-        ConfigLoadError::ReadUser {
-            path: paths.user_config_path.clone(),
-            source,
-        }
-    })?;
-    let value: serde_yaml::Value = serde_yaml::from_str(&raw).map_err(|error| {
-        ConfigLoadError::DeserializeEffective(format!(
-            "failed to parse user configuration for retired timeout migration: {error}"
-        ))
-    })?;
-    if let Some(proxy_request) = value
-        .get("proxy_request")
-        .and_then(|value| value.as_mapping())
-    {
-        let migrations = [
-            (
-                "connect_timeout_seconds",
-                "outbound_http.connect_timeout_seconds",
-            ),
-            (
-                "first_byte_timeout_seconds",
-                "proxy_request.timeouts.first_byte_seconds",
-            ),
-            (
-                "total_timeout_seconds",
-                "proxy_request.timeouts.total_seconds",
-            ),
-        ];
-        for (old_field, new_path) in migrations {
-            if proxy_request.contains_key(serde_yaml::Value::String(old_field.to_string())) {
-                return Err(ConfigLoadError::DeserializeEffective(format!(
-                    "retired configuration field 'proxy_request.{old_field}' is not supported; use '{new_path}'"
-                )));
-            }
-        }
+fn check(
+    diagnostics: &mut Vec<ConfigDiagnostic>,
+    fallback_field: Option<&str>,
+    result: Result<(), String>,
+) {
+    if let Err(message) = result {
+        diagnostics.push(invalid_value(fallback_field, message));
     }
-    if let Some(request_artifact) = value
-        .get("request_artifact")
-        .and_then(|value| value.as_mapping())
-    {
-        for old_field in ["local_root", "min_free_bytes", "min_free_percent"] {
-            if request_artifact.contains_key(serde_yaml::Value::String(old_field.to_string())) {
-                return Err(ConfigLoadError::DeserializeEffective(format!(
-                    "retired configuration field 'request_artifact.{old_field}' is not supported; use 'request_artifact.backend'"
-                )));
-            }
-        }
+}
+
+fn invalid_value(fallback_field: Option<&str>, message: String) -> ConfigDiagnostic {
+    let field = ConfigSpec::canonical_fields()
+        .filter(|spec| message.contains(spec.path))
+        .max_by_key(|spec| spec.path.len())
+        .map(|spec| spec.path.to_string())
+        .or_else(|| fallback_field.map(str::to_string));
+    ConfigDiagnostic {
+        severity: DiagnosticSeverity::Error,
+        code: DiagnosticCode::InvalidValue,
+        field,
+        source: None,
+        message,
+        remediation: "set the field to a value allowed by the configuration contract".to_string(),
     }
-    Ok(())
 }

@@ -114,46 +114,100 @@ See [Backend Architecture](docs/backend-architecture.md) for dependency directio
 - Rust toolchain with Cargo
 - Node.js 24+
 - npm
-- `just`
+- `just`, only for optional human-operated local shortcuts
 
 ### Configuration
 
-For local development, the default command prepares the data directory and generated defaults:
+Cyder has exactly three configuration layers, from lowest to highest priority:
+
+1. strongly typed defaults compiled into `cyder-api`
+2. one selected YAML file: `${CYDER_DATA_DIR}/config/config.yaml`, or the file
+   named by `CYDER_CONFIG_PATH`
+3. the six allowlisted configuration environment variables listed below
+
+`config.example.yaml` is generated from the same in-code specification as the
+loader. It is documentation, not a runtime source. The retired
+`config.default.yaml` and repository-root config files are not read, migrated,
+refreshed, warned about, or deleted. Retired override files also never
+participate in loading; normal service startup warns if they remain in the
+selected data directory so an operator can move any needed settings.
+
+Create a local development config explicitly:
 
 ```bash
-just dev
+mkdir -p .cyder/dev/config
+cargo run --locked -p cyder-api -- config example > .cyder/dev/config/config.yaml
+chmod 0600 .cyder/dev/config/config.yaml
 ```
 
-Before the first successful server start, create `.cyder/dev/config/config.yaml` and set the required `secret_encryption.encryption_key`. When `CYDER_DATA_DIR` and `CYDER_CONFIG_PATH` are not set, `just dev` and `just dev-backend` run the backend with:
+Replace every `REPLACE_*` placeholder. Both `jwt_secret` and
+`secret_encryption.encryption_key` are required before serving:
 
-```txt
-CYDER_DATA_DIR=<repo>/.cyder/dev
+```bash
+openssl rand -base64 48
+openssl rand -hex 32
 ```
 
-The directory is git-ignored and holds generated local state:
+The reference is rendered for the release data root. When copying it for the
+debug path above, remove its explicit `db_url` entry to use the derived
+`.cyder/dev/db/cyder.sqlite` default, or replace that entry with the intended
+local SQLite path.
 
-- `.cyder/dev/config/config.default.yaml`
-- `.cyder/dev/config/config.yaml`, if you create one
+Write each generated value only into the corresponding YAML field; neither has
+an environment-variable or generated fallback. Changing `jwt_secret` is a hard
+cutover that invalidates all Manager sessions. For encryption-key rotation,
+put the new key in `secret_encryption.encryption_key`, retain the old key in
+`previous_encryption_key`, restart successfully, and only then remove the
+previous key.
+
+Validate before startup, then serve:
+
+```bash
+cargo run --locked -p cyder-api -- check config
+cargo run --locked -p cyder-api -- check config --format json
+cargo run --locked -p cyder-api -- serve
+```
+
+The single product binary exposes the same fixed command tree:
+
+```text
+cyder-api                 # equivalent to `cyder-api serve`
+cyder-api serve
+cyder-api check config [--format human|json]
+cyder-api config example
+cyder-api --help
+```
+
+`check config` returns `0` for a valid configuration, including one with
+warnings; `1` when configuration cannot start; and `2` for CLI usage or an
+internal checker failure. It reports winning sources, unknown/ignored/retired
+fields, local path facts, repair guidance, and a redacted effective config.
+Unknown YAML fields are warnings; recognized invalid values and retired fields
+are errors.
+
+The checker is strictly read-only and does not initialize logging, Tokio
+services, the database, Redis, S3, Provider clients, proxy clients, routers,
+workers, listeners, or readiness probes. It performs no network reachability or
+credential checks. A successful report therefore proves only local
+configuration composition and validation, not that any external dependency is
+reachable.
+
+When the path-control variables are unset, debug builds derive their data root
+from `<repo>/.cyder/dev` and release builds derive it from `/data/cyder`.
+`CYDER_DATA_DIR` selects another data root; `CYDER_CONFIG_PATH` selects only the
+base YAML file and does not relocate SQLite or Artifact data. Keep data and
+config directories accessible only to the service account (normally mode
+`0700`) and Secret-bearing YAML mode `0600`.
+
+The local data directory is git-ignored and normally contains:
+
+- `.cyder/dev/config/config.yaml`, when explicitly created
 - `.cyder/dev/db/cyder.sqlite`
 - `.cyder/dev/artifacts`, the managed Local request Artifact root
 - `.cyder/dev/tmp`
 
-Repository-root `config.local.yaml` and `config.yaml` are no longer read automatically for development. To migrate an older local setup, copy it to `.cyder/dev/config/config.yaml`, or run with `CYDER_CONFIG_PATH=/path/to/config.yaml`; settings no longer recognized by the current schema are ignored.
-
-Release and packaged runs also do not use application-root `config.default.yaml` or `config.yaml` as implicit persistence paths. If `CYDER_DATA_DIR` is unset, persistent paths are still derived from `/data/cyder`; use `CYDER_CONFIG_PATH` only when the base config file must live outside that data directory.
-
-Runtime config is loaded in this order, from lowest to highest priority:
-
-1. program defaults compiled into the server
-2. bootstrapped `config.default.yaml`
-3. base config, normally `${CYDER_DATA_DIR}/config/config.yaml`
-4. allowlisted environment variables
-
-`config.default.yaml` is generated on first startup to persist random secrets and path-aware defaults. It is runtime state, not a tracked sample that should be hand-maintained.
-
-Configuration is startup-only. Change the base YAML or an allowlisted environment variable, then restart the server. The retired `config.override.yaml` and `config.override.history.jsonl` files are ignored; move any settings that must remain active into `config.yaml`.
-
-Unknown top-level and nested fields in `config.yaml` and the generated `config.default.yaml` are ignored during 1.0 development. This lets older experimental settings remain temporarily while the schema changes. Recognized fields still fail startup when their type, enum value, or validated value is invalid.
+Configuration is startup-only. Change the selected YAML or an allowlisted
+environment variable, validate it, and restart the server.
 
 Important config areas include:
 
@@ -437,7 +491,7 @@ The only environment variables that can override final config fields are:
 Startup path environment variables are separate:
 
 - `CYDER_DATA_DIR`: data directory root. Docker images set this to `/data/cyder`.
-- `CYDER_CONFIG_PATH`: optional migration hook for an external base config file. It changes only the base config path; generated defaults and SQLite data still belong to the data directory.
+- `CYDER_CONFIG_PATH`: optional explicit external base config file. It changes only the selected YAML path; SQLite and Artifact data still belong to the data directory.
 
 Database URLs, secrets, Redis/cache, runtime state, proxy settings, and governance settings are configured through YAML, not environment variables. `CYDER_LOG_THIRD_PARTY_DEBUG` remains a logging diagnostic switch and is not part of `FinalConfig`.
 
@@ -640,17 +694,42 @@ PostgreSQL, Local, and S3 support in one binary:
 docker build -t cyder-api:latest .
 ```
 
-Mount a host directory for the startup-generated configuration and mutable
-state:
+Create configuration explicitly from the image's tracked reference, replace
+the two required Secret placeholders, and restrict the file. The host shell
+owns the redirected file:
 
 ```bash
 mkdir -p cyder-data
-docker run --rm -p 8000:8000 -v ./cyder-data:/data/cyder cyder-api:latest
+docker run --rm --network none cyder-api:latest config example \
+  > cyder-data/config.yaml
+chmod 0600 cyder-data/config.yaml
 ```
 
-The unconfigured first start bootstraps `cyder-data/config/config.yaml` and then
-fails closed. Set the required `secret_encryption.encryption_key` in that file
-as described above, then rerun the same command.
+Move the edited file to `cyder-data/config/config.yaml`, validate it without
+network access as its host owner, and then start the service:
+
+```bash
+mkdir -p cyder-data/config
+mv cyder-data/config.yaml cyder-data/config/config.yaml
+chmod 0700 cyder-data cyder-data/config
+docker run --rm --network none --read-only \
+  --user "$(id -u):$(id -g)" \
+  -v ./cyder-data/config/config.yaml:/input/config.yaml:ro \
+  -e CYDER_CONFIG_PATH=/input/config.yaml \
+  cyder-api:latest check config
+docker run --rm -p 8000:8000 \
+  -v ./cyder-data:/data/cyder cyder-api:latest
+```
+
+The explicit `--user` lets the offline checker read a mode-0600 file owned by
+the invoking host account. Normal service startup prepares the mounted data
+tree and then drops to the image's uid/gid 1000 `cyder` account; alternatively,
+pre-own the tree by 1000 when the container itself will not start as root.
+
+The unconfigured first start fails closed and never bootstraps or modifies a
+config file. Container `config example`, `check config`, and help skip mutable
+data-directory preparation; `check config` remains read-only and performs no
+network operations even without `--network none`.
 
 On the measured Linux build host, a genuine zero-cache Buildx build succeeded
 with a 10.49 GiB peak and produced a 102,975,606-byte `linux/amd64` image. Plan
@@ -666,10 +745,11 @@ The runtime image keeps application artifacts under `/opt/cyder`:
 
 - binary: `/opt/cyder/bin/cyder-api`
 - management UI assets: `/opt/cyder/public`
+- read-only configuration reference: `/opt/cyder/config.example.yaml`
 
 Mutable local state is under `/data/cyder`:
 
-- generated defaults and base configuration: `/data/cyder/config`
+- explicitly managed base configuration: `/data/cyder/config/config.yaml`
 - SQLite database files: `/data/cyder/db`
 - managed request Artifact objects: `/data/cyder/artifacts`
 
@@ -686,7 +766,9 @@ docker run --rm -p 8000:8000 \
 
 PostgreSQL and Redis are external state. Configure those services in `/data/cyder/config/config.yaml` and restart the container; do not pass database, secret, or Redis settings through environment variables.
 
-For an existing deployment, mount the old config file into the container and point `CYDER_CONFIG_PATH` at it while keeping `/data/cyder` as the persistent data root:
+To keep the base config outside the data volume, mount it read-only and point
+`CYDER_CONFIG_PATH` at it while keeping `/data/cyder` as the persistent data
+root:
 
 ```bash
 docker run --rm -p 8000:8000 \
@@ -696,7 +778,9 @@ docker run --rm -p 8000:8000 \
   cyder-api:latest
 ```
 
-This migration hook only changes the base config file path. Generated defaults and the default SQLite path remain under `/data/cyder`.
+This explicit path changes only the selected YAML file. The default SQLite and
+Artifact paths remain under `/data/cyder`; no default config snapshot is
+generated there.
 
 ## Release Workflow
 

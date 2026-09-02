@@ -1,8 +1,12 @@
 use std::{fmt, path::PathBuf};
 
-use super::{FinalConfig, paths::ConfigPaths};
+use super::{FinalConfig, paths::ConfigPaths, report::ConfigPathFact};
 
-mod defaults;
+pub use super::report::{
+    ConfigCheckReportV1, ConfigDiagnostic, DiagnosticCode, DiagnosticSeverity, FieldSource,
+    ProvenanceKind,
+};
+
 mod merge;
 mod source;
 mod validation;
@@ -10,11 +14,28 @@ mod validation;
 #[cfg(test)]
 mod tests;
 
-pub use defaults::{LoadedDefaultConfig, load_default_config};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfigLoadOptions {
     pub include_environment: bool,
+}
+
+#[derive(Debug)]
+pub struct ConfigResolution {
+    pub config: Option<FinalConfig>,
+    pub sources: Vec<FieldSource>,
+    pub diagnostics: Vec<ConfigDiagnostic>,
+    pub paths: Vec<ConfigPathFact>,
+}
+
+impl ConfigResolution {
+    pub fn report(&self) -> ConfigCheckReportV1 {
+        ConfigCheckReportV1::new(
+            self.config.as_ref(),
+            self.sources.clone(),
+            self.diagnostics.clone(),
+            self.paths.clone(),
+        )
+    }
 }
 
 impl Default for ConfigLoadOptions {
@@ -27,43 +48,43 @@ impl Default for ConfigLoadOptions {
 
 #[derive(Debug)]
 pub enum ConfigLoadError {
-    BuildDefault(String),
-    DeserializeDefault(String),
-    SerializeDefault(String),
     ReadUser {
         path: PathBuf,
         source: std::io::Error,
     },
-    BuildEffective(String),
-    DeserializeEffective(String),
-    Environment(super::env::EnvironmentConfigError),
+    InvalidYaml {
+        path: PathBuf,
+        field: Option<String>,
+    },
+    InvalidConfig(Vec<ConfigDiagnostic>),
 }
 
 impl fmt::Display for ConfigLoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ConfigLoadError::BuildDefault(err) => {
-                write!(f, "failed to build default configuration: {err}")
-            }
-            ConfigLoadError::DeserializeDefault(err) => {
-                write!(f, "failed to deserialize default configuration: {err}")
-            }
-            ConfigLoadError::SerializeDefault(err) => {
-                write!(f, "failed to serialize default configuration: {err}")
-            }
             ConfigLoadError::ReadUser { path, source } => write!(
                 f,
                 "failed to read required user configuration file '{}': {source}",
                 path.display()
             ),
-            ConfigLoadError::BuildEffective(err) => {
-                write!(f, "failed to build effective configuration: {err}")
+            ConfigLoadError::InvalidYaml { path, field } => {
+                if let Some(field) = field {
+                    write!(f, "configuration field '{field}' has an invalid type")
+                } else {
+                    write!(
+                        f,
+                        "configuration file '{}' is not valid YAML mapping",
+                        path.display()
+                    )
+                }
             }
-            ConfigLoadError::DeserializeEffective(err) => {
-                write!(f, "failed to deserialize effective configuration: {err}")
-            }
-            ConfigLoadError::Environment(err) => {
-                write!(f, "failed to read environment configuration: {err}")
+            ConfigLoadError::InvalidConfig(diagnostics) => {
+                let messages = diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+                    .map(|diagnostic| format!("{}; {}", diagnostic.message, diagnostic.remediation))
+                    .collect::<Vec<_>>();
+                write!(f, "{}", messages.join("; "))
             }
         }
     }
@@ -75,5 +96,15 @@ pub fn load_effective_config(
     paths: &ConfigPaths,
     options: ConfigLoadOptions,
 ) -> Result<FinalConfig, ConfigLoadError> {
-    merge::load_effective_config(paths, options)
+    let resolution = resolve_config(paths, options)?;
+    resolution
+        .config
+        .ok_or(ConfigLoadError::InvalidConfig(resolution.diagnostics))
+}
+
+pub fn resolve_config(
+    paths: &ConfigPaths,
+    options: ConfigLoadOptions,
+) -> Result<ConfigResolution, ConfigLoadError> {
+    merge::resolve_config(paths, options)
 }

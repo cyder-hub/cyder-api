@@ -69,7 +69,7 @@ impl<'de> Deserialize<'de> for IdConfig {
 
 // --- START REDIS CONFIG ---
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RedisConfig {
     #[serde(default = "default_redis_url")]
     pub url: String,
@@ -79,6 +79,17 @@ pub struct RedisConfig {
     pub key_prefix: String,
 }
 
+impl std::fmt::Debug for RedisConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RedisConfig")
+            .field("url", &"<redacted>")
+            .field("pool_size", &self.pool_size)
+            .field("key_prefix", &self.key_prefix)
+            .finish()
+    }
+}
+
 impl Default for RedisConfig {
     fn default() -> Self {
         Self {
@@ -86,6 +97,26 @@ impl Default for RedisConfig {
             pool_size: default_pool_size(),
             key_prefix: default_key_prefix(),
         }
+    }
+}
+
+impl RedisConfig {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let Some(url) = redis::parse_redis_url(&self.url) else {
+            return Err("redis.url must be a valid Redis URL".to_string());
+        };
+        if !matches!(url.scheme(), "redis+unix" | "valkey+unix" | "unix")
+            && url.host_str().is_none()
+        {
+            return Err("redis.url must include a host for TCP transports".to_string());
+        }
+        if !(1..=128).contains(&self.pool_size) {
+            return Err("redis.pool_size must be in 1..=128".to_string());
+        }
+        if self.key_prefix.is_empty() {
+            return Err("redis.key_prefix must not be empty".to_string());
+        }
+        Ok(())
     }
 }
 

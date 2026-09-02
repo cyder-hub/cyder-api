@@ -40,6 +40,12 @@ impl HttpClientBundle {
     ) -> Result<HttpClientBundle, String> {
         outbound_http.validate()?;
         proxy_request.validate()?;
+        // The shared configuration resolver enforces this before service construction.
+        // Keep this check as a defensive invariant for direct test/internal callers.
+        if let Some(proxy) = proxy.as_deref() {
+            crate::config::validate_proxy_url(proxy)
+                .map_err(|_| "invalid proxy URL in configuration".to_string())?;
+        }
         let proxy_url = proxy
             .as_deref()
             .map(parse_proxy_url)
@@ -96,6 +102,10 @@ impl HttpClientBundle {
     ) -> Result<HttpClientBundle, String> {
         outbound_http.validate()?;
         proxy_request.validate()?;
+        if let Some(proxy) = proxy.as_deref() {
+            crate::config::validate_proxy_url(proxy)
+                .map_err(|_| "invalid proxy URL in configuration".to_string())?;
+        }
         let proxy_url = proxy
             .as_deref()
             .map(parse_proxy_url)

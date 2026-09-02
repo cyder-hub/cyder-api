@@ -9,6 +9,54 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+const JWT_SECRET_MIN_BYTES: usize = 32;
+const JWT_SECRET_TYPE_ERROR: &str = "jwt_secret must be a string";
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct JwtSecret(Arc<Zeroizing<String>>);
+
+impl JwtSecret {
+    pub(crate) fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.expose().len() < JWT_SECRET_MIN_BYTES {
+            return Err("jwt_secret must contain at least 32 bytes".to_string());
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for JwtSecret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("JwtSecret(<redacted>)")
+    }
+}
+
+impl Serialize for JwtSecret {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_none()
+    }
+}
+
+impl<'de> Deserialize<'de> for JwtSecret {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_yaml::Value::deserialize(deserializer)
+            .map_err(|_| serde::de::Error::custom(JWT_SECRET_TYPE_ERROR))?;
+        let serde_yaml::Value::String(value) = value else {
+            return Err(serde::de::Error::custom(JWT_SECRET_TYPE_ERROR));
+        };
+        Ok(Self(Arc::new(Zeroizing::new(value))))
+    }
+}
+
 // --- START SECRET ENCRYPTION CONFIG ---
 
 const SECRET_ENCRYPTION_KEY_BYTES: usize = 32;

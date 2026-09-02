@@ -158,6 +158,15 @@ impl fmt::Debug for RequestArtifactS3BackendConfig {
 }
 
 impl RequestArtifactS3BackendConfig {
+    pub(crate) const fn default_timeouts() -> (u64, u64, u64, u64) {
+        (
+            default_request_artifact_s3_connect_timeout_seconds(),
+            default_request_artifact_s3_attempt_timeout_seconds(),
+            default_request_artifact_s3_operation_timeout_seconds(),
+            default_request_artifact_s3_stream_idle_timeout_seconds(),
+        )
+    }
+
     pub(crate) fn object_store_options(&self) -> Result<S3StoreOptions, OptionsError> {
         S3StoreOptions::try_new(S3StoreOptionsInput {
             endpoint_url: self.endpoint_url.expose().to_string(),
